@@ -4,8 +4,9 @@ use anyhow::{Context, Result, ensure};
 use clap::value_parser;
 use futures_util::{SinkExt, StreamExt};
 use protocol_dc589::{
-    CHARGE_END_ACK, Codec, FAULT_ACK, Frame, HEARTBEAT_ACK, HEARTBEAT_SETTING, START_CHARGE,
-    STOP_CHARGE, TIME_REPLY, fault_report, heartbeat_ack, heartbeat_setting,
+    CARD_BALANCE_REPLY, CARD_DENIED, CHARGE_END_ACK, Codec, FAULT_ACK, Frame, HEARTBEAT_ACK,
+    HEARTBEAT_SETTING, START_CHARGE, STOP_CHARGE, TIME_REPLY, card_balance_query,
+    card_status_reply, card_swipe, fault_report, heartbeat_ack, heartbeat_setting,
     heartbeat_setting_reply, idle_heartbeat, port_heartbeats_with_telemetry, register,
     register_reply, time_reply, time_request,
 };
@@ -16,9 +17,11 @@ use tokio::{
 };
 use tokio_util::codec::Framed;
 
+mod cards;
 mod charging;
 mod control;
 mod health;
+use cards::Cards;
 use charging::state::{Identity, SaveError, SavedBoard, StateFile};
 use charging::{Charging, Scenario};
 use control::{Event, Request};
@@ -90,6 +93,10 @@ enum ControlEffect {
     Changed { finished: bool },
     /// 用户要求立即发送扩展心跳。
     Heartbeat,
+    /// 端口移卡后保存物理状态。
+    CardRemoved,
+    /// B6 或 D0 单次发送。刷卡先持久化贴卡状态。
+    SendCard { frame: Frame, persist: bool },
 }
 
 /// 模拟板的配置和充电状态，在 TCP 重连间保留。
@@ -106,6 +113,8 @@ struct Board {
     charging: Charging,
     /// 整机传感器和待确认 C0。
     health: Health,
+    /// 设备本地扣费与最新卡应答。
+    cards: Cards,
     /// 启用状态文件时持有独占锁，直到当前进程和最后一次写入均退出。
     state_file: Option<StateFile>,
 }
@@ -132,10 +141,11 @@ impl Board {
                 .transpose()?
         };
         let mut health = Health::default();
+        let mut cards = Cards::default();
         if let Some(file) = &state_file
             && let Some(saved) = file.load(args.import_go_state.as_deref())?
         {
-            (identity, health) = saved.restore(
+            (identity, health, cards) = saved.restore(
                 &args.board_id,
                 &mut charging,
                 Instant::now(),
@@ -149,6 +159,7 @@ impl Board {
             heartbeat_period: Duration::from_secs(u64::from(args.heartbeat_seconds)),
             charging,
             health,
+            cards,
             state_file,
         })
     }
@@ -256,6 +267,12 @@ impl Board {
                             force_port_status = true;
                             next_heartbeat.as_mut().reset(Instant::now());
                         }
+                        CARD_DENIED | CARD_BALANCE_REPLY if !once => {
+                            if let Ok(reply) = card_status_reply(&frame) {
+                                self.cards.record(reply);
+                                self.checkpoint().await?;
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -286,7 +303,7 @@ impl Board {
                     }
                 }
                 Some(request) = input.recv(), if !once => {
-                    match self.control(request, true, period).await? {
+                    match self.control(request, Some(&mut wire), period).await? {
                         ControlEffect::Changed { finished } => {
                             self.send_fault_reports(&mut wire).await?;
                             ports_changed = finished;
@@ -297,7 +314,8 @@ impl Board {
                             force_port_status = true;
                             next_heartbeat.as_mut().reset(Instant::now());
                         }
-                        ControlEffect::None => {}
+                        ControlEffect::None | ControlEffect::CardRemoved => {}
+                        ControlEffect::SendCard { .. } => unreachable!("卡报文已由本地控制发送"),
                     }
                 }
             }
@@ -318,12 +336,13 @@ impl Board {
     async fn control(
         &mut self,
         request: Request,
-        online: bool,
+        wire: Option<&mut Framed<TcpStream, Codec>>,
         period: Duration,
     ) -> Result<ControlEffect> {
         if request.reply.is_closed() {
             return Ok(ControlEffect::None);
         }
+        let online = wire.is_some();
         let now = Instant::now();
         let effect = match request.event {
             Event::State => Ok(ControlEffect::None),
@@ -370,17 +389,51 @@ impl Board {
                 self.queue_fault(0xff, if code != 0 { 0xbb } else { 0 })
                     .map(|()| ControlEffect::Changed { finished: false })
             }
+            Event::Card { port, card } => self.place_card(port, card, online),
+            Event::RemoveCard { port } => self.charging.present_card_mut(port).map(|present| {
+                if std::mem::take(present) == 0 {
+                    ControlEffect::None
+                } else {
+                    ControlEffect::CardRemoved
+                }
+            }),
+            Event::Balance { card } if online => card_balance_query(card)
+                .map(|frame| ControlEffect::SendCard {
+                    frame,
+                    persist: false,
+                })
+                .map_err(|error| error.to_string()),
+            Event::Balance { .. } => Err("设备尚未连接".to_owned()),
         };
         Ok(match effect {
             Ok(effect) => {
-                if matches!(effect, ControlEffect::Changed { .. }) {
+                if matches!(
+                    effect,
+                    ControlEffect::Changed { .. }
+                        | ControlEffect::CardRemoved
+                        | ControlEffect::SendCard { persist: true, .. }
+                ) {
                     self.checkpoint().await?;
                 }
+                let effect = match effect {
+                    ControlEffect::SendCard { frame, .. } => {
+                        let wire = wire.context("发送卡请求需要已注册连接")?;
+                        if let Err(error) = send(wire, frame).await {
+                            let _ = request
+                                .reply
+                                .send(Err("卡请求发送失败，结果未知".to_owned()));
+                            return Err(error);
+                        }
+                        ControlEffect::None
+                    }
+                    effect => effect,
+                };
                 let _ = request.reply.send(Ok(self.charging.snapshot(
                     online,
                     period,
                     now,
                     self.health.sensors,
+                    &self.cards,
                 )));
                 effect
             }
@@ -388,6 +441,27 @@ impl Board {
                 let _ = request.reply.send(Err(error));
                 ControlEffect::None
             }
+        })
+    }
+
+    /// 同一卡持续贴住只触发一次。B6 可能触发扣款，记录贴卡后只尝试发送一次。
+    fn place_card(&mut self, port: u8, card: u32, online: bool) -> Result<ControlEffect, String> {
+        let frame =
+            card_swipe(port, card, self.cards.debit_tenths).map_err(|error| error.to_string())?;
+        let present = self.charging.present_card_mut(port)?;
+        if *present == card {
+            return Ok(ControlEffect::None);
+        }
+        if *present != 0 {
+            return Err("请先移走当前卡片".to_owned());
+        }
+        if !online {
+            return Err("设备尚未连接".to_owned());
+        }
+        *present = card;
+        Ok(ControlEffect::SendCard {
+            frame,
+            persist: true,
         })
     }
 
@@ -412,6 +486,7 @@ impl Board {
                 &self.identity,
                 &self.charging,
                 &self.health,
+                &self.cards,
                 Instant::now(),
                 time::OffsetDateTime::now_utc(),
             )?;
@@ -435,7 +510,7 @@ impl Board {
                 tokio::select! {
                     _ = &mut delay => break,
                     Some(request) = input.recv() => {
-                        self.control(request, false, self.heartbeat_period).await?;
+                        self.control(request, None, self.heartbeat_period).await?;
                     }
                     _ = meter.tick(), if self.state_file.is_some() && self.charging.is_charging() => {
                         self.charging.complete_due(Instant::now())?;

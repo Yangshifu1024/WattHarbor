@@ -85,6 +85,14 @@ fn wire(hex: &str) -> Frame {
 
 /// 等待一条指定指令，上限十秒。对途中收到的校时请求和心跳回送 Go 夹具。
 async fn receive(stream: &mut Framed<TcpStream, Codec>, wanted: u8) -> Frame {
+    receive_until(stream, |command| command == wanted).await
+}
+
+/// 读到调用方关注的首条报文，上限十秒。
+async fn receive_until(
+    stream: &mut Framed<TcpStream, Codec>,
+    wanted: impl Fn(u8) -> bool,
+) -> Frame {
     timeout(Duration::from_secs(10), async {
         loop {
             let frame = stream.next().await.unwrap().unwrap();
@@ -96,13 +104,22 @@ async fn receive(stream: &mut Framed<TcpStream, Codec>, wanted: u8) -> Frame {
                 0xa4 => stream.send(wire("EE09A500000000000001AD")).await.unwrap(),
                 _ => {}
             }
-            if frame.command == wanted {
+            if wanted(frame.command) {
                 return frame;
             }
         }
     })
     .await
     .unwrap()
+}
+
+/// 为模拟器控制接口选取独立的环回地址。
+fn control_address() -> String {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string()
 }
 
 /// 在本机临时监听地址上接受设备并回复 A1 与 A6，允许连接重置后的注册。
@@ -264,9 +281,7 @@ async fn fault_reports_replay_in_order_and_keep_port_power_consistent() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("simulator.json");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let control = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = control.local_addr().unwrap().to_string();
-    drop(control);
+    let address = control_address();
     let simulator = Simulator::with_control(&listener, Some(&path), 2500, &address);
     let start = wire("EE1BB70102030405060100123456789012340002020000000000000014");
     let mut stream = register(&listener).await;
@@ -383,4 +398,93 @@ async fn fault_reports_replay_in_order_and_keep_port_power_consistent() {
     assert_eq!(receive(&mut stream, 0xba).await.data, [4, 1]);
     let end = receive(&mut stream, 0xbb).await;
     assert_eq!(end.data[40], 7);
+}
+
+#[tokio::test]
+async fn online_card_is_sent_once_per_placement_and_status_survives_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("simulator.json");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = control_address();
+    let simulator = Simulator::with_control(&listener, Some(&path), 2500, &address);
+    let mut stream = register(&listener).await;
+    let card = 17564161_u32;
+    let placement = json!({"type":"card","port":2,"card":card});
+    let balance = json!({"type":"balance","card":card});
+    let is_card_request = |command| matches!(command, 0xb6 | 0xd0);
+    let swipe = wire("EE12B60000000000000201020C010A00000000A2");
+    let query = wire("EE0DD00000000000000001020C01D3");
+    let balance_reply = wire("EE0FD10000000000000001020C016400B4");
+    let denied = wire("EE11BD0000000000000001020C0158000000FA");
+    let mut heartbeat_setting = wire("EE0BA60102030405063C000197");
+    heartbeat_setting.session = [6, 5, 4, 3, 2, 1];
+
+    assert_eq!(
+        event(&address, json!({"type":"card","port":2,"card":0}))
+            .await
+            .0,
+        400
+    );
+    let (code, snapshot) = event(&address, placement.clone()).await;
+    assert_eq!(code, 200);
+    assert_eq!(snapshot["state"]["ports"]["2"]["present_card"], card);
+    assert_eq!(receive_until(&mut stream, is_card_request).await, swipe);
+    assert_eq!(event(&address, placement.clone()).await.0, 200);
+    assert_eq!(
+        event(&address, json!({"type":"card","port":2,"card":27}))
+            .await
+            .0,
+        400
+    );
+    assert_eq!(event(&address, balance.clone()).await.0, 200);
+    // 余额查询作为屏障。如果重复贴卡产生 B6，它会出现在 D0 之前。
+    assert_eq!(receive_until(&mut stream, is_card_request).await, query);
+    stream.send(denied).await.unwrap();
+    stream.send(heartbeat_setting.clone()).await.unwrap();
+    timeout(Duration::from_secs(5), async {
+        while receive(&mut stream, 0xa7).await.session != heartbeat_setting.session {}
+    })
+    .await
+    .unwrap();
+    let (_, snapshot) = event(&address, json!({"type":"state"})).await;
+    assert_eq!(
+        snapshot["state"]["cards"][card.to_string()],
+        json!({"valid":true,"balance_tenths":88,"denied":true})
+    );
+    drop(simulator);
+    drop(stream);
+
+    let _simulator = Simulator::with_control(&listener, Some(&path), 1500, &address);
+    let mut stream = register(&listener).await;
+    let (code, snapshot) = event(&address, placement.clone()).await;
+    assert_eq!(code, 200);
+    assert_eq!(snapshot["state"]["ports"]["2"]["present_card"], card);
+    assert_eq!(snapshot["state"]["cards"][card.to_string()]["denied"], true);
+    assert_eq!(event(&address, balance).await.0, 200);
+    assert_eq!(receive_until(&mut stream, is_card_request).await, query);
+    stream.send(balance_reply).await.unwrap();
+
+    let (code, snapshot) = event(&address, json!({"type":"remove-card","port":2})).await;
+    assert_eq!(code, 200);
+    assert_eq!(snapshot["state"]["ports"]["2"]["present_card"], 0);
+    assert_eq!(event(&address, placement).await.0, 200);
+    assert_eq!(receive_until(&mut stream, is_card_request).await, swipe);
+    let start = wire("EE1BB70102030405060200000000000000020403580201020C015800A0");
+    stream.send(start).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xb8).await.data, [0, 2]);
+    let (_, snapshot) = event(&address, json!({"type":"state"})).await;
+    assert_eq!(
+        snapshot["state"]["cards"][card.to_string()],
+        json!({"valid":true,"balance_tenths":100,"denied":false})
+    );
+    let stop = Frame {
+        command: 0xb9,
+        session: [1, 2, 3, 4, 5, 6],
+        data: vec![2],
+    };
+    stream.send(stop).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xba).await.data, [0x10, 2]);
+    let end = receive(&mut stream, 0xbb).await;
+    assert_eq!(end.data[29], 3);
+    assert_eq!(&end.data[36..40], &card.to_le_bytes());
 }

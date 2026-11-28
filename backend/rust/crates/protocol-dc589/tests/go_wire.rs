@@ -1,9 +1,9 @@
 use protocol_dc589::{
-    ChargeEndReport, DeviceIdentity, DeviceTelemetry, Frame, FrameError, PortMeter, charge_end,
-    charge_end_ack, decode, encode, fault_ack, fault_report, heartbeat_ack, heartbeat_setting,
-    heartbeat_setting_reply, idle_heartbeat, port_heartbeats, port_heartbeats_with_telemetry,
-    register, register_reply, start_command, start_reply, stop_command, stop_reply, time_reply,
-    time_request,
+    ChargeEndReport, DeviceIdentity, DeviceTelemetry, Frame, FrameError, PortMeter,
+    card_balance_query, card_status_reply, card_swipe, charge_end, charge_end_ack, decode, encode,
+    fault_ack, fault_report, heartbeat_ack, heartbeat_setting, heartbeat_setting_reply,
+    idle_heartbeat, port_heartbeats, port_heartbeats_with_telemetry, register, register_reply,
+    start_command, start_reply, stop_command, stop_reply, time_reply, time_request,
 };
 use time::{Date, Duration, Month};
 
@@ -26,6 +26,39 @@ fn wire(hex: &str) -> Vec<u8> {
         .step_by(2)
         .map(|offset| u8::from_str_radix(&hex[offset..offset + 2], 16).unwrap())
         .collect()
+}
+
+#[test]
+fn online_card_requests_and_replies_match_go() {
+    let card = 17564161;
+    assert_eq!(
+        encode(&card_swipe(2, card, 10).unwrap()).unwrap(),
+        wire("EE12B60000000000000201020C010A00000000A2")
+    );
+    assert_eq!(
+        encode(&card_balance_query(card).unwrap()).unwrap(),
+        wire("EE0DD00000000000000001020C01D3")
+    );
+    for (hex, valid, balance, denied) in [
+        ("EE0FD10000000000000001020C016400B4", true, 100, false),
+        ("EE11BD0000000000000001020C0158000000FA", true, 88, true),
+        ("EE11BD0000000000000101020C0100000000A3", false, 0, true),
+    ] {
+        let frame = decode(&wire(hex)).unwrap();
+        let reply = card_status_reply(&frame).unwrap();
+        assert_eq!(
+            (reply.card, reply.valid, reply.balance_tenths, reply.denied),
+            (card, valid, balance, denied)
+        );
+    }
+    assert!(card_swipe(2, 0, 10).is_err());
+    assert!(card_swipe(2, card, 251).is_err());
+    assert!(card_balance_query(0).is_err());
+    let mut bad = decode(&wire("EE0FD10000000000000001020C016400B4")).unwrap();
+    bad.data[0] = 2;
+    assert!(card_status_reply(&bad).is_err());
+    bad.data.pop();
+    assert!(card_status_reply(&bad).is_err());
 }
 
 /// 构造标准注册样本的设备参数，SIM 包含厂商允许的十六进制字符。

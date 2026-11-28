@@ -15,7 +15,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::health::Sensors;
+use super::{cards::CardStatus, health::Sensors};
 
 /// 从进入设备队列到收到处理结果的总超时。
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -72,6 +72,23 @@ pub(super) enum Event {
         #[serde(default)]
         code: u8,
     },
+    /// 模拟在线卡贴到指定端口。
+    Card {
+        /// 从 1 开始的端口号。
+        port: u8,
+        /// 非零卡号。
+        card: u32,
+    },
+    /// 从指定端口移走卡片。
+    RemoveCard {
+        /// 从 1 开始的端口号。
+        port: u8,
+    },
+    /// 按非零卡号异步向平台查询状态和余额。
+    Balance {
+        /// 在线卡编号。
+        card: u32,
+    },
 }
 
 /// 排入设备循环的一次操作和对应的一次性回复。
@@ -90,6 +107,8 @@ pub(super) struct Snapshot {
     /// 模拟板的当前整机传感器读数和保护阈值。
     #[serde(flatten)]
     pub(super) sensors: Sensors,
+    /// 按卡号索引的最新平台应答。
+    pub(super) cards: BTreeMap<u32, CardStatus>,
     /// 以端口号为键的插接与配置功率。
     pub(super) ports: BTreeMap<u8, PortView>,
     /// 当前活动充电，依端口排列。
@@ -108,6 +127,9 @@ pub(super) struct PortView {
     /// 当前端口故障，0 表示正常，3 为输出故障，4 为继电器粘连。
     #[serde(default)]
     pub(super) fault: u8,
+    /// 在端口旁的卡号，零表示无卡。
+    #[serde(default)]
+    pub(super) present_card: u32,
 }
 
 /// 控制端返回的活动充电标识与已累计电量。
@@ -244,12 +266,14 @@ mod tests {
                     .send(Ok(Snapshot {
                         online: true,
                         sensors: Sensors::default(),
+                        cards: BTreeMap::new(),
                         ports: BTreeMap::from([(
                             1,
                             PortView {
                                 connected: true,
                                 power_deciwatts: 2500,
                                 fault: 0,
+                                present_card: 0,
                             }
                         )]),
                         charging: Vec::new(),
@@ -266,7 +290,7 @@ mod tests {
         assert_eq!(json["state"]["online"], true);
         assert_eq!(
             json["state"]["ports"]["1"],
-            json!({"connected":true,"power_deciwatts":2500,"fault":0})
+            json!({"connected":true,"power_deciwatts":2500,"fault":0,"present_card":0})
         );
     }
 

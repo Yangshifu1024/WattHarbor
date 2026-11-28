@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use tokio::time::{Duration, Instant};
 
+use super::cards::Cards;
 use super::control::{ChargeView, PortView, Snapshot};
 use super::health::Sensors;
 pub(super) mod state;
@@ -109,6 +110,7 @@ impl Charging {
                     connected: true,
                     power_deciwatts: power,
                     fault: 0,
+                    present_card: 0,
                 };
                 usize::from(ports)
             ],
@@ -323,10 +325,12 @@ impl Charging {
         period: Duration,
         now: Instant,
         sensors: Sensors,
+        cards: &Cards,
     ) -> Snapshot {
         Snapshot {
             online,
             sensors,
+            cards: cards.statuses.clone(),
             ports: self
                 .ports
                 .iter()
@@ -355,6 +359,14 @@ impl Charging {
         usize::from(port)
             .checked_sub(1)
             .filter(|&index| index < self.ports.len())
+    }
+
+    /// 取得合法端口的贴卡槽，操作贴卡不改变功率区间或订单。
+    pub(super) fn present_card_mut(&mut self, port: u8) -> Result<&mut u32, String> {
+        let index = self
+            .port_index(port)
+            .ok_or_else(|| "端口号越界".to_owned())?;
+        Ok(&mut self.ports[index].present_card)
     }
 
     /// 返回合法端口的有效输出。拔出或故障时使用零，配置值保持原样。
@@ -558,6 +570,7 @@ mod tests {
             Duration::from_secs(15),
             start + Duration::from_secs(1),
             Sensors::default(),
+            &Cards::default(),
         );
         assert_eq!(state.charging[0].energy, 2250);
     }
