@@ -360,6 +360,7 @@ name = "central"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "axum",
  "backend-infra",
  "base64 0.22.1",
@@ -373,11 +374,14 @@ dependencies = [
  "protocol-dc589",
  "redis",
  "reqwest",
+ "rustls-pki-types",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "sha2 0.11.2",
  "sqlx",
  "subtle",
+ "tempfile",
  "thiserror",
  "time",
  "tokio",

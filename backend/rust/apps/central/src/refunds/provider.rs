@@ -1,18 +1,28 @@
 //! 渠道退款查询和创建接口。资金入账由已校验的业务事务负责。
 
+mod wechat;
+
+use std::sync::Arc;
+
 use anyhow::{Result, ensure};
 use clap::ValueEnum;
 use time::OffsetDateTime;
+
+pub use wechat::Config as WechatConfig;
+use wechat::Wechat;
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Mode {
     Disabled,
     Simulation,
+    #[value(name = "wechat_direct")]
+    WechatDirect,
 }
 
 #[derive(Clone)]
 pub(super) enum Provider {
     Simulation,
+    WechatDirect(Arc<Wechat>),
 }
 
 /// 一次领取固定同一商户号、退款号、渠道交易号和人民币分。
@@ -33,11 +43,18 @@ pub(super) struct Receipt {
 }
 
 impl Mode {
-    pub(super) fn provider(self) -> Option<Provider> {
-        match self {
+    pub(super) async fn provider(
+        self,
+        app: Option<&str>,
+        wechat: WechatConfig,
+    ) -> Result<Option<Provider>> {
+        Ok(match self {
             Self::Disabled => None,
             Self::Simulation => Some(Provider::Simulation),
-        }
+            Self::WechatDirect => Some(Provider::WechatDirect(Arc::new(
+                Wechat::open(app, wechat).await?,
+            ))),
+        })
     }
 }
 
@@ -45,13 +62,15 @@ impl Provider {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Simulation => "simulation",
+            Self::WechatDirect(_) => "wechat_direct",
         }
     }
 
     /// 明确缺单才返回空，其他错误保留在途状态。
-    pub(super) async fn query(&self, _request: &Request) -> Result<Option<Receipt>> {
+    pub(super) async fn query(&self, request: &Request) -> Result<Option<Receipt>> {
         match self {
             Self::Simulation => Ok(None),
+            Self::WechatDirect(wechat) => wechat.query(request).await,
         }
     }
 
@@ -72,6 +91,7 @@ impl Provider {
                     success_at: Some(OffsetDateTime::now_utc()),
                 })
             }
+            Self::WechatDirect(wechat) => wechat.create(request).await,
         }
     }
 }

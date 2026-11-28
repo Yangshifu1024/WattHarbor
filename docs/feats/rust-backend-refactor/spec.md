@@ -454,6 +454,12 @@ Central 领取已批准的退款，保存原退款号及退避后才访问渠道
 
 真实 MySQL 上两个 Rust Central 并发验证了拒启全额退款、已结束订单差额退款、钱包预占扣减、费用闸门、模拟渠道隔离及 Outbox 冲突下的回执回滚。补齐费用或恢复数据库后保留原退款号重放，钱包只有一次出账。此轮覆盖模拟渠道，微信直连仍待接入。
 
+### Central 微信退款渠道实施记录
+
+Central 在 `PAYMENT_MODE=wechat_direct` 下沿用现有商户号、证书序列号、APIv3 密钥和私钥配置。退款访问固定微信 HTTPS 源，按 API v3 签名原始请求，下载并解密有效平台证书，按原始响应验签。查询明确缺单才进入创建流程，金额或币种不一致不入账。[微信渠道](../../../backend/rust/apps/central/src/refunds/provider/wechat.rs)
+
+签名 HTTPS 夹具独立验证商户签名、查询缺单、同号创建、平台证书轮换及异常状态。篡改响应、缺失或重复签名头、过期签名及非人民币金额均拒绝。可用安装了 `cryptography` 的 Python 3 执行 `cargo test --locked -p central signed_refund_transport -- --ignored`。真实商户环境仍待验收，微信预支付与付款通知也在迁移中。[HTTPS 夹具](../../../backend/rust/apps/central/tests/fixtures/wechat_refund.py)
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |

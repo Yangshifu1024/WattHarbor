@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use provider::Provider;
 
-pub use provider::Mode;
+pub use provider::{Mode, WechatConfig};
 
 #[derive(Clone)]
 pub struct Refunds {
@@ -27,11 +27,16 @@ pub struct Refunds {
 }
 
 impl Refunds {
-    pub fn new(pool: MySqlPool, mode: Mode) -> Self {
-        Self {
+    pub async fn new(
+        pool: MySqlPool,
+        mode: Mode,
+        app: Option<&str>,
+        wechat: WechatConfig,
+    ) -> Result<Self> {
+        Ok(Self {
             pool,
-            provider: mode.provider(),
-        }
+            provider: mode.provider(app, wechat).await?,
+        })
     }
 
     pub fn router(&self, token: &str) -> Router {

@@ -23,7 +23,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use crate::{
     admin, charging,
     jwt::Jwt,
-    refunds::{Mode as PaymentMode, Refunds},
+    refunds::{Mode as PaymentMode, Refunds, WechatConfig},
     user::{self, LoginMode},
 };
 
@@ -58,9 +58,11 @@ pub struct Config {
     gateway_remote_url: Option<String>,
     #[arg(long, env = "LOGIN_MODE", default_value = "wechat")]
     login_mode: LoginMode,
-    /// 支付渠道停用时仍保留持久退款任务，模拟渠道只执行模拟交易。
+    /// 支付渠道停用时仍保留持久退款任务，模拟和微信直连各自核对交易来源。
     #[arg(long, env = "PAYMENT_MODE", default_value = "disabled")]
     payment_mode: PaymentMode,
+    #[command(flatten)]
+    wechat_payment: WechatConfig,
     #[arg(long, env = "WECHAT_APPID", hide_env_values = true)]
     wechat_app_id: Option<String>,
     #[arg(long, env = "WECHAT_SECRET", hide = true, hide_env_values = true)]
@@ -140,7 +142,7 @@ pub async fn run(config: Config) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     let exchanger = user::Login::new(
         config.login_mode,
-        config.wechat_app_id,
+        config.wechat_app_id.clone(),
         config.wechat_secret,
     )?;
     ensure!(
@@ -168,6 +170,13 @@ pub async fn run(config: Config) -> Result<()> {
         ),
         redis_stream::connect(&config.redis_url),
     )?;
+    let refunds = Refunds::new(
+        db.clone(),
+        config.payment_mode,
+        config.wechat_app_id.as_deref(),
+        config.wechat_payment,
+    )
+    .await?;
     admin::bootstrap(
         &db,
         config.admin_bootstrap_user,
@@ -202,7 +211,6 @@ pub async fn run(config: Config) -> Result<()> {
             operations.clone(),
         ))
         .layer(middleware::from_fn(trace));
-    let refunds = Refunds::new(db.clone(), config.payment_mode);
     let internal_routes = checks
         .merge(charging::internal_router(db.clone(), &config.service_token))
         .merge(refunds.router(&config.service_token))
