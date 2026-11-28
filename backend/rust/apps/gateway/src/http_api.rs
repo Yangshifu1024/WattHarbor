@@ -12,13 +12,14 @@ mod start;
 mod status;
 mod stop;
 mod sync;
+mod vendors;
 
 use std::{borrow::Cow, sync::Arc};
 
 use axum::{
     Extension, Json, Router,
     body::Bytes,
-    extract::{Request, State, rejection::BytesRejection},
+    extract::{DefaultBodyLimit, Request, State, rejection::BytesRejection},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -103,6 +104,18 @@ pub fn router(
         )
         .route("/api/v1/internal/scan/resolve", get(status::scan))
         .route("/api/v1/internal/device-summaries", get(status::summaries))
+        .route(
+            "/api/v1/internal/vendors",
+            get(vendors::list)
+                .post(vendors::create)
+                .layer(DefaultBodyLimit::max(16 << 10)),
+        )
+        .route(
+            "/api/v1/internal/vendors/{id}",
+            get(vendors::get)
+                .put(vendors::update)
+                .layer(DefaultBodyLimit::max(16 << 10)),
+        )
         .route("/api/v1/internal/device-sessions", get(sessions::list))
         .route("/api/v1/internal/device-faults", get(faults::list))
         .route(
