@@ -1,7 +1,10 @@
 use protocol_dc589::{
-    DeviceIdentity, Frame, FrameError, decode, encode, heartbeat_ack, heartbeat_setting,
-    heartbeat_setting_reply, idle_heartbeat, register, register_reply, time_reply, time_request,
+    ChargeEndReport, DeviceIdentity, Frame, FrameError, PortMeter, charge_end, charge_end_ack,
+    decode, encode, heartbeat_ack, heartbeat_setting, heartbeat_setting_reply, idle_heartbeat,
+    port_heartbeats, register, register_reply, start_command, start_reply, stop_command,
+    stop_reply, time_reply, time_request,
 };
+use time::{Date, Duration, Month};
 
 // 由现有 Go DC589 Build* 和 Encode 生成，注册帧同时来自协议规范。
 // 平台时间使用 2026-11-28 13:30:00 UTC，A1/A6/A7 会话固定为 010203040506。
@@ -121,6 +124,102 @@ fn validates_frame_bounds_and_checksum() {
     assert_eq!(decode(&raw).unwrap(), largest);
     largest.data.push(0);
     assert_eq!(encode(&largest), Err(FrameError::Length));
+}
+
+#[test]
+fn charging_frames_match_go_across_midnight() {
+    let start = decode(&wire(
+        "EE1BB70102030405060100123456789012340002020000000000000014",
+    ))
+    .unwrap();
+    let command = start_command(&start).unwrap();
+    assert_eq!(
+        (
+            command.port,
+            command.quantity,
+            command.mode,
+            command.consumer
+        ),
+        (1, 2, 0, 2)
+    );
+    assert_eq!(
+        encode(&start_reply(start.session, 0, 1)).unwrap(),
+        wire("EE0AB80102030405060001B4")
+    );
+    let stop = decode(&wire("EE09B901020304050601B6")).unwrap();
+    assert_eq!(stop_command(&stop), Ok(1));
+    assert_eq!(
+        encode(&stop_reply(stop.session, 0x10, 1)).unwrap(),
+        wire("EE0ABA0102030405061001A6")
+    );
+
+    let meter = PortMeter {
+        port: 1,
+        remaining_seconds: 30,
+        charged_seconds: 90,
+        remaining_wh: 0,
+        charged_wh: 3,
+        power_deciwatts: 1500,
+    };
+    let frames = port_heartbeats(&identity(), &[1, 0], std::slice::from_ref(&meter)).unwrap();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(
+        encode(&frames[0]).unwrap(),
+        wire(
+            "EE2EA4000000000000534824051408265208631210774105871100DC004B020100010100001E01001E00000300DC055B"
+        )
+    );
+    let started_at = Date::from_calendar_date(2026, Month::November, 28)
+        .unwrap()
+        .with_hms(15, 59, 50)
+        .unwrap()
+        .assume_utc();
+    let report = charge_end(&ChargeEndReport {
+        meter,
+        order: command.order,
+        started_at,
+        ended_at: started_at + Duration::seconds(90),
+        mode: command.mode,
+        consumer: command.consumer,
+        card: command.card,
+        reason: 7,
+        band: 2,
+    })
+    .unwrap();
+    assert_eq!(
+        encode(&report).unwrap(),
+        wire(
+            "EE34BB0000000000000101001234567890123426112823595026112900012000001E0001001E02000003000000000000000702DC05E7"
+        )
+    );
+    assert_eq!(
+        charge_end_ack(&decode(&wire("EE0ABC0000000000000001B7")).unwrap()),
+        Some(1)
+    );
+}
+
+#[test]
+fn heartbeat_fragments_keep_total_count_and_separate_port_samples() {
+    let meters: Vec<_> = (1..=11)
+        .map(|port| PortMeter {
+            port,
+            remaining_seconds: 20,
+            charged_seconds: 10,
+            remaining_wh: 0,
+            charged_wh: 0,
+            power_deciwatts: 1500,
+        })
+        .collect();
+    let frames = port_heartbeats(&identity(), &[1; 11], &meters).unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0].data.len(), 34 + 130);
+    assert_eq!(frames[1].data.len(), 34 + 13);
+    for frame in &frames {
+        assert_eq!(frame.data[33], 11);
+        assert!(encode(frame).is_ok());
+    }
+    assert_eq!(frames[0].data[34], 1);
+    assert_eq!(frames[1].data[34], 11);
 }
 
 #[cfg(feature = "tcp")]

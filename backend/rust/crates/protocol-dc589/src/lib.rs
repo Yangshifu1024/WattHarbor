@@ -1,12 +1,17 @@
 //! DC589 字节协议。TCP 分帧适配由 `tcp` feature 提供。
 
+mod charge;
 mod connection;
 mod frame;
 
+pub use charge::{
+    CHARGE_END_ACK, ChargeEndReport, PortMeter, START_CHARGE, STOP_CHARGE, StartCommand,
+    charge_end, charge_end_ack, start_command, start_reply, stop_command, stop_reply,
+};
 pub use connection::{
     DeviceIdentity, HEARTBEAT_ACK, HEARTBEAT_SETTING, HeartbeatSetting, RegisterReply, TIME_REPLY,
-    heartbeat_ack, heartbeat_setting, heartbeat_setting_reply, idle_heartbeat, register,
-    register_reply, time_reply, time_request,
+    heartbeat_ack, heartbeat_setting, heartbeat_setting_reply, idle_heartbeat, port_heartbeats,
+    register, register_reply, time_reply, time_request,
 };
 pub use frame::{Frame, FrameError, decode, encode};
 

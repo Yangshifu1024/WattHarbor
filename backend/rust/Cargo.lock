@@ -276,6 +276,7 @@ dependencies = [
  "clap",
  "futures-util",
  "protocol-dc589",
+ "time",
  "tokio",
  "tokio-util",
 ]

@@ -1,6 +1,12 @@
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 
-use crate::{Frame, FrameError};
+use crate::{Frame, FrameError, PortMeter, charge::encode_duration};
+
+/// DC589 民用时间固定为 UTC+08:00。
+const BEIJING: UtcOffset = match UtcOffset::from_hms(8, 0, 0) {
+    Ok(offset) => offset,
+    Err(_) => panic!("UTC+08:00 是有效偏移"),
+};
 
 /// 平台收到心跳后发送的确认指令 A5。
 pub const HEARTBEAT_ACK: u8 = 0xa5;
@@ -102,24 +108,83 @@ pub fn idle_heartbeat(
     identity: &DeviceIdentity<'_>,
     ports: Option<u8>,
 ) -> Result<Frame, FrameError> {
-    let mut data = Vec::new();
+    let data = heartbeat_prefix(identity)?;
+    match ports {
+        Some(count) if (1..=64).contains(&count) => {
+            extended_heartbeat(data, &[0; 64][..usize::from(count)], 0, &[])
+        }
+        Some(_) => Err(FrameError::Payload("心跳端口数必须为 1 至 64")),
+        None => Ok(heartbeat_frame(data)),
+    }
+}
+
+/// 构造 A4 扩展心跳。每帧附带完整端口状态和总充电端口数，至多编码十条计量。
+/// `states` 含 1 至 64 个端口状态。计量端口越界或重复时返回错误。
+pub fn port_heartbeats(
+    identity: &DeviceIdentity<'_>,
+    states: &[u8],
+    meters: &[PortMeter],
+) -> Result<Vec<Frame>, FrameError> {
+    let ports = states.len();
+    if !(1..=64).contains(&ports) || meters.len() > ports {
+        return Err(FrameError::Payload("A4 端口数"));
+    }
+    let mut seen = [false; 64];
+    for meter in meters {
+        let port = usize::from(meter.port);
+        if !(1..=ports).contains(&port) || std::mem::replace(&mut seen[port - 1], true) {
+            return Err(FrameError::Payload("A4 充电端口编号"));
+        }
+    }
+    let prefix = heartbeat_prefix(identity)?;
+    if meters.is_empty() {
+        return Ok(vec![extended_heartbeat(prefix, states, 0, &[])?]);
+    }
+    meters
+        .chunks(10)
+        .map(|chunk| extended_heartbeat(prefix.clone(), states, meters.len() as u8, chunk))
+        .collect()
+}
+
+/// 编码 A4 的板号、通信模块号和信号强度，短心跳到此结束。
+fn heartbeat_prefix(identity: &DeviceIdentity<'_>) -> Result<Vec<u8>, FrameError> {
+    let mut data = Vec::with_capacity(17);
     data.extend_from_slice(&board_id(identity.board_id)?);
     data.extend_from_slice(&pack_identifier::<8>(identity.module_id, "模块号")?);
     data.push(identity.signal);
-    if let Some(count) = ports {
-        if !(1..=64).contains(&count) {
-            return Err(FrameError::Payload("心跳端口数必须为 1 至 64"));
-        }
-        let voltage = 220_u16.to_le_bytes();
-        // 温度字段使用 +50 °C 偏移。各端口状态及最后的充电端口数均为零。
-        data.extend_from_slice(&[0, voltage[0], voltage[1], 25 + 50, count]);
-        data.resize(data.len() + usize::from(count) + 1, 0);
+    Ok(data)
+}
+
+/// 附加整机信息、端口状态和本帧计量。`charged_total` 是所有分片的总充电端口数。
+fn extended_heartbeat(
+    mut data: Vec<u8>,
+    states: &[u8],
+    charged_total: u8,
+    meters: &[PortMeter],
+) -> Result<Frame, FrameError> {
+    let voltage = 220_u16.to_le_bytes();
+    // 正常状态、220 V、25 °C。温度字段以 +50 °C 偏置编码。
+    data.extend_from_slice(&[0, voltage[0], voltage[1], 25 + 50, states.len() as u8]);
+    data.extend_from_slice(states);
+    data.push(charged_total);
+    for meter in meters {
+        data.push(meter.port);
+        data.extend_from_slice(&encode_duration(meter.remaining_seconds)?);
+        data.extend_from_slice(&encode_duration(meter.charged_seconds)?);
+        data.extend_from_slice(&meter.remaining_wh.to_le_bytes());
+        data.extend_from_slice(&meter.charged_wh.to_le_bytes());
+        data.extend_from_slice(&meter.power_deciwatts.to_le_bytes());
     }
-    Ok(Frame {
+    Ok(heartbeat_frame(data))
+}
+
+/// 将给定载荷包装为设备主动上报的零会话 A4。
+fn heartbeat_frame(data: Vec<u8>) -> Frame {
+    Frame {
         command: 0xa4,
         session: [0; 6],
         data,
-    })
+    }
 }
 
 /// 校验 A5 应答表示平台已收到心跳。
@@ -200,6 +265,23 @@ fn parse_time(data: &[u8]) -> Result<OffsetDateTime, FrameError> {
         .map_err(|_| FrameError::Payload("无效设备日期"))?;
     let time =
         Time::from_hms(hour, minute, second).map_err(|_| FrameError::Payload("无效设备时分秒"))?;
-    let beijing = UtcOffset::from_hms(8, 0, 0).expect("UTC+08:00 是有效偏移");
-    Ok(PrimitiveDateTime::new(date, time).assume_offset(beijing))
+    Ok(PrimitiveDateTime::new(date, time).assume_offset(BEIJING))
+}
+
+/// 将时刻编码为北京时间 YYMMDDhhmmss 的 BCD，年份超出 2000 至 2099 时返回错误。
+pub(crate) fn encode_time(at: OffsetDateTime) -> Result<[u8; 6], FrameError> {
+    let at = at.to_offset(BEIJING);
+    let year = u8::try_from(at.year() - 2000)
+        .ok()
+        .filter(|year| *year <= 99)
+        .ok_or(FrameError::Payload("设备时间年份"))?;
+    Ok([
+        year,
+        u8::from(at.month()),
+        at.day(),
+        at.hour(),
+        at.minute(),
+        at.second(),
+    ]
+    .map(|value| ((value / 10) << 4) | (value % 10)))
 }

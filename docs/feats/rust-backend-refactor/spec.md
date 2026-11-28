@@ -1,6 +1,6 @@
 # WattHarbor Rust 后端重构方案
 
-**状态：实施中。首批 Rust 模拟器已通过 Go Gateway 的 TCP 接入验证。** 实施以三个 Rust 可执行应用 `gateway`、`central`、`simulator` 为终态。生产运行 Gateway 和 Central，Simulator 按需运行。首轮以现有业务行为和数据可回滚为准，先迁移运行程序，再评估存储布局和扩容策略。[架构决策](../../adr/0004-rust-gateway-central-deployment.md) · [技术选型](technology-stack.md)
+**状态：实施中。Rust 模拟器已接通 Go Gateway，并迁移远程启动、停机和结束上报。** 实施以三个 Rust 可执行应用 `gateway`、`central`、`simulator` 为终态。生产运行 Gateway 和 Central，Simulator 按需运行。首轮以现有业务行为和数据可回滚为准，先迁移运行程序，再评估存储布局和扩容策略。[架构决策](../../adr/0004-rust-gateway-central-deployment.md) · [技术选型](technology-stack.md)
 
 ## 当前实现与目标边界
 
@@ -76,7 +76,21 @@ cargo run --locked -p simulator -- --protocol dc589 --gateway 127.0.0.1:9100 --b
 
 实测 Go 开发栈收到校时、心跳设置应答和双端口空闲心跳，MySQL 中看到对应事件与已结束的设备会话。未开通板号返回失败。省略 `--once` 时模拟器持续发送空闲心跳。对端主动关闭 TCP 后，release 产物会重新注册，收到 SIGTERM 后顺利退出。[Rust 模拟器入口](../../../backend/rust/apps/simulator/src/main.rs)
 
-阶段 0 已通过现有 Go 默认检查和序列化契约测试。Cargo 工作区与 DC589 接入覆盖阶段 1、2 的部分验收，已通过格式、Clippy、测试、release 构建和依赖审计。待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及 Rust 模拟器的充电场景、持久状态、TUI 和控制接口。后续交叉联调仍以现有 Go 实现为基线。
+阶段 0 已通过现有 Go 默认检查和序列化契约测试。Cargo 工作区与 DC589 接入覆盖阶段 1、2 的部分验收，已通过格式、Clippy、测试、release 构建和依赖审计。后续交叉联调仍以现有 Go 实现为基线。
+
+### 充电链路实施记录
+
+Simulator 支持 `by-time`、`by-energy`、`stop-on-command` 和 `reject-start`。前两项按 B7 的授权模式决定时间或电量额度。充电期间上报 A4 计量，B8 和 BA 回显各自命令会话号。BB 以零会话号和原订单号上报最终计量。同一进程重连后逐字节重发未确认的 BB。等待 BC 超过 15 秒时重连，收到匹配端口的成功确认后允许该端口接收新订单。[指令编解码](../../../backend/rust/crates/protocol-dc589/src/charge.rs) · [充电状态](../../../backend/rust/apps/simulator/src/dc589/charging.rs) · [TCP 重连测试](../../../backend/rust/apps/simulator/tests/tcp_charging.rs)
+
+开发栈就绪后，在 `backend/rust/` 运行模拟器。以下示例以固定 250 W 等待平台远程停止，省略 `--power` 则使用 150 W。
+
+```sh
+cargo run --locked -p simulator -- --protocol dc589 --board-id 5348240514082652 --ports 2 --scenario stop-on-command --power 2500
+```
+
+Go 开发栈的 S1 通过，时长套餐订单完成并结算 1 分，当次联调记录了平台 `duration_exhausted` 截止。单元测试独立验证时长和电量自然结束。S3 通过，启动回执为拒绝，支付单全额退回 100 分且释放端口占用。S2 使用启动时固定 250 W 代替运行中调功率，沿用脚本的其他流程和断言。用户停止后产生 6 段带功率的计量，结算 2 分并退回差额 98 分。以上使用模拟支付与开发设备。[现有联调场景](../../operations.md#全链路场景验收)
+
+待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及模拟器的进程重启恢复、剩余协议场景、TUI 和控制接口。
 
 ## 实施顺序
 
@@ -103,4 +117,4 @@ cargo run --locked -p simulator -- --protocol dc589 --gateway 127.0.0.1:9100 --b
 - **恢复**。在 Gateway 已持久化但未发 ACK、Central 已提交但响应丢失、Gateway 释放失败、Redis 已收但发布标记未提交等位置注入中断。重启后按既有幂等契约恢复，核对原命令、原支付/退款编号及原端口归属。跑接入断线重连和旧进行中订单跨版本接管。
 - **业务**。按现有联调场景逐表核对金额、快照、计量和流转。包含重复支付回调、钱包并发、同卡加时、零功率自动停、计量缺失进入复核、退款额度并发及双人审核。覆盖空库、历史备份恢复、Go → Rust → Go 回滚，以及适用的真实微信支付和实机验收。[现有全链路场景](../../operations.md#全链路场景验收) · [首发验收](../first-release/spec.md)
 
-现状依据 Go 源码、调用契约、初始化 SQL、Compose 和运行手册核对。技术选型依据项目约束和上游文档整理。已完成的验证见[首批实施记录](#首批实施记录)，各阶段继续记录构建、跨语言联调、真库并发和实机验证结果。
+现状依据 Go 源码、调用契约、初始化 SQL、Compose 和运行手册核对。技术选型依据项目约束和上游文档整理。已完成的验证见[首批实施记录](#首批实施记录)与[充电链路实施记录](#充电链路实施记录)，各阶段继续记录构建、跨语言联调、真库并发和实机验证结果。

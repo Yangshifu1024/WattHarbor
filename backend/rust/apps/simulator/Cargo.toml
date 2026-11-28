@@ -9,5 +9,6 @@ anyhow.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 protocol-dc589 = { workspace = true, features = ["tcp"] }
+time.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "time"] }
 tokio-util = { workspace = true, features = ["codec"] }

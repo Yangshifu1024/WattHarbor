@@ -4,15 +4,18 @@ use anyhow::{Context, Result, ensure};
 use clap::value_parser;
 use futures_util::{SinkExt, StreamExt};
 use protocol_dc589::{
-    Codec, DeviceIdentity, Frame, HEARTBEAT_ACK, HEARTBEAT_SETTING, TIME_REPLY, heartbeat_ack,
-    heartbeat_setting, heartbeat_setting_reply, idle_heartbeat, register, register_reply,
-    time_reply, time_request,
+    CHARGE_END_ACK, Codec, DeviceIdentity, Frame, HEARTBEAT_ACK, HEARTBEAT_SETTING, START_CHARGE,
+    STOP_CHARGE, TIME_REPLY, heartbeat_ack, heartbeat_setting, heartbeat_setting_reply,
+    idle_heartbeat, port_heartbeats, register, register_reply, time_reply, time_request,
 };
 use tokio::{
     net::TcpStream,
-    time::{Instant, sleep, timeout},
+    time::{Instant, MissedTickBehavior, interval, sleep, timeout},
 };
 use tokio_util::codec::Framed;
+
+mod charging;
+use charging::{Charging, Scenario};
 
 /// 连接、注册读取的单次截止时间。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -22,6 +25,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const RECONNECT_DELAY: Duration = Duration::from_secs(3);
 /// 一次性联调的总截止时间，现有 Go Gateway 会在注册后立即下发 A6。
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+/// 每条 BB 在同一 TCP 会话中最多发送一次。等待 BC 超时则重连并重发。
+const END_ACK_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// DC589 模拟板使用的命令行参数。默认值与现有开发设备一致。
 #[derive(clap::Args)]
@@ -53,23 +58,31 @@ pub struct Args {
     /// 首次心跳间隔，单位秒，收到平台 A6 时更新。
     #[arg(long, default_value_t = 60, value_parser = value_parser!(u16).range(1..))]
     heartbeat_seconds: u16,
+    /// 充电场景。
+    #[arg(long, value_enum, default_value = "by-energy")]
+    scenario: Scenario,
+    /// 固定充电功率，单位 0.1 W。
+    #[arg(long, default_value_t = 1500, value_parser = value_parser!(u16).range(1..))]
+    power: u16,
 }
 
-/// 尚未开始充电的模拟板。同一组注册与心跳帧在重连后复用。
-struct IdleBoard {
+/// 模拟板的配置和充电状态，在 TCP 重连间保留。
+struct Board<'a> {
+    /// 用于编码带动态端口读数的 A4。
+    identity: DeviceIdentity<'a>,
     /// A0 注册帧。
     registration: Frame,
     /// 平台关闭遥测时使用的短 A4。
     heartbeat: Frame,
-    /// 平台启用遥测时使用的带空闲端口状态 A4。
-    heartbeat_with_ports: Frame,
     /// 收到 A6 前的初始心跳间隔。
     heartbeat_period: Duration,
+    /// 活动充电和待确认 BB。
+    charging: Charging,
 }
 
-impl IdleBoard {
+impl<'a> Board<'a> {
     /// 预先校验设备配置并生成报文，参数错误时在连接网关前返回。
-    fn new(args: &Args) -> Result<Self> {
+    fn new(args: &'a Args) -> Result<Self> {
         let identity = DeviceIdentity {
             board_id: &args.board_id,
             hardware_version: &args.hardware,
@@ -82,14 +95,14 @@ impl IdleBoard {
         Ok(Self {
             registration: register(&identity)?,
             heartbeat: idle_heartbeat(&identity, None)?,
-            heartbeat_with_ports: idle_heartbeat(&identity, Some(args.ports))?,
+            identity,
             heartbeat_period: Duration::from_secs(u64::from(args.heartbeat_seconds)),
+            charging: Charging::new(args.ports, args.power, args.scenario),
         })
     }
 
-    /// 连接地址 `gateway`，注册后处理校时、心跳配置和心跳应答。
-    /// `once` 等到校时和心跳均获确认后返回成功，否则持续到断开或取消。
-    async fn connect(&self, gateway: &str, once: bool) -> Result<()> {
+    /// 连接 `gateway` 并处理接入及充电。`once` 仅验证接入，收到校时和心跳应答后退出。
+    async fn connect(&mut self, gateway: &str, once: bool) -> Result<()> {
         let stream = timeout(CONNECT_TIMEOUT, TcpStream::connect(gateway))
             .await
             .context("连接网关超时")?
@@ -103,16 +116,24 @@ impl IdleBoard {
         ensure!(reply.status == 0, "网关拒绝注册，状态码 {}", reply.status);
         println!("DC589 已注册，平台时间 {}", reply.server_time);
         send(&mut wire, time_request()).await?;
+        for pending in self.charging.pending.values_mut() {
+            pending.sent_at = None;
+        }
+        self.send_end_reports(&mut wire).await?;
 
+        let mut clock = (reply.server_time, Instant::now());
         let mut period = self.heartbeat_period;
-        let mut heartbeat = &self.heartbeat;
+        let mut port_status = false;
         let mut unacknowledged = 0;
         let mut confirmed_heartbeat = false;
         let mut synchronized_time = false;
         let next_heartbeat = sleep(period);
         tokio::pin!(next_heartbeat);
+        let mut meter = interval(Duration::from_secs(1));
+        meter.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
         loop {
+            let mut ports_changed = false;
             tokio::select! {
                 frame = receive(&mut wire) => {
                     let frame = frame?;
@@ -122,33 +143,67 @@ impl IdleBoard {
                             send(&mut wire, heartbeat_setting_reply(frame.session, &setting)).await?;
                             if setting.seconds != 0 {
                                 period = Duration::from_secs(u64::from(setting.seconds));
-                                heartbeat = if setting.port_status { &self.heartbeat_with_ports } else { &self.heartbeat };
+                                port_status = setting.port_status;
                                 // 新周期生效后立即上报，使网关得到首份端口状态。
                                 next_heartbeat.as_mut().reset(Instant::now());
                             }
                         }
                         HEARTBEAT_ACK => {
                             // A4 使用零会话号，A5 必须回显该会话号。只有已发心跳才能完成联调。
-                            ensure!(frame.session == heartbeat.session, "A5 会话号不匹配");
+                            ensure!(frame.session == [0; 6], "A5 会话号不匹配");
                             heartbeat_ack(&frame)?;
                             confirmed_heartbeat |= unacknowledged > 0;
                             unacknowledged = 0;
                         }
                         TIME_REPLY => {
                             ensure!(frame.session == [0; 6], "A9 会话号不匹配");
-                            time_reply(&frame)?;
+                            clock = (time_reply(&frame)?, Instant::now());
                             synchronized_time = true;
                         }
-                        // 当前接入驱动只处理注册、心跳和校时，不对业务命令返回虚构成功。
+                        START_CHARGE if !once => {
+                            let now = Instant::now();
+                            let elapsed_seconds = now.duration_since(clock.1).as_secs();
+                            let at = clock.0 + time::Duration::seconds(elapsed_seconds as i64);
+                            let (reply, changed) = self.charging.start(&frame, now, at);
+                            send(&mut wire, reply).await?;
+                            ports_changed = changed;
+                        }
+                        STOP_CHARGE if !once => {
+                            let (reply, changed) = self.charging.stop(&frame, Instant::now())?;
+                            send(&mut wire, reply).await?;
+                            ports_changed = changed;
+                        }
+                        CHARGE_END_ACK => self.charging.acknowledge(&frame),
                         _ => {}
                     }
                 }
                 _ = &mut next_heartbeat => {
                     ensure!(unacknowledged < 3, "连续三次心跳未确认");
-                    send(&mut wire, heartbeat.clone()).await?;
+                    if port_status {
+                        let (states, meters) = self.charging.telemetry(Instant::now());
+                        for heartbeat in port_heartbeats(&self.identity, &states, &meters)? {
+                            send(&mut wire, heartbeat).await?;
+                        }
+                    } else {
+                        send(&mut wire, self.heartbeat.clone()).await?;
+                    }
                     unacknowledged += 1;
                     next_heartbeat.as_mut().reset(Instant::now() + period);
                 }
+                _ = meter.tick(), if !once => {
+                    let now = Instant::now();
+                    let end_ack_timeout = self.charging.pending.values().any(|end| {
+                        end.sent_at.is_some_and(|sent| now.duration_since(sent) >= END_ACK_TIMEOUT)
+                    });
+                    ensure!(!end_ack_timeout, "结束上报等待 BC 超时");
+                    ports_changed = self.charging.complete_due(now)?;
+                }
+            }
+            if ports_changed {
+                // 先发稳定 BB，再主动报告新的端口状态和相应心跳周期。
+                self.send_end_reports(&mut wire).await?;
+                period = Duration::from_secs(if self.charging.is_charging() { 15 } else { 60 });
+                next_heartbeat.as_mut().reset(Instant::now());
             }
             if once && confirmed_heartbeat && synchronized_time {
                 println!("DC589 注册、校时和心跳确认通过");
@@ -156,11 +211,22 @@ impl IdleBoard {
             }
         }
     }
+
+    /// 发送当前 TCP 会话尚未发送的 BB。等待匹配端口的 BC 期间保留原始字节。
+    async fn send_end_reports(&mut self, wire: &mut Framed<TcpStream, Codec>) -> Result<()> {
+        for pending in self.charging.pending.values_mut() {
+            if pending.sent_at.is_none() {
+                send(wire, pending.frame.clone()).await?;
+                pending.sent_at = Some(Instant::now());
+            }
+        }
+        Ok(())
+    }
 }
 
-/// 运行空闲设备接入流程。一次性联调按结果退出，常驻运行在断开后重连。
+/// 运行设备接入及充电模拟。一次性联调按结果退出，常驻运行在断开后重连。
 pub async fn run(gateway: &str, once: bool, args: &Args) -> Result<()> {
-    let board = IdleBoard::new(args)?;
+    let mut board = Board::new(args)?;
     if once {
         return timeout(PROBE_TIMEOUT, board.connect(gateway, true))
             .await
