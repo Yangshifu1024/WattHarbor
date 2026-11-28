@@ -77,6 +77,8 @@ services:
     environment:
       APP_UNIFIED_DATABASE: "true"
       DATABASE_URL: &dsn mysql://wattharbor_app:${DB_APP_PASSWORD:?required}@mysql:3306/wattharbor
+      GATEWAY_REMOTE_URL: ${GATEWAY_REMOTE_URL:-}
+      CENTRAL_INTERNAL_ADDR: ${CENTRAL_INTERNAL_ADDR:-}
       DATABASE_URL_CENTRAL: *dsn
       DATABASE_URL_GATEWAY: *dsn
       DATABASE_URL_WORKER: *dsn

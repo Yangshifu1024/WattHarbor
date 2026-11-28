@@ -19,8 +19,8 @@ type lifecycleSink struct{}
 func (lifecycleSink) Register(context.Context, protocol.Registration) error { return nil }
 func (lifecycleSink) Record(context.Context, protocol.Event) error          { return nil }
 
-func lifecycleDevices(address string) gatewayruntime.Runtime {
-	return gatewayruntime.Runtime{
+func lifecycleDevices(address string) *gatewayruntime.Runtime {
+	return &gatewayruntime.Runtime{
 		Endpoints:      []protocol.Endpoint{{Address: address, Adapter: dc589.TCPAdapter{}}},
 		Sink:           lifecycleSink{},
 		MaxConnections: 1,
@@ -34,16 +34,20 @@ func TestBindFailureDoesNotStartJobs(t *testing.T) {
 	}
 	defer occupied.Close()
 
-	for _, failed := range []string{"device", "HTTP"} {
+	for _, failed := range []string{"device", "HTTP", "internal Central HTTP"} {
 		t.Run(failed, func(t *testing.T) {
 			httpAddr, deviceAddr := "127.0.0.1:0", "127.0.0.1:0"
-			if failed == "device" {
+			var internal *http.Server
+			switch failed {
+			case "device":
 				deviceAddr = occupied.Addr().String()
-			} else {
+			case "HTTP":
 				httpAddr = occupied.Addr().String()
+			case "internal Central HTTP":
+				internal = &http.Server{Addr: occupied.Addr().String()}
 			}
 			var ready, jobStarted atomic.Bool
-			err := serve(t.Context(), &http.Server{Addr: httpAddr}, lifecycleDevices(deviceAddr), &ready, []task{
+			err := serve(t.Context(), &http.Server{Addr: httpAddr}, internal, lifecycleDevices(deviceAddr), &ready, []task{
 				{"job", func(context.Context) error {
 					jobStarted.Store(true)
 					return nil
@@ -73,7 +77,7 @@ func TestShutdownWaitsForCanceledJobs(t *testing.T) {
 	var ready atomic.Bool
 	finished := make(chan error, 1)
 	go func() {
-		finished <- serve(ctx, &http.Server{Addr: "127.0.0.1:0"}, lifecycleDevices("127.0.0.1:0"), &ready, []task{
+		finished <- serve(ctx, &http.Server{Addr: "127.0.0.1:0"}, nil, lifecycleDevices("127.0.0.1:0"), &ready, []task{
 			{"cleanup", func(ctx context.Context) error {
 				close(started)
 				<-ctx.Done()

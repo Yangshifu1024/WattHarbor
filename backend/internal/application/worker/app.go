@@ -21,13 +21,13 @@ import (
 	"wattharbor/internal/worker/schedule"
 )
 
-// Prepare 装配本模块的处理器和资源，内部请求使用单体提供的客户端。
-func Prepare(ctx context.Context, internalHTTP *http.Client) (_ *Application, _ func() error, err error) {
+// Prepare 装配处理器和资源。remoteGateway 为真时，由独立 Gateway 发布设备 Outbox。
+func Prepare(ctx context.Context, internalHTTP *http.Client, remoteGateway bool) (_ *Application, _ func() error, err error) {
 	cfg, err := config.LoadWorker()
 	if err != nil {
 		return nil, nil, err
 	}
-	resources, err := openResources(ctx, cfg)
+	resources, err := openResources(ctx, cfg, remoteGateway)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -66,11 +66,14 @@ func assemble(cfg config.Worker, r *resources) (*Application, error) {
 	deviceAlerts := alerts.Sync{Central: central}
 	scheduler := schedule.Scheduler{DB: r.WorkerDB.ORM, Handlers: map[string]schedule.Handler{}}
 
-	publishers := []workerruntime.Publication{
-		{Source: "gateway", Publisher: outbox.Publisher{Source: "gateway", UnifiedGateway: cfg.UnifiedDatabase, DB: r.GatewayDB.ORM, Stream: r.Stream}},
-		{Source: "user", Publisher: outbox.Publisher{Source: "user", DB: r.CentralDB.ORM, Stream: r.Stream}},
-		{Source: "admin", Publisher: outbox.Publisher{Source: "admin", DB: r.CentralDB.ORM, Stream: r.Stream}},
+	var publishers []workerruntime.Publication
+	if r.GatewayDB.ORM != nil {
+		publishers = append(publishers, workerruntime.Publication{Source: "gateway", Publisher: outbox.Publisher{Source: "gateway", UnifiedGateway: cfg.UnifiedDatabase, DB: r.GatewayDB.ORM, Stream: r.Stream}})
 	}
+	publishers = append(publishers,
+		workerruntime.Publication{Source: "user", Publisher: outbox.Publisher{Source: "user", DB: r.CentralDB.ORM, Stream: r.Stream}},
+		workerruntime.Publication{Source: "admin", Publisher: outbox.Publisher{Source: "admin", DB: r.CentralDB.ORM, Stream: r.Stream}},
+	)
 	tracker := &diagnostics.Registry{}
 	router := newRouter(cfg, r, scheduler)
 	adminops.RegisterInternalDiagnostics(router, cfg.ServiceToken, func(context.Context) ops.DiagnosticsReply {

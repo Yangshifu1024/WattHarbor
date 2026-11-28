@@ -108,6 +108,8 @@ services:
       <<: *go-env
       APP_UNIFIED_DATABASE: "false"
       DATABASE_URL: &gateway-dsn mysql://wattharbor_app:${DB_APP_PASSWORD:-wattharbor_app_dev}@mysql:3306/gateway_db
+      GATEWAY_REMOTE_URL: ${GATEWAY_REMOTE_URL:-}
+      CENTRAL_INTERNAL_ADDR: ${CENTRAL_INTERNAL_ADDR:-}
       DATABASE_URL_GATEWAY: *gateway-dsn
       DATABASE_URL_CENTRAL: mysql://wattharbor_app:${DB_APP_PASSWORD:-wattharbor_app_dev}@mysql:3306/central_db
       DATABASE_URL_WORKER: mysql://wattharbor_app:${DB_APP_PASSWORD:-wattharbor_app_dev}@mysql:3306/worker_db

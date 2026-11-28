@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"sync"
@@ -28,6 +27,10 @@ var errShutdownTimeout = errors.New("application shutdown timed out")
 
 // Run 完成依赖装配和两个端口绑定，再开始接入及后台消费。
 func Run(ctx context.Context) (err error) {
+	remote, err := parseRemoteGatewayOptions(os.Getenv("GATEWAY_REMOTE_URL"), os.Getenv("CENTRAL_INTERNAL_ADDR"))
+	if err != nil {
+		return err
+	}
 	wake := make(chan struct{}, 1)
 	notify := func() {
 		select {
@@ -37,6 +40,12 @@ func Run(ctx context.Context) (err error) {
 	}
 	transport := make(localTransport)
 	client := &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	var remoteTransport *gatewayTransport
+	if remote != nil {
+		remoteTransport = newGatewayTransport(transport, remote.target)
+		defer remoteTransport.network.CloseIdleConnections()
+		client.Transport = remoteTransport
+	}
 
 	userHandler, closeUser, err := user.Prepare(ctx, client, notify)
 	if err != nil {
@@ -53,19 +62,29 @@ func Run(ctx context.Context) (err error) {
 		return fmt.Errorf("central: %w", err)
 	}
 	defer func() { err = closePrepared(err, closeCentral) }()
-	g, closeGateway, err := gateway.Prepare(ctx, client, notify)
-	if err != nil {
-		return fmt.Errorf("gateway: %w", err)
+	var devices *gatewayruntime.Runtime
+	var gatewayHandler http.Handler
+	var internal *http.Server
+	if remote == nil {
+		g, closeGateway, prepareErr := gateway.Prepare(ctx, client, notify)
+		if prepareErr != nil {
+			return fmt.Errorf("gateway: %w", prepareErr)
+		}
+		defer func() { err = closePrepared(err, closeGateway) }()
+		devices = &g.Devices
+		gatewayHandler = g.Handler
+		transport[config.GatewayServiceHost] = g.Handler
+	} else {
+		gatewayHandler = remoteTransport.diagnostics()
+		internal = internalCentralServer(remote.centralAddr, centralHandler)
 	}
-	defer func() { err = closePrepared(err, closeGateway) }()
-	w, closeWorker, err := worker.Prepare(ctx, client)
+	w, closeWorker, err := worker.Prepare(ctx, client, remote != nil)
 	if err != nil {
 		return fmt.Errorf("worker: %w", err)
 	}
 	defer func() { err = closePrepared(err, closeWorker) }()
 
 	transport[config.CentralServiceHost] = centralHandler
-	transport[config.GatewayServiceHost] = g.Handler
 	transport[config.WorkerServiceHost] = w.Handler
 
 	addr := os.Getenv("APP_HTTP_ADDR")
@@ -79,30 +98,35 @@ func Run(ctx context.Context) (err error) {
 		Addr: addr, Handler: publicRouter(a.Handler, userHandler,
 			map[string]http.Handler{
 				"user": userHandler, "admin": a.Handler, config.CentralServiceHost: centralHandler,
-				config.GatewayServiceHost: g.Handler, config.WorkerServiceHost: w.Handler,
+				config.GatewayServiceHost: gatewayHandler, config.WorkerServiceHost: w.Handler,
 			}, &ready, &syncReady),
 		ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 90 * time.Second,
 	}
-	return serve(ctx, server, g.Devices, &ready, []task{
+	jobs := []task{
 		{"sync", w.Jobs.RunSync},
 		{"scheduler", w.Jobs.RunScheduler},
 		{"finance", w.Jobs.RunFinance},
-		{"retry-stops", g.Devices.RetryStops},
-		{"cleanup-device", g.Devices.CleanupSyncHistory},
 		{"cleanup-exports", a.CleanupExports},
-	})
+	}
+	if devices != nil {
+		jobs = append(jobs, task{"retry-stops", devices.RetryStops}, task{"cleanup-device", devices.CleanupSyncHistory})
+	}
+	return serve(ctx, server, internal, devices, &ready, jobs)
 }
 
-// serve 先绑定 HTTP 和设备端口，再启动任务；停机顺序由单体统一管理。
-func serve(ctx context.Context, server *http.Server, devices gatewayruntime.Runtime, ready *atomic.Bool, jobs []task) (err error) {
-	ports, err := listener.Bind(devices.Endpoints)
+// serve 绑定当前角色的监听后启动任务。远端 Gateway 模式中 devices 为空，internal 监听 Central。
+func serve(ctx context.Context, server, internal *http.Server, devices *gatewayruntime.Runtime, ready *atomic.Bool, jobs []task) (err error) {
+	var ports listener.Ports
+	if devices != nil {
+		ports, err = listener.Bind(devices.Endpoints)
+		if err != nil {
+			return err
+		}
+		defer ports.Close()
+	}
+	httpPort, err := bindHTTP(server, "HTTP")
 	if err != nil {
 		return err
-	}
-	defer ports.Close()
-	httpPort, err := net.Listen("tcp", server.Addr)
-	if err != nil {
-		return fmt.Errorf("listen HTTP %s: %w", server.Addr, err)
 	}
 	defer httpPort.Close()
 	if ctx.Err() != nil {
@@ -115,16 +139,33 @@ func serve(ctx context.Context, server *http.Server, devices gatewayruntime.Runt
 	defer stopSessions()
 	jobsCtx, stopJobs := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopJobs()
-	httpDone := make(chan struct{})
-	tasks := append([]task{
+	publicDone := make(chan struct{})
+	httpDone := []<-chan struct{}{publicDone}
+	tasks := []task{
 		{"http", func(context.Context) error {
-			defer close(httpDone)
+			defer close(publicDone)
 			return httpapi.ServeOn(acceptCtx, server, httpPort, 5*time.Second)
 		}},
-		{"device", func(context.Context) error {
+	}
+	if internal != nil {
+		port, err := bindHTTP(internal, "internal Central HTTP")
+		if err != nil {
+			return err
+		}
+		defer port.Close()
+		done := make(chan struct{})
+		httpDone = append(httpDone, done)
+		tasks = append(tasks, task{"internal-central", func(context.Context) error {
+			defer close(done)
+			return httpapi.ServeOn(acceptCtx, internal, port, 5*time.Second)
+		}})
+	}
+	if devices != nil {
+		tasks = append(tasks, task{"device", func(context.Context) error {
 			return ports.Serve(acceptCtx, sessionCtx, devices.Sink, devices.MaxConnections)
-		}},
-	}, jobs...)
+		}})
+	}
+	tasks = append(tasks, jobs...)
 	var group sync.WaitGroup
 	exits := make(chan error, len(tasks))
 	for _, job := range tasks {
@@ -144,10 +185,12 @@ func serve(ctx context.Context, server *http.Server, devices gatewayruntime.Runt
 	stopAccept()
 	deadline, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	select {
-	case <-httpDone:
-	case <-deadline.Done():
-		return errors.Join(err, errShutdownTimeout)
+	for _, done := range httpDone {
+		select {
+		case <-done:
+		case <-deadline.Done():
+			return errors.Join(err, errShutdownTimeout)
+		}
 	}
 	stopSessions()
 	stopJobs()
