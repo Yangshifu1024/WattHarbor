@@ -1,6 +1,8 @@
 //! 接收设备的结束计量并安排计费。
 
+pub(super) mod delivery;
 mod repo;
+mod segments;
 
 use axum::{
     Extension,
@@ -44,7 +46,7 @@ struct EndResult {
 struct EndMeter {
     #[serde(
         default,
-        deserialize_with = "segments",
+        deserialize_with = "optional_segments",
         skip_serializing_if = "Vec::is_empty"
     )]
     segments: Vec<MeterSegment>,
@@ -89,7 +91,7 @@ fn zero(value: &u32) -> bool {
     *value == 0
 }
 
-fn segments<'de, D: Deserializer<'de>>(decoder: D) -> Result<Vec<MeterSegment>, D::Error> {
+fn optional_segments<'de, D: Deserializer<'de>>(decoder: D) -> Result<Vec<MeterSegment>, D::Error> {
     Ok(Option::<Vec<MeterSegment>>::deserialize(decoder)?.unwrap_or_default())
 }
 

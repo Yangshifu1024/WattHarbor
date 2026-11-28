@@ -4,7 +4,8 @@ mod end;
 mod lifecycle;
 mod start;
 mod stop;
-pub(crate) use start::automation::run as run_start_sync;
+mod sync;
+pub(crate) use sync::run as run_sync;
 
 use std::borrow::Cow;
 

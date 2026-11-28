@@ -1,12 +1,4 @@
-//! 自动分页下发已支付订单，并同步 Gateway 持久化的启动回执。
-
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+//! 自动下发已支付订单和同步设备启动回执。
 
 use anyhow::{Context, Result, ensure};
 use backend_infra::service_client::Client;
@@ -15,53 +7,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::MySqlPool;
 use time::OffsetDateTime;
-use tokio::time::{MissedTickBehavior, interval};
-use tokio_util::sync::CancellationToken;
 
 use super::{
     repo,
     result::{self, ApplyError, StartResult},
 };
-
-/// 每秒按原顺序派发待启动订单、同步结果。游标留在同一实例，失败不会阻碍有效的下一笔。
-pub(crate) async fn run(
-    pool: MySqlPool,
-    gateway: Client,
-    ready: Arc<AtomicBool>,
-    stop: CancellationToken,
-) -> Result<()> {
-    let mut cursor = 0;
-    let mut clock = interval(Duration::from_secs(1));
-    clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    clock.tick().await;
-    loop {
-        tokio::select! {
-            biased;
-            _ = stop.cancelled() => break,
-            _ = clock.tick() => {}
-        }
-        let healthy = tokio::select! {
-            biased;
-            _ = stop.cancelled() => break,
-            healthy = round(&pool, &gateway, &mut cursor) => healthy,
-        };
-        ready.store(healthy, Ordering::Release);
-    }
-    ready.store(false, Ordering::Release);
-    Ok(())
-}
-
-async fn round(pool: &MySqlPool, gateway: &Client, cursor: &mut u64) -> bool {
-    let dispatched = dispatch(pool, gateway, cursor).await;
-    if let Err(error) = &dispatched {
-        tracing::warn!(%error, "待启动订单派发未完成");
-    }
-    let synchronized = synchronize(pool, gateway).await;
-    if let Err(error) = &synchronized {
-        tracing::warn!(%error, "启动回执同步未完成");
-    }
-    dispatched.is_ok() && synchronized.is_ok() && gateway.ready().await.is_ok()
-}
+use crate::charging::sync::defer;
 
 #[derive(Deserialize)]
 struct Started {
@@ -69,7 +20,11 @@ struct Started {
     command_id: String,
 }
 
-async fn dispatch(pool: &MySqlPool, gateway: &Client, cursor: &mut u64) -> Result<()> {
+pub(in crate::charging) async fn dispatch(
+    pool: &MySqlPool,
+    gateway: &Client,
+    cursor: &mut u64,
+) -> Result<()> {
     let orders = repo::pending(pool, *cursor)
         .await
         .context("读取已支付订单")?;
@@ -132,11 +87,6 @@ struct Compensation {
     accepted: bool,
 }
 
-#[derive(Deserialize)]
-struct Deferral {
-    deferred: bool,
-}
-
 impl Command {
     fn outcome(&self) -> Result<StartResult, &'static str> {
         let Some((port_id, result_code, occurred_at)) = self
@@ -175,7 +125,7 @@ impl Command {
 }
 
 /// 仅在 Central 提交后确认投递。成功起充与订单冲突时请求补偿并保留人工核实。
-async fn synchronize(pool: &MySqlPool, gateway: &Client) -> Result<()> {
+pub(in crate::charging) async fn synchronize(pool: &MySqlPool, gateway: &Client) -> Result<()> {
     let get = gateway.request(Method::GET, &["api", "v1", "internal", "start-results"]);
     let page: CommandPage = Client::json(get).await?;
     ensure!(page.items.len() <= 50, "待同步启动回执超过原有批量");
@@ -213,16 +163,7 @@ async fn synchronize(pool: &MySqlPool, gateway: &Client) -> Result<()> {
             Err(category) => category,
         };
         failed += 1;
-        let defer = gateway
-            .request(
-                Method::POST,
-                &["api", "v1", "internal", "sync-deliveries", "defer"],
-            )
-            .json(&json!({"kind":"start","key":row.command_id,"category":category}));
-        match Client::json::<Deferral>(defer).await {
-            Ok(Deferral { deferred: true }) => {}
-            _ => tracing::warn!("Gateway 未确认启动回执退避"),
-        }
+        defer(gateway, "start", &row.command_id, category).await;
     }
     if !reported.is_empty() {
         let mark = gateway
