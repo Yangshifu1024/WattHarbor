@@ -7,6 +7,11 @@ pub const CARD_SWIPE: u8 = 0xb6;
 /// 设备查询卡余额时发送的 D0。
 pub const CARD_BALANCE_REQUEST: u8 = 0xd0;
 
+/// 平台钱包余额以分入参，设备只使用 0.1 元单位并受十六位字段上限约束。
+pub fn card_balance_units(cents: i64) -> u16 {
+    (cents / 10).clamp(0, i64::from(u16::MAX)) as u16
+}
+
 /// B6 上报的端口和卡号。扣费额只保留在原始报文中。
 #[derive(Debug, Eq, PartialEq)]
 pub struct CardSwipe {

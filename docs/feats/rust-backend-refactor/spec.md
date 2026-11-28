@@ -396,6 +396,12 @@ Central 启动时使用既有 `ADMIN_BOOTSTRAP_USER` 和 `ADMIN_BOOTSTRAP_PASSWO
 
 真实 MySQL 和 Redis 验证了跨版本登记及确认、错会话和旧登记拒绝、租锁所有者保留、账号限流、停用、会话撤销及审计。
 
+### Central 设备启停授权实施记录
+
+Central 的内网接口使用与 Gateway 相同的 `SERVICE_TOKEN`。启动授权核对支付归属、足额到账、设备执行额度，并按原格式返回扫码或冻结在线卡资料。停机授权核对订单归属和成功回执，在订单锁内保存首次计费截止，重复请求保留原时刻与原因。[启动授权](../../../backend/rust/apps/central/src/charging/start.rs) · [停机授权](../../../backend/rust/apps/central/src/charging/stop.rs)
+
+真实 MySQL 的 Go/Rust HTTP 对比覆盖部分支付、额度边界、无效卡号、余额上限、超出安全整数的用户 ID、错误用户和截止幂等。并发结算先提交时，等待的停机请求拒绝并保留原记录。三个 Rust 进程验证了已支付授权、B7/B8、带计费截止的 B9/BA 和结束帧。联调夹具按实际 B8 写入成功回执，Central 回执业务事务仍待迁移。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |

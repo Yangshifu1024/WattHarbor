@@ -1,6 +1,7 @@
 //! Central 应用入口。
 
 mod admin;
+mod charging;
 mod jwt;
 mod migrations;
 mod server;

@@ -1,0 +1,56 @@
+//! 根据成功启动回执冻结首次停机截止点。
+
+use serde::Serialize;
+use sqlx::{MySqlPool, Row};
+
+pub(super) enum Error {
+    NotCharging,
+    PortIdentity,
+    Lookup,
+    Cutoff,
+}
+
+#[derive(Serialize)]
+pub(super) struct Authorization {
+    charge_order_id: u64,
+    order_no: String,
+    user_id: u64,
+    device_id: String,
+    port_no: u8,
+    port_id: u64,
+    start_command_id: String,
+}
+
+/// 核对归属、在充状态和成功启动回执，写入截止时间后授权。
+// 与结算采用相同的订单行先于截止记录锁序，重试不延长已有截止点。
+pub(super) async fn freeze_for_user(
+    pool: &MySqlPool,
+    order_no: &str,
+    user_id: u64,
+) -> Result<Authorization, Error> {
+    let mut tx = pool.begin().await.map_err(|_| Error::Lookup)?;
+    let reply = sqlx::query(
+        "SELECT c.id, c.order_no, c.user_id, c.device_id, c.port_no, s.port_id, s.command_id \
+         FROM charge_order c JOIN charge_start_receipt s ON s.charge_order_id = c.id AND s.success = TRUE \
+         WHERE c.order_no = ? AND c.user_id = ? AND c.status = 'charging' AND c.deleted_at IS NULL \
+         AND s.port_id IS NOT NULL LIMIT 1 FOR UPDATE OF c",
+    ).bind(order_no).bind(user_id).try_map(|row: sqlx::mysql::MySqlRow| {
+        Ok(Authorization {
+            charge_order_id: row.try_get("id")?, order_no: row.try_get("order_no")?, user_id: row.try_get("user_id")?,
+            device_id: row.try_get("device_id")?, port_no: row.try_get("port_no")?, port_id: row.try_get("port_id")?,
+            start_command_id: row.try_get("command_id")?,
+        })
+    }).fetch_optional(&mut *tx).await.map_err(|_| Error::Lookup)?.ok_or(Error::NotCharging)?;
+    if reply.port_id == 0 {
+        return Err(Error::PortIdentity);
+    }
+    if reply.port_id > i64::MAX as u64 {
+        return Err(Error::Lookup);
+    }
+    sqlx::query(
+        "INSERT INTO charge_billing_cutoff (charge_order_id, cutoff_at, reason) \
+         VALUES (?, UTC_TIMESTAMP(3), 'stop_request') ON DUPLICATE KEY UPDATE charge_order_id = charge_order_id",
+    ).bind(reply.charge_order_id).execute(&mut *tx).await.map_err(|_| Error::Cutoff)?;
+    tx.commit().await.map_err(|_| Error::Cutoff)?;
+    Ok(reply)
+}

@@ -18,7 +18,7 @@ use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
-    admin,
+    admin, charging,
     jwt::Jwt,
     user::{self, LoginMode},
 };
@@ -46,6 +46,9 @@ pub struct Config {
     redis_url: String,
     #[arg(long, env = "JWT_SECRET", hide = true, hide_env_values = true)]
     jwt_secret: String,
+    /// Gateway 内部请求使用相同令牌。
+    #[arg(long, env = "SERVICE_TOKEN", hide = true, hide_env_values = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    service_token: String,
     #[arg(long, env = "LOGIN_MODE", default_value = "wechat")]
     login_mode: LoginMode,
     #[arg(long, env = "WECHAT_APPID", hide_env_values = true)]
@@ -171,6 +174,9 @@ pub async fn run(config: Config) -> Result<()> {
             operations.clone(),
         ))
         .layer(middleware::from_fn(trace));
+    let internal_routes = checks
+        .merge(charging::internal_router(db.clone(), &config.service_token))
+        .layer(middleware::from_fn(trace));
     let (http, internal) = tokio::try_join!(
         async {
             TcpListener::bind(config.http_addr)
@@ -185,7 +191,7 @@ pub async fn run(config: Config) -> Result<()> {
     )?;
     tracing::info!(http = %http.local_addr()?, internal = %internal.local_addr()?, "Central 开始监听");
     let mut services = JoinSet::new();
-    for (listener, router) in [(http, public), (internal, checks)] {
+    for (listener, router) in [(http, public), (internal, internal_routes)] {
         let cancel = stop.clone();
         services.spawn(async move {
             axum::serve(

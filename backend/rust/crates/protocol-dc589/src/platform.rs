@@ -4,8 +4,8 @@ mod cards;
 mod notices;
 
 pub use cards::{
-    CARD_BALANCE_REQUEST, CARD_SWIPE, CardSwipe, card_balance_reply, card_denied_reply,
-    parse_card_balance, parse_card_swipe,
+    CARD_BALANCE_REQUEST, CARD_SWIPE, CardSwipe, card_balance_reply, card_balance_units,
+    card_denied_reply, parse_card_balance, parse_card_swipe,
 };
 pub use notices::{BAND_REPORT, REMOTE_CONTROL_RESULT, band_meter, config_result, remote_result};
 
