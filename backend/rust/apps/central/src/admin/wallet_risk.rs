@@ -13,10 +13,10 @@ use axum::{
     response::Response,
 };
 use backend_infra::http::{RequestId, respond};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Service, bad_request, client_ip, failure, require_permission};
+use super::{Service, bad_request, client_ip, failure, require_permission, resource_input};
 use crate::{
     audit::Actor,
     paging,
@@ -173,17 +173,6 @@ fn valid_comment(comment: &str) -> bool {
     !comment.trim().is_empty()
         && comment.chars().count() <= 255
         && !comment.chars().any(char::is_control)
-}
-
-fn resource_input<T: DeserializeOwned + Default>(
-    body: Result<Bytes, BytesRejection>,
-) -> Result<T, &'static str> {
-    const INVALID: &str = "请求内容无效或包含未知字段";
-    let bytes = body.map_err(|_| INVALID)?;
-    let mut decoder = serde_json::Deserializer::from_slice(&bytes);
-    let value = Option::<T>::deserialize(&mut decoder).map_err(|_| INVALID)?;
-    decoder.end().map_err(|_| "请求只能包含一个 JSON 对象")?;
-    Ok(value.unwrap_or_default())
 }
 
 fn resource_failure(id: &RequestId, cause: risk::Error) -> Response {

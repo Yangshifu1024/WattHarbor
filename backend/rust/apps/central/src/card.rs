@@ -1,5 +1,7 @@
 //! 在线卡状态、用户归属及设备可用余额。
 
+pub(crate) mod management;
+
 use axum::{
     Extension, Router,
     extract::{RawQuery, State},
@@ -14,7 +16,7 @@ use backend_infra::{
 };
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::{MySqlPool, Row, mysql::MySqlRow};
+use sqlx::{MySql, MySqlPool, Row, Transaction, mysql::MySqlRow};
 
 use crate::paging;
 
@@ -48,17 +50,19 @@ pub(crate) async fn list(db: &MySqlPool, user: u64) -> Result<Vec<Card>, sqlx::E
          WHERE user_id = ? AND status <> 'unbound'",
     )
     .bind(user)
-    .try_map(|row: MySqlRow| {
-        let uid: u64 = row.try_get("user_id")?;
-        Ok(Card {
-            id: row.try_get("id")?,
-            card_no: row.try_get("card_no")?,
-            user_id: uid.to_string(),
-            status: row.try_get("status")?,
-        })
-    })
+    .try_map(read_card)
     .fetch_all(db)
     .await
+}
+
+fn read_card(row: MySqlRow) -> Result<Card, sqlx::Error> {
+    let user: u64 = row.try_get("user_id")?;
+    Ok(Card {
+        id: row.try_get("id")?,
+        card_no: row.try_get("card_no")?,
+        user_id: user.to_string(),
+        status: row.try_get("status")?,
+    })
 }
 
 #[derive(Clone, Copy, serde::Deserialize)]
@@ -96,21 +100,48 @@ pub(crate) async fn change(
     .fetch_one(&mut *tx)
     .await?;
     let status = status.as_str();
+    set_status(&mut tx, id, status).await?;
+    audit(
+        &mut tx,
+        id,
+        user,
+        &format!("user_{status}"),
+        &format!("用户主动{status}"),
+    )
+    .await?;
+    tx.commit().await
+}
+
+async fn set_status(
+    tx: &mut Transaction<'_, MySql>,
+    card: u64,
+    status: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE online_card SET status = ? WHERE id = ?")
         .bind(status)
-        .bind(id)
-        .execute(&mut *tx)
+        .bind(card)
+        .execute(&mut **tx)
         .await?;
+    Ok(())
+}
+
+async fn audit(
+    tx: &mut Transaction<'_, MySql>,
+    card: u64,
+    actor: u64,
+    action: &str,
+    reason: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO online_card_audit (card_id, actor_id, action, detail) VALUES (?, ?, ?, ?)",
     )
-    .bind(id)
-    .bind(user)
-    .bind(format!("user_{status}"))
-    .bind(format!("用户主动{status}"))
-    .execute(&mut *tx)
+    .bind(card)
+    .bind(actor)
+    .bind(action)
+    .bind(reason)
+    .execute(&mut **tx)
     .await?;
-    tx.commit().await
+    Ok(())
 }
 
 pub(crate) fn valid_number(card: &str) -> bool {

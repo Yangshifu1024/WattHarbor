@@ -2,7 +2,9 @@
 
 mod credentials;
 mod mfa_settings;
+mod online_cards;
 mod repo;
+mod resource;
 mod sessions;
 mod wallet_risk;
 
@@ -29,6 +31,7 @@ use sqlx::MySqlPool;
 use tokio_util::task::TaskTracker;
 
 use self::credentials::Passwords;
+use self::resource::resource_input;
 use crate::{
     jwt::{ADMIN_ACCESS_SECONDS, Jwt, Kind},
     session,
@@ -121,6 +124,12 @@ pub fn router(
         .route("/api/v1/admin/auth/logout", post(logout))
         .route("/api/v1/admin/auth/change-password", post(change_password))
         .route("/api/v1/admin/auth/mfa-settings", post(mfa_settings::set))
+        .route("/api/v1/admin/online-cards", get(online_cards::list))
+        .route("/api/v1/admin/online-cards/bind", post(online_cards::bind))
+        .route(
+            "/api/v1/admin/online-cards/{id}/status",
+            post(online_cards::change),
+        )
         .route("/api/v1/admin/billing/wallet-risks", get(wallet_risk::list))
         .route(
             "/api/v1/admin/billing/wallet-risks/{request_id}/review",

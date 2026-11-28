@@ -309,7 +309,7 @@ pub(super) struct Profile {
     role_name: String,
     pub role_id: u64,
     mfa_enabled: bool,
-    permissions: Vec<String>,
+    pub(super) permissions: Vec<String>,
 }
 
 impl Profile {
