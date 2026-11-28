@@ -2,6 +2,7 @@
 
 mod bills;
 mod cards;
+mod coupons;
 mod invoice;
 mod nickname;
 mod order_curve;
@@ -133,6 +134,8 @@ pub fn router(
         .route("/api/v1/user/bills", get(bills::list))
         .route("/api/v1/user/bills/{id}", get(bills::detail))
         .route("/api/v1/user/bills/{id}/read", post(bills::mark))
+        .route("/api/v1/user/coupons", get(coupons::available))
+        .route("/api/v1/user/coupon/my", get(coupons::owned))
         .route("/api/v1/user/invoice/my", get(invoice::list))
         .route(
             "/api/v1/user/invoice/apply",
