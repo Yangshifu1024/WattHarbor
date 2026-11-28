@@ -265,6 +265,7 @@ pub async fn run(config: Config) -> Result<()> {
             scanners.clone(),
         ))
         .layer(middleware::from_fn(trace));
+    let alert_sync = crate::device_alerts::Sync::new(db.clone(), gateway.clone());
     let internal_routes = checks
         .merge(card::internal_router(
             db.clone(),
@@ -273,6 +274,7 @@ pub async fn run(config: Config) -> Result<()> {
             &config.service_token,
         ))
         .merge(charging::internal_router(db.clone(), &config.service_token))
+        .merge(alert_sync.router(&config.service_token))
         .merge(auto_stop.router(&config.service_token))
         .merge(refunds.router(&config.service_token))
         .merge(payments.internal_router(&config.service_token))
@@ -320,6 +322,7 @@ pub async fn run(config: Config) -> Result<()> {
         ));
     }
     if let Some((gateway, ready)) = gateway.zip(sync_ready) {
+        services.spawn(alert_sync.run(scanners.clone(), stop.clone()));
         services.spawn(auto_stop.run(scanners.clone(), stop.clone()));
         services.spawn(card::run(
             db.clone(),

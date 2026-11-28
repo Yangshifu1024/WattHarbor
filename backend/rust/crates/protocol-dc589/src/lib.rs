@@ -30,7 +30,9 @@ pub use connection::{
     time_reply, time_request,
 };
 pub use connection::{REMOTE_CONTROL, reboot_requested};
-pub use fault::{FAULT, FAULT_ACK, fault_ack, fault_port, fault_report};
+pub use fault::{
+    FAULT, FAULT_ACK, alert_description, alert_recovered, fault_ack, fault_port, fault_report,
+};
 pub use frame::{Frame, FrameError, decode, encode};
 pub use port::{
     LOCAL_START, LOCAL_START_ACK, PortChargeReport, SINGLE_PORT_QUERY, local_start_ack,
