@@ -1,6 +1,8 @@
 //! 用户登录、刷新、注销与档案服务。
 
 mod nickname;
+mod orders;
+mod paging;
 mod phone;
 mod repo;
 mod session;
@@ -119,6 +121,8 @@ pub fn router(
             "/api/v1/user/charge/stop",
             post(stop::submit).layer(DefaultBodyLimit::max(16 << 10)),
         )
+        .route("/api/v1/user/charge/ongoing", get(orders::ongoing))
+        .route("/api/v1/user/charge/history", get(orders::history))
         .with_state(Service {
             db,
             cache,
