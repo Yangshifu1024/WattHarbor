@@ -345,7 +345,7 @@ pub(super) async fn profile(pool: &MySqlPool, id: u64) -> Result<Profile, Error>
     })
 }
 
-fn retired(code: &str) -> bool {
+pub(super) fn retired(code: &str) -> bool {
     [
         "customer_service.",
         "ota.",
@@ -396,14 +396,7 @@ pub(super) async fn lock_management_profile(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(Error::Credentials)?;
-    let mut permissions: Vec<String> = sqlx::query_scalar(
-        "SELECT p.code FROM permission p JOIN role_permission rp ON rp.permission_id = p.id
-         WHERE rp.role_id = ? ORDER BY p.code FOR SHARE",
-    )
-    .bind(role_id)
-    .fetch_all(&mut **tx)
-    .await?;
-    permissions.retain(|code| !retired(code));
+    let permissions = locked_role_permissions(tx, role_id).await?;
     let profile = Profile {
         id: original.id,
         auth_version,
@@ -421,6 +414,21 @@ pub(super) async fn lock_management_profile(
         return Err(Error::Permission);
     }
     Ok(profile)
+}
+
+pub(super) async fn locked_role_permissions(
+    tx: &mut Transaction<'_, MySql>,
+    role: u64,
+) -> Result<Vec<String>, sqlx::Error> {
+    let mut permissions: Vec<String> = sqlx::query_scalar(
+        "SELECT p.code FROM permission p JOIN role_permission rp ON rp.permission_id = p.id
+         WHERE rp.role_id = ? ORDER BY p.code FOR SHARE",
+    )
+    .bind(role)
+    .fetch_all(&mut **tx)
+    .await?;
+    permissions.retain(|code| !retired(code));
+    Ok(permissions)
 }
 
 /// 修改口令、提升认证版本和写入审计同事务，写入时再次核对账号状态和版本。

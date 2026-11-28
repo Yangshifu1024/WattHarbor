@@ -9,6 +9,7 @@ mod mfa_settings;
 mod online_cards;
 mod repo;
 mod resource;
+mod roles;
 mod sessions;
 mod wallet_risk;
 
@@ -132,6 +133,7 @@ pub fn router(
         .merge(announcements::routes())
         .merge(feedback::routes())
         .merge(faults::routes())
+        .merge(roles::routes())
         .route("/api/v1/admin/online-cards", get(online_cards::list))
         .route("/api/v1/admin/online-cards/bind", post(online_cards::bind))
         .route(
