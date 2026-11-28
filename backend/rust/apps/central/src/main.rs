@@ -11,6 +11,7 @@ mod payments;
 mod refunds;
 mod server;
 mod session;
+mod snowflake;
 mod user;
 mod wallet;
 

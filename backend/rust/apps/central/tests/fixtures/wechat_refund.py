@@ -159,12 +159,20 @@ class Scenario(BaseHTTPRequestHandler):
         else:
             raise ValueError(number)
     def do_POST(self):
-        assert self.path=='/v3/refund/domestic/refunds'
         assert self.headers['Content-Type']=='application/json'
         assert self.headers['Wechatpay-Serial']=='1ABC'
         raw=self.rfile.read(int(self.headers['Content-Length']))
         self.authenticate(raw)
         data=json.loads(raw)
+        if self.path == '/v3/pay/transactions/jsapi':
+            assert data['appid'] == 'wxmock' and data['mchid'] == '90001'
+            assert data['out_trade_no'] == 'P10001' and data['payer']['openid'] == 'test-payer'
+            assert data['amount'] == {'total': 300, 'currency': 'CNY'}
+            assert data['notify_url'] == 'https://merchant.example/api/v1/public/payments/wechat/callback'
+            assert datetime.fromisoformat(data['time_expire']) > datetime.now(timezone.utc)
+            self.respond(200, {'prepay_id': 'prepay-mock-300'}, '1ABC')
+            return
+        assert self.path=='/v3/refund/domestic/refunds'
         assert not self.server.created
         self.server.created=True
         assert data=={'out_refund_no':'MISSING','transaction_id':'420000000001',

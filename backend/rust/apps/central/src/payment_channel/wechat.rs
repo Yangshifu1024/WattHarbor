@@ -21,11 +21,11 @@ use reqwest::{
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use serde::Deserialize;
 use serde_json::json;
-use time::OffsetDateTime;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{sync::Mutex, time::Instant};
 use webpki::EndEntityCert;
 
-use super::{Receipt, Request, VerifiedPayment};
+use super::{PrepayParams, PrepayRequest, Receipt, Request, VerifiedPayment};
 
 const MAX_PAYLOAD: usize = 1 << 20;
 const CLOCK_WINDOW: u64 = 300;
@@ -49,14 +49,19 @@ pub struct Config {
 
 /// 商户私钥只用于签名，平台证书只用于验证渠道对原始报文的签名。
 pub(crate) struct Wechat {
-    merchant: String,
-    app: String,
-    serial: String,
+    merchant: Merchant,
     key: RsaKeyPair,
     aead: LessSafeKey,
     origin: Url,
     http: reqwest::Client,
     certificates: Mutex<Certificates>,
+}
+
+struct Merchant {
+    id: String,
+    app: String,
+    serial: String,
+    notify: Url,
 }
 
 #[derive(Default)]
@@ -127,6 +132,11 @@ struct Amount {
 }
 
 #[derive(Deserialize)]
+struct PrepayReply {
+    prepay_id: String,
+}
+
+#[derive(Deserialize)]
 struct FailureReply {
     code: String,
 }
@@ -180,18 +190,18 @@ impl Wechat {
         let app = app
             .filter(|value| alpha_digits(value))
             .context("微信支付应用 ID 未配置或无效")?;
-        ensure!(
-            config
-                .notify_url
-                .as_deref()
-                .and_then(|url| Url::parse(url).ok())
-                .is_some_and(|url| url.scheme() == "https"
+        let notify = config
+            .notify_url
+            .as_deref()
+            .and_then(|url| Url::parse(url).ok())
+            .filter(|url| {
+                url.scheme() == "https"
                     && url.host().is_some()
                     && url.username().is_empty()
                     && url.password().is_none()
-                    && url.fragment().is_none()),
-            "微信支付通知地址未配置或无效"
-        );
+                    && url.fragment().is_none()
+            })
+            .context("微信支付通知地址未配置或无效")?;
         let origin = Url::parse("https://api.mch.weixin.qq.com/").expect("固定微信 API 地址有效");
         let http = reqwest::Client::builder()
             .https_only(true)
@@ -203,9 +213,12 @@ impl Wechat {
             .user_agent(concat!("WattHarbor/", env!("CARGO_PKG_VERSION")))
             .build()?;
         let client = Self::configured(
-            merchant,
-            app.into(),
-            serial,
+            Merchant {
+                id: merchant,
+                app: app.into(),
+                serial,
+                notify,
+            },
             aead.as_bytes(),
             key_file,
             origin,
@@ -219,9 +232,7 @@ impl Wechat {
     }
 
     fn configured(
-        merchant: String,
-        app: String,
-        serial: String,
+        merchant: Merchant,
         key: &[u8],
         pem: &Path,
         origin: Url,
@@ -231,13 +242,65 @@ impl Wechat {
             .map_err(|_| anyhow::anyhow!("微信 APIv3 密钥须为 32 字节"))?;
         Ok(Self {
             merchant,
-            app,
-            serial,
             key: merchant_key(pem)?,
             aead: LessSafeKey::new(aead),
             origin,
             http,
             certificates: Mutex::new(Certificates::default()),
+        })
+    }
+
+    pub(super) async fn prepay(&self, request: &PrepayRequest<'_>) -> Result<PrepayParams> {
+        let valid_order = (6..=32).contains(&request.order_no.len())
+            && request.order_no.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'|' | b'*')
+            });
+        ensure!(
+            valid_order
+                && !request.openid.is_empty()
+                && request.cents > 0
+                && request.expires_at > OffsetDateTime::now_utc(),
+            "微信预支付参数无效"
+        );
+        let body = json!({
+            "appid": self.merchant.app, "mchid": self.merchant.id, "description": "电瓶车充电",
+            "out_trade_no": request.order_no, "time_expire": request.expires_at.format(&Rfc3339)?,
+            "notify_url": self.merchant.notify.as_str(),
+            "amount": {"total": request.cents, "currency": "CNY"},
+            "payer": {"openid": request.openid}
+        })
+        .to_string();
+        let response = self
+            .request(Method::POST, &["v3", "pay", "transactions", "jsapi"], &body)
+            .await?;
+        ensure!(
+            response.status.is_success(),
+            "微信预支付返回 HTTP {}",
+            response.status
+        );
+        self.verify(&response.headers, &response.body).await?;
+        let reply: PrepayReply =
+            serde_json::from_slice(&response.body).context("微信预支付编号缺失")?;
+        ensure!(
+            !reply.prepay_id.is_empty()
+                && reply.prepay_id.len() <= 128
+                && !reply.prepay_id.contains(['\r', '\n']),
+            "微信预支付编号无效"
+        );
+        let timestamp = OffsetDateTime::now_utc().unix_timestamp().to_string();
+        let nonce = nonce()?;
+        let package = format!("prepay_id={}", reply.prepay_id);
+        let signed = format!("{}\n{timestamp}\n{nonce}\n{package}\n", self.merchant.app);
+        let signature = sign(&self.key, signed.as_bytes())?;
+        Ok(PrepayParams {
+            provider: "wechat_direct".into(),
+            prepay_id: reply.prepay_id,
+            app_id: self.merchant.app.clone(),
+            time_stamp: timestamp,
+            nonce_str: nonce,
+            package,
+            sign_type: "RSA".into(),
+            pay_sign: signature,
         })
     }
 
@@ -259,8 +322,8 @@ impl Wechat {
         ensure!(
             payment.trade_state == "SUCCESS"
                 && payment.trade_type == "JSAPI"
-                && payment.mchid == self.merchant
-                && payment.appid == self.app
+                && payment.mchid == self.merchant.id
+                && payment.appid == self.merchant.app
                 && payment.amount.currency == "CNY",
             "微信到账状态、币种或商户身份不一致"
         );
@@ -372,14 +435,12 @@ impl Wechat {
             .pop_if_empty()
             .extend(segments.iter().copied());
         let timestamp = OffsetDateTime::now_utc().unix_timestamp();
-        let mut random = [0_u8; 16];
-        getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("微信支付请求随机数不可用"))?;
-        let nonce = hex::encode(random);
+        let nonce = nonce()?;
         let signed = format!("{method}\n{}\n{timestamp}\n{nonce}\n{body}\n", url.path());
         let signature = sign(&self.key, signed.as_bytes())?;
         let mut auth = HeaderValue::from_str(&format!(
             "WECHATPAY2-SHA256-RSA2048 mchid=\"{}\",nonce_str=\"{nonce}\",timestamp=\"{timestamp}\",serial_no=\"{}\",signature=\"{signature}\"",
-            self.merchant, self.serial,
+            self.merchant.id, self.merchant.serial,
         )).map_err(|_| anyhow::anyhow!("微信支付认证头无效"))?;
         auth.set_sensitive(true);
         let mut request = self
@@ -543,6 +604,12 @@ fn merchant_key(path: &Path) -> Result<RsaKeyPair> {
         _ => anyhow::bail!("微信商户私钥须为 RSA"),
     };
     result.map_err(|_| anyhow::anyhow!("微信商户私钥无效"))
+}
+
+fn nonce() -> Result<String> {
+    let mut random = [0_u8; 16];
+    getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("微信支付请求随机数不可用"))?;
+    Ok(hex::encode(random))
 }
 
 fn sign(key: &RsaKeyPair, bytes: &[u8]) -> Result<String> {

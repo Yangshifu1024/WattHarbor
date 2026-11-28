@@ -1,6 +1,8 @@
 //! 付款成功入口。已验证的渠道身份和已保存的意图是唯一到账依据。
 
 mod coupon;
+mod prepay;
+mod recharge;
 mod repo;
 
 use std::sync::Arc;
@@ -80,21 +82,22 @@ impl Payments {
     }
 
     pub fn public_router(&self) -> Router {
-        match self.provider.as_ref().map(Provider::name) {
-            Some("wechat_direct") => Router::new()
-                .route(
-                    "/api/v1/public/payments/wechat/callback",
-                    post(notified).layer(DefaultBodyLimit::max(1 << 20)),
-                )
-                .with_state(self.clone()),
-            Some("simulation") => Router::new()
-                .route(
-                    "/api/v1/user/development/payments/confirm",
-                    post(confirm_user).layer(DefaultBodyLimit::max(16 << 10)),
-                )
-                .with_state(self.clone()),
-            _ => Router::new(),
-        }
+        let router = Router::new().route(
+            "/api/v1/user/wallet/recharge",
+            post(recharge::create).layer(DefaultBodyLimit::max(16 << 10)),
+        );
+        let router = match self.provider.as_ref().map(Provider::name) {
+            Some("wechat_direct") => router.route(
+                "/api/v1/public/payments/wechat/callback",
+                post(notified).layer(DefaultBodyLimit::max(1 << 20)),
+            ),
+            Some("simulation") => router.route(
+                "/api/v1/user/development/payments/confirm",
+                post(confirm_user).layer(DefaultBodyLimit::max(16 << 10)),
+            ),
+            _ => router,
+        };
+        router.with_state(self.clone())
     }
 
     pub fn internal_router(&self, token: &str) -> Router {

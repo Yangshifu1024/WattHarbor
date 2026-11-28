@@ -24,6 +24,15 @@ struct Envelope<'a, T> {
     data: T,
     request_id: &'a str,
     trace_id: &'a str,
+    #[serde(skip_serializing_if = "<[FieldError]>::is_empty")]
+    errors: &'a [FieldError<'a>],
+}
+
+/// 对外记录未通过校验的字段和客户端可识别的规则。
+#[derive(Serialize)]
+pub struct FieldError<'a> {
+    pub field: &'a str,
+    pub rule: &'a str,
 }
 
 /// 根据配置生成固定长度的服务令牌摘要，供内网路由鉴权。
@@ -99,12 +108,36 @@ pub fn respond<T: Serialize>(
     message: &str,
     data: T,
 ) -> Response {
+    respond_with_fields(id, status, code, message, data, &[])
+}
+
+/// 保留 Go 公开接口的逐字段错误格式。
+pub fn bad_request(id: &RequestId, message: &str, errors: &[FieldError<'_>]) -> Response {
+    respond_with_fields(
+        id,
+        StatusCode::BAD_REQUEST,
+        1005,
+        message,
+        Value::Null,
+        errors,
+    )
+}
+
+fn respond_with_fields<T: Serialize>(
+    id: &RequestId,
+    status: StatusCode,
+    code: u16,
+    message: &str,
+    data: T,
+    errors: &[FieldError<'_>],
+) -> Response {
     let body = Envelope {
         code,
         message,
         data,
         request_id: &id.0,
         trace_id: &id.0,
+        errors,
     };
     (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }

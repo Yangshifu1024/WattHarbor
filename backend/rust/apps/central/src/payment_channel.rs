@@ -7,6 +7,7 @@ use std::sync::Arc;
 use anyhow::{Result, ensure};
 use clap::ValueEnum;
 use reqwest::header::HeaderMap;
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 pub use wechat::Config as WechatConfig;
@@ -55,6 +56,29 @@ pub(crate) struct VerifiedPayment {
     pub at: OffsetDateTime,
 }
 
+/// 预支付的单号、应付分值和有效期以数据库已提交的申请为准。
+pub(crate) struct PrepayRequest<'a> {
+    pub order_no: &'a str,
+    pub openid: &'a str,
+    pub cents: i64,
+    pub expires_at: OffsetDateTime,
+}
+
+/// 沿用小程序前端与 Go 已存预付参数的字段名。
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct PrepayParams {
+    pub provider: String,
+    #[serde(rename = "prepay_id")]
+    pub prepay_id: String,
+    pub app_id: String,
+    pub time_stamp: String,
+    pub nonce_str: String,
+    pub package: String,
+    pub sign_type: String,
+    pub pay_sign: String,
+}
+
 impl Mode {
     pub(crate) async fn provider(
         self,
@@ -76,6 +100,30 @@ impl Provider {
         match self {
             Self::Simulation => "simulation",
             Self::WechatDirect(_) => "wechat_direct",
+        }
+    }
+
+    pub(crate) async fn prepay(&self, request: &PrepayRequest<'_>) -> Result<PrepayParams> {
+        match self {
+            Self::WechatDirect(wechat) => wechat.prepay(request).await,
+            Self::Simulation => {
+                let valid_order = request.order_no.strip_prefix("PAY").is_some_and(|rest| {
+                    !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                }) || request.order_no.strip_prefix('P').is_some_and(|rest| {
+                    (5..=19).contains(&rest.len())
+                        && !rest.starts_with('0')
+                        && rest.bytes().all(|byte| byte.is_ascii_digit())
+                });
+                ensure!(
+                    valid_order && !request.openid.is_empty() && request.cents > 0,
+                    "模拟预支付参数无效"
+                );
+                Ok(PrepayParams {
+                    provider: "simulation".into(),
+                    prepay_id: format!("SIM{}", request.order_no),
+                    ..PrepayParams::default()
+                })
+            }
         }
     }
 

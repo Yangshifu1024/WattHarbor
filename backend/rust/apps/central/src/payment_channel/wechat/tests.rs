@@ -5,6 +5,7 @@ use std::{
     process::{Child, Command},
 };
 
+use aws_lc_rs::signature::{KeyPair, RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 use tempfile::TempDir;
 
 use super::*;
@@ -69,9 +70,12 @@ async fn signed_refund_transport() -> Result<()> {
         .timeout(Duration::from_secs(3))
         .build()?;
     let client = Wechat::configured(
-        "90001".into(),
-        "wxmock".into(),
-        "A100".into(),
+        Merchant {
+            id: "90001".into(),
+            app: "wxmock".into(),
+            serial: "A100".into(),
+            notify: Url::parse("https://merchant.example/api/v1/public/payments/wechat/callback")?,
+        },
         b"0123456789abcdef0123456789abcdef",
         &mock.dir.path().join("merchant-key.pem"),
         endpoint,
@@ -94,6 +98,30 @@ async fn signed_refund_transport() -> Result<()> {
     assert_eq!(query.status, "SUCCESS");
     assert_eq!(query.refund_id, "wx-ready");
     assert!(query.success_at.is_some());
+
+    let prepaid = client
+        .prepay(&PrepayRequest {
+            order_no: "P10001",
+            openid: "test-payer",
+            cents: 300,
+            expires_at: OffsetDateTime::now_utc() + time::Duration::minutes(30),
+        })
+        .await?;
+    assert_eq!(prepaid.prepay_id, "prepay-mock-300");
+    assert_eq!(prepaid.sign_type, "RSA");
+    let client_message = format!(
+        "wxmock\n{}\n{}\nprepay_id=prepay-mock-300\n",
+        prepaid.time_stamp, prepaid.nonce_str
+    );
+    UnparsedPublicKey::new(
+        &RSA_PKCS1_2048_8192_SHA256,
+        client.key.public_key().as_ref(),
+    )
+    .verify(
+        client_message.as_bytes(),
+        &STANDARD.decode(prepaid.pay_sign)?,
+    )
+    .expect("小程序支付签名须覆盖完整字段");
 
     let verifier = &client;
     let notify = |scenario: &'static str| async move {
