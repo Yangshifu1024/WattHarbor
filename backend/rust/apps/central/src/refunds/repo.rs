@@ -1,5 +1,7 @@
 //! 渠道退款领取、费用闸门及回执入账。
 
+pub(crate) mod management;
+
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{MySql, MySqlPool, QueryBuilder, Row, Transaction};
@@ -14,7 +16,7 @@ use crate::{
 };
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum Error {
+pub(crate) enum Error {
     #[error("退款、渠道回执或支付不一致")]
     Conflict,
     #[error("充电费用尚未结算")]
@@ -219,24 +221,7 @@ pub(super) async fn claim(
             return Err(Error::Conflict);
         }
     }
-    let pending: Vec<i64> = sqlx::query_scalar(
-        "SELECT refund_cents FROM refund_record WHERE payment_order_id = ? AND id <> ? \
-         AND status IN ('pending','processing') AND deleted_at IS NULL FOR UPDATE",
-    )
-    .bind(reference.payment)
-    .bind(id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let reserved = pending
-        .into_iter()
-        .try_fold(0_i64, |sum, cents| {
-            if cents <= 0 {
-                None
-            } else {
-                sum.checked_add(cents)
-            }
-        })
-        .ok_or(Error::Conflict)?;
+    let reserved = reserved_refunds(&mut tx, reference.payment, Some(id)).await?;
     if reserved > payment.paid - payment.refunded - reference.cents {
         return Err(Error::Conflict);
     }
@@ -272,6 +257,57 @@ fn valid_payment(payment: &Payment, reference: &Identity) -> bool {
         && reference.cents <= payment.paid - payment.refunded
 }
 
+/// 在支付锁内读取其他在途退款的预占，不依赖旧事务快照。
+async fn reserved_refunds(
+    tx: &mut Transaction<'_, MySql>,
+    payment: u64,
+    excluding: Option<u64>,
+) -> Result<i64, Error> {
+    let mut query = QueryBuilder::<MySql>::new(
+        "SELECT refund_cents FROM refund_record WHERE status IN ('pending','processing')
+         AND deleted_at IS NULL AND payment_order_id=",
+    );
+    query.push_bind(payment);
+    if let Some(excluding) = excluding {
+        query.push(" AND id<>").push_bind(excluding);
+    }
+    let pending: Vec<i64> = query
+        .push(" FOR UPDATE")
+        .build_query_scalar()
+        .fetch_all(&mut **tx)
+        .await?;
+    pending
+        .into_iter()
+        .try_fold(0_i64, |sum, cents| {
+            if cents > 0 {
+                sum.checked_add(cents)
+            } else {
+                None
+            }
+        })
+        .ok_or(Error::Conflict)
+}
+
+async fn locked_order_settlement(
+    tx: &mut Transaction<'_, MySql>,
+    order: u64,
+    status: &str,
+    started: bool,
+) -> Result<(), Error> {
+    if started && matches!(status, "completed" | "refunding" | "refunded") {
+        let fee: Option<u64> = sqlx::query_scalar(
+            "SELECT charge_order_id FROM charge_fee_receipt WHERE charge_order_id=? FOR SHARE",
+        )
+        .bind(order)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if fee.is_none() {
+            return Err(Error::Unsettled);
+        }
+    }
+    Ok(())
+}
+
 /// 新发起实际充电的渠道退款前须见到入账回执。历史渠道单仍可按原号对账。
 pub(super) async fn require_settlement(pool: &MySqlPool, refund: &Refund) -> Result<(), Error> {
     let reference = &refund.identity;
@@ -283,25 +319,16 @@ pub(super) async fn require_settlement(pool: &MySqlPool, refund: &Refund) -> Res
     let (status, started): (String, Option<PrimitiveDateTime>) = sqlx::query_as(
         "SELECT CAST(status AS CHAR), started_at FROM charge_order WHERE id = ? AND deleted_at IS NULL LIMIT 1 FOR SHARE",
     ).bind(reference.biz_id).fetch_one(&mut *tx).await?;
-    let mut blocked = false;
-    if started.is_some() && matches!(status.as_str(), "completed" | "refunding" | "refunded") {
-        let fee: Option<u64> = sqlx::query_scalar(
-            "SELECT charge_order_id FROM charge_fee_receipt WHERE charge_order_id = ? FOR SHARE",
-        )
-        .bind(reference.biz_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        blocked = fee.is_none();
-    }
+    let settled =
+        locked_order_settlement(&mut tx, reference.biz_id, &status, started.is_some()).await;
     tx.commit().await?;
-    if blocked {
+    if matches!(settled, Err(Error::Unsettled)) {
         sqlx::query(
             "UPDATE refund_record SET failure_reason = '充电费用尚未结算，保留原退款号等待费用回执' \
              WHERE id = ? AND status = 'processing'",
         ).bind(refund.id).execute(pool).await?;
-        return Err(Error::Unsettled);
     }
-    Ok(())
+    settled
 }
 
 /// 渠道结果须完整对应领取内容。只有可验证终态能改支付及钱包。

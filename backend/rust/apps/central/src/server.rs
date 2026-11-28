@@ -320,9 +320,9 @@ pub async fn run(config: Config) -> Result<()> {
             stop.clone(),
         ));
         services.spawn(charging::run_sync(db.clone(), gateway, ready, stop.clone()));
-        if refunds.enabled() {
-            services.spawn(refunds.run(stop.clone()));
-        }
+    }
+    if refunds.enabled() {
+        services.spawn(refunds.run(stop.clone()));
     }
     let mut result = tokio::select! {
         result = shutdown_signal() => result,

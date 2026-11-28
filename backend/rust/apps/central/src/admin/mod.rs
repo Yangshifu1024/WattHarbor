@@ -11,6 +11,7 @@ mod online_cards;
 mod order_events;
 mod orders;
 mod payment_orders;
+mod refunds;
 mod repo;
 mod resource;
 mod roles;
@@ -42,6 +43,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sqlx::MySqlPool;
 use tokio_util::task::TaskTracker;
+
+pub(crate) use self::repo::has_finance_permission;
 
 use self::credentials::Passwords;
 use self::resource::resource_input;
@@ -148,6 +151,7 @@ pub fn router(
         .merge(users::routes())
         .merge(order_events::routes())
         .merge(orders::routes())
+        .merge(refunds::routes())
         .route("/api/v1/admin/payment-orders", get(payment_orders::list))
         .route("/api/v1/admin/online-cards", get(online_cards::list))
         .route("/api/v1/admin/online-cards/bind", post(online_cards::bind))

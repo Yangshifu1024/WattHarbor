@@ -5,7 +5,10 @@ use serde_json::json;
 use sqlx::{MySql, MySqlPool, Transaction};
 
 use super::{Action, PERMISSION};
-use crate::audit::{self, Actor, Change};
+use crate::{
+    admin::has_finance_permission,
+    audit::{self, Actor, Change},
+};
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Error {
@@ -95,19 +98,7 @@ async fn approve(
     if first == reviewer || row.status != "awaiting_second" || row.url.as_deref() != Some(url) {
         return Err(Error::Conflict);
     }
-    let permitted: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM admin_user a
-         JOIN role r ON r.id = a.role_id AND r.deleted_at IS NULL
-         JOIN role_permission rp ON rp.role_id = r.id
-         JOIN permission p ON p.id = rp.permission_id
-         WHERE a.id = ? AND a.status = 'active' AND a.deleted_at IS NULL
-         AND r.code = 'customer_finance' AND p.code = ?)",
-    )
-    .bind(first)
-    .bind(PERMISSION)
-    .fetch_one(&mut **tx)
-    .await?;
-    if !permitted {
+    if !has_finance_permission(tx, first, PERMISSION).await? {
         return Err(Error::Conflict);
     }
     sqlx::query(

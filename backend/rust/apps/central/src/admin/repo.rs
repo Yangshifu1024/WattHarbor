@@ -431,6 +431,25 @@ pub(super) async fn locked_role_permissions(
     Ok(permissions)
 }
 
+/// 核对已有签名人的当前财务角色和权限，业务提交前保持当前读。
+pub(crate) async fn has_finance_permission(
+    tx: &mut Transaction<'_, MySql>,
+    account: u64,
+    permission: &str,
+) -> Result<bool, sqlx::Error> {
+    let permitted: Option<u64> = sqlx::query_scalar(
+        "SELECT p.id FROM admin_user a JOIN role r ON r.id=a.role_id AND r.deleted_at IS NULL
+         JOIN role_permission rp ON rp.role_id=r.id JOIN permission p ON p.id=rp.permission_id
+         WHERE a.id=? AND a.status='active' AND a.deleted_at IS NULL
+         AND r.code='customer_finance' AND p.code=? LIMIT 1 FOR SHARE",
+    )
+    .bind(account)
+    .bind(permission)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(permitted.is_some())
+}
+
 /// 修改口令、提升认证版本和写入审计同事务，写入时再次核对账号状态和版本。
 pub(super) async fn change_password(
     pool: &MySqlPool,

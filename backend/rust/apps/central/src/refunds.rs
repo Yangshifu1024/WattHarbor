@@ -1,6 +1,9 @@
 //! 扫描已批准的渠道退款。渠道确认前保留原编号与资金预占。
 
 mod repo;
+pub(crate) mod view;
+
+pub(crate) use repo::{Error, management};
 
 use std::time::Duration;
 
