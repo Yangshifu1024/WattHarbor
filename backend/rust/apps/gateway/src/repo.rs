@@ -1,6 +1,7 @@
 //! 设备接入使用现有 Gateway MySQL 表与事件信封。
 
 mod process;
+mod receipts;
 mod snapshots;
 
 pub use snapshots::{LatestSamples, Snapshot};
@@ -76,6 +77,10 @@ pub enum Event<'a> {
     HeartbeatSetting { accepted: bool },
     /// C0 故障报告，原始端口号及故障码由告警服务解释。
     Fault { port: u8, code: u8 },
+    /// B8 启动执行结果。
+    Start { port: u8, code: u8 },
+    /// BA 停止执行结果。
+    Stop { port: u8, code: u8 },
 }
 
 /// 按现有事件键与 JSON 格式写入事件及 Outbox，提交后调用方才能确认帧。
@@ -91,6 +96,8 @@ pub async fn record_event(
         Event::Clock => "time_sync",
         Event::HeartbeatSetting { .. } => "config_result",
         Event::Fault { .. } => "fault",
+        Event::Start { .. } => "start_result",
+        Event::Stop { .. } => "stop_result",
     };
     let received = now.format(&Rfc3339)?;
     let mut hash = Sha256::new();
@@ -118,7 +125,7 @@ pub async fn record_event(
         "INSERT INTO device_event (event_key, protocol_name, device_id, event_type, port_no, event_json, received_at) \
          VALUES (?, 'dc589', ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE event_key = event_key",
     ).bind(&key).bind(device).bind(event_type)
-        .bind(match event { Event::Fault { port, .. } => port, _ => 0 })
+        .bind(match event { Event::Fault { port, .. } | Event::Start { port, .. } | Event::Stop { port, .. } => port, _ => 0 })
         .bind(Json(data)).bind(mysql_time(now))
         .execute(&mut *tx).await.context("持久化设备事件")?;
     sqlx::query(
@@ -130,6 +137,21 @@ pub async fn record_event(
     .execute(&mut *tx)
     .await
     .context("写入设备 Outbox")?;
+    if inserted.rows_affected() == 1 {
+        match event {
+            Event::Start { port, code } => {
+                receipts::start(&mut tx, device, port, &frame.session, code, mysql_time(now))
+                    .await
+                    .context("应用启动回执")?
+            }
+            Event::Stop { port, code } => {
+                receipts::stop(&mut tx, device, port, &frame.session, code, mysql_time(now))
+                    .await
+                    .context("应用停止回执")?
+            }
+            _ => {}
+        }
+    }
     if let Event::Heartbeat(heartbeat) = &event {
         persist_heartbeat(
             &mut tx,
@@ -205,6 +227,10 @@ fn event_json(
         Event::Fault { port, code } => {
             data["Port"] = json!(port);
             data["FaultCode"] = json!(code);
+        }
+        Event::Start { port, code } | Event::Stop { port, code } => {
+            data["Port"] = json!(port);
+            data["ResultCode"] = json!(code);
         }
         Event::Clock => {}
     }

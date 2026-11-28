@@ -13,6 +13,10 @@ pub const HEARTBEAT: u8 = 0xa4;
 pub const HEARTBEAT_SETTING_REPLY: u8 = 0xa7;
 /// 设备请求平台时间的 A8。
 pub const TIME_REQUEST: u8 = 0xa8;
+/// 设备返回远程启动结果的 B8。
+pub const START_RECEIPT: u8 = 0xb8;
+/// 设备返回远程停止结果的 BA。
+pub const STOP_RECEIPT: u8 = 0xba;
 
 /// 注册报文中的设备身份与固件字段。
 #[derive(Debug, Eq, PartialEq)]
@@ -252,5 +256,27 @@ pub fn fault_reply(session: [u8; 6], port: u8) -> Frame {
         command: FAULT_ACK,
         session,
         data: vec![0, port],
+    }
+}
+
+/// B8/BA 设备回执，命令会话号由外层帧承载。
+#[derive(Debug, Eq, PartialEq)]
+pub struct CommandReceipt {
+    /// 报告中的端口号，需与已持久命令匹配才能更新状态。
+    pub port: u8,
+    /// 协议原始结果码，由命令类型解释。
+    pub code: u8,
+}
+
+/// 解码固定两字节结果及端口。状态一致性由 Gateway 阶段校验。
+pub fn parse_command_receipt(frame: &Frame) -> Result<CommandReceipt, FrameError> {
+    match frame.data.as_slice() {
+        [code, port] if matches!(frame.command, START_RECEIPT | STOP_RECEIPT) => {
+            Ok(CommandReceipt {
+                port: *port,
+                code: *code,
+            })
+        }
+        _ => Err(FrameError::Payload("B8/BA 指令回执")),
     }
 }

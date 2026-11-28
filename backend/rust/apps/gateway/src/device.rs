@@ -311,6 +311,21 @@ async fn exchange(
                 )
                 .await?;
             }
+            platform::START_RECEIPT | platform::STOP_RECEIPT => {
+                let report = platform::parse_command_receipt(&frame)?;
+                let event = if frame.command == platform::START_RECEIPT {
+                    Event::Start {
+                        port: report.port,
+                        code: report.code,
+                    }
+                } else {
+                    Event::Stop {
+                        port: report.port,
+                        code: report.code,
+                    }
+                };
+                repo::record_event(db, board, &frame, event, now).await?;
+            }
             command => tracing::debug!(%command, "设备指令暂未接入"),
         }
     }
