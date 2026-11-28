@@ -6,6 +6,7 @@ mod evidence;
 mod faults;
 mod process;
 mod sessions;
+mod settlement;
 mod status;
 
 use std::{borrow::Cow, sync::Arc};
@@ -59,6 +60,15 @@ pub fn router(pool: MySqlPool, token: String, latest: Arc<LatestSamples>) -> Rou
         )
         .route("/api/v1/internal/charging-evidence", post(evidence::batch))
         .route("/api/v1/internal/end-events", get(end_events::list))
+        .route(
+            "/api/v1/internal/charge-end-deliveries/freeze",
+            post(settlement::freeze),
+        )
+        .route(
+            "/api/v1/internal/device-events/mark-processed",
+            post(settlement::mark),
+        )
+        .route("/api/v1/internal/ports/release", post(settlement::release))
         .route(
             "/api/v1/internal/devices/{device_id}/meter-samples",
             get(end_events::meter),

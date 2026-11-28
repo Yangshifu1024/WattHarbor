@@ -17,7 +17,7 @@ hex = "0.4"
 protocol-dc589 = { workspace = true, features = ["tcp"] }
 redis.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
 sha2 = "0.11"
 sqlx.workspace = true
 subtle = "2"
