@@ -1,6 +1,9 @@
 //! Gateway 内部 HTTP 契约、服务令牌与统一响应。
 
+mod evidence;
 mod process;
+
+use std::borrow::Cow;
 
 use axum::{
     Extension, Json, Router,
@@ -8,7 +11,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -24,7 +27,7 @@ struct RequestId(String);
 #[derive(Serialize)]
 struct Envelope<'a, T> {
     code: u16,
-    message: &'static str,
+    message: &'a str,
     data: T,
     request_id: &'a str,
     trace_id: &'a str,
@@ -38,6 +41,11 @@ pub fn router(pool: MySqlPool, token: String) -> Router {
             "/api/v1/internal/charge-orders/{order_no}/process",
             get(process::get),
         )
+        .route(
+            "/api/v1/internal/devices/{device_id}/charging-samples",
+            get(evidence::single),
+        )
+        .route("/api/v1/internal/charging-evidence", post(evidence::batch))
         .route_layer(middleware::from_fn_with_state(expected, authenticate))
         .with_state(pool)
         .fallback(async |Extension(id): Extension<RequestId>| {
@@ -122,7 +130,7 @@ fn respond<T: Serialize>(
     id: &RequestId,
     status: StatusCode,
     code: u16,
-    message: &'static str,
+    message: &str,
     data: T,
 ) -> Response {
     let body = Envelope {
@@ -133,4 +141,29 @@ fn respond<T: Serialize>(
         trace_id: &id.0,
     };
     (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+}
+
+/// 保留原 URL 顺序，读取单值参数时返回首个值。
+struct Parameters<'a>(Vec<(Cow<'a, str>, Cow<'a, str>)>);
+
+impl<'a> Parameters<'a> {
+    fn new(raw: Option<&'a str>) -> Self {
+        Self(form_urlencoded::parse(raw.unwrap_or_default().as_bytes()).collect())
+    }
+
+    fn first(&self, key: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_ref())
+    }
+}
+
+/// ID 按无符号十进制解析，不接受符号与空白。
+fn unsigned(input: &str) -> Option<u64> {
+    if input.bytes().all(|byte| byte.is_ascii_digit()) {
+        input.parse().ok()
+    } else {
+        None
+    }
 }

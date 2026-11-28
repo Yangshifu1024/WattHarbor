@@ -11,7 +11,7 @@ use serde_json::Value;
 use sqlx::{MySql, MySqlPool, QueryBuilder, Row};
 use time::{OffsetDateTime, PrimitiveDateTime};
 
-use super::{RequestId, respond};
+use super::{Parameters, RequestId, respond, unsigned};
 
 /// 可选的订单和设备筛选，以及总览的分页限制。
 struct Filters<'a> {
@@ -61,15 +61,8 @@ pub(super) async fn get(
     if order_no.trim().is_empty() || order_no.len() > 64 {
         return bad_request("订单编号无效");
     }
-    let parameters: Vec<_> =
-        form_urlencoded::parse(raw.as_deref().unwrap_or_default().as_bytes()).collect();
-    let value = |key: &str| {
-        parameters
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value.as_ref())
-    };
-    let filters = match filters(value) {
+    let parameters = Parameters::new(raw.as_deref());
+    let filters = match filters(|key| parameters.first(key)) {
         Ok(filters) => filters,
         Err(message) => return bad_request(message),
     };
@@ -129,15 +122,6 @@ fn filters<'a>(value: impl Fn(&str) -> Option<&'a str>) -> Result<Filters<'a>, &
         device_id,
         port,
     })
-}
-
-/// 设备标识和游标均按无符号十进制解析，不接受符号或空白。
-fn unsigned(input: &str) -> Option<u64> {
-    input
-        .bytes()
-        .all(|byte| byte.is_ascii_digit())
-        .then(|| input.parse().ok())
-        .flatten()
 }
 
 /// 多取一点检查下一页。保留数据库里的完整整数 ID，计量仅在响应边界转换为 W 和 kWh。
