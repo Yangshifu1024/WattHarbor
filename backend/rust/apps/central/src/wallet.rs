@@ -31,6 +31,37 @@ pub async fn lock(tx: &mut Transaction<'_, MySql>, user: u64) -> Result<LockedWa
 }
 
 impl LockedWallet {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// 渠道已确认成功时同时冲减预占和余额，确认关闭时只解除预占。
+    pub async fn finish_channel_refund(
+        &mut self,
+        tx: &mut Transaction<'_, MySql>,
+        cents: i64,
+        succeeded: Option<&str>,
+    ) -> Result<(), Error> {
+        if cents <= 0 || self.frozen < cents || self.balance < self.frozen {
+            return Err(Error::InvalidBalance);
+        }
+        let balance = self.balance - if succeeded.is_some() { cents } else { 0 };
+        let frozen = self.frozen - cents;
+        sqlx::query(
+            "UPDATE wallet_account SET balance_cents = ?, frozen_cents = ?, version = version + 1 WHERE id = ?",
+        ).bind(balance).bind(frozen).bind(self.id).execute(&mut **tx).await?;
+        if let Some(refund) = succeeded {
+            sqlx::query(
+                "INSERT INTO wallet_txn (txn_no, user_id, wallet_account_id, direction, amount_cents, balance_after_cents, biz_type, biz_ref, note, created_month) \
+                 VALUES (?, ?, ?, 'out', ?, ?, 'refund', ?, 'provider refund succeeded', UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)",
+            ).bind(format!("RF{refund}")).bind(self.user).bind(self.id).bind(cents).bind(balance).bind(refund)
+                .execute(&mut **tx).await?;
+        }
+        self.balance = balance;
+        self.frozen = frozen;
+        Ok(())
+    }
+
     /// 退回已支付的余额，以稳定退款号记流水。冻结钱包同样可接收退款，冻结金额保持原值。
     pub async fn refund(
         &mut self,

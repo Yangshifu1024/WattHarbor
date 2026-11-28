@@ -23,6 +23,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use crate::{
     admin, charging,
     jwt::Jwt,
+    refunds::{Mode as PaymentMode, Refunds},
     user::{self, LoginMode},
 };
 
@@ -57,6 +58,9 @@ pub struct Config {
     gateway_remote_url: Option<String>,
     #[arg(long, env = "LOGIN_MODE", default_value = "wechat")]
     login_mode: LoginMode,
+    /// 支付渠道停用时仍保留持久退款任务，模拟渠道只执行模拟交易。
+    #[arg(long, env = "PAYMENT_MODE", default_value = "disabled")]
+    payment_mode: PaymentMode,
     #[arg(long, env = "WECHAT_APPID", hide_env_values = true)]
     wechat_app_id: Option<String>,
     #[arg(long, env = "WECHAT_SECRET", hide = true, hide_env_values = true)]
@@ -198,8 +202,10 @@ pub async fn run(config: Config) -> Result<()> {
             operations.clone(),
         ))
         .layer(middleware::from_fn(trace));
+    let refunds = Refunds::new(db.clone(), config.payment_mode);
     let internal_routes = checks
         .merge(charging::internal_router(db.clone(), &config.service_token))
+        .merge(refunds.router(&config.service_token))
         .layer(middleware::from_fn(trace));
     let (http, internal) = tokio::try_join!(
         async {
@@ -230,6 +236,9 @@ pub async fn run(config: Config) -> Result<()> {
     if let Some((gateway, ready)) = gateway.zip(sync_ready) {
         services.spawn(charging::run_billing(db.clone(), stop.clone()));
         services.spawn(charging::run_sync(db.clone(), gateway, ready, stop.clone()));
+        if refunds.enabled() {
+            services.spawn(refunds.run(stop.clone()));
+        }
     }
     let mut result = tokio::select! {
         result = shutdown_signal() => result,

@@ -5,6 +5,7 @@ mod charging;
 mod jwt;
 mod migrations;
 mod outbox;
+mod refunds;
 mod server;
 mod session;
 mod user;
