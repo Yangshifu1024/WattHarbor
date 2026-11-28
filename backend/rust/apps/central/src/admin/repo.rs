@@ -3,7 +3,7 @@
 use std::future::Future;
 
 use serde::Serialize;
-use sqlx::{MySql, MySqlPool, Row, Transaction, mysql::MySqlRow};
+use sqlx::{MySql, MySqlConnection, MySqlPool, Row, Transaction, mysql::MySqlRow};
 use time::{Duration, OffsetDateTime, PrimitiveDateTime};
 
 use super::{
@@ -320,15 +320,22 @@ impl Profile {
 
 /// 读取当前业务角色和生效权限，令牌内角色声明不参与授权。
 pub(super) async fn profile(pool: &MySqlPool, id: u64) -> Result<Profile, Error> {
+    profile_in(&mut *pool.acquire().await?, id).await
+}
+
+pub(super) async fn profile_in(
+    connection: &mut MySqlConnection,
+    id: u64,
+) -> Result<Profile, Error> {
     let row = sqlx::query(
         "SELECT a.auth_version, a.username, a.display_name, r.code, r.name, r.id AS role_id, a.mfa_enabled \
          FROM admin_user a JOIN role r ON r.id = a.role_id AND r.deleted_at IS NULL \
          WHERE a.id = ? AND a.status = 'active' AND a.deleted_at IS NULL LIMIT 1",
-    ).bind(id).fetch_optional(pool).await?.ok_or(Error::Credentials)?;
+    ).bind(id).fetch_optional(&mut *connection).await?.ok_or(Error::Credentials)?;
     let role_id: u64 = row.try_get("role_id")?;
     let mut permissions: Vec<String> = sqlx::query_scalar(
         "SELECT p.code FROM permission p JOIN role_permission r ON r.permission_id = p.id WHERE r.role_id = ? ORDER BY p.code",
-    ).bind(role_id).fetch_all(pool).await?;
+    ).bind(role_id).fetch_all(&mut *connection).await?;
     permissions.retain(|code| !retired(code));
     Ok(Profile {
         id,

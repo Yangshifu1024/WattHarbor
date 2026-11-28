@@ -99,6 +99,18 @@ pub(crate) enum Mode {
 }
 
 impl Mode {
+    pub(crate) fn known(code: &str) -> bool {
+        matches!(
+            code,
+            "server_realtime_power"
+                | "server_max_power"
+                | "server_energy"
+                | "device_duration"
+                | "device_energy"
+                | "device_power"
+        )
+    }
+
     fn server_basis(self) -> Option<&'static str> {
         match self {
             Self::ServerRealtimePower => Some("realtime_power"),
@@ -286,29 +298,43 @@ impl Scheme {
     }
 
     fn validate(&self) -> Result<(), Error> {
+        self.validate_input().map_err(|_| Error::Invalid)
+    }
+
+    /// 运营接口与导入共用的方案校验，返回可向操作员公开的原因。
+    pub(crate) fn validate_input(&self) -> Result<(), &'static str> {
         let maximum = minutes_or_default(self.policy.max_minutes);
         let card_maximum = minutes_or_default(self.card.max_minutes);
-        if !(1..=64).contains(&self.name.chars().count())
-            || self.remark.chars().count() > 255
-            || !(1..=99).contains(&self.packages.len())
-            || !(60..=4320).contains(&maximum)
-            || !(60..=4320).contains(&card_maximum)
-            || !(0..=i32::from(maximum)).contains(&self.policy.free_minutes)
+        if !(1..=64).contains(&self.name.chars().count()) || self.remark.chars().count() > 255 {
+            return Err("请填写方案名称（最多64字）及有效说明");
+        }
+        if !(1..=99).contains(&self.packages.len()) {
+            return Err("请配置1～99个支付套餐");
+        }
+        if !(60..=4320).contains(&maximum) || !(60..=4320).contains(&card_maximum) {
+            return Err("金额与刷卡时长上限须为1～72小时");
+        }
+        if !(0..=i32::from(maximum)).contains(&self.policy.free_minutes)
             || !(0..=MAX_RATE_CENTS).contains(&self.policy.min_electric_cents)
-            || self.policy.loss_rate_bp != 0
-            || !matches!(self.policy.channel_bp, 0 | 10000)
         {
-            return Err(Error::Invalid);
+            return Err("免费时长或最低电费无效");
+        }
+        if self.policy.loss_rate_bp != 0 || !matches!(self.policy.channel_bp, 0 | 10000) {
+            return Err("损耗与渠道系数组合规则尚未确认，当前请关闭损耗并使用1倍系数");
         }
         if let Some(amount) = &self.amount {
-            tariff::validate(amount, &AmountPolicy::default())?;
+            if amount.algorithm.server_basis().is_none() {
+                return Err("金额模式须选择最大功率、实时功率或电量算法");
+            }
+            tariff::validate(amount, &AmountPolicy::default())
+                .map_err(|_| "请完整填写全天时段及电费、服务费，功率档位须递增")?;
         }
         if let Some(energy) = &self.energy
             && (!(0..=MAX_RATE_CENTS).contains(&energy.electric_cents)
                 || !(0..=MAX_RATE_CENTS).contains(&energy.service_cents)
                 || energy.electric_cents + energy.service_cents == 0)
         {
-            return Err(Error::Invalid);
+            return Err("请填写设备电量的固定电费与服务费单价");
         }
         let mut ids = std::collections::BTreeSet::new();
         let mut has_amount = false;
@@ -318,9 +344,8 @@ impl Scheme {
             if !(1..=99).contains(&package.id)
                 || !ids.insert(package.id)
                 || !(1..=64).contains(&package.name.chars().count())
-                || !(1..=MAX_RATE_CENTS).contains(&package.price_cents)
             {
-                return Err(Error::Invalid);
+                return Err("套餐编号须唯一（1～99），名称不能为空");
             }
             match package.mode.as_str() {
                 "amount" => {
@@ -329,38 +354,47 @@ impl Scheme {
                         || package.minutes != 0
                         || package.kwh != 0
                         || package.price_cents < self.policy.min_electric_cents
+                        || !(1..=MAX_RATE_CENTS).contains(&package.price_cents)
                     {
-                        return Err(Error::Invalid);
+                        return Err("金额套餐须绑定金额算法，价格不能低于最低电费");
                     }
                 }
                 "duration" => {
-                    if !(1..=4320).contains(&package.minutes) || package.kwh != 0 {
-                        return Err(Error::Invalid);
+                    if !(1..=4320).contains(&package.minutes)
+                        || package.kwh != 0
+                        || !(1..=MAX_RATE_CENTS).contains(&package.price_cents)
+                    {
+                        return Err("时长套餐须填写价格与1～4320分钟");
                     }
                     if self.card.package_id == package.id {
-                        has_card = package.minutes <= card_maximum;
+                        has_card = true;
+                        if package.minutes > card_maximum {
+                            return Err("刷卡套餐不能超过累计上限");
+                        }
                     }
                 }
                 "energy" => {
                     has_energy = true;
-                    let energy = self.energy.as_ref().ok_or(Error::Invalid)?;
+                    let Some(energy) = &self.energy else {
+                        return Err("电量套餐须为1～65整数度并配置固定单价");
+                    };
+                    if !(1..=65).contains(&package.kwh) || package.minutes != 0 {
+                        return Err("电量套餐须为1～65整数度并配置固定单价");
+                    }
                     let expected =
                         i64::from(package.kwh) * (energy.electric_cents + energy.service_cents);
-                    if !(1..=65).contains(&package.kwh)
-                        || package.minutes != 0
-                        || package.price_cents != expected
-                    {
-                        return Err(Error::Invalid);
+                    if package.price_cents != expected || package.price_cents > MAX_RATE_CENTS {
+                        return Err("电量套餐价格必须由度数及电费、服务费自动计算");
                     }
                 }
-                _ => return Err(Error::Invalid),
+                _ => return Err("套餐仅支持金额、时长、电量"),
             }
         }
-        if !has_card
-            || (self.amount.is_some() && !has_amount)
-            || (self.energy.is_some() && !has_energy)
-        {
-            return Err(Error::Invalid);
+        if (self.amount.is_some() && !has_amount) || (self.energy.is_some() && !has_energy) {
+            return Err("已启用的模式必须配置支付套餐");
+        }
+        if !has_card {
+            return Err("刷卡须明确选择一个已有时长套餐");
         }
         Ok(())
     }

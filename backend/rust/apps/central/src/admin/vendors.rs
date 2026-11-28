@@ -45,13 +45,13 @@ pub(super) fn routes() -> Router<Service> {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Vendor {
+pub(super) struct Vendor {
     id: u64,
     vendor_code: String,
     vendor_name: String,
-    adapter_class: String,
-    protocol: String,
-    status: String,
+    pub(super) adapter_class: String,
+    pub(super) protocol: String,
+    pub(super) status: String,
     #[serde(default, with = "time::serde::rfc3339::option")]
     enabled_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
@@ -325,7 +325,11 @@ fn vendor_request(gateway: &Client, method: Method, vendor: u64) -> RequestBuild
     gateway.request(method, &["api", "v1", "internal", "vendors", &number])
 }
 
-async fn get_vendor(gateway: &Client, id: &RequestId, vendor: u64) -> Result<Vendor, RemoteError> {
+pub(super) async fn get_vendor(
+    gateway: &Client,
+    id: &RequestId,
+    vendor: u64,
+) -> Result<Vendor, RemoteError> {
     let row: Vendor = call(vendor_request(gateway, Method::GET, vendor), id).await?;
     if !row.valid() || row.id != vendor {
         return Err(RemoteError::Unavailable);
@@ -341,13 +345,13 @@ struct Wire<T> {
     data: Option<T>,
 }
 
-enum RemoteError {
+pub(super) enum RemoteError {
     Business(StatusCode, u16, String),
     Unavailable,
 }
 
 impl RemoteError {
-    fn response(self, id: &RequestId) -> Response {
+    pub(super) fn response(self, id: &RequestId) -> Response {
         match self {
             Self::Business(status, code, message) => {
                 respond(id, status, code, &message, Value::Null)

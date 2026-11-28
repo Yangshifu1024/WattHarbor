@@ -712,6 +712,12 @@ Central 管理站点基础资料、营业状态和经纬度，沿用后台权限
 
 实际双 Central、Gateway、MySQL 和 Redis 验证八路并发编辑仅接受一次、等待设备锁期间撤销范围、旧标签、秒的小数精度、摘要缺失、审计失败回滚以及中央停用后 Gateway 配置保持可用。Go 与 Rust 使用同一设备摘要和范围时，设备列表和详情逐字段一致。
 
+### Central 设备批量导入实施记录
+
+Central 校验账号范围、厂商协议和新设备的站点计费兼容性，按请求号保存受理与首次配置。开通按设备编号排序并验证 Gateway 确认整批。任务锁内使用已保存清单重试，中央资料与完成状态和审计同事务。[后台导入 API](../../../backend/rust/apps/central/src/admin/device_imports.rs) · [导入事务](../../../backend/rust/apps/central/src/admin/device_imports/repo.rs)
+
+双 Central 和 Gateway 联调通过八路相同请求、反向重叠设备清单、首配覆盖保护、不同操作者重放、网关拒绝超过 20 路和中央完成失败后的恢复。Go 可重放 Rust 完成任务，Rust 可重放 Go 完成任务，设备与端口没有重复创建。使用全新三库和 Redis 从头执行了 Go 基线迁移和真库回归。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |
