@@ -22,6 +22,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
     admin, charging,
+    charging::pricing::Catalogue,
     discovery::Discovery,
     jwt::Jwt,
     payment_channel::{Mode as PaymentMode, WechatConfig},
@@ -204,6 +205,7 @@ pub async fn run(config: Config) -> Result<()> {
             sync_ready: sync_ready.clone(),
         });
     let discovery = Discovery::new(db.clone(), gateway.clone());
+    let catalogue = Catalogue::new(db.clone(), discovery.clone());
     let public = checks
         .clone()
         .merge(user::router(
@@ -214,6 +216,7 @@ pub async fn run(config: Config) -> Result<()> {
         ))
         .merge(payments.public_router())
         .merge(discovery.router())
+        .merge(catalogue.router())
         .merge(admin::router(
             db.clone(),
             cache,

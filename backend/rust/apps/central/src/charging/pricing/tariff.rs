@@ -47,7 +47,7 @@ impl Period {
     }
 }
 
-fn validate(amount: &Amount, policy: &AmountPolicy) -> Result<(), Error> {
+pub(super) fn validate(amount: &Amount, policy: &AmountPolicy) -> Result<(), Error> {
     let valid_cents = |cents| (0..=MAX_RATE_CENTS).contains(&cents);
     if !(0..=1440).contains(&policy.free_minutes)
         || !valid_cents(policy.min_electric_cents)

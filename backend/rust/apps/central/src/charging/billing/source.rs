@@ -5,11 +5,11 @@ use serde_json::{Value, json};
 use sqlx::{MySql, Row, Transaction, types::Json};
 use time::{Duration, PrimitiveDateTime, format_description::well_known::Rfc3339};
 
-use super::{
-    Error,
-    pricing::{self, Fee, Meter, Offer, Rule},
+use super::Error;
+use crate::charging::{
+    end::EndMeter,
+    pricing::{self, Display, Fee, Meter, Offer, Rule},
 };
-use crate::charging::end::EndMeter;
 
 #[derive(Serialize)]
 pub(super) struct Source {
@@ -56,20 +56,6 @@ impl Source {
         )
         .map_err(Error::Pricing)
     }
-}
-
-#[derive(Default, Deserialize, Serialize)]
-#[serde(default)]
-pub(super) struct Display {
-    show_energy: bool,
-    show_power: bool,
-    show_tariff: bool,
-    pub show_fee_split: bool,
-    fee_split_inline: bool,
-    pub show_fee_on_end: bool,
-    show_method: bool,
-    show_rule: bool,
-    hide_unit: bool,
 }
 
 struct Order {

@@ -432,7 +432,7 @@ Central 自动同步 Gateway 的平台及在线卡结束事件。采样范围为
 
 ### Central 费用计算实施记录
 
-Central 按订单冻结的金额、时长或电量套餐计算费用。金额套餐沿用北京时间费率、功率档、整场完整分钟、分项四舍五入和预付上限。计费同时读取首个截止点、在线卡累计购买、人工定价和批准的修正分段。计算、来源回执和待入账投递同事务保存，计量不足按任务代际转人工。[计费调度](../../../backend/rust/apps/central/src/charging/billing.rs) · [定价](../../../backend/rust/apps/central/src/charging/billing/pricing.rs)
+Central 按订单冻结的金额、时长或电量套餐计算费用。金额套餐沿用北京时间费率、功率档、整场完整分钟、分项四舍五入和预付上限。计费同时读取首个截止点、在线卡累计购买、人工定价和批准的修正分段。计算、来源回执和待入账投递同事务保存，计量不足按任务代际转人工。[计费调度](../../../backend/rust/apps/central/src/charging/billing.rs) · [定价](../../../backend/rust/apps/central/src/charging/pricing.rs)
 
 真实 MySQL 下两个 Rust Central 并发得到十份唯一结果，覆盖三种金额计费算法、时长、电量、在线卡累计、预算冻结和人工修正。缺分段进入核实，重复计算号触发整体回滚并可按原编号重试。原 Go 计费代码可复用这十份计算凭证，三项金额逐笔一致。入账、退款及账单发放待接入。
 
@@ -477,6 +477,12 @@ Central 在用户和钱包锁内创建充值申请，沿用 Go 的数据库 Snow
 Central 接收原匿名扫码解析及端口查询，支持裸码或含唯一 `code` 的 HTTPS 二维码。链接只用来读取编码，设备数据经内网 Gateway 查询。Central 按自己的设备运营状态限制可用性，保留在线和端口物理状态。[扫码发现](../../../backend/rust/apps/central/src/discovery.rs)
 
 实际 DC589 模拟设备验证了设备码、端口码、HTTPS 查询、异常 URL、缺失设备和运营故障。故障设备仍报告物理在线和空闲，端口变为不可用。原 Go 发现服务从同一 Rust Gateway 和 MySQL 读取时，返回数据与 Rust Central 一致。
+
+### Central 扫码报价实施记录
+
+Central 根据端口所属站点读取生效的完整计价方案。设备专属规则优先生效，没有有效覆盖时读取站点规则。报价沿用套餐编号、展示和满充自停策略，由 Central 核对设备协议支持范围。[扫码报价](../../../backend/rust/apps/central/src/charging/pricing/catalogue.rs)
+
+实际 DC589 模拟设备、Rust Gateway 和隔离 MySQL 上验证了时长、电量和金额套餐，覆盖超过 JavaScript 安全整数范围的套餐编号、已过期和未来生效的规则、异常计价配置、协议不支持和运营停用。Go 和 Rust 对同一发布方案的三种报价逐字段一致。
 
 ## 实施顺序
 

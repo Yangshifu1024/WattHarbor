@@ -2,7 +2,6 @@
 
 mod bill;
 mod delivery;
-mod pricing;
 mod source;
 
 use std::time::Duration;
@@ -19,7 +18,8 @@ use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use self::{pricing::Fee, source::Source};
+use self::source::Source;
+use super::pricing::{self, Fee};
 
 const METER_REVIEW: &str = "实际计量或计费快照需核实";
 const RETRY: &str = "计费依赖暂不可用，等待重试";

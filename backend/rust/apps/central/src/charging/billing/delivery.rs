@@ -7,11 +7,12 @@ use serde_json::{Value, json};
 use sqlx::{MySql, MySqlPool, Row, Transaction, types::Json};
 use time::PrimitiveDateTime;
 
-use super::{Error, calculation_number, event_id_for, pricing::Fee, source, utc_now};
+use super::{Error, calculation_number, event_id_for, source, utc_now};
 use crate::{
     charging::{
         funding::{self, Refund},
         lifecycle,
+        pricing::Fee,
     },
     marketing, outbox, wallet,
 };

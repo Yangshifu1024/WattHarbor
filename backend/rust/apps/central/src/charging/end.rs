@@ -65,7 +65,7 @@ pub(super) struct EndMeter {
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub(super) struct MeterSegment {
+pub(crate) struct MeterSegment {
     #[serde(
         default = "go_zero_time",
         deserialize_with = "meter_time",

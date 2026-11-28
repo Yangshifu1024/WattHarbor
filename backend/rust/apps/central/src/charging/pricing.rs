@@ -1,6 +1,9 @@
 //! 以订单冻结的套餐和费率结算，电量按实测分段，金额精确到分。
 
+mod catalogue;
 mod tariff;
+
+pub(crate) use catalogue::Catalogue;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,7 +15,7 @@ const MAX_RATE_CENTS: i64 = 1_000_000;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Default)]
 #[serde(default)]
-pub(super) struct Fee {
+pub(crate) struct Fee {
     pub basis: String,
     pub electric_cents: i64,
     pub service_cents: i64,
@@ -23,7 +26,7 @@ pub(super) struct Fee {
 }
 
 impl Fee {
-    pub(super) fn split(electric_cents: i64, service_cents: i64) -> Result<Self, Error> {
+    pub(crate) fn split(electric_cents: i64, service_cents: i64) -> Result<Self, Error> {
         if electric_cents < 0 || service_cents < 0 {
             return Err(Error::Invalid);
         }
@@ -40,7 +43,7 @@ impl Fee {
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub(super) enum Error {
+pub(crate) enum Error {
     #[error("冻结计价配置无效")]
     Invalid,
     #[error("实测计量需要核实")]
@@ -48,7 +51,7 @@ pub(super) enum Error {
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub(super) struct Meter {
+pub(crate) struct Meter {
     #[serde(default, skip_serializing_if = "is_false")]
     pub review_required: bool,
     #[serde(with = "time::serde::rfc3339")]
@@ -69,9 +72,9 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Mode {
+pub(crate) enum Mode {
     ServerRealtimePower,
     ServerMaxPower,
     ServerEnergy,
@@ -83,13 +86,21 @@ pub(super) enum Mode {
     Invalid,
 }
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
-pub(super) struct Offer {
+pub(crate) struct Offer {
+    #[serde(skip_serializing_if = "default_value")]
     pub server_duration: bool,
+    #[serde(skip_serializing_if = "default_value")]
     pub package_id: u64,
+    #[serde(skip_serializing_if = "default_value")]
     pub purchase_count: u16,
+    #[serde(skip_serializing_if = "default_value")]
     pub energy_wh: u32,
+    #[serde(skip_serializing_if = "default_value")]
+    max_minutes: u16,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    device_id: String,
     pub id: u64,
     pub station_id: u64,
     pub name: String,
@@ -99,7 +110,7 @@ pub(super) struct Offer {
 }
 
 impl Offer {
-    pub(super) fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         (!self.server_duration || self.mode == "duration")
             && self.id > 0
             && self.station_id > 0
@@ -120,7 +131,7 @@ impl Offer {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Rule {
+pub(crate) struct Rule {
     pub rule_id: u64,
     pub station_id: u64,
     pub version: u32,
@@ -129,7 +140,7 @@ pub(super) struct Rule {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub(super) struct RuleSpec {
+pub(crate) struct RuleSpec {
     pub mode: Mode,
     pub scheme: Option<Scheme>,
     pub time_charge: Option<TimeCharge>,
@@ -137,7 +148,8 @@ pub(super) struct RuleSpec {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub(super) struct TimeCharge {
+pub(crate) struct TimeCharge {
+    stop_when_full: bool,
     pub max_minutes: u16,
     float_power_deci_watts: u16,
     float_seconds: u16,
@@ -145,7 +157,10 @@ pub(super) struct TimeCharge {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub(super) struct Scheme {
+pub(crate) struct Scheme {
+    name: String,
+    remark: String,
+    display: Display,
     packages: Vec<Package>,
     amount: Option<Amount>,
     energy: Option<Energy>,
@@ -158,9 +173,11 @@ pub(super) struct Scheme {
 #[serde(default)]
 struct Package {
     id: u64,
+    name: String,
     mode: String,
     price_cents: i64,
     minutes: u16,
+    kwh: u16,
 }
 
 #[derive(Default, Deserialize)]
@@ -180,6 +197,8 @@ struct Energy {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct AmountPolicy {
+    loss_rate_bp: i32,
+    channel_bp: i32,
     free_minutes: i32,
     min_electric_cents: i64,
     max_minutes: u16,
@@ -188,10 +207,140 @@ struct AmountPolicy {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct CardPolicy {
+    package_id: u64,
     max_minutes: u16,
 }
 
-pub(super) fn price(scheme: &Scheme, offer: &Offer, meter: &Meter) -> Result<Fee, Error> {
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct Display {
+    show_energy: bool,
+    show_power: bool,
+    show_tariff: bool,
+    pub show_fee_split: bool,
+    fee_split_inline: bool,
+    pub show_fee_on_end: bool,
+    show_method: bool,
+    show_rule: bool,
+    hide_unit: bool,
+}
+
+fn default_value<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+impl Scheme {
+    fn validate(&self) -> Result<(), Error> {
+        let maximum = minutes_or_default(self.policy.max_minutes);
+        let card_maximum = minutes_or_default(self.card.max_minutes);
+        if !(1..=64).contains(&self.name.chars().count())
+            || self.remark.chars().count() > 255
+            || !(1..=99).contains(&self.packages.len())
+            || !(60..=4320).contains(&maximum)
+            || !(60..=4320).contains(&card_maximum)
+            || !(0..=i32::from(maximum)).contains(&self.policy.free_minutes)
+            || !(0..=MAX_RATE_CENTS).contains(&self.policy.min_electric_cents)
+            || self.policy.loss_rate_bp != 0
+            || !matches!(self.policy.channel_bp, 0 | 10000)
+        {
+            return Err(Error::Invalid);
+        }
+        if let Some(amount) = &self.amount {
+            tariff::validate(amount, &AmountPolicy::default())?;
+        }
+        if let Some(energy) = &self.energy
+            && (!(0..=MAX_RATE_CENTS).contains(&energy.electric_cents)
+                || !(0..=MAX_RATE_CENTS).contains(&energy.service_cents)
+                || energy.electric_cents + energy.service_cents == 0)
+        {
+            return Err(Error::Invalid);
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        let mut has_amount = false;
+        let mut has_energy = false;
+        let mut has_card = self.card.package_id == 0;
+        for package in &self.packages {
+            if !(1..=99).contains(&package.id)
+                || !ids.insert(package.id)
+                || !(1..=64).contains(&package.name.chars().count())
+                || !(1..=MAX_RATE_CENTS).contains(&package.price_cents)
+            {
+                return Err(Error::Invalid);
+            }
+            match package.mode.as_str() {
+                "amount" => {
+                    has_amount = true;
+                    if self.amount.is_none()
+                        || package.minutes != 0
+                        || package.kwh != 0
+                        || package.price_cents < self.policy.min_electric_cents
+                    {
+                        return Err(Error::Invalid);
+                    }
+                }
+                "duration" => {
+                    if !(1..=4320).contains(&package.minutes) || package.kwh != 0 {
+                        return Err(Error::Invalid);
+                    }
+                    if self.card.package_id == package.id {
+                        has_card = package.minutes <= card_maximum;
+                    }
+                }
+                "energy" => {
+                    has_energy = true;
+                    let energy = self.energy.as_ref().ok_or(Error::Invalid)?;
+                    let expected =
+                        i64::from(package.kwh) * (energy.electric_cents + energy.service_cents);
+                    if !(1..=65).contains(&package.kwh)
+                        || package.minutes != 0
+                        || package.price_cents != expected
+                    {
+                        return Err(Error::Invalid);
+                    }
+                }
+                _ => return Err(Error::Invalid),
+            }
+        }
+        if !has_card
+            || (self.amount.is_some() && !has_amount)
+            || (self.energy.is_some() && !has_energy)
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+
+    fn offers(&self, id: u64, station: u64, device: &str) -> Result<Vec<Offer>, Error> {
+        self.packages
+            .iter()
+            .map(|package| {
+                let offer = id
+                    .checked_mul(100)
+                    .and_then(|value| value.checked_add(package.id))
+                    .ok_or(Error::Invalid)?;
+                Ok(Offer {
+                    id: offer,
+                    package_id: package.id,
+                    station_id: station,
+                    device_id: device.to_owned(),
+                    name: package.name.clone(),
+                    mode: package.mode.clone(),
+                    price_cents: package.price_cents,
+                    duration_minutes: package.minutes,
+                    energy_wh: u32::from(package.kwh) * 1000,
+                    max_minutes: minutes_or_default(self.policy.max_minutes),
+                    ..Offer::default()
+                })
+            })
+            .collect()
+    }
+}
+
+fn minutes_or_default(value: u16) -> u16 {
+    if value == 0 { 600 } else { value }
+}
+
+pub(crate) fn price(scheme: &Scheme, offer: &Offer, meter: &Meter) -> Result<Fee, Error> {
     if meter.review_required {
         return Err(Error::Meter);
     }
@@ -258,7 +407,7 @@ pub(super) fn price(scheme: &Scheme, offer: &Offer, meter: &Meter) -> Result<Fee
 }
 
 /// 截点落在段中时，按原规则只允许缩短可证实的功率计费段。
-pub(super) fn cutoff(mode: Mode, meter: &mut Meter, at: OffsetDateTime) -> Result<(), Error> {
+pub(crate) fn cutoff(mode: Mode, meter: &mut Meter, at: OffsetDateTime) -> Result<(), Error> {
     if at >= meter.ended_at {
         return Ok(());
     }
