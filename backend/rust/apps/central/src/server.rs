@@ -12,7 +12,12 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use axum::{Router, extract::State, http::StatusCode, middleware, routing::get};
-use backend_infra::{http::trace, mysql, redis_stream, service_client};
+use backend_infra::{
+    http::trace,
+    mysql,
+    outbox::{self, Queue},
+    redis_stream, service_client,
+};
 use clap::Args;
 use ipnet::IpNet;
 use redis::aio::ConnectionManager;
@@ -52,6 +57,9 @@ pub struct Config {
     db_max_open_conns: u32,
     #[arg(long, env = "REDIS_CACHE_URL", hide = true, hide_env_values = true)]
     redis_url: String,
+    /// 配置后接管用户和后台业务 Outbox 发布。
+    #[arg(long, env = "REDIS_STREAM_URL", hide = true, hide_env_values = true)]
+    stream_url: Option<String>,
     #[arg(long, env = "JWT_SECRET", hide = true, hide_env_values = true)]
     jwt_secret: String,
     /// Gateway 内部请求使用相同令牌。
@@ -97,6 +105,7 @@ fn address(value: &str) -> Result<SocketAddr, std::net::AddrParseError> {
 struct Health {
     mysql: MySqlPool,
     cache: ConnectionManager,
+    stream: Option<ConnectionManager>,
     stop: CancellationToken,
     sync_ready: Option<Arc<AtomicBool>>,
 }
@@ -115,7 +124,16 @@ async fn ready(State(health): State<Health>) -> (StatusCode, &'static str) {
         biased;
         _ = health.stop.cancelled() => (StatusCode::SERVICE_UNAVAILABLE, "degraded"),
         outcome = timeout(Duration::from_secs(2), async {
-            tokio::try_join!(mysql::ping(&health.mysql), redis_stream::ping(&health.cache))
+            tokio::try_join!(
+                mysql::ping(&health.mysql),
+                redis_stream::ping(&health.cache),
+                async {
+                    if let Some(stream) = &health.stream {
+                        redis_stream::ping(stream).await?;
+                    }
+                    Ok(())
+                },
+            )
         }) => match outcome {
             Ok(Ok(_)) if !health.stop.is_cancelled() && ready_to_sync() => (StatusCode::OK, "ok"),
             _ => (StatusCode::SERVICE_UNAVAILABLE, "degraded"),
@@ -165,7 +183,7 @@ pub async fn run(config: Config) -> Result<()> {
         max_connections: config.db_max_open_conns,
         ..mysql::PoolLimits::default()
     };
-    let (db, cache) = tokio::try_join!(
+    let (db, cache, stream) = tokio::try_join!(
         mysql::connect(
             &config.database_url,
             &config.mysql_ca,
@@ -173,7 +191,18 @@ pub async fn run(config: Config) -> Result<()> {
             mysql::Isolation::RepeatableRead
         ),
         redis_stream::connect(&config.redis_url),
+        async {
+            match config.stream_url.as_deref().filter(|url| !url.is_empty()) {
+                Some(url) => Ok(Some(
+                    redis_stream::connect(url).await.context("连接业务事件流")?,
+                )),
+                None => Ok(None),
+            }
+        },
     )?;
+    if stream.is_some() {
+        tokio::try_join!(Queue::User.validate(&db), Queue::Admin.validate(&db))?;
+    }
     let channel = config
         .payment_mode
         .provider(config.wechat_app_id.as_deref(), config.wechat_payment)
@@ -204,6 +233,7 @@ pub async fn run(config: Config) -> Result<()> {
         .with_state(Health {
             mysql: db.clone(),
             cache: cache.clone(),
+            stream: stream.clone(),
             stop: stop.clone(),
             sync_ready: sync_ready.clone(),
         });
@@ -257,6 +287,15 @@ pub async fn run(config: Config) -> Result<()> {
             .await
             .context("Central HTTP 服务退出")
         });
+    }
+    if let Some(stream) = stream {
+        services.spawn(outbox::run(
+            db.clone(),
+            Queue::User,
+            stream.clone(),
+            stop.clone(),
+        ));
+        services.spawn(outbox::run(db.clone(), Queue::Admin, stream, stop.clone()));
     }
     if let Some((gateway, ready)) = gateway.zip(sync_ready) {
         services.spawn(charging::run_billing(db.clone(), stop.clone()));

@@ -538,6 +538,12 @@ Central 锁定钱包后按原充值主键顺序分摊退款，扣除已退及在
 
 隔离 MySQL、Redis 上验证了财务与客服的角色限制、权限即时撤销、四路并发审核和解冻、审计写入失败后的资金回滚，以及其他冻结保留。Go 可以重放 Rust 的审核与解冻回执，审计各一份。
 
+### Central 业务 Outbox 发布实施记录
+
+Central 配置 `REDIS_STREAM_URL` 后接管业务发布。会话继续使用 `REDIS_CACHE_URL`。发布器以 `user` 和 `admin` 来源分别领取原用户队列和后台队列，Gateway 共用发布事务并保留 `gateway` 来源。Redis 已接收但 MySQL 标记未提交时，下一次仍发送原事件编号。[发布事务](../../../backend/rust/crates/backend-infra/src/outbox.rs) · [Central 启动配置](../../../backend/rust/apps/central/src/server.rs)
+
+三库和单库的真实 MySQL、Redis 联调均覆盖两实例并发、跳过锁定行、排程、错误类型退避、数据库未确认时的重复事件和进程重启。实际 DC589 模拟设备保留独立设备来源。Redis 断线时就绪降级，恢复后后台事件按原编号继续发布。停用 Rust 后，Go 在同一数据库和 Stream 继续发布两类业务事件。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |

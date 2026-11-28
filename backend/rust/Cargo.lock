@@ -218,6 +218,8 @@ dependencies = [
  "subtle",
  "time",
  "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

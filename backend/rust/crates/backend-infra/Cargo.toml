@@ -16,6 +16,9 @@ serde_json.workspace = true
 sha2 = "0.11"
 sqlx.workspace = true
 subtle = "2"
+tokio = { workspace = true, features = ["macros", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+tracing = "0.1"
 
 [dev-dependencies]
 time.workspace = true
