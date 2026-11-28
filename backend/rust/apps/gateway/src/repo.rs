@@ -1,5 +1,7 @@
 //! 设备接入使用现有 Gateway MySQL 表与事件信封。
 
+mod process;
+
 use std::net::SocketAddr;
 
 use anyhow::{Context, Result, ensure};
@@ -124,6 +126,21 @@ pub async fn record_event(
             inserted.rows_affected() == 1,
         )
         .await?;
+        if inserted.rows_affected() == 1
+            && let Some(sample) = &heartbeat.telemetry
+            && !sample.meters.is_empty()
+        {
+            process::insert(
+                &mut tx,
+                &key,
+                device,
+                heartbeat.signal,
+                mysql_time(now),
+                sample,
+            )
+            .await
+            .context("保存订单充电过程")?;
+        }
     }
     tx.commit().await?;
     Ok(())
