@@ -8,6 +8,7 @@ mod feedback;
 mod invoices;
 mod mfa_settings;
 mod online_cards;
+mod order_events;
 mod payment_orders;
 mod repo;
 mod resource;
@@ -30,7 +31,10 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use backend_infra::http::{RequestId, respond};
+use backend_infra::{
+    http::{RequestId, respond},
+    service_client::Client,
+};
 use ipnet::IpNet;
 use redis::aio::ConnectionManager;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -95,6 +99,7 @@ struct Service {
     passwords: Passwords,
     trusted: Arc<[IpNet]>,
     tasks: TaskTracker,
+    gateway: Option<Client>,
 }
 
 /// 沿用现有启动配置，账号表含有效记录时保留原有凭据。
@@ -123,6 +128,7 @@ pub fn router(
     jwt: Arc<Jwt>,
     trusted: Vec<IpNet>,
     tasks: TaskTracker,
+    gateway: Option<Client>,
 ) -> Router {
     Router::new()
         .route("/api/v1/admin/auth/login", post(login))
@@ -139,6 +145,7 @@ pub fn router(
         .merge(faults::routes())
         .merge(roles::routes())
         .merge(users::routes())
+        .merge(order_events::routes())
         .route("/api/v1/admin/payment-orders", get(payment_orders::list))
         .route("/api/v1/admin/online-cards", get(online_cards::list))
         .route("/api/v1/admin/online-cards/bind", post(online_cards::bind))
@@ -163,6 +170,7 @@ pub fn router(
             passwords: Passwords::default(),
             trusted: trusted.into(),
             tasks,
+            gateway,
         })
 }
 

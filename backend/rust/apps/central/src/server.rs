@@ -259,6 +259,7 @@ pub async fn run(config: Config) -> Result<()> {
             jwt,
             trusted,
             operations.clone(),
+            gateway.clone(),
         ))
         .layer(middleware::from_fn(trace));
     let internal_routes = checks
