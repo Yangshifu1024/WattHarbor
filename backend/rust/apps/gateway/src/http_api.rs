@@ -1,5 +1,6 @@
 //! Gateway 内部 HTTP 契约、服务令牌与统一响应。
 
+mod compensation;
 mod curve;
 mod end_events;
 mod evidence;
@@ -74,6 +75,10 @@ pub fn router(
         .route("/api/v1/internal/start-results", get(sync::list))
         .route("/api/v1/internal/charge-orders/start", post(start::request))
         .route("/api/v1/internal/charge-orders/stop", post(stop::request))
+        .route(
+            "/api/v1/internal/charge-orders/{order_no}/compensate",
+            post(compensation::request),
+        )
         .route(
             "/api/v1/internal/start-results/mark-reported",
             post(sync::mark),

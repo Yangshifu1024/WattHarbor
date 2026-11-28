@@ -1,11 +1,8 @@
 //! 用户停机授权、命令持久化及到期重发。
 
-use std::time::Duration;
-
 use protocol_dc589::{Frame, platform};
 use serde::{Deserialize, Serialize};
 use sqlx::{MySql, MySqlPool, QueryBuilder, Row};
-use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -205,27 +202,8 @@ async fn mark_sent(pool: &MySqlPool, id: &str) -> Result<bool, sqlx::Error> {
     Ok(query.build().execute(pool).await?.rows_affected() == 1)
 }
 
-/// 每五秒读取一批到期停止命令，先筛选在线设备和原订单占用。
-pub async fn retry(
-    pool: MySqlPool,
-    registry: std::sync::Arc<Registry>,
-    stop: CancellationToken,
-) -> anyhow::Result<()> {
-    let mut tick = interval(Duration::from_secs(5));
-    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    tick.tick().await;
-    loop {
-        tokio::select! {
-            biased;
-            _ = stop.cancelled() => return Ok(()),
-            _ = tick.tick() => if let Err(error) = retry_batch(&pool, &registry, &stop).await {
-                tracing::warn!(%error, "用户停机重试查询失败");
-            },
-        }
-    }
-}
-
-async fn retry_batch(
+/// 读取一批到期停止命令，先筛选在线设备和原订单占用。
+pub(super) async fn retry_batch(
     pool: &MySqlPool,
     registry: &Registry,
     stop: &CancellationToken,

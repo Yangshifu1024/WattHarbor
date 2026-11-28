@@ -316,7 +316,13 @@ Gateway 经 `CENTRAL_INTERNAL_URL` 和服务令牌复查订单授权，先保存
 
 真实 MySQL 和 TCP 测试覆盖原用户校验、离线恢复、同会话重发和端口换单。使用授权测试服务和真实 Rust Simulator 验证了 B7/B8、B9/BA、BB/BC。
 
-待办包括 Gateway 的停止补偿及重试、设备开通、在线卡，以及 Central 的业务迁移。
+### Gateway 启动撤回与补偿实施记录
+
+补偿请求核对订单和启动命令，待下发的启动直接撤回。已发送启动进入补偿停止状态，离线时保留原会话，下次恢复后重发。重试先处理启动补偿，再处理用户停机，发送前仍须匹配原订单的端口占用。[补偿命令](../../../backend/rust/apps/gateway/src/commands/compensation.rs)
+
+真实 MySQL 和 TCP 验证覆盖待发撤回、离线恢复、失败后同会话重发、完成后的占用释放及换单保护。
+
+待办包括 Gateway 的厂商管理、设备开通、在线卡，以及 Central 的业务迁移。
 
 ## 实施顺序
 

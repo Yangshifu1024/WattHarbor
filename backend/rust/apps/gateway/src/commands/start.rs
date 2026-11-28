@@ -68,7 +68,7 @@ pub async fn start(
                 .await
                 .map_err(|error| CommandError::Dependency(error.into()))??;
                 command.status = "stopping".to_owned();
-                if mark_stop_sent(pool, &command.command_id).await? {
+                if mark_stop_sent(pool, &command.command_id, true).await? {
                     let _ = registry.send(&paid.device_id, command.stop).await;
                 }
             }
@@ -222,12 +222,17 @@ async fn prepare_compensation(pool: &MySqlPool, id: &str) -> Result<(), sqlx::Er
 }
 
 /// 记录补偿发送尝试前重新确认仍持有对应端口。SQL 事务结束后再写设备。
-async fn mark_stop_sent(pool: &MySqlPool, id: &str) -> Result<bool, sqlx::Error> {
+pub(super) async fn mark_stop_sent(
+    pool: &MySqlPool,
+    id: &str,
+    immediate: bool,
+) -> Result<bool, sqlx::Error> {
     let updated = sqlx::query(
         "UPDATE charge_command c JOIN device_port p ON p.id = c.port_id AND p.device_id = c.device_id AND p.port_no = c.port_no \
          SET c.stop_sent_at = UTC_TIMESTAMP(3) WHERE c.command_id = ? AND c.status = 'stopping' \
-         AND p.current_order_id = c.order_no AND p.status IN ('idle', 'charging')",
-    ).bind(id).execute(pool).await?;
+         AND p.current_order_id = c.order_no AND p.status IN ('idle', 'charging') \
+         AND (? OR c.stop_sent_at IS NULL OR c.stop_sent_at < TIMESTAMPADD(SECOND, -10, UTC_TIMESTAMP(3)))",
+    ).bind(id).bind(immediate).execute(pool).await?;
     Ok(updated.rows_affected() == 1)
 }
 
