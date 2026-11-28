@@ -1,5 +1,6 @@
 //! 用户登录、刷新、注销与档案服务。
 
+mod cards;
 mod nickname;
 mod order_curve;
 mod order_detail;
@@ -122,6 +123,11 @@ pub fn router(
             post(phone::bind).layer(DefaultBodyLimit::max(16 << 10)),
         )
         .route("/api/v1/user/phone/unbind", post(phone::unbind))
+        .route("/api/v1/user/cards", get(cards::list))
+        .route(
+            "/api/v1/user/cards/{card_no}/status",
+            post(cards::change).layer(DefaultBodyLimit::max(4 << 10)),
+        )
         .route(
             "/api/v1/user/charge/stop",
             post(stop::submit).layer(DefaultBodyLimit::max(16 << 10)),

@@ -259,6 +259,10 @@ pub async fn run(config: Config) -> Result<()> {
         ))
         .layer(middleware::from_fn(trace));
     let internal_routes = checks
+        .merge(crate::card::internal_router(
+            db.clone(),
+            &config.service_token,
+        ))
         .merge(charging::internal_router(db.clone(), &config.service_token))
         .merge(auto_stop.router(&config.service_token))
         .merge(refunds.router(&config.service_token))

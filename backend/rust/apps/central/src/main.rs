@@ -2,6 +2,7 @@
 
 mod admin;
 mod audit;
+mod card;
 mod charging;
 mod discovery;
 mod jwt;
