@@ -1,5 +1,6 @@
 //! Gateway 内部 HTTP 契约、服务令牌与统一响应。
 
+mod cards;
 mod compensation;
 mod curve;
 mod end_events;
@@ -75,6 +76,18 @@ pub fn router(
         .route("/api/v1/internal/charging-evidence", post(evidence::batch))
         .route("/api/v1/internal/end-events", get(end_events::list))
         .route("/api/v1/internal/start-results", get(sync::list))
+        .route("/api/v1/internal/card-events", get(cards::list))
+        .route(
+            "/api/v1/internal/card-events/decide-begin",
+            post(cards::begin),
+        )
+        .route(
+            "/api/v1/internal/card-events/decide-finish",
+            post(cards::finish),
+        )
+        .route("/api/v1/internal/card-events/advance", post(cards::advance))
+        .route("/api/v1/internal/cards/reply", post(cards::reply))
+        .route("/api/v1/internal/ports/resolve", get(cards::port))
         .route("/api/v1/internal/charge-orders/start", post(start::request))
         .route("/api/v1/internal/charge-orders/stop", post(stop::request))
         .route(

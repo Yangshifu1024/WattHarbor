@@ -1,5 +1,12 @@
 //! Gateway 使用的 DC589 注册、心跳和校时报文。
 
+mod cards;
+
+pub use cards::{
+    CARD_BALANCE_REQUEST, CARD_SWIPE, CardSwipe, card_balance_reply, card_denied_reply,
+    parse_card_balance, parse_card_swipe,
+};
+
 use time::OffsetDateTime;
 
 use crate::{CHARGE_END_ACK, FAULT, FAULT_ACK, HEARTBEAT_ACK, HEARTBEAT_SETTING, TIME_REPLY};

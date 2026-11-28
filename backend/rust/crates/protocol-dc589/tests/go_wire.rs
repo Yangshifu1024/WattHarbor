@@ -168,6 +168,21 @@ fn online_card_requests_and_replies_match_go() {
         encode(&card_balance_query(card).unwrap()).unwrap(),
         wire("EE0DD00000000000000001020C01D3")
     );
+    let swipe = platform::parse_card_swipe(
+        &decode(&wire("EE12B60000000000000201020C010A00000000A2")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!((swipe.port, swipe.number), (2, card));
+    let balance = decode(&wire("EE0DD00000000000000001020C01D3")).unwrap();
+    assert_eq!(platform::parse_card_balance(&balance), Ok(card));
+    assert_eq!(
+        encode(&platform::card_balance_reply([0; 6], card, false, 100).unwrap()).unwrap(),
+        wire("EE0FD10000000000000001020C016400B4")
+    );
+    assert_eq!(
+        encode(&platform::card_denied_reply([0; 6], card, true, 88).unwrap()).unwrap(),
+        wire("EE11BD0000000000000101020C0100000000A3")
+    );
     for (hex, valid, balance, denied) in [
         ("EE0FD10000000000000001020C016400B4", true, 100, false),
         ("EE11BD0000000000000001020C0158000000FA", true, 88, true),

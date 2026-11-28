@@ -326,6 +326,26 @@ async fn exchange(
                 )
                 .await?;
             }
+            platform::CARD_SWIPE | platform::CARD_BALANCE_REQUEST => {
+                let (number, port) = if frame.command == platform::CARD_SWIPE {
+                    let swipe = platform::parse_card_swipe(&frame)?;
+                    (swipe.number, Some(swipe.port))
+                } else {
+                    (platform::parse_card_balance(&frame)?, None)
+                };
+                repo::record_event(
+                    db,
+                    board,
+                    &frame,
+                    Event::Card {
+                        id: uuid::Uuid::new_v4(),
+                        number,
+                        port,
+                    },
+                    now,
+                )
+                .await?;
+            }
             command => tracing::debug!(%command, "设备指令暂未接入"),
         }
         read_by = Instant::now() + Duration::from_secs(u64::from(period) * 3);

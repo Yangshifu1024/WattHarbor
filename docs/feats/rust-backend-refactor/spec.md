@@ -334,7 +334,13 @@ Gateway 经 `CENTRAL_INTERNAL_URL` 和服务令牌复查订单授权，先保存
 
 真实 MySQL 和 HTTP 验证覆盖整批回滚、并发重放、最大无符号站点 ID、端口编号和二维码。通过 `performance_schema` 确认开通等待厂商锁，厂商禁用提交后开通被拒绝。
 
-待办包括 Gateway 的在线卡、其他协议回执及运维任务，以及 Central 的业务迁移。
+### Gateway 在线卡实施记录
+
+Gateway 接收 B6 和 D0，为每次接收分配事件 UUID，并在设备事件、卡事件投递和 Outbox 同一个事务登记。投递接口保存首次回复，重试复用该回复。通过登记的设备连接发送 BD 或 D1，保持卡号、余额单位及原报文会话。[平台卡协议](../../../backend/rust/crates/protocol-dc589/src/platform/cards.rs) · [卡事件接口](../../../backend/rust/apps/gateway/src/http_api/cards.rs)
+
+Go 字节夹具和真实 TCP、MySQL、HTTP 验证覆盖重复刷卡独立接收、无效零卡号、并发冻结、退避、回复续送及离线错误。
+
+待办包括 Gateway 的其他协议回执及运维任务，以及 Central 的业务迁移。
 
 ## 实施顺序
 

@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{MySql, MySqlPool, QueryBuilder, Transaction, types::Json};
 use time::{Date, OffsetDateTime, PrimitiveDateTime, format_description::well_known::Rfc3339};
+use uuid::Uuid;
 
 /// 验证板号归属、设备启用状态和厂商适配器，并提交注册信息。
 /// 返回 `None` 表示设备不可接入，返回布尔值表示是否已有占用中的充电端口。
@@ -83,6 +84,12 @@ pub enum Event<'a> {
     Stop { port: u8, code: u8 },
     /// BB 结束报告，平台结算通过持久设备事件取回。
     End(&'a EndReport),
+    /// B6/D0 无设备序号，每次接收分配平台 UUID。只有刷卡携带端口。
+    Card {
+        id: Uuid,
+        number: u32,
+        port: Option<u8>,
+    },
 }
 
 /// 按现有事件键与 JSON 格式写入事件及 Outbox，提交后调用方才能确认帧。
@@ -101,6 +108,8 @@ pub async fn record_event(
         Event::Start { .. } => "start_result",
         Event::Stop { .. } => "stop_result",
         Event::End(_) => "charge_end",
+        Event::Card { port: Some(_), .. } => "card_swipe",
+        Event::Card { port: None, .. } => "card_balance_query",
     };
     let received = now.format(&Rfc3339)?;
     let mut hash = Sha256::new();
@@ -119,7 +128,10 @@ pub async fn record_event(
         // 相同故障可在恢复后重新出现，使用接收时间保持独立报告。
         hash.update(&received);
     }
-    let key = hex::encode(hash.finalize());
+    let key = match event {
+        Event::Card { id, .. } => id.to_string(),
+        _ => hex::encode(hash.finalize()),
+    };
     let data = event_json(device, frame, event_type, &received, &event);
     let envelope = json!({"event_id": key, "event_type": event_type, "source": "gateway", "occurred_at": received, "data": data});
     let mut tx = pool.begin().await?;
@@ -131,10 +143,15 @@ pub async fn record_event(
         .bind(match event {
             Event::Fault { port, .. } | Event::Start { port, .. } | Event::Stop { port, .. } => port,
             Event::End(report) => report.port,
+            Event::Card { port, .. } => port.unwrap_or(0),
             _ => 0,
         })
         .bind(Json(data)).bind(mysql_time(now))
         .execute(&mut *tx).await.context("持久化设备事件")?;
+    if matches!(event, Event::Card { .. }) {
+        sqlx::query("INSERT INTO card_event_delivery (event_key) VALUES (?) ON DUPLICATE KEY UPDATE event_key = event_key")
+            .bind(&key).execute(&mut *tx).await.context("登记刷卡投递")?;
+    }
     sqlx::query(
         "INSERT INTO event_outbox (event_id, stream, envelope_json) \
          VALUES (?, 'device_event_stream', ?) ON DUPLICATE KEY UPDATE event_id = event_id",
@@ -270,6 +287,11 @@ fn event_json(
             data["PowerDeciWatts"] = json!(report.power_deciwatts);
             data["StopReason"] = json!(report.stop_reason);
             data["ConsumerType"] = json!(report.consumer);
+        }
+        Event::Card { id, number, port } => {
+            data["EventID"] = json!(id.to_string());
+            data["CardNumber"] = json!(number);
+            data["Port"] = json!(port.unwrap_or(0));
         }
         Event::Clock => {}
     }
