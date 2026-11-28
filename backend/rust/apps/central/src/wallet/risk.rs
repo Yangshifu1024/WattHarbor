@@ -194,6 +194,7 @@ pub(crate) async fn review(
             action: "review",
             target_id: request.user,
             request_id: id,
+            before: serde_json::Value::Null,
             after: json!({"request_id": id, "review": reply}),
         },
     )
@@ -287,6 +288,7 @@ pub(crate) async fn release(
             action: "release",
             target_id: request.user,
             request_id: id,
+            before: serde_json::Value::Null,
             after: json!({"request_id": id, "release": reply}),
         },
     )

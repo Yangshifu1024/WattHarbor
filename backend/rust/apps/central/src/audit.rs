@@ -14,10 +14,11 @@ pub(crate) struct Change<'a> {
     pub action: &'a str,
     pub target_id: u64,
     pub request_id: &'a str,
+    pub before: Value,
     pub after: Value,
 }
 
-/// 将本次操作的服务端身份和首次回执写入 UTC 审计分区。
+/// 将本次操作的服务端身份和变更快照写入 UTC 审计分区。
 pub(crate) async fn append(
     tx: &mut Transaction<'_, MySql>,
     actor: &Actor<'_>,
@@ -26,7 +27,7 @@ pub(crate) async fn append(
     sqlx::query(
         "INSERT INTO audit_log (actor_id, actor_name, module, action, target_type, target_id,
          request_id, before_json, after_json, client_ip, created_month)
-         VALUES (?, ?, ?, ?, ?, ?, ?, CAST('null' AS JSON), ?, ?,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
          UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)",
     )
     .bind(actor.id)
@@ -35,7 +36,8 @@ pub(crate) async fn append(
     .bind(change.action)
     .bind(change.module)
     .bind(change.target_id.to_string())
-    .bind(change.request_id)
+    .bind(change.request_id.get(..64).unwrap_or(change.request_id))
+    .bind(Json(change.before))
     .bind(Json(change.after))
     .bind(actor.client_ip)
     .execute(&mut **tx)

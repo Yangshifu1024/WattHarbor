@@ -16,6 +16,13 @@ use subtle::ConstantTimeEq;
 #[derive(Clone)]
 pub struct RequestId(String);
 
+impl RequestId {
+    /// 返回已由外层中间件校验的请求标识。
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// 现有内部 JSON 信封，保留业务码、数据和同源请求编号。
 #[derive(Serialize)]
 struct Envelope<'a, T> {
