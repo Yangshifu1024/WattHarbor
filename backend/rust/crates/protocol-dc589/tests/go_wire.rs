@@ -1,3 +1,4 @@
+use protocol_dc589::platform;
 use protocol_dc589::{
     ChargeEndReport, DeviceIdentity, DeviceTelemetry, Frame, FrameError, PortMeter,
     card_balance_query, card_status_reply, card_swipe, charge_end, charge_end_ack, decode, encode,
@@ -31,6 +32,129 @@ fn wire(hex: &str) -> Vec<u8> {
         .step_by(2)
         .map(|offset| u8::from_str_radix(&hex[offset..offset + 2], 16).unwrap())
         .collect()
+}
+
+#[test]
+fn platform_registration_heartbeat_and_clock_match_go() {
+    let mut register = decode(&wire(REGISTER)).unwrap();
+    let identity = platform::parse_registration(&register).unwrap();
+    assert_eq!(identity.board_id, "5348240514082652");
+    assert_eq!(identity.hardware_version, *b"SH10HP01");
+    assert_eq!(identity.software_id, *b"SH10SP02");
+    assert_eq!(identity.software_version, 107);
+    assert_eq!(identity.module_id, "0863121077410587");
+    assert_eq!(identity.sim, "898604041018C0013999");
+    assert_eq!(identity.signal, 17);
+    register.data[0] = 0x0a;
+    assert!(platform::parse_registration(&register).is_err());
+
+    let mut heartbeat = decode(&wire(HEARTBEAT)).unwrap();
+    let sample = platform::parse_heartbeat(&heartbeat).unwrap();
+    assert_eq!(sample.board_id, identity.board_id);
+    assert_eq!(sample.module_id, identity.module_id);
+    assert_eq!(sample.signal, 17);
+    let telemetry = sample.telemetry.unwrap();
+    assert_eq!(telemetry.device, DeviceTelemetry::default());
+    assert_eq!(telemetry.port_states, [0, 0]);
+    assert_eq!(telemetry.charging_port_count, 0);
+    assert!(telemetry.meters.is_empty());
+    heartbeat.data.truncate(17);
+    assert!(
+        platform::parse_heartbeat(&heartbeat)
+            .unwrap()
+            .telemetry
+            .is_none()
+    );
+    heartbeat.data.pop();
+    assert!(platform::parse_heartbeat(&heartbeat).is_err());
+
+    let instant = Date::from_calendar_date(2026, Month::November, 28)
+        .unwrap()
+        .with_hms(13, 30, 0)
+        .unwrap()
+        .assume_utc();
+    let session = [1, 2, 3, 4, 5, 6];
+    for (frame, hex) in [
+        (
+            platform::registration_reply(session, instant).unwrap(),
+            REGISTER_REPLY,
+        ),
+        (platform::heartbeat_reply([0; 6]), HEARTBEAT_ACK),
+        (
+            platform::set_heartbeat(session, 60, true).unwrap(),
+            HEARTBEAT_SETTING,
+        ),
+        (platform::clock_reply([0; 6], instant).unwrap(), TIME_REPLY),
+    ] {
+        assert_eq!(encode(&frame).unwrap(), wire(hex));
+    }
+    assert!(platform::set_heartbeat(session, 0, false).is_err());
+    let mut reply = decode(&wire(HEARTBEAT_SETTING_REPLY)).unwrap();
+    assert!(platform::heartbeat_setting_accepted(&reply).unwrap());
+    reply.data[0] = 13;
+    assert!(!platform::heartbeat_setting_accepted(&reply).unwrap());
+    reply.data.push(0);
+    assert!(platform::heartbeat_setting_accepted(&reply).is_err());
+}
+
+#[test]
+fn platform_preserves_heartbeat_fragments_and_checks_field_bounds() {
+    let identity = DeviceIdentity {
+        board_id: "0000000000000012",
+        hardware_version: "TESTHW01",
+        software_id: "TESTSW01",
+        software_version: 19,
+        module_id: "00abcdef00000000",
+        sim: "01234567890123456789",
+        signal: 4,
+    };
+    let device = DeviceTelemetry {
+        status: 5,
+        voltage_v: 260,
+        temperature_c: -4,
+    };
+    let meters: Vec<_> = (1..=11)
+        .map(|port| PortMeter {
+            port,
+            remaining_seconds: 613,
+            charged_seconds: 395,
+            remaining_wh: 303,
+            charged_wh: 398,
+            power_deciwatts: 1333,
+        })
+        .collect();
+    let frames = port_heartbeats_with_telemetry(&identity, device, &[1; 12], &meters).unwrap();
+    for (frame, expected) in frames.iter().zip(meters.chunks(10)) {
+        let heartbeat = platform::parse_heartbeat(frame).unwrap();
+        assert_eq!(heartbeat.board_id, identity.board_id);
+        assert_eq!(heartbeat.module_id, "00ABCDEF00000000");
+        let telemetry = heartbeat.telemetry.unwrap();
+        assert_eq!(telemetry.device, device);
+        assert_eq!(telemetry.port_states, [1; 12]);
+        assert_eq!(telemetry.charging_port_count, 11);
+        assert_eq!(telemetry.meters, expected);
+    }
+    let first_meter = 23 + 12;
+    for (index, value) in [
+        (21, 65),
+        (22 + 12, 9),
+        (22 + 12, 13),
+        (first_meter, 0),
+        (first_meter, 13),
+        (first_meter + 3, 60),
+        (first_meter + 6, 60),
+        (first_meter + 13, 1),
+    ] {
+        let mut bad = frames[0].clone();
+        bad.data[index] = value;
+        assert!(
+            platform::parse_heartbeat(&bad).is_err(),
+            "错误字段偏移 {index}"
+        );
+    }
+    let mut truncated = frames[1].clone();
+    truncated.data.pop();
+    assert!(platform::parse_heartbeat(&truncated).is_err());
 }
 
 #[test]

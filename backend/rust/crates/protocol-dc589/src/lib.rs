@@ -6,6 +6,7 @@ mod config;
 mod connection;
 mod fault;
 mod frame;
+pub mod platform;
 mod port;
 
 pub use cards::{

@@ -62,7 +62,7 @@ pub struct HeartbeatSetting {
 }
 
 /// 扩展 A4 中的整机传感器读数。
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DeviceTelemetry {
     /// 整机状态位，位 0 为高温、位 1 为烟雾、位 2 为输入电压异常。
     pub status: u8,

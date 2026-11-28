@@ -29,7 +29,7 @@ pub struct StartCommand {
 }
 
 /// 单个充电端口的读数，单位与 A4 和 BB 的线缆字段一致。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PortMeter {
     /// 端口编号，从 1 开始。
     pub port: u8,

@@ -1,0 +1,228 @@
+//! Gateway 使用的 DC589 注册、心跳和校时报文。
+
+use time::OffsetDateTime;
+
+use crate::{DeviceTelemetry, Frame, FrameError, PortMeter, connection::encode_time};
+use crate::{HEARTBEAT_ACK, HEARTBEAT_SETTING, TIME_REPLY};
+
+/// 设备发起注册的 A0。
+pub const REGISTER: u8 = 0xa0;
+/// 设备上报心跳的 A4。
+pub const HEARTBEAT: u8 = 0xa4;
+/// 设备确认心跳设置的 A7。
+pub const HEARTBEAT_SETTING_REPLY: u8 = 0xa7;
+/// 设备请求平台时间的 A8。
+pub const TIME_REQUEST: u8 = 0xa8;
+
+/// 注册报文中的设备身份与固件字段。
+#[derive(Debug, Eq, PartialEq)]
+pub struct Registration {
+    /// 保留前导零的 16 位十进制板号。
+    pub board_id: String,
+    /// 硬件版本的原始八字节，协议未限定字符编码。
+    pub hardware_version: [u8; 8],
+    /// 软件标识的原始八字节，协议未限定字符编码。
+    pub software_id: [u8; 8],
+    /// 固件版本号，线路编码为小端整数。
+    pub software_version: u16,
+    /// 通信模块的 16 位大写十六进制标识。
+    pub module_id: String,
+    /// SIM 的 20 位大写十六进制标识。
+    pub sim: String,
+    /// 设备上报的原始信号值。
+    pub signal: u8,
+}
+
+/// 一个 A4 心跳帧，包含设备身份和可选的扩展遥测。
+#[derive(Debug, Eq, PartialEq)]
+pub struct Heartbeat {
+    /// 保留前导零的 16 位十进制板号。
+    pub board_id: String,
+    /// 通信模块的 16 位大写十六进制标识。
+    pub module_id: String,
+    /// 设备上报的原始信号值。
+    pub signal: u8,
+    /// 短心跳为 `None`，端口状态与计量使用扩展格式。
+    pub telemetry: Option<HeartbeatTelemetry>,
+}
+
+/// A4 分片中的整机遥测、全部端口状态和本帧计量。
+#[derive(Debug, Eq, PartialEq)]
+pub struct HeartbeatTelemetry {
+    /// 整机状态位、输入电压和温度。
+    pub device: DeviceTelemetry,
+    /// 按端口号顺序排列的原始状态码，索引零对应端口 1。
+    pub port_states: Vec<u8>,
+    /// 所有分片合计的充电端口数，可以大于本帧计量条数。
+    pub charging_port_count: u8,
+    /// 本帧携带的独立计量。缺失端口的数据不补零。
+    pub meters: Vec<PortMeter>,
+}
+
+/// 解析 45 字节 A0。板号只允许十进制 BCD，模块及 SIM 兼容 A 至 F。
+pub fn parse_registration(frame: &Frame) -> Result<Registration, FrameError> {
+    let Ok(data) = <&[u8; 45]>::try_from(frame.data.as_slice()) else {
+        return Err(FrameError::Payload("A0 注册报文"));
+    };
+    if frame.command != REGISTER {
+        return Err(FrameError::Payload("A0 注册报文"));
+    }
+    Ok(Registration {
+        board_id: decimal_identifier(&data[..8])?,
+        hardware_version: data[8..16].try_into().expect("A0 硬件版本长度固定"),
+        software_id: data[16..24].try_into().expect("A0 软件标识长度固定"),
+        software_version: u16::from_le_bytes([data[24], data[25]]),
+        module_id: identifier(&data[26..34]),
+        sim: identifier(&data[34..44]),
+        signal: data[44],
+    })
+}
+
+/// 解析 A4 短心跳或扩展心跳。带多个分片时分别返回，不推断缺失测量。
+pub fn parse_heartbeat(frame: &Frame) -> Result<Heartbeat, FrameError> {
+    if frame.command != HEARTBEAT {
+        return Err(FrameError::Payload("A4 心跳报文"));
+    }
+    let (prefix, rest) = frame
+        .data
+        .split_first_chunk::<17>()
+        .ok_or(FrameError::Payload("A4 心跳报文"))?;
+    Ok(Heartbeat {
+        board_id: decimal_identifier(&prefix[..8])?,
+        module_id: identifier(&prefix[8..16]),
+        signal: prefix[16],
+        telemetry: if rest.is_empty() {
+            None
+        } else {
+            Some(parse_telemetry(rest)?)
+        },
+    })
+}
+
+/// 校验端口状态和逐条计量，并允许本帧只携带部分充电端口。
+fn parse_telemetry(data: &[u8]) -> Result<HeartbeatTelemetry, FrameError> {
+    let [
+        status,
+        volts_low,
+        volts_high,
+        temperature,
+        port_count,
+        tail @ ..,
+    ] = data
+    else {
+        return Err(FrameError::Payload("A4 整机遥测"));
+    };
+    let ports = usize::from(*port_count);
+    if !(1..=64).contains(&ports) || tail.len() <= ports {
+        return Err(FrameError::Payload("A4 端口数"));
+    }
+    let (states, tail) = tail.split_at(ports);
+    let (&total, meter_bytes) = tail.split_first().expect("已校验充电端口总数字段");
+    let (records, remainder) = meter_bytes.as_chunks::<13>();
+    if !remainder.is_empty() || records.len() > usize::from(total) || total > *port_count {
+        return Err(FrameError::Payload("A4 充电端口计量长度"));
+    }
+    let mut seen = [false; 64];
+    let mut meters = Vec::with_capacity(records.len());
+    for record in records {
+        let port = record[0];
+        let remaining_seconds = record[3];
+        let charged_seconds = record[6];
+        if !(1..=*port_count).contains(&port)
+            || std::mem::replace(&mut seen[usize::from(port - 1)], true)
+            || remaining_seconds > 59
+            || charged_seconds > 59
+        {
+            return Err(FrameError::Payload("A4 充电端口计量"));
+        }
+        meters.push(PortMeter {
+            port,
+            remaining_seconds: u32::from(u16::from_le_bytes([record[1], record[2]])) * 60
+                + u32::from(remaining_seconds),
+            charged_seconds: u32::from(u16::from_le_bytes([record[4], record[5]])) * 60
+                + u32::from(charged_seconds),
+            remaining_wh: u16::from_le_bytes([record[7], record[8]]),
+            charged_wh: u16::from_le_bytes([record[9], record[10]]),
+            power_deciwatts: u16::from_le_bytes([record[11], record[12]]),
+        });
+    }
+    Ok(HeartbeatTelemetry {
+        device: DeviceTelemetry {
+            status: *status,
+            voltage_v: u16::from_le_bytes([*volts_low, *volts_high]),
+            temperature_c: i16::from(*temperature) - 50,
+        },
+        port_states: states.to_vec(),
+        charging_port_count: total,
+        meters,
+    })
+}
+
+/// 将原始半字节转为大写十六进制，保留开头的零。
+fn identifier(data: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    let mut text = String::with_capacity(data.len() * 2);
+    for byte in data {
+        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        text.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    text
+}
+
+/// 板号只接受十进制 BCD。
+fn decimal_identifier(data: &[u8]) -> Result<String, FrameError> {
+    if data.iter().any(|byte| byte >> 4 > 9 || byte & 0x0f > 9) {
+        return Err(FrameError::Payload("板号 BCD"));
+    }
+    Ok(identifier(data))
+}
+
+/// 构造 A1 注册成功响应，使用平台新分配的会话号与北京时间。
+pub fn registration_reply(session: [u8; 6], now: OffsetDateTime) -> Result<Frame, FrameError> {
+    let mut data = vec![0];
+    data.extend_from_slice(&encode_time(now)?);
+    Ok(Frame {
+        command: 0xa1,
+        session,
+        data,
+    })
+}
+
+/// 构造 A5，回显收到的 A4 会话号。
+pub fn heartbeat_reply(session: [u8; 6]) -> Frame {
+    Frame {
+        command: HEARTBEAT_ACK,
+        session,
+        data: vec![1],
+    }
+}
+
+/// 构造 A6 下发心跳周期（秒）与全端口遥测开关，周期为零时返回错误。
+pub fn set_heartbeat(session: [u8; 6], seconds: u16, telemetry: bool) -> Result<Frame, FrameError> {
+    if seconds == 0 {
+        return Err(FrameError::Payload("A6 心跳周期"));
+    }
+    let [low, high] = seconds.to_le_bytes();
+    Ok(Frame {
+        command: HEARTBEAT_SETTING,
+        session,
+        data: vec![low, high, u8::from(telemetry)],
+    })
+}
+
+/// 解析 A7，零表示接受心跳设置，其他原码均表示拒绝。
+pub fn heartbeat_setting_accepted(frame: &Frame) -> Result<bool, FrameError> {
+    match frame.data.as_slice() {
+        [code] if frame.command == HEARTBEAT_SETTING_REPLY => Ok(*code == 0),
+        _ => Err(FrameError::Payload("A7 心跳设置确认")),
+    }
+}
+
+/// 构造 A9，回显 A8 的会话号并返回平台当前北京时间。
+pub fn clock_reply(session: [u8; 6], now: OffsetDateTime) -> Result<Frame, FrameError> {
+    Ok(Frame {
+        command: TIME_REPLY,
+        session,
+        data: encode_time(now)?.to_vec(),
+    })
+}
