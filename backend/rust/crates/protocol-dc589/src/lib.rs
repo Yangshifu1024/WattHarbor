@@ -2,6 +2,7 @@
 
 mod cards;
 mod charge;
+mod config;
 mod connection;
 mod fault;
 mod frame;
@@ -13,6 +14,10 @@ pub use cards::{
 pub use charge::{
     CHARGE_END_ACK, ChargeEndReport, PortMeter, START_CHARGE, STOP_CHARGE, StartCommand,
     charge_end, charge_end_ack, start_command, start_reply, stop_command, stop_reply,
+};
+pub use config::{
+    ConfigRejected, ConfigTable, POWER_CONTROL, POWER_CONTROL_FAILURE, Parameters, READ_CONFIG,
+    SET_CONFIG, config_ack, config_report, config_request, power_control_reply,
 };
 pub use connection::{
     DeviceIdentity, DeviceTelemetry, HEARTBEAT_ACK, HEARTBEAT_SETTING, HeartbeatSetting,

@@ -5,6 +5,9 @@ use protocol_dc589::{
     idle_heartbeat, port_heartbeats, port_heartbeats_with_telemetry, register, register_reply,
     start_command, start_reply, stop_command, stop_reply, time_reply, time_request,
 };
+use protocol_dc589::{
+    ConfigTable, Parameters, config_ack, config_report, config_request, power_control_reply,
+};
 use time::{Date, Duration, Month};
 
 // 由现有 Go DC589 Build* 和 Encode 生成，注册帧同时来自协议规范。
@@ -59,6 +62,79 @@ fn online_card_requests_and_replies_match_go() {
     assert!(card_status_reply(&bad).is_err());
     bad.data.pop();
     assert!(card_status_reply(&bad).is_err());
+}
+
+#[test]
+fn five_tier_config_round_trips_go_wire_bytes() {
+    let read = decode(&wire("EE09C501020304050600CB")).unwrap();
+    assert_eq!(
+        encode(&config_report(&read, &Parameters::default()).unwrap()).unwrap(),
+        wire(
+            "EE29C601020304050600043C003C000A00E803D007B80BA00F8813646464646400320008072C01B82250E3"
+        )
+    );
+    let mut set = decode(&wire(
+        "EE29C301020304050600023C003C000F00E903D007B80BA00F8813646464646400320008079001D2045F1B",
+    ))
+    .unwrap();
+    let parameters = Parameters::decode(&set.data).unwrap();
+    let table = parameters.table();
+    assert_eq!(
+        (
+            table.card_amount_cents,
+            table.temperature_guard,
+            table.remove_seconds
+        ),
+        (150, 95, 400)
+    );
+    assert_eq!(table.tier_watts[0], 100);
+    assert_eq!(
+        encode(&config_report(&read, &parameters).unwrap()).unwrap(),
+        wire(
+            "EE29C601020304050600023C003C000F00E903D007B80BA00F8813646464646400320008079001D2045F1E"
+        )
+    );
+    set.data[32] = 49;
+    let code = Parameters::decode(&set.data).err().unwrap().0;
+    assert_eq!(
+        encode(&config_ack(set.session, code)).unwrap(),
+        wire("EE09C40102030405060DC7")
+    );
+    assert_eq!(
+        encode(&config_request()).unwrap(),
+        wire("EE09C700000000000000CE")
+    );
+    assert!(
+        Parameters::from_table(ConfigTable {
+            tier_watts: [u16::MAX, 200, 300, 400, 500],
+            ..ConfigTable::default()
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn removal_power_control_matches_go_wire_replies() {
+    let mut set = decode(&wire("EE0EE001020304050601007D00000095")).unwrap();
+    let query = decode(&wire("EE0EE0010203040506000000000000E9")).unwrap();
+    let (reply, value) = power_control_reply(&set, 0).unwrap();
+    assert_eq!(value, Some(125));
+    assert_eq!(
+        encode(&reply).unwrap(),
+        wire("EE0EE101020304050601007D00000094")
+    );
+    let (reply, value) = power_control_reply(&query, 125).unwrap();
+    assert_eq!(value, None);
+    assert_eq!(
+        encode(&reply).unwrap(),
+        wire("EE0EE101020304050600007D00000095")
+    );
+    set.data[2..4].copy_from_slice(&0xfff1_u16.to_le_bytes());
+    let (reply, value) = power_control_reply(&set, 125).unwrap();
+    assert_eq!(value, None);
+    assert_eq!(reply.data, [2, 0, 0xf1, 0xff, 0, 0]);
+    set.data.pop();
+    assert!(power_control_reply(&set, 125).is_err());
 }
 
 /// 构造标准注册样本的设备参数，SIM 包含厂商允许的十六进制字符。

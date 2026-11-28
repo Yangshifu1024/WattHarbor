@@ -5,10 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 
 [features]
+serde = ["dep:serde"]
 tcp = ["dep:bytes", "dep:tokio-util"]
 
 [dependencies]
 bytes = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 thiserror.workspace = true
 time.workspace = true
 tokio-util = { workspace = true, features = ["codec"], optional = true }

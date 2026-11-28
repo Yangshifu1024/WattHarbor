@@ -5,10 +5,11 @@ use clap::value_parser;
 use futures_util::{SinkExt, StreamExt};
 use protocol_dc589::{
     CARD_BALANCE_REPLY, CARD_DENIED, CHARGE_END_ACK, Codec, FAULT_ACK, Frame, HEARTBEAT_ACK,
-    HEARTBEAT_SETTING, START_CHARGE, STOP_CHARGE, TIME_REPLY, card_balance_query,
-    card_status_reply, card_swipe, fault_report, heartbeat_ack, heartbeat_setting,
-    heartbeat_setting_reply, idle_heartbeat, port_heartbeats_with_telemetry, register,
-    register_reply, time_reply, time_request,
+    HEARTBEAT_SETTING, POWER_CONTROL, Parameters, READ_CONFIG, SET_CONFIG, START_CHARGE,
+    STOP_CHARGE, TIME_REPLY, card_balance_query, card_status_reply, card_swipe, config_ack,
+    config_report, config_request, fault_report, heartbeat_ack, heartbeat_setting,
+    heartbeat_setting_reply, idle_heartbeat, port_heartbeats_with_telemetry, power_control_reply,
+    register, register_reply, time_reply, time_request,
 };
 use tokio::{
     net::TcpStream,
@@ -21,11 +22,13 @@ mod cards;
 mod charging;
 mod control;
 mod health;
+mod settings;
 use cards::Cards;
 use charging::state::{Identity, SaveError, SavedBoard, StateFile};
 use charging::{Charging, Scenario};
 use control::{Event, Request};
 use health::Health;
+use settings::Settings;
 
 /// 连接、注册读取的单次截止时间。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -93,10 +96,10 @@ enum ControlEffect {
     Changed { finished: bool },
     /// 用户要求立即发送扩展心跳。
     Heartbeat,
-    /// 端口移卡后保存物理状态。
-    CardRemoved,
-    /// B6 或 D0 单次发送。刷卡先持久化贴卡状态。
-    SendCard { frame: Frame, persist: bool },
+    /// 保存本地状态，等待后续线上命令。
+    Persist,
+    /// 单次发送本地请求。刷卡先持久化贴卡状态。
+    SendFrame { frame: Frame, persist: bool },
 }
 
 /// 模拟板的配置和充电状态，在 TCP 重连间保留。
@@ -115,6 +118,8 @@ struct Board {
     health: Health,
     /// 设备本地扣费与最新卡应答。
     cards: Cards,
+    /// 五档参数表和移除检测功率配置。
+    settings: Settings,
     /// 启用状态文件时持有独占锁，直到当前进程和最后一次写入均退出。
     state_file: Option<StateFile>,
 }
@@ -142,10 +147,11 @@ impl Board {
         };
         let mut health = Health::default();
         let mut cards = Cards::default();
+        let mut settings = Settings::default();
         if let Some(file) = &state_file
             && let Some(saved) = file.load(args.import_go_state.as_deref())?
         {
-            (identity, health, cards) = saved.restore(
+            (identity, health, cards, settings) = saved.restore(
                 &args.board_id,
                 &mut charging,
                 Instant::now(),
@@ -160,6 +166,7 @@ impl Board {
             charging,
             health,
             cards,
+            settings,
             state_file,
         })
     }
@@ -273,6 +280,30 @@ impl Board {
                                 self.checkpoint().await?;
                             }
                         }
+                        SET_CONFIG if !once => {
+                            let code = match Parameters::decode(&frame.data) {
+                                Ok(parameters) => {
+                                    self.apply_parameters(parameters);
+                                    self.checkpoint().await?;
+                                    0
+                                }
+                                Err(rejected) => rejected.0,
+                            };
+                            send(&mut wire, config_ack(frame.session, code)).await?;
+                        }
+                        READ_CONFIG if !once => {
+                            if let Some(report) = config_report(&frame, &self.settings.parameters) {
+                                send(&mut wire, report).await?;
+                            }
+                        }
+                        POWER_CONTROL if !once => {
+                            let (reply, setting) = power_control_reply(&frame, self.settings.remove_power_deciwatts)?;
+                            if let Some(value) = setting {
+                                self.settings.remove_power_deciwatts = value;
+                                self.checkpoint().await?;
+                            }
+                            send(&mut wire, reply).await?;
+                        }
                         _ => {}
                     }
                 }
@@ -314,8 +345,8 @@ impl Board {
                             force_port_status = true;
                             next_heartbeat.as_mut().reset(Instant::now());
                         }
-                        ControlEffect::None | ControlEffect::CardRemoved => {}
-                        ControlEffect::SendCard { .. } => unreachable!("卡报文已由本地控制发送"),
+                        ControlEffect::None | ControlEffect::Persist => {}
+                        ControlEffect::SendFrame { .. } => unreachable!("请求已由本地控制发送"),
                     }
                 }
             }
@@ -394,34 +425,45 @@ impl Board {
                 if std::mem::take(present) == 0 {
                     ControlEffect::None
                 } else {
-                    ControlEffect::CardRemoved
+                    ControlEffect::Persist
                 }
             }),
             Event::Balance { card } if online => card_balance_query(card)
-                .map(|frame| ControlEffect::SendCard {
+                .map(|frame| ControlEffect::SendFrame {
                     frame,
                     persist: false,
                 })
                 .map_err(|error| error.to_string()),
             Event::Balance { .. } => Err("设备尚未连接".to_owned()),
+            Event::Config { config } => Parameters::from_table(config)
+                .map(|parameters| {
+                    self.apply_parameters(parameters);
+                    ControlEffect::Persist
+                })
+                .map_err(|error| error.to_string()),
+            Event::RequestConfig if online => Ok(ControlEffect::SendFrame {
+                frame: config_request(),
+                persist: false,
+            }),
+            Event::RequestConfig => Err("设备尚未连接".to_owned()),
         };
         Ok(match effect {
             Ok(effect) => {
                 if matches!(
                     effect,
                     ControlEffect::Changed { .. }
-                        | ControlEffect::CardRemoved
-                        | ControlEffect::SendCard { persist: true, .. }
+                        | ControlEffect::Persist
+                        | ControlEffect::SendFrame { persist: true, .. }
                 ) {
                     self.checkpoint().await?;
                 }
                 let effect = match effect {
-                    ControlEffect::SendCard { frame, .. } => {
-                        let wire = wire.context("发送卡请求需要已注册连接")?;
+                    ControlEffect::SendFrame { frame, .. } => {
+                        let wire = wire.context("发送设备请求需要已注册连接")?;
                         if let Err(error) = send(wire, frame).await {
                             let _ = request
                                 .reply
-                                .send(Err("卡请求发送失败，结果未知".to_owned()));
+                                .send(Err("设备请求发送失败，结果未知".to_owned()));
                             return Err(error);
                         }
                         ControlEffect::None
@@ -434,6 +476,7 @@ impl Board {
                     now,
                     self.health.sensors,
                     &self.cards,
+                    &self.settings,
                 )));
                 effect
             }
@@ -442,6 +485,13 @@ impl Board {
                 ControlEffect::None
             }
         })
+    }
+
+    /// 应用新参数表及其派生的温度阈值和本地刷卡金额。
+    fn apply_parameters(&mut self, parameters: Parameters) {
+        self.settings.parameters = parameters;
+        self.settings
+            .apply(&mut self.health.sensors, &mut self.cards);
     }
 
     /// 同一卡持续贴住只触发一次。B6 可能触发扣款，记录贴卡后只尝试发送一次。
@@ -459,7 +509,7 @@ impl Board {
             return Err("设备尚未连接".to_owned());
         }
         *present = card;
-        Ok(ControlEffect::SendCard {
+        Ok(ControlEffect::SendFrame {
             frame,
             persist: true,
         })
@@ -487,6 +537,7 @@ impl Board {
                 &self.charging,
                 &self.health,
                 &self.cards,
+                &self.settings,
                 Instant::now(),
                 time::OffsetDateTime::now_utc(),
             )?;

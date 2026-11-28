@@ -9,12 +9,16 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use protocol_dc589::{DeviceIdentity, FAULT, Frame, decode, encode, fault_port};
+use protocol_dc589::{
+    ConfigTable, DeviceIdentity, FAULT, Frame, POWER_CONTROL_FAILURE, Parameters, decode, encode,
+    fault_port,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::dc589::{
     cards::{CardStatus, Cards},
     health::{Health, Sensors},
+    settings::Settings,
 };
 
 use super::Quota;
@@ -86,6 +90,12 @@ pub(in crate::dc589) struct SavedBoard {
     /// 本地扣费金额与平台卡状态缓存。旧 Rust 文件补上默认值。
     #[serde(default)]
     cards: Cards,
+    /// 保存含音量及面板密码的完整参数，旧 Rust 快照由传感器及本地卡金额构造。
+    #[serde(default)]
+    raw_config: Option<Vec<u8>>,
+    /// E0 设置的移除检测阈值，单位 0.1 W。旧快照默认为 0。
+    #[serde(default)]
+    remove_power_deciwatts: u16,
     /// 含 XOR 的完整 BB 和 C0 字节。恢复后无需重算即可发送同一帧。
     pending: Vec<Vec<u8>>,
 }
@@ -199,6 +209,7 @@ impl SavedBoard {
         charging: &Charging,
         health: &Health,
         cards: &Cards,
+        settings: &Settings,
         now: Instant,
         wall: OffsetDateTime,
     ) -> Result<Self> {
@@ -241,6 +252,8 @@ impl SavedBoard {
             completed,
             sensors: health.sensors,
             cards: cards.clone(),
+            raw_config: Some(settings.parameters.as_bytes().to_vec()),
+            remove_power_deciwatts: settings.remove_power_deciwatts,
             pending,
         })
     }
@@ -253,18 +266,30 @@ impl SavedBoard {
         charging: &mut Charging,
         now: Instant,
         wall: OffsetDateTime,
-    ) -> Result<(Identity, Health, Cards)> {
+    ) -> Result<(Identity, Health, Cards, Settings)> {
         ensure!(self.version == 1, "不支持的模拟器状态版本 {}", self.version);
         ensure!(self.identity.board_id == board_id, "模拟器状态属于另一块板");
         ensure!(
             self.ports.len() == charging.ports.len(),
             "状态文件端口数量与启动参数不一致"
         );
-        ensure!(self.sensors.valid(), "状态文件传感器读数或配置无效");
         ensure!(
-            self.cards.debit_tenths <= 250,
-            "状态文件刷卡本地扣费超过 25 元"
+            self.remove_power_deciwatts != POWER_CONTROL_FAILURE,
+            "状态文件移除功率使用了失败标记"
         );
+        let parameters = match &self.raw_config {
+            Some(bytes) => Parameters::decode(bytes),
+            None => Parameters::from_table(ConfigTable {
+                temperature_guard: self.sensors.temperature_guard,
+                card_amount_cents: u16::from(self.cards.debit_tenths) * 10,
+                ..ConfigTable::default()
+            }),
+        }
+        .context("恢复主板参数失败")?;
+        let settings = Settings {
+            parameters,
+            remove_power_deciwatts: self.remove_power_deciwatts,
+        };
         ensure!(
             self.ports
                 .iter()
@@ -275,6 +300,9 @@ impl SavedBoard {
             sensors: self.sensors,
             ..Health::default()
         };
+        let mut cards = self.cards;
+        settings.apply(&mut health.sensors, &mut cards);
+        ensure!(health.sensors.valid(), "状态文件传感器读数或配置无效");
         let downtime = nonnegative_duration(wall - self.saved_at);
         let mut active = std::collections::BTreeMap::new();
         let mut pending = std::collections::BTreeMap::new();
@@ -358,7 +386,7 @@ impl SavedBoard {
         charging.active = active;
         charging.completed = completed;
         charging.pending = pending;
-        Ok((self.identity, health, self.cards))
+        Ok((self.identity, health, cards, settings))
     }
 
     /// 转换旧 `Snapshot` 中的订单、传感器、端口配置及待确认报告。源文件只读。
@@ -366,18 +394,22 @@ impl SavedBoard {
         let legacy: Legacy =
             serde_json::from_slice(&fs::read(path).context("打开 Go 模拟器状态文件失败")?)
                 .context("解析 Go 模拟器状态文件失败")?;
-        let mut sensors = legacy.sensors;
-        let mut cards = Cards {
+        let cards = Cards {
             statuses: legacy.cards.unwrap_or_default(),
             ..Cards::default()
         };
-        if let Some(config) = legacy.config {
-            sensors.temperature_guard = config.temperature_guard;
-            if let Some(cents) = config.card_amount_cents {
-                ensure!(cents <= 2500, "Go 状态文件刷卡本地扣费超过 25 元");
-                cards.debit_tenths = (cents / 10) as u8;
-            }
-        }
+        let raw_config = match legacy.raw_config.filter(|raw| !raw.is_empty()) {
+            Some(raw) => Some(
+                STANDARD
+                    .decode(raw)
+                    .context("Go 原始参数表不是有效的 Base64")?,
+            ),
+            None => legacy
+                .config
+                .map(Parameters::from_table)
+                .transpose()?
+                .map(|value| value.as_bytes().to_vec()),
+        };
         let mut ports = Vec::with_capacity(legacy.ports.len());
         for (index, (port, old)) in legacy.ports.into_iter().enumerate() {
             ensure!(
@@ -427,8 +459,10 @@ impl SavedBoard {
             ports,
             active,
             completed,
-            sensors,
+            sensors: legacy.sensors,
             cards,
+            raw_config,
+            remove_power_deciwatts: legacy.remove_power_deciwatts,
             pending,
         })
     }
@@ -445,8 +479,13 @@ struct Legacy {
     /// Go 快照顶层的温度、烟雾和电压。
     #[serde(flatten)]
     sensors: Sensors,
-    /// 完整 Go 配置表中的高温阈值、刷卡本地金额。
-    config: Option<LegacyConfig>,
+    /// Go 的配置视图，旧版无原始字节时使用。
+    config: Option<ConfigTable>,
+    /// 原始五档配置的 Base64 编码，有值时优先于视图。
+    raw_config: Option<String>,
+    /// Go 保存的 E0 移除功率，单位 0.1 W。
+    #[serde(default)]
+    remove_power_deciwatts: u16,
     /// Go 最新卡状态缓存，空设备可能写为 null。
     cards: Option<std::collections::BTreeMap<u32, CardStatus>>,
     /// 以十进制端口号为键的物理状态。
@@ -457,17 +496,6 @@ struct Legacy {
     completed_orders: Option<std::collections::BTreeMap<String, bool>>,
     /// 尚未确认的 Go 逻辑帧，空设备可能写为 null。
     pending_reports: Option<Vec<LegacyFrame>>,
-}
-
-/// Go 配置表中已经支持的字段。
-#[derive(Deserialize)]
-struct LegacyConfig {
-    /// 高温阈值，单位 °C，0xff 表示关闭。
-    #[serde(rename = "TemperatureGuard")]
-    temperature_guard: u8,
-    /// 刷卡时申报的设备本地金额，单位分。
-    #[serde(rename = "CardAmountCents")]
-    card_amount_cents: Option<u16>,
 }
 
 /// Go 的端口字段。
@@ -614,7 +642,7 @@ mod tests {
         let mut charging = Charging::new(2, 1500, Scenario::ByEnergy);
         let wall = saved.saved_at + time::Duration::minutes(1);
         let now = Instant::now();
-        let (identity, health, cards) = saved
+        let (identity, health, cards, settings) = saved
             .restore("5348240514082652", &mut charging, now, wall)
             .unwrap();
         assert_eq!(identity.software_id, "DC589SW2");
@@ -640,9 +668,12 @@ mod tests {
             "EE34BB000000000000010200000000000000022611282128002611282129000000000001000002000002000000000000000702DC0552"
         );
 
-        file.save(SavedBoard::capture(&identity, &charging, &health, &cards, now, wall).unwrap())
-            .await
-            .unwrap();
+        file.save(
+            SavedBoard::capture(&identity, &charging, &health, &cards, &settings, now, wall)
+                .unwrap(),
+        )
+        .await
+        .unwrap();
         assert_eq!(fs::read(&source).unwrap(), GO_SNAPSHOT);
         assert!(
             file.load(Some(&directory.path().join("missing.json")))
@@ -679,7 +710,7 @@ mod tests {
         let now = Instant::now();
         let wall = saved.saved_at;
         let mut charging = Charging::new(2, 1500, Scenario::ByEnergy);
-        let (_, health, cards) = saved
+        let (_, health, cards, _) = saved
             .restore("5348240514082652", &mut charging, now, wall)
             .unwrap();
         assert!(health.sensors.smoke);
@@ -698,6 +729,54 @@ mod tests {
             encode(fault).unwrap(),
             [0xee, 0x0d, 0xc0, 0, 0, 0, 0, 0, 0, 1, 3, 130, 231, 0, 0xaa]
         );
+    }
+
+    #[test]
+    fn imported_go_raw_parameters_keep_wire_precision_and_removal_power() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("go.json");
+        let mut legacy: serde_json::Value = serde_json::from_slice(GO_SNAPSHOT).unwrap();
+        // Go 可保存小数档位以及 JSON 视图不提供的音量、面板密码。
+        let mut bytes = *Parameters::default().as_bytes();
+        bytes[1] = 2;
+        bytes[8..10].copy_from_slice(&1001_u16.to_le_bytes());
+        bytes[30..32].copy_from_slice(&1234_u16.to_le_bytes());
+        bytes[32] = 95;
+        legacy["raw_config"] = STANDARD.encode(bytes).into();
+        legacy["remove_power_deciwatts"] = 125.into();
+        fs::write(&source, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let saved = SavedBoard::import_go(&source).unwrap();
+        let wall = saved.saved_at;
+        let mut charging = Charging::new(2, 1500, Scenario::ByEnergy);
+        let (_, health, _, settings) = saved
+            .restore("5348240514082652", &mut charging, Instant::now(), wall)
+            .unwrap();
+        assert_eq!(settings.parameters.as_bytes(), &bytes);
+        assert_eq!(settings.remove_power_deciwatts, 125);
+        assert_eq!(health.sensors.temperature_guard, 95);
+    }
+
+    #[test]
+    fn older_rust_checkpoint_uses_saved_guard_and_card_debit() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("go.json");
+        fs::write(&source, GO_SNAPSHOT).unwrap();
+        let mut old = serde_json::to_value(SavedBoard::import_go(&source).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("raw_config");
+        old.as_object_mut()
+            .unwrap()
+            .remove("remove_power_deciwatts");
+        old["sensors"]["temperature_guard"] = 87.into();
+        old["cards"]["debit_tenths"] = 23.into();
+        let saved: SavedBoard = serde_json::from_value(old).unwrap();
+        let wall = saved.saved_at;
+        let mut charging = Charging::new(2, 1500, Scenario::ByEnergy);
+        let (_, _, _, settings) = saved
+            .restore("5348240514082652", &mut charging, Instant::now(), wall)
+            .unwrap();
+        assert_eq!(settings.parameters.table().temperature_guard, 87);
+        assert_eq!(settings.parameters.table().card_amount_cents, 230);
+        assert_eq!(settings.remove_power_deciwatts, 0);
     }
 
     #[test]

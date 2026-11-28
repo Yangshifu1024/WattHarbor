@@ -437,6 +437,7 @@ name = "protocol-dc589"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "serde",
  "thiserror",
  "time",
  "tokio-util",

@@ -12,6 +12,7 @@ use tokio::time::{Duration, Instant};
 use super::cards::Cards;
 use super::control::{ChargeView, PortView, Snapshot};
 use super::health::Sensors;
+use super::settings::Settings;
 pub(super) mod state;
 
 /// 1 mWh 等于 36 个 0.1 W·s。使用纳秒累积保留调功率和插拔发生时的分秒余量。
@@ -326,11 +327,14 @@ impl Charging {
         now: Instant,
         sensors: Sensors,
         cards: &Cards,
+        settings: &Settings,
     ) -> Snapshot {
         Snapshot {
             online,
             sensors,
             cards: cards.statuses.clone(),
+            config: settings.parameters.table(),
+            remove_power_deciwatts: settings.remove_power_deciwatts,
             ports: self
                 .ports
                 .iter()
@@ -571,6 +575,7 @@ mod tests {
             start + Duration::from_secs(1),
             Sensors::default(),
             &Cards::default(),
+            &Settings::default(),
         );
         assert_eq!(state.charging[0].energy, 2250);
     }

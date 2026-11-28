@@ -10,7 +10,7 @@ axum.workspace = true
 base64 = "0.22"
 clap.workspace = true
 futures-util.workspace = true
-protocol-dc589 = { workspace = true, features = ["tcp"] }
+protocol-dc589 = { workspace = true, features = ["serde", "tcp"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"

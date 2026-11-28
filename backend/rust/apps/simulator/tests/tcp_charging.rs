@@ -488,3 +488,107 @@ async fn online_card_is_sent_once_per_placement_and_status_survives_restart() {
     assert_eq!(end.data[29], 3);
     assert_eq!(&end.data[36..40], &card.to_le_bytes());
 }
+
+#[tokio::test]
+async fn board_config_and_removal_power_survive_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("simulator.json");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = control_address();
+    let simulator = Simulator::with_control(&listener, Some(&path), 1500, &address);
+    let mut stream = register(&listener).await;
+    let read = wire("EE09C501020304050600CB");
+    let factory = wire(
+        "EE29C601020304050600043C003C000A00E803D007B80BA00F8813646464646400320008072C01B82250E3",
+    );
+    let set = wire(
+        "EE29C301020304050600023C003C000F00E903D007B80BA00F8813646464646400320008079001D2045F1B",
+    );
+    let expected_config = wire(
+        "EE29C601020304050600023C003C000F00E903D007B80BA00F8813646464646400320008079001D2045F1E",
+    );
+    let query_power = wire("EE0EE0010203040506000000000000E9");
+    let expected_power = wire("EE0EE101020304050600007D00000095");
+
+    stream.send(read.clone()).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xc6).await, factory);
+    stream.send(set.clone()).await.unwrap();
+    assert_eq!(
+        receive(&mut stream, 0xc4).await,
+        wire("EE09C401020304050600CA")
+    );
+    let mut invalid = set;
+    invalid.data[32] = 49;
+    stream.send(invalid).await.unwrap();
+    assert_eq!(
+        receive(&mut stream, 0xc4).await,
+        wire("EE09C40102030405060DC7")
+    );
+    stream.send(read.clone()).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xc6).await, expected_config);
+    stream
+        .send(wire("EE0EE001020304050601007D00000095"))
+        .await
+        .unwrap();
+    assert_eq!(
+        receive(&mut stream, 0xe1).await,
+        wire("EE0EE101020304050601007D00000094")
+    );
+    drop(simulator);
+    drop(stream);
+
+    let _simulator = Simulator::with_control(&listener, Some(&path), 1500, &address);
+    let mut stream = register(&listener).await;
+    let mut read_old_firmware = read.clone();
+    read_old_firmware.data.clear();
+    stream.send(read_old_firmware).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xc6).await, expected_config);
+    stream.send(query_power.clone()).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xe1).await, expected_power);
+    let mut invalid_power = query_power.clone();
+    invalid_power.data[1] = 1;
+    stream.send(invalid_power).await.unwrap();
+    assert_eq!(
+        receive(&mut stream, 0xe1).await.data,
+        [2, 1, 0xf1, 0xff, 0, 0]
+    );
+    stream.send(query_power).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xe1).await, expected_power);
+
+    let (_, snapshot) = event(&address, json!({"type":"state"})).await;
+    assert_eq!(snapshot["state"]["temperature_guard"], 95);
+    assert_eq!(snapshot["state"]["remove_power_deciwatts"], 125);
+    assert_eq!(snapshot["state"]["config"]["CardAmountCents"], 150);
+    assert_eq!(
+        event(&address, json!({"type":"card","port":1,"card":17564161}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(receive(&mut stream, 0xb6).await.data[5], 15);
+    let mut local = snapshot["state"]["config"].clone();
+    local["FloatDeciWatts"] = 0.into();
+    assert_eq!(
+        event(&address, json!({"type":"config","config":local}))
+            .await
+            .0,
+        400
+    );
+    local["FloatDeciWatts"] = 60.into();
+    local["TemperatureGuard"] = 85.into();
+    let (status, snapshot) = event(&address, json!({"type":"config","config":local})).await;
+    assert_eq!(status, 200);
+    assert_eq!(snapshot["state"]["temperature_guard"], 85);
+    assert_eq!(
+        event(&address, json!({"type":"request-config"})).await.0,
+        200
+    );
+    assert_eq!(
+        receive(&mut stream, 0xc7).await,
+        wire("EE09C700000000000000CE")
+    );
+    stream.send(read).await.unwrap();
+    let report = receive(&mut stream, 0xc6).await;
+    assert_eq!(report.data[24..26], [60, 0]);
+    assert_eq!(report.data[32], 85);
+}

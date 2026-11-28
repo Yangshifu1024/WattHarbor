@@ -8,6 +8,7 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
+use protocol_dc589::ConfigTable;
 use serde::{Deserialize, Serialize};
 use tokio::{
     net::TcpListener,
@@ -89,6 +90,13 @@ pub(super) enum Event {
         /// 在线卡编号。
         card: u32,
     },
+    /// 更新模拟板的本地五档参数。
+    Config {
+        /// 与 Go 模拟器一致的完整配置表。
+        config: ConfigTable,
+    },
+    /// 手动执行旧固件的 C7 参数同步请求。
+    RequestConfig,
 }
 
 /// 排入设备循环的一次操作和对应的一次性回复。
@@ -109,6 +117,10 @@ pub(super) struct Snapshot {
     pub(super) sensors: Sensors,
     /// 按卡号索引的最新平台应答。
     pub(super) cards: BTreeMap<u32, CardStatus>,
+    /// 当前参数表的 Go 兼容视图。
+    pub(super) config: ConfigTable,
+    /// E0 移除检测阈值，单位 0.1 W。
+    pub(super) remove_power_deciwatts: u16,
     /// 以端口号为键的插接与配置功率。
     pub(super) ports: BTreeMap<u8, PortView>,
     /// 当前活动充电，依端口排列。
@@ -267,6 +279,8 @@ mod tests {
                         online: true,
                         sensors: Sensors::default(),
                         cards: BTreeMap::new(),
+                        config: ConfigTable::default(),
+                        remove_power_deciwatts: 0,
                         ports: BTreeMap::from([(
                             1,
                             PortView {
