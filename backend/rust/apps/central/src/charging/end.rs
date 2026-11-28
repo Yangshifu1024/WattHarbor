@@ -43,55 +43,57 @@ struct EndResult {
 
 /// 以原 JSON 格式持久化设备计量。计费执行时负责核对分段是否足够。
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
-struct EndMeter {
+pub(super) struct EndMeter {
     #[serde(
         default,
         deserialize_with = "optional_segments",
         skip_serializing_if = "Vec::is_empty"
     )]
-    segments: Vec<MeterSegment>,
+    pub segments: Vec<MeterSegment>,
     #[serde(default)]
-    charged_wh: u32,
+    pub charged_wh: u32,
     #[serde(default)]
-    charged_seconds: u32,
+    pub charged_seconds: u32,
     #[serde(
         default = "go_zero_time",
         deserialize_with = "meter_time",
         serialize_with = "time::serde::rfc3339::serialize"
     )]
-    ended_at: OffsetDateTime,
+    pub ended_at: OffsetDateTime,
     #[serde(default)]
     stop_reason: u8,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
-struct MeterSegment {
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct MeterSegment {
     #[serde(
         default = "go_zero_time",
         deserialize_with = "meter_time",
         serialize_with = "time::serde::rfc3339::serialize"
     )]
-    started_at: OffsetDateTime,
+    pub started_at: OffsetDateTime,
     #[serde(
         default = "go_zero_time",
         deserialize_with = "meter_time",
         serialize_with = "time::serde::rfc3339::serialize"
     )]
-    ended_at: OffsetDateTime,
+    pub ended_at: OffsetDateTime,
     #[serde(default)]
-    energy_wh: u32,
+    pub energy_wh: u32,
     #[serde(default, skip_serializing_if = "zero")]
-    peak_w: u32,
+    pub peak_w: u32,
     /// 空值表示没有读数，明确的 0 仍须保留。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    power_w: Option<u32>,
+    pub power_w: Option<u32>,
 }
 
 fn zero(value: &u32) -> bool {
     *value == 0
 }
 
-fn optional_segments<'de, D: Deserializer<'de>>(decoder: D) -> Result<Vec<MeterSegment>, D::Error> {
+pub(super) fn optional_segments<'de, D: Deserializer<'de>>(
+    decoder: D,
+) -> Result<Vec<MeterSegment>, D::Error> {
     Ok(Option::<Vec<MeterSegment>>::deserialize(decoder)?.unwrap_or_default())
 }
 

@@ -228,6 +228,7 @@ pub async fn run(config: Config) -> Result<()> {
         });
     }
     if let Some((gateway, ready)) = gateway.zip(sync_ready) {
+        services.spawn(charging::run_billing(db.clone(), stop.clone()));
         services.spawn(charging::run_sync(db.clone(), gateway, ready, stop.clone()));
     }
     let mut result = tokio::select! {

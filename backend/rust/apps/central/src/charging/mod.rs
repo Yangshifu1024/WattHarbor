@@ -1,10 +1,12 @@
 //! 充电订单授权及生命周期接口。
 
+mod billing;
 mod end;
 mod lifecycle;
 mod start;
 mod stop;
 mod sync;
+pub(crate) use billing::run as run_billing;
 pub(crate) use sync::run as run_sync;
 
 use std::borrow::Cow;
