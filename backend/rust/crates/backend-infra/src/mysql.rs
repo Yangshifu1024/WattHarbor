@@ -4,7 +4,7 @@ use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use sqlx::{
-    Connection, MySqlPool,
+    Connection, MySql, MySqlPool, Transaction,
     mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlSslMode},
 };
 
@@ -86,4 +86,12 @@ pub async fn ping(pool: &MySqlPool) -> Result<()> {
         .ping()
         .await
         .context("MySQL PING 失败")
+}
+
+/// 只为本次事务切换隔离级别，下一事务继续使用连接池的默认隔离级别。
+pub async fn begin_read_committed(
+    pool: &MySqlPool,
+) -> Result<Transaction<'static, MySql>, sqlx::Error> {
+    pool.begin_with("SET TRANSACTION ISOLATION LEVEL READ COMMITTED; START TRANSACTION")
+        .await
 }

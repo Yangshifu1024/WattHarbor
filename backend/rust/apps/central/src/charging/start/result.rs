@@ -17,8 +17,9 @@ use backend_infra::http::{RequestId, respond};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::MySqlPool;
-use time::{OffsetDateTime, UtcOffset};
-use uuid::Uuid;
+use time::OffsetDateTime;
+
+use crate::charging::{canonical_uuid, go_zero_time, utc_millis};
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct StartResult {
@@ -46,17 +47,12 @@ impl StartResult {
             && self.charge_order_id > 0
             && self.port_no > 0
             && self.port_id > 0
-            // Go 的 time.Time 零值为 UTC 公元 1 年首日零点。
-            && (self.occurred_at.unix_timestamp(), self.occurred_at.nanosecond()) != (-62_135_596_800, 0)
-            && Uuid::parse_str(&self.command_id)
-                .is_ok_and(|value| value.to_string() == self.command_id)
+            && self.occurred_at != go_zero_time()
+            && canonical_uuid(&self.command_id)
     }
 
     pub(super) fn convert_time(&mut self) {
-        let instant = self.occurred_at.to_offset(UtcOffset::UTC);
-        self.occurred_at = instant
-            .replace_nanosecond(u32::from(instant.millisecond()) * 1_000_000)
-            .expect("毫秒可转换为纳秒");
+        self.occurred_at = utc_millis(self.occurred_at);
     }
 }
 

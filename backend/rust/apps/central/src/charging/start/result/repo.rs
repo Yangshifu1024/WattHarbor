@@ -1,12 +1,16 @@
 //! 启动回执、订单状态、余额退款和 Outbox 同事务提交。
 
+use backend_infra::mysql::begin_read_committed;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use sqlx::{MySql, MySqlPool, Row, Transaction, mysql::MySqlQueryResult};
+use sqlx::{MySql, MySqlPool, Transaction, mysql::MySqlQueryResult};
 use time::PrimitiveDateTime;
 
 use super::StartResult;
-use crate::{outbox, wallet};
+use crate::{
+    charging::lifecycle::{self, Order},
+    outbox, wallet,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -18,14 +22,6 @@ pub(crate) enum Error {
     Json(#[from] serde_json::Error),
     #[error("启动拒绝的钱包退款失败")]
     Wallet(#[from] wallet::Error),
-}
-
-struct Order {
-    user: u64,
-    device: String,
-    port: u8,
-    payment: Option<u64>,
-    status: String,
 }
 
 struct Payment {
@@ -48,22 +44,17 @@ type Receipt = (
 /// 与 Go 使用 READ COMMITTED，按钱包、卡会话、订单、支付次序取得锁。
 /// 精确重放返回 true，内容不一致或端口已占用时整事务回滚。
 pub(crate) async fn apply(pool: &MySqlPool, result: &StartResult) -> Result<bool, Error> {
-    let mut tx = pool
-        .begin_with("SET TRANSACTION ISOLATION LEVEL READ COMMITTED; START TRANSACTION")
-        .await?;
+    let mut tx = begin_read_committed(pool).await?;
     let payment = payment(&mut tx, result.charge_order_id).await?;
     let mut wallet = if payment.method == "balance" {
         Some(wallet::lock(&mut tx, payment.user).await?)
     } else {
         None
     };
-    let _: Option<u64> = sqlx::query_scalar(
-        "SELECT charge_order_id FROM card_charge WHERE charge_order_id = ? FOR UPDATE",
-    )
-    .bind(result.charge_order_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let order = lock_order(&mut tx, result).await?;
+    lifecycle::lock_card(&mut tx, result.charge_order_id).await?;
+    let order = lifecycle::lock_order(&mut tx, result.charge_order_id, &result.order_no)
+        .await?
+        .ok_or(Error::Conflict)?;
     if order.device != result.device_id
         || order.port != result.port_no
         || order.user != payment.user
@@ -133,16 +124,6 @@ async fn payment(tx: &mut Transaction<'_, MySql>, order: u64) -> Result<Payment,
     ).bind(order).fetch_optional(&mut **tx).await?;
     let (id, user, method) = source.ok_or(Error::Conflict)?;
     Ok(Payment { id, user, method })
-}
-
-async fn lock_order(tx: &mut Transaction<'_, MySql>, result: &StartResult) -> Result<Order, Error> {
-    sqlx::query(
-        "SELECT user_id, device_id, port_no, payment_order_id, CAST(status AS CHAR) AS status FROM charge_order \
-         WHERE id = ? AND order_no = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE",
-    ).bind(result.charge_order_id).bind(&result.order_no).try_map(|row: sqlx::mysql::MySqlRow| {
-        Ok(Order { user: row.try_get("user_id")?, device: row.try_get("device_id")?, port: row.try_get("port_no")?,
-            payment: row.try_get("payment_order_id")?, status: row.try_get("status")? })
-    }).fetch_optional(&mut **tx).await?.ok_or(Error::Conflict)
 }
 
 async fn accept(
