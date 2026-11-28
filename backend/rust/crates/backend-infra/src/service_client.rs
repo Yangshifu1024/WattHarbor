@@ -19,6 +19,17 @@ struct Envelope<T> {
     data: Option<T>,
 }
 
+#[derive(Debug)]
+pub struct BusinessError(i64);
+
+impl std::fmt::Display for BusinessError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "内部服务返回业务错误 {}", self.0)
+    }
+}
+
+impl std::error::Error for BusinessError {}
+
 impl Client {
     /// 仅接受 HTTP(S) 根地址，转发重定向、代理和传输层重试均关闭。
     pub fn new(origin: &str, token: &str) -> Result<Self> {
@@ -89,10 +100,11 @@ impl Client {
     /// 支持需要单独映射 HTTP 状态的接口，并保留其原有响应体上限。
     pub async fn bounded_json<T: DeserializeOwned>(
         mut response: Response,
+        expected: StatusCode,
         max: usize,
     ) -> Result<T> {
         ensure!(
-            response.status() == StatusCode::OK,
+            response.status() == expected,
             "内部服务返回 HTTP {}",
             response.status()
         );
@@ -122,7 +134,9 @@ impl Client {
 
 impl<T> Envelope<T> {
     fn into_data(self) -> Result<T> {
-        ensure!(self.code == 0, "内部服务返回业务错误 {}", self.code);
+        if self.code != 0 {
+            return Err(BusinessError(self.code).into());
+        }
         self.data.context("内部服务响应缺少 data")
     }
 }

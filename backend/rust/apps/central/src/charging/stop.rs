@@ -1,6 +1,9 @@
 //! 设备停止使用用户归属和已确认的端口，授权前冻结计费截止。
 
+mod client;
 mod repo;
+
+pub(crate) use client::{RequestError, request};
 
 use axum::{
     Extension,

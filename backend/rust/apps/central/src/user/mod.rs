@@ -4,6 +4,7 @@ mod nickname;
 mod phone;
 mod repo;
 mod session;
+mod stop;
 mod wechat;
 
 use std::sync::Arc;
@@ -18,7 +19,10 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use backend_infra::http::{RequestId, respond};
+use backend_infra::{
+    http::{RequestId, respond},
+    service_client::Client,
+};
 use clap::ValueEnum;
 use redis::aio::ConnectionManager;
 use serde::{Deserialize, Serialize};
@@ -84,9 +88,16 @@ struct Service {
     cache: ConnectionManager,
     jwt: Arc<Jwt>,
     login: Login,
+    gateway: Option<Client>,
 }
 
-pub fn router(db: MySqlPool, cache: ConnectionManager, jwt: Arc<Jwt>, login: Login) -> Router {
+pub fn router(
+    db: MySqlPool,
+    cache: ConnectionManager,
+    jwt: Arc<Jwt>,
+    login: Login,
+    gateway: Option<Client>,
+) -> Router {
     Router::new()
         .route(
             "/api/v1/user/auth/login",
@@ -104,11 +115,16 @@ pub fn router(db: MySqlPool, cache: ConnectionManager, jwt: Arc<Jwt>, login: Log
             post(phone::bind).layer(DefaultBodyLimit::max(16 << 10)),
         )
         .route("/api/v1/user/phone/unbind", post(phone::unbind))
+        .route(
+            "/api/v1/user/charge/stop",
+            post(stop::submit).layer(DefaultBodyLimit::max(16 << 10)),
+        )
         .with_state(Service {
             db,
             cache,
             jwt,
             login,
+            gateway,
         })
 }
 

@@ -214,6 +214,7 @@ pub async fn run(config: Config) -> Result<()> {
             cache.clone(),
             jwt.clone(),
             exchanger,
+            gateway.clone(),
         ))
         .merge(payments.public_router())
         .merge(discovery.router())

@@ -83,7 +83,7 @@ impl Discovery {
         if response.status() == StatusCode::NOT_FOUND {
             return Err(Error::NotFound);
         }
-        let mut scan: Scan = Client::bounded_json(response, 64 << 10).await?;
+        let mut scan: Scan = Client::bounded_json(response, StatusCode::OK, 64 << 10).await?;
         if scan.device_id.is_empty() {
             return Err(anyhow::anyhow!("Gateway 扫码结果缺少设备编号").into());
         }
