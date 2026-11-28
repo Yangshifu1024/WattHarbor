@@ -4,16 +4,16 @@ use serde::Deserialize;
 use time::{Duration, OffsetDateTime};
 
 use super::{MeterSegment, meter_time};
-use crate::charging::go_zero_time;
+use crate::charging::{go_zero_time, pricing::Meter};
 
-pub(super) const MAX_SAMPLES: usize = 10080;
+pub(in crate::charging) const MAX_SAMPLES: usize = 10080;
 const CLOCK_SKEW: Duration = Duration::seconds(5);
 const POWER_WINDOW: Duration = Duration::minutes(1);
 
 /// 沿用 Go 的 PascalCase 设备事件 JSON，旧网关与 Rust Gateway 均提供此格式。
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub(super) struct Event {
+pub(in crate::charging) struct Event {
     #[serde(default, rename = "DeviceID")]
     pub device_id: String,
     #[serde(default)]
@@ -50,10 +50,42 @@ struct Reading {
     power_deci_watts: u32,
 }
 
+impl Reading {
+    fn watts(&self) -> u32 {
+        let value = self.power_deci_watts;
+        value / 10 + u32::from(value % 10 >= 5)
+    }
+}
+
+struct Span<'a> {
+    device_id: &'a str,
+    port: u8,
+    started_at: OffsetDateTime,
+    ended_at: OffsetDateTime,
+    energy_wh: u32,
+    charged_seconds: u32,
+}
+
 /// 只使用相邻累计读数的差额。时钟、读数顺序、总量不符时保留空分段供复核。
 pub(super) fn measured(
     start: OffsetDateTime,
     end: &Event,
+    samples: &[Event],
+) -> Option<Vec<MeterSegment>> {
+    let span = Span {
+        device_id: &end.device_id,
+        port: end.port,
+        started_at: end.started_at,
+        ended_at: end.ended_at,
+        energy_wh: end.energy_wh,
+        charged_seconds: end.charged_seconds,
+    };
+    measured_span(start, &span, samples)
+}
+
+fn measured_span(
+    start: OffsetDateTime,
+    end: &Span<'_>,
     samples: &[Event],
 ) -> Option<Vec<MeterSegment>> {
     let elapsed = end.ended_at - start;
@@ -92,8 +124,7 @@ pub(super) fn measured(
             {
                 return None;
             }
-            let watts = reading.power_deci_watts;
-            let power = watts / 10 + u32::from(watts % 10 >= 5);
+            let power = reading.watts();
             if at <= cursor {
                 // 起充前容差内的读数和相同时间的读数仅在累计电量未变化时有效。
                 if wh != previous || (at < cursor && (at >= start || start - at > CLOCK_SKEW)) {
@@ -124,6 +155,108 @@ pub(super) fn measured(
         ));
     }
     Some(segments)
+}
+
+pub(in crate::charging) struct Observation {
+    pub charged_mwh: u32,
+    pub meter: Meter,
+}
+
+pub(in crate::charging) fn observe(
+    start: OffsetDateTime,
+    now: OffsetDateTime,
+    device: &str,
+    port: u8,
+    samples: &[Event],
+) -> Option<Observation> {
+    let (index, sample, reading) =
+        samples
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, sample)| {
+                if sample.kind != "heartbeat"
+                    || sample.device_id != device
+                    || !(start..=now).contains(&sample.received_at)
+                {
+                    return None;
+                }
+                sample
+                    .charging_ports
+                    .as_deref()?
+                    .iter()
+                    .find(|reading| reading.port == port)
+                    .map(|reading| (index, sample, reading))
+            })?;
+    let span = Span {
+        device_id: device,
+        port,
+        started_at: sample.received_at - Duration::seconds(i64::from(reading.charged_seconds)),
+        ended_at: sample.received_at,
+        energy_wh: reading.charged_mwh / 1000,
+        charged_seconds: reading.charged_seconds,
+    };
+    let inputs = &samples[..=index];
+    let mut segments = measured_span(start, &span, inputs).unwrap_or_default();
+    supplement_live_power(start, &span, inputs, &mut segments);
+    Some(Observation {
+        charged_mwh: reading.charged_mwh,
+        meter: Meter {
+            review_required: !reading.charged_mwh.is_multiple_of(1000),
+            started_at: start,
+            ended_at: span.ended_at,
+            charged_wh: span.energy_wh,
+            charged_seconds: span.charged_seconds,
+            segments,
+        },
+    })
+}
+
+/// 实时估算允许补齐短时功率观测间隔，最终结算继续直接使用实测分段。
+fn supplement_live_power(
+    start: OffsetDateTime,
+    span: &Span<'_>,
+    samples: &[Event],
+    segments: &mut [MeterSegment],
+) {
+    let readings = || {
+        samples
+            .iter()
+            .filter(|sample| sample.device_id == span.device_id)
+            .flat_map(|sample| sample.charging_ports.as_deref().unwrap_or_default())
+            .filter(|reading| reading.port == span.port)
+    };
+    let Some((first, rest)) = segments.split_first_mut() else {
+        return;
+    };
+    if first.power_w.is_none()
+        && first.ended_at - start <= Duration::seconds(30)
+        && let Some(reading) = readings().next()
+    {
+        let power = reading.watts();
+        first.power_w = Some(power);
+        first.peak_w = power;
+    }
+    let mut previous = first.power_w;
+    for segment in rest {
+        if segment.power_w.is_none()
+            && segment.ended_at - segment.started_at <= Duration::seconds(180)
+            && let Some(mut power) = previous
+        {
+            let mut peak = 0;
+            for reading in readings() {
+                let at = span.started_at + Duration::seconds(i64::from(reading.charged_seconds));
+                if at <= segment.started_at {
+                    power = reading.watts();
+                } else if at <= segment.ended_at {
+                    peak = peak.max(reading.watts());
+                }
+            }
+            segment.power_w = Some(power);
+            segment.peak_w = peak.max(power);
+        }
+        previous = segment.power_w;
+    }
 }
 
 fn segment(

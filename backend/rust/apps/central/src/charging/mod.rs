@@ -4,6 +4,7 @@ mod billing;
 mod end;
 pub(crate) mod funding;
 mod lifecycle;
+pub(crate) mod live;
 pub(crate) mod pricing;
 mod start;
 mod stop;

@@ -21,6 +21,7 @@ use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::
 use super::{
     Service, error,
     order_detail::{Order, owned},
+    orders::query_order_number,
     paging, require,
 };
 
@@ -49,14 +50,14 @@ struct Curve {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Point {
-    ts: String,
-    power_w: Option<f64>,
+pub(super) struct Point {
+    pub ts: String,
+    pub power_w: Option<f64>,
     current_a: Option<f64>,
-    voltage_v: Option<f64>,
-    temperature_c: Option<f64>,
+    pub voltage_v: Option<f64>,
+    pub temperature_c: Option<f64>,
     battery_soc: Option<f64>,
-    meter_kwh: Option<f64>,
+    pub meter_kwh: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -83,10 +84,7 @@ pub(super) async fn live(
         Err(cause) => return cause.authenticated_response(&id),
     };
     let raw = raw.as_deref().unwrap_or_default();
-    let number = paging::query(raw, "order_id")
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| paging::query(raw, "order_no"));
-    let order = match owned(&service.db, user, number.as_deref().unwrap_or_default()).await {
+    let order = match owned(&service.db, user, &query_order_number(raw)).await {
         Ok(row) => row,
         Err(cause) => return cause.response(&id),
     };
@@ -245,7 +243,9 @@ async fn read(
     let response = Client::send(target).await?;
     let mut curve: Curve = Client::bounded_json(response, StatusCode::OK, 4 << 20).await?;
     ensure!(
-        curve.series.len() <= MAX_POINTS && curve.sampling_interval_seconds >= 0,
+        curve.series.len() <= MAX_POINTS
+            && (view != Some("latest") || curve.series.len() <= 1)
+            && curve.sampling_interval_seconds >= 0,
         "曲线响应超出限制"
     );
     for point in &mut curve.series {
@@ -256,6 +256,18 @@ async fn read(
         }
     }
     Ok(curve)
+}
+
+pub(super) async fn latest(
+    gateway: &Client,
+    order: &Order,
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+) -> anyhow::Result<Option<Point>> {
+    Ok(read(gateway, order, from, to, "auto", Some("latest"))
+        .await?
+        .series
+        .pop())
 }
 
 fn failed(id: &RequestId, historical: bool, cause: anyhow::Error) -> Response {

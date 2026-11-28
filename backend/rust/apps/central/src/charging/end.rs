@@ -2,7 +2,7 @@
 
 pub(super) mod delivery;
 mod repo;
-mod segments;
+pub(super) mod segments;
 
 use axum::{
     Extension,

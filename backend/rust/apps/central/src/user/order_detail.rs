@@ -42,10 +42,10 @@ impl OwnedError {
 }
 
 #[derive(Serialize)]
-struct View {
+pub(super) struct View<'a> {
     #[serde(flatten)]
-    summary: Summary,
-    charged_kwh: Option<String>,
+    summary: &'a Summary,
+    pub charged_kwh: Option<Value>,
     charged_seconds: Option<u32>,
     discount_cents: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -122,52 +122,51 @@ pub(super) async fn detail(
         Ok(row) => row,
         Err(cause) => return cause.response(&id),
     };
-    let mut fees = match read_fees(&service.db, std::iter::once(order.id)).await {
-        Ok(fees) => fees,
-        Err(cause) => return unavailable(&id, "费用暂时无法读取", cause),
+    let mut view = match base_view(&service.db, &order).await {
+        Ok(view) => view,
+        Err((message, cause)) => return unavailable(&id, message, cause),
     };
-    let fee = fees.remove(&order.id);
-    let (presentation, billing_status, cutoff, card_operations) =
-        match frozen(&service.db, order.id).await {
-            Ok(state) => state,
-            Err(cause) => return unavailable(&id, "订单方案及确认状态暂不可读取", cause),
-        };
-    let payment = if let Some(payment) = order.payment_id {
+    if let Some(payment) = order.payment_id {
         match payment_for(&service.db, payment, user).await {
-            Ok(payment) => payment,
+            Ok(payment) => view.payment = payment,
             Err(cause) => return unavailable(&id, "支付记录暂时无法读取", cause),
         }
-    } else {
-        None
-    };
-    let refunds = match refunds_for(&service.db, order.id, user).await {
-        Ok(refunds) => refunds,
+    }
+    match refunds_for(&service.db, order.id, user).await {
+        Ok(refunds) => view.refunds = Some(refunds),
         Err(cause) => return unavailable(&id, "退款记录暂时无法读取", cause),
-    };
-    let start_confirmation_pending = order.summary.status == "paid";
-    respond(
-        &id,
-        StatusCode::OK,
-        0,
-        "ok",
-        View {
-            summary: order.summary,
-            charged_kwh: order.charged_kwh,
-            charged_seconds: order.charged_seconds,
-            discount_cents: order.discount_cents,
-            electric_cents: fee.as_ref().map(|f| f.electric_cents.unwrap_or_default()),
-            service_cents: fee.as_ref().map(|f| f.service_cents.unwrap_or_default()),
-            total_cents: fee.as_ref().map(|f| f.total_cents.unwrap_or_default()),
-            shortfall_cents: fee.map(|f| f.shortfall_cents),
-            presentation,
-            billing_status,
-            card_operations,
-            start_confirmation_pending,
-            billing_cutoff: cutoff,
-            payment,
-            refunds: Some(refunds),
-        },
-    )
+    }
+    respond(&id, StatusCode::OK, 0, "ok", view)
+}
+
+pub(super) async fn base_view<'a>(
+    db: &MySqlPool,
+    order: &'a Order,
+) -> Result<View<'a>, (&'static str, sqlx::Error)> {
+    let fee = read_fees(db, std::iter::once(order.id))
+        .await
+        .map_err(|cause| ("费用暂时无法读取", cause))?
+        .remove(&order.id);
+    let (presentation, billing_status, cutoff, card_operations) = frozen(db, order.id)
+        .await
+        .map_err(|cause| ("订单方案及确认状态暂不可读取", cause))?;
+    Ok(View {
+        summary: &order.summary,
+        charged_kwh: order.charged_kwh.clone().map(Value::String),
+        charged_seconds: order.charged_seconds,
+        discount_cents: order.discount_cents,
+        electric_cents: fee.as_ref().map(|f| f.electric_cents.unwrap_or_default()),
+        service_cents: fee.as_ref().map(|f| f.service_cents.unwrap_or_default()),
+        total_cents: fee.as_ref().map(|f| f.total_cents.unwrap_or_default()),
+        shortfall_cents: fee.map(|f| f.shortfall_cents),
+        presentation,
+        billing_status,
+        card_operations,
+        start_confirmation_pending: order.summary.status == "paid",
+        billing_cutoff: cutoff,
+        payment: None,
+        refunds: None,
+    })
 }
 
 pub(super) async fn owned(db: &MySqlPool, user: u64, raw: &str) -> Result<Order, OwnedError> {
@@ -285,7 +284,7 @@ async fn refunds_for(db: &MySqlPool, order: u64, user: u64) -> Result<Vec<Refund
     .await
 }
 
-fn unavailable(id: &RequestId, message: &str, cause: sqlx::Error) -> Response {
+pub(super) fn unavailable(id: &RequestId, message: &str, cause: sqlx::Error) -> Response {
     tracing::warn!(%cause, "读取订单详情字段失败");
     error(id, StatusCode::SERVICE_UNAVAILABLE, 5003, message)
 }

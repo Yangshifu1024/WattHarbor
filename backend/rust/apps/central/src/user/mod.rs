@@ -3,6 +3,7 @@
 mod nickname;
 mod order_curve;
 mod order_detail;
+mod order_snapshot;
 mod orders;
 mod paging;
 mod phone;
@@ -125,6 +126,10 @@ pub fn router(
         )
         .route("/api/v1/user/charge/ongoing", get(orders::ongoing))
         .route("/api/v1/user/charge/ongoing/curve", get(order_curve::live))
+        .route(
+            "/api/v1/user/charge/ongoing/snapshot",
+            get(order_snapshot::get),
+        )
         .route("/api/v1/user/charge/history", get(orders::history))
         .route(
             "/api/v1/user/charge/{order_no}/curve",

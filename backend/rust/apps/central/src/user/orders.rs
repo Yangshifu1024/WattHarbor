@@ -1,6 +1,6 @@
 //! 用户订单列表，费用来自同一订单的结算回执。
 
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use axum::{
     Extension,
@@ -249,4 +249,11 @@ pub(super) fn order_failure(id: &RequestId, cause: sqlx::Error) -> Response {
         5003,
         "订单暂时无法读取",
     )
+}
+
+pub(super) fn query_order_number(raw: &str) -> Cow<'_, str> {
+    paging::query(raw, "order_id")
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| paging::query(raw, "order_no"))
+        .unwrap_or_default()
 }
