@@ -364,6 +364,12 @@ Gateway 启动时及每小时清理 30 天以前已完成或缺源的同步退�
 
 在从 Go 备份恢复的 MySQL 单库上，使用无 DDL 权限的运行账号和 Rust Simulator 验证了注册、校时、心跳、设备事件发布及 Redis 临时拒绝后的重试。中央 Outbox 的待发布记录始终保持原状。三库开发模式的 MySQL 测试也通过。
 
+### Central 用户会话实施记录
+
+`central serve` 使用独立的公开和内网监听端口，通过 TLS 连接 Central MySQL，通过 Redis 保存会话。公开端口已接入用户登录、刷新、注销和个人资料。微信登录按固定 HTTPS 接口交换 code，开发模式保留 `dev:` 命名空间。开户与零余额钱包同事务保存，与 Go 共用 OpenID 加锁表和 Snowflake 状态。HS256、七天绝对会话期限、刷新摘要及历史注销沿用原契约。[Central 运行入口](../../../backend/rust/apps/central/src/server.rs) · [用户会话接口](../../../backend/rust/apps/central/src/user/mod.rs)
+
+在同一真实 MySQL 和 Redis 上，Go 和 Rust 交叉校验 JWT、刷新和注销，并比对个人资料。并发新账号请求只创建一个用户和钱包，旧 Redis 整数用户 ID 在并发轮换后完整保留，唯一一次刷新成功且期限未延长。冻结、过期、无效签名和公开路由隔离均已验证。微信真实登录及其余业务接口待验收。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |

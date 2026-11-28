@@ -1,0 +1,172 @@
+//! 组装 Central 的资源及 HTTP 监听器。
+
+use std::{net::SocketAddr, path::PathBuf, time::Duration};
+
+use anyhow::{Context, Result, ensure};
+use axum::{Router, extract::State, http::StatusCode, middleware, routing::get};
+use backend_infra::{http::trace, mysql, redis_stream};
+use clap::Args;
+use redis::aio::ConnectionManager;
+use sqlx::MySqlPool;
+use tokio::{net::TcpListener, task::JoinSet, time::timeout};
+use tokio_util::sync::CancellationToken;
+
+use crate::user::{self, LoginMode};
+
+#[derive(Args)]
+pub struct Config {
+    /// 与现有公开 HTTP 入口共用监听配置。
+    #[arg(long, env = "APP_HTTP_ADDR", default_value = "0.0.0.0:8080", value_parser = address)]
+    http_addr: SocketAddr,
+    /// 仅在受控内网监听。
+    #[arg(long, env = "CENTRAL_INTERNAL_ADDR", default_value = "127.0.0.1:8081", value_parser = address)]
+    internal_addr: SocketAddr,
+    #[arg(
+        long,
+        env = "DATABASE_URL_CENTRAL",
+        hide = true,
+        hide_env_values = true
+    )]
+    database_url: String,
+    #[arg(long, env = "MYSQL_CA_PATH")]
+    mysql_ca: PathBuf,
+    #[arg(long, env = "DB_MAX_OPEN_CONNS", default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
+    db_max_open_conns: u32,
+    #[arg(long, env = "REDIS_CACHE_URL", hide = true, hide_env_values = true)]
+    redis_url: String,
+    #[arg(long, env = "JWT_SECRET", hide = true, hide_env_values = true)]
+    jwt_secret: String,
+    #[arg(long, env = "LOGIN_MODE", default_value = "wechat")]
+    login_mode: LoginMode,
+    #[arg(long, env = "WECHAT_APPID", hide_env_values = true)]
+    wechat_app_id: Option<String>,
+    #[arg(long, env = "WECHAT_SECRET", hide = true, hide_env_values = true)]
+    wechat_secret: Option<String>,
+}
+
+/// 原配置同时接受 `:端口` 和完整地址。
+fn address(value: &str) -> Result<SocketAddr, std::net::AddrParseError> {
+    if value.starts_with(':') {
+        return format!("0.0.0.0{value}").parse();
+    }
+    value.parse()
+}
+
+#[derive(Clone)]
+struct Health {
+    mysql: MySqlPool,
+    cache: ConnectionManager,
+    stop: CancellationToken,
+}
+
+async fn ready(State(health): State<Health>) -> (StatusCode, &'static str) {
+    tokio::select! {
+        biased;
+        _ = health.stop.cancelled() => (StatusCode::SERVICE_UNAVAILABLE, "degraded"),
+        outcome = timeout(Duration::from_secs(2), async {
+            tokio::try_join!(mysql::ping(&health.mysql), redis_stream::ping(&health.cache))
+        }) => match outcome {
+            Ok(Ok(_)) if !health.stop.is_cancelled() => (StatusCode::OK, "ok"),
+            _ => (StatusCode::SERVICE_UNAVAILABLE, "degraded"),
+        }
+    }
+}
+
+pub async fn run(config: Config) -> Result<()> {
+    let jwt = user::Jwt::new(&config.jwt_secret)?;
+    let exchanger = user::Login::new(
+        config.login_mode,
+        config.wechat_app_id,
+        config.wechat_secret,
+    )?;
+    ensure!(
+        config.http_addr != config.internal_addr,
+        "Central 公开和内网 HTTP 需要独立监听地址"
+    );
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::builder()
+                .with_default_directive(tracing::level_filters::LevelFilter::INFO.into())
+                .from_env_lossy(),
+        )
+        .with_target(false)
+        .init();
+    let limits = mysql::PoolLimits {
+        max_connections: config.db_max_open_conns,
+        ..mysql::PoolLimits::default()
+    };
+    let (db, cache) = tokio::try_join!(
+        mysql::connect(
+            &config.database_url,
+            &config.mysql_ca,
+            limits,
+            mysql::Isolation::RepeatableRead
+        ),
+        redis_stream::connect(&config.redis_url),
+    )?;
+    let stop = CancellationToken::new();
+    let checks = Router::new()
+        .route("/health/live", get(|| async { "ok" }))
+        .route("/health/ready", get(ready))
+        .with_state(Health {
+            mysql: db.clone(),
+            cache: cache.clone(),
+            stop: stop.clone(),
+        });
+    let public = checks
+        .clone()
+        .merge(user::router(db.clone(), cache, jwt, exchanger))
+        .layer(middleware::from_fn(trace));
+    let (http, internal) = tokio::try_join!(
+        async {
+            TcpListener::bind(config.http_addr)
+                .await
+                .context("绑定 Central 公开 HTTP")
+        },
+        async {
+            TcpListener::bind(config.internal_addr)
+                .await
+                .context("绑定 Central 内网 HTTP")
+        },
+    )?;
+    tracing::info!(http = %http.local_addr()?, internal = %internal.local_addr()?, "Central 开始监听");
+    let mut services = JoinSet::new();
+    for (listener, router) in [(http, public), (internal, checks)] {
+        let cancel = stop.clone();
+        services.spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(cancel.cancelled_owned())
+                .await
+                .context("Central HTTP 服务退出")
+        });
+    }
+    let mut result = tokio::select! {
+        result = shutdown_signal() => result,
+        result = services.join_next() => result.expect("已启动 Central 监听服务").context("Central 服务任务异常").and_then(|result| result),
+    };
+    stop.cancel();
+    while let Some(service) = services.join_next().await {
+        result = result.and(
+            service
+                .context("Central 服务任务异常")
+                .and_then(|result| result),
+        );
+    }
+    db.close().await;
+    result
+}
+
+/// 退出前停止接收请求，再等待已受理的 HTTP 请求。
+async fn shutdown_signal() -> Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).context("注册 SIGTERM 失败")?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result.context("等待退出信号失败"),
+            _ = term.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await.context("等待退出信号失败")
+}

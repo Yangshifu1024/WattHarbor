@@ -21,7 +21,6 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["arbitrary_precision"] }
 sha2 = "0.11"
 sqlx.workspace = true
-subtle = "2"
 thiserror.workspace = true
 time = { workspace = true, features = ["formatting", "serde-well-known"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

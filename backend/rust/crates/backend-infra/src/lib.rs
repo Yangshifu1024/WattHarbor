@@ -1,4 +1,5 @@
-//! 后端进程共用的 MySQL 与 Redis 连接资源。
+//! 后端进程共用的基础设施与 HTTP 契约。
 
+pub mod http;
 pub mod mysql;
 pub mod redis_stream;

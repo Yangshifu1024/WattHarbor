@@ -6,10 +6,16 @@ rust-version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+axum.workspace = true
+getrandom = "0.4"
+hex = "0.4"
 redis.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
 sqlx.workspace = true
+subtle = "2"
 
 [dev-dependencies]
-serde_json.workspace = true
 time.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
