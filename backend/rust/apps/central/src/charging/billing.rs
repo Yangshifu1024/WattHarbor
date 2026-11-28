@@ -2,6 +2,7 @@
 
 mod bill;
 mod delivery;
+pub(crate) mod management;
 mod source;
 
 use std::time::Duration;
@@ -25,9 +26,11 @@ const METER_REVIEW: &str = "实际计量或计费快照需核实";
 const RETRY: &str = "计费依赖暂不可用，等待重试";
 
 #[derive(Debug, thiserror::Error)]
-enum Error {
+pub(crate) enum Error {
     #[error("计费来源或已保存的计算凭证冲突")]
     Conflict,
+    #[error("首次核实人的账号或权限已失效")]
+    Signer,
     #[error("在线卡操作仍在确认")]
     PendingCard,
     #[error(transparent)]

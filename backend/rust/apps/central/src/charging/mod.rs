@@ -10,7 +10,7 @@ pub(crate) mod pricing;
 mod start;
 mod stop;
 mod sync;
-pub(crate) use billing::run as run_billing;
+pub(crate) use billing::{Error as BillingError, management as meter_review, run as run_billing};
 pub(crate) use stop::AutoStop;
 pub(crate) use stop::{RequestError as StopRequestError, request as request_stop};
 pub(crate) use sync::run as run_sync;

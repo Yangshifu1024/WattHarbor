@@ -8,7 +8,7 @@ use time::{Duration, PrimitiveDateTime, format_description::well_known::Rfc3339}
 use super::Error;
 use crate::charging::{
     end::EndMeter,
-    pricing::{self, Display, Fee, Meter, Offer, Rule},
+    pricing::{self, Display, Fee, Meter, Mode, Offer, Rule},
 };
 
 #[derive(Serialize)]
@@ -38,6 +38,33 @@ impl Source {
         Ok(serde_json::from_value(
             self.rule["spec"]["display"].clone(),
         )?)
+    }
+
+    pub(super) fn offer_limit(&self) -> Result<i64, Error> {
+        Ok(serde_json::from_value::<Offer>(self.offer.clone())?.price_cents)
+    }
+
+    pub(super) fn validate_review(&self) -> Result<(), Error> {
+        let rule = self.rule()?;
+        if self.meter.review_required {
+            return Err(pricing::Error::Meter.into());
+        }
+        if rule.rule_id == 0
+            || rule.version == 0
+            || !matches!(
+                rule.spec.mode,
+                Mode::ServerRealtimePower | Mode::ServerMaxPower | Mode::ServerEnergy,
+            )
+        {
+            return Err(pricing::Error::Invalid.into());
+        }
+        let offer: Offer = serde_json::from_value(self.offer.clone())?;
+        pricing::price(
+            rule.spec.scheme.as_ref().ok_or(pricing::Error::Invalid)?,
+            &offer,
+            &self.meter,
+        )?;
+        Ok(())
     }
 
     pub(super) fn fee(&self) -> Result<Fee, Error> {
@@ -87,6 +114,17 @@ struct Cutoff {
 
 /// 在计费任务锁中读取计价来源。人工核实也持有同一任务锁，退款阶段会再次核对来源。
 pub(super) async fn read(tx: &mut Transaction<'_, MySql>, order_id: u64) -> Result<Source, Error> {
+    let mut source = read_original(tx, order_id).await?;
+    if source.final_fee.is_none() {
+        apply_meter_review(tx, &mut source).await?;
+    }
+    Ok(source)
+}
+
+pub(super) async fn read_original(
+    tx: &mut Transaction<'_, MySql>,
+    order_id: u64,
+) -> Result<Source, Error> {
     let order = sqlx::query(
         "SELECT order_no, user_id, CAST(status AS CHAR) AS status, started_at, ended_at \
          FROM charge_order WHERE id = ? AND ended_at IS NOT NULL AND deleted_at IS NULL LIMIT 1",
@@ -167,9 +205,6 @@ pub(super) async fn read(tx: &mut Transaction<'_, MySql>, order_id: u64) -> Resu
     if let Some((request_id, electric, service)) = manual {
         source.final_fee = Some(Fee::split(electric, service).map_err(|_| Error::Conflict)?);
         source.review_id = request_id;
-    }
-    if source.final_fee.is_none() {
-        apply_meter_review(tx, &mut source).await?;
     }
     Ok(source)
 }
