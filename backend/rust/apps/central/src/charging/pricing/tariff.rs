@@ -19,22 +19,22 @@ const BEIJING: UtcOffset = match UtcOffset::from_hms(8, 0, 0) {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Period {
-    end_minute: u16,
+    pub(super) end_minute: u16,
     #[serde(skip_serializing_if = "default_value")]
-    electric_cents: i64,
+    pub(super) electric_cents: i64,
     #[serde(skip_serializing_if = "default_value")]
-    service_cents: i64,
+    pub(super) service_cents: i64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    tiers: Vec<Tier>,
+    pub(super) tiers: Vec<Tier>,
 }
 
 #[derive(Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
-struct Tier {
-    max_watts: u32,
-    electric_cents: i64,
+pub(super) struct Tier {
+    pub(super) max_watts: u32,
+    pub(super) electric_cents: i64,
     #[serde(skip_serializing_if = "default_value")]
-    service_cents: i64,
+    pub(super) service_cents: i64,
 }
 
 impl Period {

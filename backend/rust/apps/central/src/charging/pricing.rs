@@ -1,9 +1,11 @@
 //! 以订单冻结的套餐和费率结算，电量按实测分段，金额精确到分。
 
 mod catalogue;
+mod presentation;
 mod tariff;
 
 pub(crate) use catalogue::{Catalogue, CheckoutError, CheckoutQuote, Estimate};
+pub(crate) use presentation::Presentation;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

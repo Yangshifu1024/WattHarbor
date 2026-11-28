@@ -1,6 +1,7 @@
 //! 用户登录、刷新、注销与档案服务。
 
 mod nickname;
+mod order_detail;
 mod orders;
 mod paging;
 mod phone;
@@ -123,6 +124,7 @@ pub fn router(
         )
         .route("/api/v1/user/charge/ongoing", get(orders::ongoing))
         .route("/api/v1/user/charge/history", get(orders::history))
+        .route("/api/v1/user/charge/{order_no}", get(order_detail::detail))
         .with_state(Service {
             db,
             cache,

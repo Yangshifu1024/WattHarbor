@@ -16,7 +16,7 @@ use time::{OffsetDateTime, PrimitiveDateTime};
 
 use super::{Service, error, paging, require};
 
-const ORDER_SUMMARY: &str =
+pub(super) const ORDER_SUMMARY: &str =
     "order_no, device_id, port_no, CAST(status AS CHAR) AS status, started_at, ended_at";
 const ORDER_STATES: [&str; 8] = [
     "pending_payment",
@@ -30,9 +30,9 @@ const ORDER_STATES: [&str; 8] = [
 ];
 
 #[derive(Serialize)]
-struct Summary {
+pub(super) struct Summary {
     order_no: String,
-    status: String,
+    pub(super) status: String,
     device_id: String,
     port_no: u8,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -42,7 +42,7 @@ struct Summary {
 }
 
 impl Summary {
-    fn from_row(row: &MySqlRow) -> Result<Self, sqlx::Error> {
+    pub(super) fn from_row(row: &MySqlRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
             order_no: row.try_get("order_no")?,
             status: row.try_get("status")?,
@@ -72,10 +72,12 @@ struct HistoryRow {
 }
 
 #[derive(Default, Deserialize)]
-struct Fee {
-    electric_cents: Option<i64>,
-    service_cents: Option<i64>,
-    total_cents: Option<i64>,
+pub(super) struct Fee {
+    pub electric_cents: Option<i64>,
+    pub service_cents: Option<i64>,
+    pub total_cents: Option<i64>,
+    #[serde(skip)]
+    pub shortfall_cents: i64,
 }
 
 pub(super) async fn ongoing(
@@ -209,12 +211,12 @@ fn restrict(query: &mut QueryBuilder<MySql>, user: u64, status: Option<&str>) {
     }
 }
 
-async fn read_fees(
+pub(super) async fn read_fees(
     db: &MySqlPool,
     ids: impl Iterator<Item = u64>,
 ) -> Result<HashMap<u64, Fee>, sqlx::Error> {
     let mut query = QueryBuilder::<MySql>::new(
-        "SELECT charge_order_id, result_json FROM charge_fee_receipt WHERE charge_order_id IN (",
+        "SELECT charge_order_id, result_json, shortfall_cents FROM charge_fee_receipt WHERE charge_order_id IN (",
     );
     let mut list = query.separated(", ");
     for id in ids {
@@ -222,23 +224,24 @@ async fn read_fees(
     }
     list.push_unseparated(")");
     let rows = query
-        .build_query_as::<(u64, Json<Value>)>()
+        .build_query_as::<(u64, Json<Value>, i64)>()
         .fetch_all(db)
         .await?;
     Ok(rows
         .into_iter()
-        .filter_map(|(id, Json(value))| {
-            let fee = if value.is_null() {
+        .filter_map(|(id, Json(value), shortfall)| {
+            let mut fee = if value.is_null() {
                 Fee::default()
             } else {
                 serde_json::from_value(value).ok()?
             };
+            fee.shortfall_cents = shortfall;
             Some((id, fee))
         })
         .collect())
 }
 
-fn order_failure(id: &RequestId, cause: sqlx::Error) -> Response {
+pub(super) fn order_failure(id: &RequestId, cause: sqlx::Error) -> Response {
     tracing::warn!(%cause, "读取用户订单失败");
     error(
         id,
