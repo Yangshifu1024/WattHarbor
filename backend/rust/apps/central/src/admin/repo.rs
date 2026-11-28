@@ -303,13 +303,19 @@ pub(super) struct Profile {
     pub auth_version: u64,
     #[serde(rename = "admin_user_id")]
     pub id: u64,
-    username: String,
+    pub(super) username: String,
     display_name: String,
-    role: String,
+    pub(super) role: String,
     role_name: String,
     pub role_id: u64,
     mfa_enabled: bool,
     permissions: Vec<String>,
+}
+
+impl Profile {
+    pub(super) fn permits(&self, code: &str) -> bool {
+        self.permissions.iter().any(|permission| permission == code)
+    }
 }
 
 /// 读取当前业务角色和生效权限，令牌内角色声明不参与授权。

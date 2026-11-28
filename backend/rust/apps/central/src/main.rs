@@ -1,12 +1,14 @@
 //! Central 应用入口。
 
 mod admin;
+mod audit;
 mod charging;
 mod discovery;
 mod jwt;
 mod marketing;
 mod migrations;
 mod outbox;
+mod paging;
 mod payment_channel;
 mod payments;
 mod refunds;

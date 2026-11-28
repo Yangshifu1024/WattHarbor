@@ -5,7 +5,6 @@ mod order_curve;
 mod order_detail;
 mod order_snapshot;
 mod orders;
-mod paging;
 mod phone;
 mod repo;
 mod session;
@@ -17,6 +16,7 @@ mod wechat;
 use std::sync::Arc;
 
 use crate::jwt::{ACCESS_SECONDS, Jwt, Kind};
+use crate::paging;
 use anyhow::{Context, Result};
 use axum::{
     Extension, Router,

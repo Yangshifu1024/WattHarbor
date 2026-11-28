@@ -1,6 +1,7 @@
 //! 钱包余额和流水共用调用方持有的用户钱包行锁。
 
 pub(crate) mod refund;
+pub(crate) mod risk;
 
 use sqlx::{MySql, Transaction};
 

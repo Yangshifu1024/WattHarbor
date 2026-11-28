@@ -4,6 +4,7 @@ mod credentials;
 mod mfa_settings;
 mod repo;
 mod sessions;
+mod wallet_risk;
 
 use std::{
     net::{IpAddr, SocketAddr},
@@ -59,6 +60,8 @@ enum Error {
     SettingsPending,
     #[error("安全设置暂不可用")]
     SettingsUnavailable,
+    #[error("当前管理员缺少所需权限")]
+    Permission,
     #[error("后台账号查询失败")]
     Database(#[from] sqlx::Error),
     #[error("后台 Redis 失败")]
@@ -118,6 +121,15 @@ pub fn router(
         .route("/api/v1/admin/auth/logout", post(logout))
         .route("/api/v1/admin/auth/change-password", post(change_password))
         .route("/api/v1/admin/auth/mfa-settings", post(mfa_settings::set))
+        .route("/api/v1/admin/billing/wallet-risks", get(wallet_risk::list))
+        .route(
+            "/api/v1/admin/billing/wallet-risks/{request_id}/review",
+            post(wallet_risk::review),
+        )
+        .route(
+            "/api/v1/admin/billing/wallet-risks/{request_id}/release",
+            post(wallet_risk::release),
+        )
         .layer(DefaultBodyLimit::max(64 << 10))
         .with_state(Service {
             db,
@@ -401,6 +413,18 @@ async fn authenticate(
     Ok((profile, sid))
 }
 
+async fn require_permission(
+    service: &Service,
+    headers: &HeaderMap,
+    permission: &str,
+) -> Result<repo::Profile, Error> {
+    let (profile, _) = authenticate(service, headers).await?;
+    if !profile.permits(permission) {
+        return Err(Error::Permission);
+    }
+    Ok(profile)
+}
+
 fn fits(value: &str, max: usize) -> bool {
     !value.is_empty() && value.chars().count() <= max
 }
@@ -441,6 +465,7 @@ fn failure(id: &RequestId, error: Error) -> Response {
             4291,
             "登录过于频繁，请稍后重试",
         ),
+        Error::Permission => (StatusCode::FORBIDDEN, 1003, "没有操作权限"),
         _ => (StatusCode::SERVICE_UNAVAILABLE, 5003, "登录服务暂不可用"),
     };
     let mut response = respond(id, status, code, message, Value::Null);
