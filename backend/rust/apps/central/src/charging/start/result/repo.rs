@@ -9,7 +9,7 @@ use super::StartResult;
 use crate::{outbox, wallet};
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum Error {
+pub(crate) enum Error {
     #[error("启动回执与订单或已有记录冲突")]
     Conflict,
     #[error("启动回执写入数据库失败")]
@@ -47,7 +47,7 @@ type Receipt = (
 
 /// 与 Go 使用 READ COMMITTED，按钱包、卡会话、订单、支付次序取得锁。
 /// 精确重放返回 true，内容不一致或端口已占用时整事务回滚。
-pub(super) async fn apply(pool: &MySqlPool, result: &StartResult) -> Result<bool, Error> {
+pub(crate) async fn apply(pool: &MySqlPool, result: &StartResult) -> Result<bool, Error> {
     let mut tx = pool
         .begin_with("SET TRANSACTION ISOLATION LEVEL READ COMMITTED; START TRANSACTION")
         .await?;

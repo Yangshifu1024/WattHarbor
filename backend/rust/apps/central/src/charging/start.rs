@@ -1,5 +1,6 @@
 //! 设备启动使用已付清订单和不可变的在线卡首购信息。
 
+pub(crate) mod automation;
 mod repo;
 pub(crate) mod result;
 

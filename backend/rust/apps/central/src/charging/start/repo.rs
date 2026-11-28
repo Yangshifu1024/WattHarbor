@@ -5,8 +5,8 @@ use sqlx::{MySqlPool, Row};
 
 #[derive(Serialize)]
 pub(super) struct PendingOrder {
-    id: u64,
-    order_no: String,
+    pub id: u64,
+    pub order_no: String,
 }
 
 /// 只扫描订单、支付意图和完整到账记录三方一致的待起充订单。

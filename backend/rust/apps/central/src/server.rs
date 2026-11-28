@@ -3,13 +3,16 @@
 use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
 use axum::{Router, extract::State, http::StatusCode, middleware, routing::get};
-use backend_infra::{http::trace, mysql, redis_stream};
+use backend_infra::{http::trace, mysql, redis_stream, service_client};
 use clap::Args;
 use ipnet::IpNet;
 use redis::aio::ConnectionManager;
@@ -49,6 +52,9 @@ pub struct Config {
     /// Gateway 内部请求使用相同令牌。
     #[arg(long, env = "SERVICE_TOKEN", hide = true, hide_env_values = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
     service_token: String,
+    /// 配置受控 Gateway 地址后接管待启动与启动回执自动扫描。
+    #[arg(long, env = "GATEWAY_REMOTE_URL")]
+    gateway_remote_url: Option<String>,
     #[arg(long, env = "LOGIN_MODE", default_value = "wechat")]
     login_mode: LoginMode,
     #[arg(long, env = "WECHAT_APPID", hide_env_values = true)]
@@ -82,22 +88,39 @@ struct Health {
     mysql: MySqlPool,
     cache: ConnectionManager,
     stop: CancellationToken,
+    sync_ready: Option<Arc<AtomicBool>>,
 }
 
 async fn ready(State(health): State<Health>) -> (StatusCode, &'static str) {
+    let ready_to_sync = || {
+        health
+            .sync_ready
+            .as_ref()
+            .is_none_or(|ready| ready.load(Ordering::Acquire))
+    };
+    if !ready_to_sync() {
+        return (StatusCode::SERVICE_UNAVAILABLE, "degraded");
+    }
     tokio::select! {
         biased;
         _ = health.stop.cancelled() => (StatusCode::SERVICE_UNAVAILABLE, "degraded"),
         outcome = timeout(Duration::from_secs(2), async {
             tokio::try_join!(mysql::ping(&health.mysql), redis_stream::ping(&health.cache))
         }) => match outcome {
-            Ok(Ok(_)) if !health.stop.is_cancelled() => (StatusCode::OK, "ok"),
+            Ok(Ok(_)) if !health.stop.is_cancelled() && ready_to_sync() => (StatusCode::OK, "ok"),
             _ => (StatusCode::SERVICE_UNAVAILABLE, "degraded"),
         }
     }
 }
 
 pub async fn run(config: Config) -> Result<()> {
+    let gateway = config
+        .gateway_remote_url
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(|url| service_client::Client::new(url, &config.service_token))
+        .transpose()?;
+    let sync_ready = gateway.as_ref().map(|_| Arc::new(AtomicBool::new(false)));
     let jwt = Arc::new(Jwt::new(&config.jwt_secret)?);
     let trusted = config
         .admin_trusted_proxies
@@ -157,6 +180,7 @@ pub async fn run(config: Config) -> Result<()> {
             mysql: db.clone(),
             cache: cache.clone(),
             stop: stop.clone(),
+            sync_ready: sync_ready.clone(),
         });
     let public = checks
         .clone()
@@ -202,6 +226,14 @@ pub async fn run(config: Config) -> Result<()> {
             .await
             .context("Central HTTP 服务退出")
         });
+    }
+    if let Some((gateway, ready)) = gateway.zip(sync_ready) {
+        services.spawn(charging::run_start_sync(
+            db.clone(),
+            gateway,
+            ready,
+            stop.clone(),
+        ));
     }
     let mut result = tokio::select! {
         result = shutdown_signal() => result,

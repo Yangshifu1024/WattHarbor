@@ -1,6 +1,7 @@
 //! 接收设备启动回执，区分请求格式错误、业务冲突与持久化失败。
 
 mod repo;
+pub(crate) use repo::{Error as ApplyError, apply};
 
 use axum::{
     Extension,
@@ -20,23 +21,23 @@ use time::{OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 #[derive(Deserialize, Serialize)]
-struct StartResult {
-    command_id: String,
-    charge_order_id: u64,
-    order_no: String,
-    device_id: String,
-    port_no: u8,
-    port_id: u64,
+pub(crate) struct StartResult {
+    pub command_id: String,
+    pub charge_order_id: u64,
+    pub order_no: String,
+    pub device_id: String,
+    pub port_no: u8,
+    pub port_id: u64,
     #[serde(default)]
-    success: bool,
+    pub success: bool,
     #[serde(default)]
-    result_code: u8,
+    pub result_code: u8,
     #[serde(with = "time::serde::rfc3339")]
-    occurred_at: OffsetDateTime,
+    pub occurred_at: OffsetDateTime,
 }
 
 impl StartResult {
-    fn valid_request(&self, path: &str) -> bool {
+    pub(super) fn valid_request(&self, path: &str) -> bool {
         self.order_no == path
             && !self.order_no.is_empty()
             && self.order_no.chars().count() <= 64
@@ -51,7 +52,7 @@ impl StartResult {
                 .is_ok_and(|value| value.to_string() == self.command_id)
     }
 
-    fn convert_time(&mut self) {
+    pub(super) fn convert_time(&mut self) {
         let instant = self.occurred_at.to_offset(UtcOffset::UTC);
         self.occurred_at = instant
             .replace_nanosecond(u32::from(instant.millisecond()) * 1_000_000)
@@ -92,7 +93,7 @@ pub(crate) async fn receive(
             Value::Null,
         );
     }
-    match repo::apply(&pool, &result).await {
+    match apply(&pool, &result).await {
         Ok(replayed) => respond(
             &id,
             StatusCode::OK,
@@ -100,7 +101,7 @@ pub(crate) async fn receive(
             "ok",
             json!({"accepted":true,"replayed":replayed}),
         ),
-        Err(repo::Error::Conflict) => respond(
+        Err(ApplyError::Conflict) => respond(
             &id,
             StatusCode::CONFLICT,
             2000,

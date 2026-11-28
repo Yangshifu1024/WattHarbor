@@ -412,6 +412,12 @@ Central 在 `READ COMMITTED` 下应用启动回执。成功回执确认刷卡起
 
 真实 MySQL 覆盖并发重放、UTC 毫秒时间、端口唯一冲突、余额已退部分、渠道待退款、资金锁隔离级别，以及 Outbox 写入失败后的原子回滚。三个 Rust 进程已用实际 B8 落库并转为充电，再执行带截止的停机和结束报文。此处由联调脚本转交设备回执，自动扫描和结束结算仍在迁移。
 
+### Central 起充派发与回执扫描实施记录
+
+配置 `GATEWAY_REMOTE_URL` 后，Central 每秒分页派发并读取 Gateway 的启动回执。业务事务提交后才标记回执。异常码进入核实，订单冲突且设备已启动时请求停止补偿。Central 就绪检查会反映扫描和 Gateway 状态。共享内网客户端固定服务源与令牌，禁用代理、重定向和传输层重试。[起充扫描](../../../backend/rust/apps/central/src/charging/start/automation.rs) · [内网客户端](../../../backend/rust/crates/backend-infra/src/service_client.rs)
+
+隔离的三个 Rust 进程自动完成了起充和拒启，并通过标记失败后的 Central 重启重放、原退款号复用、异常回执分类及真实 B9/BA 补偿。Gateway 停止时 Central 就绪降级，Gateway 重启后恢复。结束回执和自动结算待接入同一同步流程。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |

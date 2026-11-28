@@ -210,6 +210,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "redis",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.11.2",

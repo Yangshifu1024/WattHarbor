@@ -2,6 +2,7 @@
 
 mod start;
 mod stop;
+pub(crate) use start::automation::run as run_start_sync;
 
 use std::borrow::Cow;
 

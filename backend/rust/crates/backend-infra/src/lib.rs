@@ -3,3 +3,4 @@
 pub mod http;
 pub mod mysql;
 pub mod redis_stream;
+pub mod service_client;
