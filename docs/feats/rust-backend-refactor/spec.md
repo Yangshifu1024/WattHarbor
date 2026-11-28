@@ -610,6 +610,12 @@ Central 从 Gateway 的持久队列处理 B6 刷卡和 D0 余额查询。首次�
 
 隔离 MySQL 和 Redis 验证了发布校验、带时区生效时间、审计故障回滚、权限在等待行锁期间撤销及公开范围。Go 与 Rust 的后台和公开公告结果逐字段一致。
 
+### Central 公开站点查询实施记录
+
+附近站点沿用原公里距离、排序和分页。详情保留十进制站点编号、坐标和可见公告。设备摘要按批读取 Gateway，中央停用只把已知可用端口置零，未上报的计数保留为空。[公开站点](../../../backend/rust/apps/central/src/stations.rs) · [设备摘要](../../../backend/rust/apps/central/src/stations/runtime.rs)
+
+真实 MySQL、Gateway 和 DC589 模拟设备验证了距离、站点范围、公告匹配、四个在线端口及缺少 Gateway 时的降级。Go 与 Rust 的响应逐字段一致。Gateway 夹具覆盖旧响应缺计数、重复与意外设备、空端口及五秒总超时。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |

@@ -33,6 +33,7 @@ use crate::{
     payment_channel::{Mode as PaymentMode, WechatConfig},
     payments::Payments,
     refunds::Refunds,
+    stations,
     user::{self, LoginMode},
 };
 
@@ -251,6 +252,7 @@ pub async fn run(config: Config) -> Result<()> {
         .merge(discovery.router())
         .merge(catalogue.router())
         .merge(announcements::router(db.clone()))
+        .merge(stations::router(db.clone(), gateway.clone()))
         .merge(admin::router(
             db.clone(),
             cache,

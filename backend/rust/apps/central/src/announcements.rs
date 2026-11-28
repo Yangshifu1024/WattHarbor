@@ -10,13 +10,13 @@ use axum::{
 use backend_infra::http::{RequestId, bad_request, respond};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{MySql, MySqlPool, Row, Transaction, mysql::MySqlRow, types::Json};
+use sqlx::{MySql, MySqlPool, QueryBuilder, Row, Transaction, mysql::MySqlRow, types::Json};
 use time::{OffsetDateTime, PrimitiveDateTime, UtcOffset};
 
 use crate::paging;
 
 #[derive(Serialize)]
-struct Public {
+pub(crate) struct Public {
     id: u64,
     title: String,
     content: String,
@@ -63,35 +63,14 @@ async fn public(
         Ok(page) => page,
         Err(message) => return bad_request(&id, message, &[]),
     };
-    let rows = sqlx::query(
-        "SELECT id, title, content, CAST(scope AS CHAR) AS scope, start_at, end_at FROM announcement
-         WHERE deleted_at IS NULL AND status = 'published' AND start_at <= UTC_TIMESTAMP(3)
-          AND (end_at IS NULL OR end_at >= UTC_TIMESTAMP(3))
-         ORDER BY start_at DESC, id DESC LIMIT ? OFFSET ?",
-    )
-    .bind(page.size * 3)
-    .bind(page.offset())
-    .try_map(|row: MySqlRow| {
-        Ok((row.try_get::<String, _>("scope")?, read_public(&row)?))
-    })
-    .fetch_all(&db)
-    .await;
-    match rows {
-        Ok(rows) => {
-            // 旧公开接口先分页取候选，再按可见范围筛选，没有位置时仅展示全局公告。
-            let items: Vec<_> = rows
-                .into_iter()
-                .filter(|(scope, _)| scope == "global")
-                .map(|(_, row)| row)
-                .collect();
-            respond(
-                &id,
-                StatusCode::OK,
-                0,
-                "ok",
-                json!({"items": items, "page": page.number, "page_size": page.size}),
-            )
-        }
+    match active(&db, page.size * 3, page.offset(), None).await {
+        Ok(items) => respond(
+            &id,
+            StatusCode::OK,
+            0,
+            "ok",
+            json!({"items": items, "page": page.number, "page_size": page.size}),
+        ),
         Err(cause) => {
             tracing::warn!(%cause, "公开公告查询未完成");
             respond(
@@ -103,6 +82,52 @@ async fn public(
             )
         }
     }
+}
+
+/// 先取原始候选范围，再按全局或指定站点筛选。
+pub(crate) async fn active(
+    db: &MySqlPool,
+    limit: u32,
+    offset: u32,
+    station: Option<u64>,
+) -> Result<Vec<Public>, sqlx::Error> {
+    let mut query = QueryBuilder::<MySql>::new(
+        "SELECT id, title, content, CAST(scope AS CHAR) AS scope, target_ids, start_at, end_at
+         FROM announcement WHERE deleted_at IS NULL AND status = 'published'
+         AND start_at <= UTC_TIMESTAMP(3) AND (end_at IS NULL OR end_at >= UTC_TIMESTAMP(3))",
+    );
+    if station.is_some() {
+        query.push(" AND scope IN ('global', 'station')");
+    }
+    query
+        .push(" ORDER BY start_at DESC, id DESC LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset);
+    let station = station.map(|id| id.to_string());
+    let items = query
+        .build()
+        .try_map(|row: MySqlRow| {
+            let scope: &str = row.try_get("scope")?;
+            let visible = match (scope, station.as_deref()) {
+                ("global", _) => true,
+                ("station", Some(id)) => {
+                    let targets: Option<Json<Value>> = row.try_get("target_ids")?;
+                    targets
+                        .as_ref()
+                        .and_then(|Json(ids)| ids.as_array())
+                        .is_some_and(|ids| {
+                            ids.iter().all(|value| value.is_string() || value.is_null())
+                                && ids.iter().any(|value| value.as_str() == Some(id))
+                        })
+                }
+                _ => false,
+            };
+            visible.then(|| read_public(&row)).transpose()
+        })
+        .fetch_all(db)
+        .await?;
+    Ok(items.into_iter().flatten().collect())
 }
 
 pub(crate) async fn list(db: &MySqlPool) -> Result<Vec<Admin>, sqlx::Error> {

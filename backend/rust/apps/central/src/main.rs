@@ -17,6 +17,7 @@ mod refunds;
 mod server;
 mod session;
 mod snowflake;
+mod stations;
 mod user;
 mod wallet;
 
