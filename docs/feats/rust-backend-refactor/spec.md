@@ -766,6 +766,12 @@ Central 定时处理 Gateway 已持久化的故障，核对协议、设备和接
 
 双 Central 与 MySQL 验证零点边界、软删除与未入账排除、用户去重、全局权限、零金额结算及金额汇总溢出。Go 与 Rust 的经营指标及七日趋势逐字段一致。
 
+### Central 导出任务查询实施记录
+
+导出列表和详情保留原任务状态、筛选原文和时间，并沿用全局财务读取权限。资源入口按资源读权限和账号范围返回可用项，保留 CSV、XLSX 和行数限制。[导出查询](../../../backend/rust/apps/central/src/admin/exports.rs) · [导出记录投影](../../../backend/rust/apps/central/src/admin/exports/repo.rs)
+
+实际 Central、MySQL 与 Redis 验证权限、厂商范围下的可用资源、分页、服务器路径隐藏和超过 JavaScript 安全整数的任务号。按资源名称排序后，Go 和 Rust 的列表、详情、可导出资源逐字段一致。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |

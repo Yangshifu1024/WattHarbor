@@ -1,0 +1,83 @@
+//! 导出记录保留原筛选文本和时间，服务器路径不进入公开响应。
+
+use serde::Serialize;
+use sqlx::{MySql, MySqlPool, QueryBuilder, Row, mysql::MySqlRow};
+use time::OffsetDateTime;
+
+use crate::paging::Page;
+
+const COLUMNS: &str = "SELECT id,task_no,resource,CAST(file_format AS CHAR) AS file_format,
+ CAST(status AS CHAR) AS status,requested_by,CAST(filter_json AS CHAR) AS filter_json,
+ row_count,error_msg,expires_at,created_at,completed_at FROM export_task";
+
+#[derive(Serialize)]
+pub(super) struct Task {
+    id: u64,
+    task_no: String,
+    resource: String,
+    file_format: String,
+    status: String,
+    requested_by: u64,
+    filter_json: Option<String>,
+    row_count: u32,
+    error_msg: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    expires_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    completed_at: Option<OffsetDateTime>,
+}
+
+fn task(row: MySqlRow) -> Result<Task, sqlx::Error> {
+    Ok(Task {
+        id: row.try_get("id")?,
+        task_no: row.try_get("task_no")?,
+        resource: row.try_get("resource")?,
+        file_format: row.try_get("file_format")?,
+        status: row.try_get("status")?,
+        requested_by: row.try_get("requested_by")?,
+        filter_json: row.try_get("filter_json")?,
+        row_count: row.try_get("row_count")?,
+        error_msg: row.try_get("error_msg")?,
+        expires_at: row.try_get("expires_at")?,
+        created_at: row.try_get("created_at")?,
+        completed_at: row.try_get("completed_at")?,
+    })
+}
+
+pub(super) async fn list(
+    db: &MySqlPool,
+    page: &Page,
+    status: &str,
+) -> Result<(Vec<Task>, i64), sqlx::Error> {
+    let mut count = QueryBuilder::<MySql>::new("SELECT COUNT(*) FROM export_task");
+    let mut rows = QueryBuilder::<MySql>::new(COLUMNS);
+    if !status.is_empty() {
+        for query in [&mut count, &mut rows] {
+            query.push(" WHERE status=").push_bind(status);
+        }
+    }
+    let total = count.build_query_scalar().fetch_one(db).await?;
+    let items = rows
+        .push(" ORDER BY id DESC LIMIT ")
+        .push_bind(page.size)
+        .push(" OFFSET ")
+        .push_bind(page.offset())
+        .build()
+        .try_map(task)
+        .fetch_all(db)
+        .await?;
+    Ok((items, total))
+}
+
+pub(super) async fn detail(db: &MySqlPool, id: u64) -> Result<Task, sqlx::Error> {
+    let mut query = QueryBuilder::<MySql>::new(COLUMNS);
+    query
+        .push(" WHERE id=")
+        .push_bind(id)
+        .build()
+        .try_map(task)
+        .fetch_one(db)
+        .await
+}

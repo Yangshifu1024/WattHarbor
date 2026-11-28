@@ -11,6 +11,7 @@ mod dashboard;
 mod device_imports;
 mod devices;
 mod diagnostics;
+mod exports;
 mod faults;
 mod feedback;
 mod invoices;
@@ -176,6 +177,7 @@ pub fn router(
         .merge(coupons::routes())
         .merge(activities::routes())
         .merge(alerts::routes())
+        .merge(exports::routes())
         .route("/api/v1/admin/dashboard", get(dashboard::read))
         .route("/api/v1/admin/audit-logs", get(audit_log::list))
         .route("/api/v1/admin/diagnostics", get(diagnostics::read))
