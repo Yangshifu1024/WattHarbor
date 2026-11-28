@@ -1,0 +1,25 @@
+[package]
+name = "gateway"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+backend-infra.workspace = true
+base64 = "0.22"
+clap = { workspace = true, features = ["env"] }
+futures-util.workspace = true
+getrandom = "0.4"
+hex = "0.4"
+protocol-dc589 = { workspace = true, features = ["tcp"] }
+redis.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+sqlx.workspace = true
+time = { workspace = true, features = ["formatting"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { workspace = true, features = ["codec", "rt"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

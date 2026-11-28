@@ -226,7 +226,13 @@ Go 字节夹具覆盖 A0、A1、A4、A5、A6、A7 和 A9，并检查多帧遥测
 
 使用隔离的开发 Compose 服务验证 MySQL 8.4 和 Redis 8。MySQL 使用新初始化账号验证 TLS，重启后再次连接成功，错误主机和错误 CA 均被拒绝。验证了 `BIGINT UNSIGNED` 最大值、十进制精度、毫秒时间、JSON、空值和更新行数。Redis 测试断开指定连接后确认自动重连，并通过 Lua 读写 Stream。运行真库用例时，从 `backend/rust/` 执行 `cargo test --locked -p backend-infra --test mysql_redis -- --ignored`，配置 `TEST_MYSQL_URL`、`TEST_MYSQL_CA`、`TEST_MYSQL_WRONG_HOST_URL`、`TEST_MYSQL_WRONG_CA` 和 `TEST_REDIS_URL`。[真库测试](../../../backend/rust/crates/backend-infra/tests/mysql_redis.rs)
 
-待办包括 Gateway 和 Central 的业务迁移。
+### Rust Gateway 设备接入实施记录
+
+独立 `gateway` 使用 `DATABASE_URL_GATEWAY`、`MYSQL_CA_PATH` 和 `REDIS_STREAM_URL`。`DC589_ADDR` 默认 `0.0.0.0:9100`，受控内网的 `GATEWAY_INTERNAL_ADDR` 默认 `127.0.0.1:8082`。HTTP 提供存活、就绪与连接指标。设备并发数由 `DEVICE_MAX_CONNECTIONS` 限制，注册必须匹配已启用的设备、厂商和 DC589 适配器。同一板号重新注册时替换旧连接，退出时保存会话审计。[进程入口](../../../backend/rust/apps/gateway/src/main.rs) · [设备会话](../../../backend/rust/apps/gateway/src/device.rs)
+
+注册、心跳和校时通过真实 TCP 与 MySQL 验证。Go 和 Rust 模拟器均收到注册、校时及心跳应答。验收覆盖容量拒绝、坏帧断开、同板连接替换、60 秒与 15 秒周期切换，以及 Redis 停止时的就绪降级和恢复。事件与 Outbox 在同一事务写入，端口报告时间按新采样推进，保留充电占用。已迁移的测试库可用 `cargo test --locked -p gateway -- --ignored` 复跑真库用例，配置 `TEST_MYSQL_URL` 和 `TEST_MYSQL_CA`。[存储及测试](../../../backend/rust/apps/gateway/src/repo.rs)
+
+待办包括 Gateway 的 Outbox 发布、充电过程样本、命令及业务同步接口，以及 Central 的业务迁移。
 
 ## 实施顺序
 

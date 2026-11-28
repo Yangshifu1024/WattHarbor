@@ -1,0 +1,313 @@
+//! DC589 监听、设备连接替换与每连接串行处理。
+
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use anyhow::{Context, Result, ensure};
+use futures_util::{SinkExt, StreamExt};
+use protocol_dc589::{Codec, Frame, platform};
+use sqlx::MySqlPool;
+use time::OffsetDateTime;
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+    task::JoinSet,
+    time::timeout,
+};
+use tokio_util::{codec::Framed, sync::CancellationToken};
+
+use crate::repo::{self, Event, SessionAudit};
+
+/// 空闲与充电状态分别使用现有 Go 适配器的 60 秒和 15 秒心跳周期。
+const IDLE_HEARTBEAT: u16 = 60;
+const CHARGING_HEARTBEAT: u16 = 15;
+const REGISTER_TIMEOUT: Duration = Duration::from_secs(30);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const AUDIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 每板只保留一个活动连接。同步锁仅包住内存变更，网络操作在锁外执行。
+type Registry = Arc<Mutex<HashMap<String, ActiveSession>>>;
+
+struct ActiveSession {
+    /// 注册后用于当前连接的六字节会话号。
+    id: [u8; 6],
+    /// 新连接附着时通知旧连接退出。
+    superseded: CancellationToken,
+}
+
+/// 共享设备容量和接入计数，供内部指标查询。
+pub struct ConnectionLimit {
+    capacity: usize,
+    permits: Arc<Semaphore>,
+    accepted: AtomicU64,
+    rejected: AtomicU64,
+}
+
+impl ConnectionLimit {
+    /// 建立非零 TCP 连接上限，许可在连接任务退出时归还。
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            permits: Arc::new(Semaphore::new(capacity)),
+            accepted: AtomicU64::new(0),
+            rejected: AtomicU64::new(0),
+        }
+    }
+
+    /// 生成监听层 Prometheus 指标，当前连接数包含尚未注册的连接。
+    pub fn metrics(&self) -> String {
+        let current = self.capacity - self.permits.available_permits();
+        let accepted = self.accepted.load(Ordering::Relaxed);
+        let rejected = self.rejected.load(Ordering::Relaxed);
+        format!(
+            concat!(
+                "# TYPE gateway_tcp_connections gauge\n",
+                "gateway_tcp_connections {}\n",
+                "# TYPE gateway_tcp_connections_accepted_total counter\n",
+                "gateway_tcp_connections_accepted_total {}\n",
+                "# TYPE gateway_tcp_connections_rejected_total counter\n",
+                "gateway_tcp_connections_rejected_total {}\n",
+            ),
+            current, accepted, rejected
+        )
+    }
+}
+
+/// 为每个接入连接持有一个许可。到达上限就关闭新连接，避免等待队列增长。
+pub async fn serve(
+    listener: TcpListener,
+    db: MySqlPool,
+    connections_limit: Arc<ConnectionLimit>,
+    stop: CancellationToken,
+) -> Result<()> {
+    let registry = Registry::default();
+    let mut connections = JoinSet::new();
+    let outcome = loop {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => break Ok(()),
+            Some(exit) = connections.join_next(), if !connections.is_empty() => {
+                if let Err(error) = exit {
+                    tracing::warn!(%error, "设备连接任务意外终止");
+                }
+            }
+            accepted = listener.accept() => {
+                let (socket, remote) = match accepted {
+                    Ok(connection) => connection,
+                    Err(error) => break Err(error).context("接受设备 TCP 连接"),
+                };
+                let Ok(permit) = connections_limit.permits.clone().try_acquire_owned() else {
+                    connections_limit.rejected.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                };
+                connections_limit.accepted.fetch_add(1, Ordering::Relaxed);
+                let db = db.clone();
+                let registry = registry.clone();
+                let stop = stop.clone();
+                connections.spawn(async move {
+                    if let Err(error) = serve_device(socket, remote, db, registry, stop).await {
+                        tracing::debug!(error = %format_args!("{error:#}"), "设备连接结束");
+                    }
+                    drop(permit);
+                });
+            }
+        }
+    };
+    drop(listener);
+    stop.cancel();
+    while let Some(exit) = connections.join_next().await {
+        if let Err(error) = exit {
+            tracing::warn!(%error, "设备连接任务意外终止");
+        }
+    }
+    outcome
+}
+
+/// 完成注册后交换帧。关闭连接后单独保存审计，使进程取消不会中止审计写入。
+async fn serve_device(
+    socket: TcpStream,
+    remote: SocketAddr,
+    db: MySqlPool,
+    registry: Registry,
+    stop: CancellationToken,
+) -> Result<()> {
+    socket.set_nodelay(true)?;
+    let mut channel = Framed::new(socket, Codec);
+    let (board, charging) = tokio::select! {
+        biased;
+        _ = stop.cancelled() => return Ok(()),
+        result = authorize(&mut channel, &db) => result?,
+    };
+    let mut id = [0; 6];
+    getrandom::fill(&mut id).map_err(|error| anyhow::anyhow!("生成设备会话号失败：{error}"))?;
+    let superseded = CancellationToken::new();
+    let active = ActiveSession {
+        id,
+        superseded: superseded.clone(),
+    };
+    let previous = registry
+        .lock()
+        .expect("设备连接表未中毒")
+        .insert(board.clone(), active);
+    if let Some(previous) = previous {
+        previous.superseded.cancel();
+    }
+    let now = OffsetDateTime::now_utc();
+    let mut audit = SessionAudit {
+        id,
+        remote,
+        started: now,
+        last_active: now,
+        bytes_in: 0,
+        bytes_out: 0,
+        frames_in: 0,
+        frames_out: 0,
+    };
+    let (reason, result) = tokio::select! {
+        biased;
+        _ = stop.cancelled() => ("context_ended", Ok(())),
+        _ = superseded.cancelled() => ("replaced", Ok(())),
+        result = exchange(&mut channel, &db, &board, &mut audit, charging) => match result {
+            Ok(reason) => (reason, Ok(())),
+            Err(error) => ("protocol_error", Err(error)),
+        },
+    };
+    drop(channel);
+    {
+        let mut current = registry.lock().expect("设备连接表未中毒");
+        // 旧连接退出只移除自己的记录，避免删除已经接管的新连接。
+        if current.get(&board).is_some_and(|active| active.id == id) {
+            current.remove(&board);
+        }
+    }
+    match timeout(
+        AUDIT_TIMEOUT,
+        repo::record_session(&db, &board, &audit, reason),
+    )
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "保存设备会话审计失败"),
+        Err(_) => tracing::warn!("保存设备会话审计超时"),
+    }
+    result
+}
+
+/// 首帧必须为 A0，设备与厂商登记通过并提交后才允许发送 A1。
+async fn authorize(
+    channel: &mut Framed<TcpStream, Codec>,
+    db: &MySqlPool,
+) -> Result<(String, bool)> {
+    let first = timeout(REGISTER_TIMEOUT, channel.next())
+        .await?
+        .context("设备未发送注册帧")??;
+    let registration = platform::parse_registration(&first)?;
+    let charging = repo::register(db, &registration)
+        .await?
+        .context("设备或厂商未启用 DC589")?;
+    Ok((registration.board_id, charging))
+}
+
+/// 每个会话顺序读帧、提交事件及回复。读截止时间为当前心跳周期的三倍。
+async fn exchange(
+    channel: &mut Framed<TcpStream, Codec>,
+    db: &MySqlPool,
+    board: &str,
+    audit: &mut SessionAudit,
+    charging: bool,
+) -> Result<&'static str> {
+    let mut period = heartbeat_period(charging);
+    send(
+        channel,
+        audit,
+        platform::registration_reply(audit.id, OffsetDateTime::now_utc())?,
+    )
+    .await?;
+    send(
+        channel,
+        audit,
+        platform::set_heartbeat(audit.id, period, true)?,
+    )
+    .await?;
+    loop {
+        let frame = match timeout(Duration::from_secs(u64::from(period) * 3), channel.next()).await
+        {
+            Err(_) => return Ok("read_timeout"),
+            Ok(None) => return Ok("device_closed"),
+            Ok(Some(frame)) => frame?,
+        };
+        let now = OffsetDateTime::now_utc();
+        audit.frames_in += 1;
+        audit.bytes_in += frame.data.len() as u64;
+        audit.last_active = now;
+        match frame.command {
+            platform::HEARTBEAT => {
+                let heartbeat = platform::parse_heartbeat(&frame)?;
+                ensure!(heartbeat.board_id == board, "A4 板号与注册会话不一致");
+                repo::record_event(db, board, &frame, Event::Heartbeat(&heartbeat), now).await?;
+                send(channel, audit, platform::heartbeat_reply(frame.session)).await?;
+                if let Some(telemetry) = heartbeat.telemetry {
+                    let charging =
+                        !telemetry.meters.is_empty() || telemetry.port_states.contains(&1);
+                    let next = heartbeat_period(charging);
+                    if next != period {
+                        send(
+                            channel,
+                            audit,
+                            platform::set_heartbeat(audit.id, next, true)?,
+                        )
+                        .await?;
+                        period = next;
+                    }
+                }
+            }
+            platform::TIME_REQUEST => {
+                ensure!(frame.data.len() == 6, "A8 校时载荷必须为六字节");
+                repo::record_event(db, board, &frame, Event::Clock, now).await?;
+                send(
+                    channel,
+                    audit,
+                    platform::clock_reply(frame.session, OffsetDateTime::now_utc())?,
+                )
+                .await?;
+            }
+            platform::HEARTBEAT_SETTING_REPLY => {
+                // 兼容 Go 对畸形 A7 保留连接并记录默认结果值的行为。
+                let accepted = platform::heartbeat_setting_accepted(&frame).unwrap_or(true);
+                repo::record_event(db, board, &frame, Event::HeartbeatSetting { accepted }, now)
+                    .await?;
+            }
+            command => tracing::debug!(%command, "设备指令暂未接入"),
+        }
+    }
+}
+
+/// 依据设备是否在充选择申请的周期，单位秒。
+fn heartbeat_period(charging: bool) -> u16 {
+    if charging {
+        CHARGING_HEARTBEAT
+    } else {
+        IDLE_HEARTBEAT
+    }
+}
+
+/// 限制每次写入的等待时间，成功后累计发出的负载字节及帧数。
+async fn send(
+    channel: &mut Framed<TcpStream, Codec>,
+    audit: &mut SessionAudit,
+    frame: Frame,
+) -> Result<()> {
+    let bytes = frame.data.len() as u64;
+    timeout(WRITE_TIMEOUT, channel.send(frame)).await??;
+    audit.frames_out += 1;
+    audit.bytes_out += bytes;
+    audit.last_active = OffsetDateTime::now_utc();
+    Ok(())
+}
