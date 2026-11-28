@@ -1,0 +1,106 @@
+# WattHarbor Rust 后端重构方案
+
+**状态：实施中。首批 Rust 模拟器已通过 Go Gateway 的 TCP 接入验证。** 实施以三个 Rust 可执行应用 `gateway`、`central`、`simulator` 为终态。生产运行 Gateway 和 Central，Simulator 按需运行。首轮以现有业务行为和数据可回滚为准，先迁移运行程序，再评估存储布局和扩容策略。[架构决策](../../adr/0004-rust-gateway-central-deployment.md) · [技术选型](technology-stack.md)
+
+## 当前实现与目标边界
+
+当前 Go 入口 `wattharbor` 在一个进程内运行 `user`、`admin`、`central`、`gateway`、`worker`，通过进程内 HTTP 调用内部处理器。设备使用 DC589/TCP，模拟器入口为 `simulator-dc589`。生产默认 MySQL `wattharbor` 单库，开发默认同一 MySQL 实例三库。Caddy 公网白名单当前指向单体 HTTP 8080，DC589 设备连接 TCP 9100。[现有装配](../../../backend/internal/application/monolith/app.go) · [生产 Compose](../../../deploy/compose.prod.yaml) · [开发 Compose](../../../deploy/compose.dev.yaml)
+
+| 应用 | 职责 | 从 Go 迁入的主要部分 |
+| --- | --- | --- |
+| **Gateway** (`gateway`) | 设备注册和接入校验、会话和在线状态、协议解析、采样与设备事件、设备侧端口占用、命令记录/下发/回执、停止重试、设备事件 Outbox 发布。通过内部接口提供采样、在线状态和运行证据 | `gateway`、`protocol`，以及 `worker` 中的设备 Outbox 发布 |
+| **Central** (`central`) | 用户/管理/公开 API、认证与权限、站点/厂商/设备运营、套餐、订单、钱包和卡券、支付、计量结算、退款、审核、告警、导出。负责充电业务授权、付款后启动、回执同步、自动停止判定、计费退款扫描、调度和业务 Outbox | `user`、`admin`、`central`，以及其余 `worker` 任务 |
+| **Simulator** (`simulator`) | 扮演设备，通过 TCP 接入 Gateway。保留无界面运行、本地控制 API、TUI、测试场景及重启恢复。首个协议为 `dc589` | `cmd/simulator-dc589`、`gateway/simulator/dc589`、对应开发脚本 |
+
+```mermaid
+flowchart LR
+    Client["后台 / H5 / 小程序 / 支付回调"] --> Caddy -->|"HTTP 8080"| Central
+    Device["DC589 实机"] <-->|"TCP 9100"| Gateway
+    Simulator <-->|"设备协议"| Gateway
+    Central <-->|"内网 HTTP/JSON · 授权、命令、证据与回执"| Gateway
+    Central --> MySQL[("MySQL · 业务及任务表、厂商表")]
+    Gateway --> DeviceDB[("同一 MySQL 实例 · 接入及设备表")]
+    Central --> Cache[("Redis Cache")]
+    Central --> Stream[("Redis Stream")]
+    Gateway --> Stream
+```
+
+## 进程接口与恢复
+
+- **公开接口**。Central 沿用 `/api/v1/user/*`、`/api/v1/admin/*`、`/api/v1/public/*` 和现有后台/H5 路径及部署交付方式。对照两份 OpenAPI、实际路由、错误码和序列化测试，保留请求行为、JSON 字段、空值、时间、单位和大整数 ID 字符串。Caddy 将现有公开白名单切到 Central，支付回调 URL 保持可用。[Caddy 配置](../../../deploy/Caddyfile) · [用户 OpenAPI](../../../backend/internal/http/user/user.openapi.json) · [后台 OpenAPI](../../../backend/internal/http/auth/admin.openapi.json)
+- **内部接口**。复用 `/api/v1/internal/*` 的 HTTP/JSON、`X-Service-Token` 和错误语义。Central 拉取待处理启动结果、结束、卡事件及故障，派发启动、停止和补偿，读取采样及设备状态。Gateway 下发前实时向 Central 查询订单授权。两边的内部接口只绑定内网，使用受控连接和请求截止时间。Central 内的调度任务直接调用所属用例，可通过同一适配层保留过渡期内部路由。写请求在超时后用原业务 ID 查询或重试，按契约区分明确拒绝和结果未知。[Central 内部契约](../../../backend/internal/contracts/central) · [Gateway 内部契约](../../../backend/internal/contracts/gateway)
+- **命令和回执**。Gateway 先持久化命令和发送尝试，再通过当前设备会话下发。保留每设备操作串行化、设备/端口/命令会话匹配，以及设备事件提交后才发协议 ACK。Central 以原编号接收并幂等保存业务回执。结束流程沿用冻结首次投递计量证据、Central 提交结束回执与计费任务、Gateway 按原订单释放占用、标记事件已处理的顺序。断线或迟到回执时保留占用及补偿路径，由权威回执推进状态。[业务契约](../../business-contracts.md#支付启动与结束) · [结束结果同步](../../../backend/internal/worker/charge/end_sync.go)
+- **恢复与就绪**。拆除共享进程内唤醒后，以持久任务定时扫描兜底，低延迟唤醒可在验证延迟后再纳入。两应用分别提供 `/health/live`、`/health/ready` 和内部指标。Gateway 就绪检查监听和设备数据库，Central 检查本地依赖、任务运行及与 Gateway 的同步能力，避免双向就绪等待。Central 短时不可用时，Gateway 仍可处理可独立持久化的设备上报，需实时授权的命令按原契约失败或待恢复。停机先退出就绪并停止接收新请求和连接，再收敛会话、任务及数据库连接。记录重连量、同步积压、未知命令、任务龄和 Outbox 发布延迟。[当前启动与停机](../../../backend/internal/application/monolith/app.go)
+
+## 数据归属与兼容
+
+| 数据 | 写入归属与迁移方式 |
+| --- | --- |
+| 订单、支付、钱包、退款、结算、运营配置、权限与任务 | Central。沿用 `central_db` 及 `worker_db` 对应表和事务，保留订单/支付/钱包的锁、快照、审计、唯一键、幂等凭据与 Outbox。开发三库下 Central 使用业务与任务库连接，生产继续使用原单库。 |
+| 运行设备、接入端口、命令、会话、计量原始记录、投递和重试 | Gateway。Central 经内部接口取证据和请求状态变更。`active_port_charge` 是 Central 的业务占用，`device_port` 是 Gateway 的设备侧占用，由既有授权、回执及释放流程衔接。 |
+| 厂商表 `vendor` | 管理用例与唯一写入方迁入 Central，表先留在现有物理位置。当前厂商适配器变更需排他锁并检查已有设备，设备开通对同一厂商行取共享锁。Central 的专用仓储在同一 MySQL 事务中保留锁和设备引用检查，Gateway 保留接入所需的厂商读取。以并发真库测试验证厂商变更与设备开通的原有结果。 |
+| Outbox 与 Redis | Gateway 发布设备 Outbox，Central 发布用户和后台 Outbox。保留单库 `gateway_event_outbox` 与三库 `gateway_db.event_outbox` 映射，以及 Redis Stream 名称、字段、稳定事件 ID 和业务回执去重。切换前移交各自发布任务，避免两个版本同时领取同一来源。 |
+
+沿用 MySQL 初始化 SQL、Goose 版本历史和现有数据卷。Rust 期由 `central migrate` 承接一次性迁移，复现三库路径、单库合并顺序和历史版本识别，以空库、从现库备份恢复两类演练验收。独立迁移账号执行 DDL，运行账号按表授权并验证锁定读取所需权限。迁移窗口不合库、不重命名表，不引入旧版本无法读取的落库格式。种子功能可放在 `central dev-seed` 子命令，运维和测试继续由现有脚本驱动。[单库迁移](../../../backend/cmd/migrate/unified.go) · [运行账号](../../operations.md#迁移与运行账号) · [厂商和开通事务](../../../backend/internal/gateway/repo/provision_repo.go)
+
+以 Go 产生的样本检验 Rust 落库编码和反向读取，覆盖历史 `device_event` 事件 JSON 和 `EnergyMilliKWh` 字段（实际单位 Wh）、二进制载荷、冻结请求、命令和订单编号、Redis 会话以及模拟器状态文件。金额用整数分，费率按定点十进制和原舍入规则，量测字段标明 Wh/kWh、秒和 0.1 W；数据库时间按 UTC 解析，业务日界和 DC589 本地时间沿用北京时间。离线与缺失功率保留缺失语义。历史证据不足沿用人工复核。[现有协议事件字段](../../../backend/internal/protocol/adapter.go) · [业务计量规则](../../business-contracts.md#方案与计量)
+
+## Rust 工作区和协议扩展
+
+过渡工作区放在 `backend/rust/`，Go 仍可从 `backend/` 构建。退役后将 Cargo 工作区收敛至 `backend/`。按技术选型固定工具链和依赖，构建三个应用。应用按职责组织模块，共享代码集中在少数库 crate。[版本基线、依赖归属和验证安排](technology-stack.md)
+
+```text
+backend/rust/
+  Cargo.toml
+  apps/gateway/           # TCP 会话、接入仓储、内部 API
+  apps/central/           # HTTP、业务用例、仓储、后台任务、维护子命令
+  apps/simulator/         # 场景、设备状态、本地控制、TUI
+  crates/contracts/      # Gateway 与 Central 的内部 DTO
+  crates/device-protocol/ # 通用设备命令、事件、能力与单位
+  crates/protocol-dc589/  # DC589 帧与字段编码/解码
+```
+
+Gateway 按监听端点配置选用设备协议适配器，Simulator 通过 `simulator --protocol dc589` 选择设备端驱动，省略参数时默认 `dc589`。两端共用纯编解码库，各自实现平台侧与设备侧状态机。Central 使用语义化的命令、事件和能力，不解析 DC589 帧。新增协议时增加编解码和两端各自的适配器注册，保留同一 Simulator 可执行文件。使用独立 Go 字节样本与真实 TCP 交叉联调来检验共用编解码库，避免两端以同一种错误方式解析却通过联调。[DC589 规范](../../protocols/dc589.md) · [现有模拟器](../../../backend/cmd/simulator-dc589/main.go)
+
+Simulator 首轮覆盖现有 `by-energy`、`by-time`、`stop-on-command`、`reject-start`、`fault`、`silent`、`reconnect` 场景，保留 loopback `GET /state` 和 `POST /events`、调功率、插拔、刷卡/移卡、查余额和重连。`scripts/dev/simulator.mjs --number 1|2` 继续管理实例，支持从旧 JSON 恢复进行中的充电和待确认报告。交叉验收完成前保留旧程序作为联调基线。[模拟器操作](../../operations.md#模拟器操作)
+
+### 首批实施记录
+
+`backend/rust/` 已固定 Rust 1.100.0 工具链并生成 `Cargo.lock`。共享库实现 DC589 帧校验、可选 TCP 分帧和接入报文 A0/A1、A4–A7、A8/A9。测试比对 Go 生成的字节样本，覆盖 BCD、XOR、长度边界、半包和粘包。[Cargo 工作区](../../../backend/rust/Cargo.toml) · [协议测试](../../../backend/rust/crates/protocol-dc589/tests/go_wire.rs)
+
+开发栈就绪并通过 `node scripts/dev/prepare.mjs` 开通设备后，在 `backend/rust/` 运行以下命令，等待 Go Gateway 确认注册、校时和空闲心跳。板号和端口须匹配后台配置，同一板号只运行一个实例。
+
+```sh
+cargo run --locked -p simulator -- --protocol dc589 --gateway 127.0.0.1:9100 --board-id 5348240514082652 --ports 2 --once
+```
+
+实测 Go 开发栈收到校时、心跳设置应答和双端口空闲心跳，MySQL 中看到对应事件与已结束的设备会话。未开通板号返回失败。省略 `--once` 时模拟器持续发送空闲心跳。对端主动关闭 TCP 后，release 产物会重新注册，收到 SIGTERM 后顺利退出。[Rust 模拟器入口](../../../backend/rust/apps/simulator/src/main.rs)
+
+阶段 0 已通过现有 Go 默认检查和序列化契约测试。Cargo 工作区与 DC589 接入覆盖阶段 1、2 的部分验收，已通过格式、Clippy、测试、release 构建和依赖审计。待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及 Rust 模拟器的充电场景、持久状态、TUI 和控制接口。后续交叉联调仍以现有 Go 实现为基线。
+
+## 实施顺序
+
+| 阶段 | 工作及依赖 | 阶段验收 |
+| --- | --- | --- |
+| 0. 建立 Go 基线 | 盘点路由、表/锁、跨模块调用、历史编码、运行配置；固定 DC589 帧、公开/内部 JSON 和代表性库表夹具；记录设备接入、回执和 API 的现有负载与延迟 | 现有 Go 场景可重复执行，关键对外行为和数据值有可比较证据，可据基线确定容量与切换阈值 |
+| 1. 验证进程边界 | 在过渡期接通 Go 的真实内网 HTTP，允许配置远端 Gateway 并关闭 Go 的 TCP 监听、接入维护与设备 Outbox 发布。保留 Go 模式下厂商读写和同步任务的唯一归属。建立 Cargo 工作区，验证 TCP、HTTP、MySQL 与 Redis 的关键路径 | Go 兼容入口可在单体或远端 Gateway 模式运行。超时、鉴权、错误映射和任务恢复可回归。依赖版本锁定并有验证记录 |
+| 2. 迁移 DC589 与 Simulator | 基于第 0 阶段字节样本实现共享编解码和设备驱动；迁移 CLI、TUI、控制接口和状态文件恢复 | Rust Simulator 对 Go Gateway 通过 TCP 场景，能恢复旧 JSON，原联调脚本可驱动 |
+| 3. 迁移 Gateway | 基于阶段 1–2 交付接入、会话、命令、采样、投递及设备 Outbox，使用原库结构 | Go/Rust 两种 Simulator 均能连 Rust Gateway，Go Central 与 Rust Gateway 跑通充电生命周期和故障恢复。厂商由 Go 路径继续管理，Rust Gateway 使用同一表读取与锁定 |
+| 4. 迁移 Central | 先迁移认证、读接口和配置，再实现付款 → 启动 → 结束 → 结算/退款闭环，接着迁移卡、钱包、后台、导出和剩余任务；单个业务事务作为迁移单元 | 隔离数据上与 Go 对比读结果和整套写入后的结果。覆盖真实 MySQL 并发和故障注入；测试环境用模拟支付验证链路，发布涉及真实支付时另验真实商户 |
+| 5. 切换和清退 | 演练备份、接管及回滚。先接管 Gateway，稳定后切 Central 和其任务；确定可恢复后清退 Go 入口、构建链和临时通信适配，更新现行 ADR、开发与生产 Compose、运行文档 | Cargo 发布产物只有 `gateway`、`central`、`simulator`。生产 Compose 运行两应用，现有前端、设备入口及持久任务恢复经实测通过 |
+
+## 切换与回滚
+
+1. 从备份演练旧版和新版双向读写兼容。记录未完成订单、命令、结束回执、资金任务、Outbox 状态和任务积压，备份 MySQL 数据、Redis Stream 数据及部署配置。线上写操作、设备接管和各批次任务由单个版本负责；对比只读请求或以隔离副本执行写流量回放。
+2. 切 Gateway 时先停止旧监听、设备维护和设备 Outbox 发布，释放 TCP 9100，启动 Rust Gateway，使设备重连。Central 暂留 Go，改用真实内网接口。优先以一组能独立配置接入地址的实机灰度；共用入口的设备在约定维护窗口切换，保留运行中的订单和命令用于恢复验证。首版 Gateway 与 Central 的后台任务各运行一个活跃实例。
+3. 切 Central 时停止旧 API 写入与后台任务并等待在途请求，切换厂商写入、调度、账务任务和业务 Outbox，再将 Caddy 指向 Rust Central。短暂不可用时让渠道按其回调机制重试。确认在途支付和退款按原编号恢复，并核对订单、支付单、钱包流水、退款状态、任务积压和未确认的设备命令。
+4. 命令重复、资金差异、丢失回执、不可接受的重连失败或积压触发回滚。有独立 Gateway 切换点时恢复 Go 的监听和设备任务。Central 上线后按已演练的兼容组合切回 Go，必要时整体切回 Go 单体。先停 Rust 的对应写入与任务，再恢复 Go 路由、监听和任务。应用回滚沿用当前 MySQL 与 Redis 状态，重放复用原编号及持久凭据。数据库恢复留作独立故障处置，并先对账切换后已发生的支付、退款和实机动作。[现有备份与恢复](../../operations.md#备份与恢复)
+
+## 验收门槛
+
+- **交付**。`cargo metadata` 核对三个发布用 bin target，`cargo build --release --locked --workspace` 出包，维护任务由 Central 子命令和现有脚本执行。开发 Compose 和生产 Compose 分别验证启动、健康检查、端口、数据卷和权限。
+- **契约**。复用 Go 的公开序列化契约与内部 DTO 样本，覆盖路由、授权、状态码、JSON 空值、ID、时间和单位。验证 DC589 旧固件分支、BCD 兼容、半包/粘包、注册、心跳及迟到回执；按固件和端口类型记录实机结果。
+- **恢复**。在 Gateway 已持久化但未发 ACK、Central 已提交但响应丢失、Gateway 释放失败、Redis 已收但发布标记未提交等位置注入中断。重启后按既有幂等契约恢复，核对原命令、原支付/退款编号及原端口归属。跑接入断线重连和旧进行中订单跨版本接管。
+- **业务**。按现有联调场景逐表核对金额、快照、计量和流转。包含重复支付回调、钱包并发、同卡加时、零功率自动停、计量缺失进入复核、退款额度并发及双人审核。覆盖空库、历史备份恢复、Go → Rust → Go 回滚，以及适用的真实微信支付和实机验收。[现有全链路场景](../../operations.md#全链路场景验收) · [首发验收](../first-release/spec.md)
+
+现状依据 Go 源码、调用契约、初始化 SQL、Compose 和运行手册核对。技术选型依据项目约束和上游文档整理。已完成的验证见[首批实施记录](#首批实施记录)，各阶段继续记录构建、跨语言联调、真库并发和实机验证结果。

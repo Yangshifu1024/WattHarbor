@@ -1,0 +1,174 @@
+use protocol_dc589::{
+    DeviceIdentity, Frame, FrameError, decode, encode, heartbeat_ack, heartbeat_setting,
+    heartbeat_setting_reply, idle_heartbeat, register, register_reply, time_reply, time_request,
+};
+
+// 由现有 Go DC589 Build* 和 Encode 生成，注册帧同时来自协议规范。
+// 平台时间使用 2026-11-28 13:30:00 UTC，A1/A6/A7 会话固定为 010203040506。
+const REGISTER: &str = "EE35A00000000000005348240514082652534831304850303153483130535030326B000863121077410587898604041018C0013999111E";
+const REGISTER_REPLY: &str = "EE0FA101020304050600261128213000A7";
+const HEARTBEAT: &str = "EE21A4000000000000534824051408265208631210774105871100DC004B020000008E";
+const HEARTBEAT_ACK: &str = "EE09A500000000000001AD";
+const HEARTBEAT_SETTING: &str = "EE0BA60102030405063C000197";
+const HEARTBEAT_SETTING_REPLY: &str = "EE09A701020304050600A9";
+const TIME_REQUEST: &str = "EE0EA8000000000000000000000000A6";
+const TIME_REPLY: &str = "EE0EA9000000000000261128213000A9";
+const STOP: &str = "EE09B900000000000005B5";
+
+/// 将静态十六进制夹具转换为字节，夹具格式错误时使测试失败。
+fn wire(hex: &str) -> Vec<u8> {
+    assert!(hex.len().is_multiple_of(2));
+    (0..hex.len())
+        .step_by(2)
+        .map(|offset| u8::from_str_radix(&hex[offset..offset + 2], 16).unwrap())
+        .collect()
+}
+
+/// 构造标准注册样本的设备参数，SIM 包含厂商允许的十六进制字符。
+fn identity() -> DeviceIdentity<'static> {
+    DeviceIdentity {
+        board_id: "5348240514082652",
+        hardware_version: "SH10HP01",
+        software_id: "SH10SP02",
+        software_version: 107,
+        module_id: "0863121077410587",
+        sim: "898604041018C0013999",
+        signal: 17,
+    }
+}
+
+#[test]
+fn device_frames_match_go() {
+    let identity = identity();
+    assert_eq!(
+        encode(&register(&identity).unwrap()).unwrap(),
+        wire(REGISTER)
+    );
+    assert_eq!(
+        encode(&idle_heartbeat(&identity, Some(2)).unwrap()).unwrap(),
+        wire(HEARTBEAT)
+    );
+    assert_eq!(encode(&time_request()).unwrap(), wire(TIME_REQUEST));
+
+    let setting = decode(&wire(HEARTBEAT_SETTING)).unwrap();
+    let parsed = heartbeat_setting(&setting).unwrap();
+    assert_eq!(parsed.seconds, 60);
+    assert!(parsed.port_status);
+    let reply = heartbeat_setting_reply(setting.session, &parsed);
+    assert_eq!(encode(&reply).unwrap(), wire(HEARTBEAT_SETTING_REPLY));
+}
+
+#[test]
+fn parses_go_register_heartbeat_and_time_replies() {
+    let registration = decode(&wire(REGISTER_REPLY)).unwrap();
+    let reply = register_reply(&registration).unwrap();
+    assert_eq!(registration.session, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(reply.status, 0);
+    assert_eq!(
+        reply.server_time.to_calendar_date(),
+        (2026, time::Month::November, 28)
+    );
+    assert_eq!(reply.server_time.to_hms(), (21, 30, 0));
+    assert_eq!(reply.server_time.offset().whole_seconds(), 8 * 3600);
+    assert_eq!(
+        time_reply(&decode(&wire(TIME_REPLY)).unwrap()).unwrap(),
+        reply.server_time
+    );
+    assert!(heartbeat_ack(&decode(&wire(HEARTBEAT_ACK)).unwrap()).is_ok());
+}
+
+#[test]
+fn bcd_preserves_board_leading_zero_and_rejects_non_decimal_or_invalid_date() {
+    let mut identity = identity();
+    identity.board_id = "0000000000000001";
+    assert_eq!(
+        &register(&identity).unwrap().data[..8],
+        &[0, 0, 0, 0, 0, 0, 0, 1]
+    );
+    identity.board_id = "000000000000000a";
+    assert!(matches!(register(&identity), Err(FrameError::Payload(_))));
+
+    let mut frame = decode(&wire(TIME_REPLY)).unwrap();
+    frame.data[1] = 0x02;
+    frame.data[2] = 0x30;
+    assert!(matches!(time_reply(&frame), Err(FrameError::Payload(_))));
+    frame.data[1] = 0x1a;
+    assert!(matches!(time_reply(&frame), Err(FrameError::Payload(_))));
+}
+
+#[test]
+fn validates_frame_bounds_and_checksum() {
+    let mut raw = wire(STOP);
+    let frame = decode(&raw).unwrap();
+    assert_eq!(frame.command, 0xb9);
+    assert_eq!(frame.data, [5]);
+    assert_eq!(encode(&frame).unwrap(), raw);
+
+    *raw.last_mut().unwrap() ^= 1;
+    assert_eq!(decode(&raw), Err(FrameError::Checksum));
+    raw[1] = 8;
+    assert_eq!(decode(&raw), Err(FrameError::Length));
+    raw[0] = 0xff;
+    assert_eq!(decode(&raw), Err(FrameError::Header));
+
+    let mut largest = Frame {
+        command: 0xb9,
+        session: [1, 2, 3, 4, 5, 6],
+        data: vec![13; 247],
+    };
+    let raw = encode(&largest).unwrap();
+    assert_eq!(raw.len(), 257);
+    assert_eq!(decode(&raw).unwrap(), largest);
+    largest.data.push(0);
+    assert_eq!(encode(&largest), Err(FrameError::Length));
+}
+
+#[cfg(feature = "tcp")]
+mod tcp {
+    use std::io::ErrorKind;
+
+    use bytes::BytesMut;
+    use protocol_dc589::{Codec, CodecError};
+    use tokio_util::codec::{Decoder, Encoder};
+
+    use super::{REGISTER, STOP, decode, wire};
+
+    #[test]
+    fn buffers_each_possible_short_read_and_leaves_next_frame() {
+        let registration = wire(REGISTER);
+        let stop = wire(STOP);
+        for split in 0..registration.len() {
+            let mut codec = Codec;
+            let mut input = BytesMut::from(&registration[..split]);
+            assert!(codec.decode(&mut input).unwrap().is_none(), "split={split}");
+            input.extend_from_slice(&registration[split..]);
+            input.extend_from_slice(&stop);
+
+            let frame = codec.decode(&mut input).unwrap().unwrap();
+            assert_eq!(frame, decode(&registration).unwrap());
+            assert_eq!(input.as_ref(), stop);
+            assert_eq!(
+                codec.decode(&mut input).unwrap().unwrap(),
+                decode(&stop).unwrap()
+            );
+            assert!(codec.decode_eof(&mut input).unwrap().is_none());
+
+            codec.encode(frame, &mut input).unwrap();
+            assert_eq!(input.as_ref(), registration);
+        }
+    }
+
+    #[test]
+    fn reports_truncated_connection_and_rejects_bad_prefix() {
+        let mut codec = Codec;
+        let mut partial = BytesMut::from(&wire(STOP)[..5]);
+        assert!(
+            matches!(codec.decode_eof(&mut partial), Err(CodecError::Io(e)) if e.kind() == ErrorKind::UnexpectedEof)
+        );
+        let mut bad_prefix = BytesMut::from(&[0, 8][..]);
+        assert!(matches!(
+            codec.decode(&mut bad_prefix),
+            Err(CodecError::Frame(_))
+        ));
+    }
+}

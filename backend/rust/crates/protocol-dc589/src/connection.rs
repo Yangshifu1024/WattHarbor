@@ -1,0 +1,205 @@
+use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
+
+use crate::{Frame, FrameError};
+
+/// 平台收到心跳后发送的确认指令 A5。
+pub const HEARTBEAT_ACK: u8 = 0xa5;
+/// 平台下发心跳周期及遥测开关的指令 A6。
+pub const HEARTBEAT_SETTING: u8 = 0xa6;
+/// 平台回答 A8 校时请求的指令 A9。
+pub const TIME_REPLY: u8 = 0xa9;
+
+/// 模拟板在注册与心跳中的设备身份。
+pub struct DeviceIdentity<'a> {
+    /// 16 位十进制板号，前导零须保留。
+    pub board_id: &'a str,
+    /// 硬件版本，在线路上占八个原始字节。
+    pub hardware_version: &'a str,
+    /// 软件标识，在线路上占八个原始字节。
+    pub software_id: &'a str,
+    /// 软件版本号，线路编码为两字节小端整数。
+    pub software_version: u16,
+    /// 模块编号，占 16 个十进制或十六进制字符。
+    pub module_id: &'a str,
+    /// SIM 编号，占 20 个十进制或十六进制字符。
+    pub sim: &'a str,
+    /// 设备上报的原始信号值。
+    pub signal: u8,
+}
+
+/// 平台 A1 注册响应中的结果和校时数据。
+#[derive(Debug)]
+pub struct RegisterReply {
+    /// 零表示已连接，其他值是平台返回的拒绝码。
+    pub status: u8,
+    /// 平台下发的北京时间，精度为秒。
+    pub server_time: OffsetDateTime,
+}
+
+/// 平台 A6 指定的心跳周期与端口遥测开关。
+#[derive(Debug)]
+pub struct HeartbeatSetting {
+    /// 心跳周期，单位秒。零表示周期无效，A7 应拒绝。
+    pub seconds: u16,
+    /// 为真时在 A4 中携带端口状态。
+    pub port_status: bool,
+}
+
+/// 编码 A0 的 45 字节注册数据，字段宽度或标识字符错误时返回 `Payload`。
+pub fn register(identity: &DeviceIdentity<'_>) -> Result<Frame, FrameError> {
+    if identity.hardware_version.len() != 8 || identity.software_id.len() != 8 {
+        return Err(FrameError::Payload("硬件版本和软件标识必须各占八字节"));
+    }
+    let mut data = Vec::with_capacity(45);
+    data.extend_from_slice(&board_id(identity.board_id)?);
+    data.extend_from_slice(identity.hardware_version.as_bytes());
+    data.extend_from_slice(identity.software_id.as_bytes());
+    data.extend_from_slice(&identity.software_version.to_le_bytes());
+    data.extend_from_slice(&pack_identifier::<8>(identity.module_id, "模块号")?);
+    data.extend_from_slice(&pack_identifier::<10>(identity.sim, "SIM 号")?);
+    data.push(identity.signal);
+    Ok(Frame {
+        command: 0xa0,
+        session: [0; 6],
+        data,
+    })
+}
+
+/// 解码 A1 的结果和平台时间。调用方可从帧头读取平台分配的会话号。
+pub fn register_reply(frame: &Frame) -> Result<RegisterReply, FrameError> {
+    let [status, clock @ ..] = frame.data.as_slice() else {
+        return Err(FrameError::Payload("A1 注册应答"));
+    };
+    if frame.command != 0xa1 {
+        return Err(FrameError::Payload("A1 注册应答"));
+    }
+    Ok(RegisterReply {
+        status: *status,
+        server_time: parse_time(clock)?,
+    })
+}
+
+/// 构造使用零会话号的 A8 校时请求，六字节载荷按现有设备行为填零。
+pub fn time_request() -> Frame {
+    Frame {
+        command: 0xa8,
+        session: [0; 6],
+        data: vec![0; 6],
+    }
+}
+
+/// 读取 A9 平台时间，错误命令或不合法的 BCD 民用时间返回 `Payload`。
+pub fn time_reply(frame: &Frame) -> Result<OffsetDateTime, FrameError> {
+    if frame.command != TIME_REPLY {
+        return Err(FrameError::Payload("A9 校时应答"));
+    }
+    parse_time(&frame.data)
+}
+
+/// 构造空闲板的 A4。`None` 发送短格式，`Some` 上报 1 至 64 个空闲端口。
+/// 扩展格式使用现有模拟板默认的 220 V、25 °C、正常整机状态和零充电端口。
+pub fn idle_heartbeat(
+    identity: &DeviceIdentity<'_>,
+    ports: Option<u8>,
+) -> Result<Frame, FrameError> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&board_id(identity.board_id)?);
+    data.extend_from_slice(&pack_identifier::<8>(identity.module_id, "模块号")?);
+    data.push(identity.signal);
+    if let Some(count) = ports {
+        if !(1..=64).contains(&count) {
+            return Err(FrameError::Payload("心跳端口数必须为 1 至 64"));
+        }
+        let voltage = 220_u16.to_le_bytes();
+        // 温度字段使用 +50 °C 偏移。各端口状态及最后的充电端口数均为零。
+        data.extend_from_slice(&[0, voltage[0], voltage[1], 25 + 50, count]);
+        data.resize(data.len() + usize::from(count) + 1, 0);
+    }
+    Ok(Frame {
+        command: 0xa4,
+        session: [0; 6],
+        data,
+    })
+}
+
+/// 校验 A5 应答表示平台已收到心跳。
+pub fn heartbeat_ack(frame: &Frame) -> Result<(), FrameError> {
+    if frame.command != HEARTBEAT_ACK || frame.data != [1] {
+        return Err(FrameError::Payload("A5 心跳确认"));
+    }
+    Ok(())
+}
+
+/// 解码固定三字节的 A6，按 Go 协议实现将遥测开关 1 解释为启用。
+pub fn heartbeat_setting(frame: &Frame) -> Result<HeartbeatSetting, FrameError> {
+    let [low, high, flag] = frame.data.as_slice() else {
+        return Err(FrameError::Payload("A6 心跳设置"));
+    };
+    if frame.command != HEARTBEAT_SETTING {
+        return Err(FrameError::Payload("A6 心跳设置"));
+    }
+    Ok(HeartbeatSetting {
+        seconds: u16::from_le_bytes([*low, *high]),
+        port_status: *flag == 1,
+    })
+}
+
+/// 构造 A7，回显 A6 的会话号，周期为零时返回失败码 1。
+pub fn heartbeat_setting_reply(session: [u8; 6], setting: &HeartbeatSetting) -> Frame {
+    Frame {
+        command: 0xa7,
+        session,
+        data: vec![u8::from(setting.seconds == 0)],
+    }
+}
+
+/// 将长度为 16 的十进制字符编码为八字节 BCD。
+fn board_id(value: &str) -> Result<[u8; 8], FrameError> {
+    if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(FrameError::Payload("板号必须为 16 位十进制数字"));
+    }
+    pack_identifier(value, "板号必须为 16 位十进制数字")
+}
+
+/// 编码板号或允许包含 A–F 的模块/SIM 标识，长度不够或非法字符返回字段错误。
+fn pack_identifier<const N: usize>(
+    value: &str,
+    field: &'static str,
+) -> Result<[u8; N], FrameError> {
+    if value.len() != N * 2 {
+        return Err(FrameError::Payload(field));
+    }
+    let mut result = [0; N];
+    let (pairs, _) = value.as_bytes().as_chunks::<2>();
+    for (out, &[high, low]) in result.iter_mut().zip(pairs) {
+        let high = char::from(high)
+            .to_digit(16)
+            .ok_or(FrameError::Payload(field))?;
+        let low = char::from(low)
+            .to_digit(16)
+            .ok_or(FrameError::Payload(field))?;
+        *out = ((high << 4) | low) as u8;
+    }
+    Ok(result)
+}
+
+/// 解析 YYMMDDhhmmss 的 BCD 北京时间，协议年份落在 2000 至 2099 年。
+fn parse_time(data: &[u8]) -> Result<OffsetDateTime, FrameError> {
+    let fields = <[u8; 6]>::try_from(data).map_err(|_| FrameError::Payload("时间长度"))?;
+    let mut decoded = [0; 6];
+    for (value, byte) in decoded.iter_mut().zip(fields) {
+        let (high, low) = (byte >> 4, byte & 0x0f);
+        if high > 9 || low > 9 {
+            return Err(FrameError::Payload("时间 BCD"));
+        }
+        *value = high * 10 + low;
+    }
+    let [year, month, day, hour, minute, second] = decoded;
+    let month = Month::try_from(month).map_err(|_| FrameError::Payload("无效设备月份"))?;
+    let date = Date::from_calendar_date(2000 + i32::from(year), month, day)
+        .map_err(|_| FrameError::Payload("无效设备日期"))?;
+    let time =
+        Time::from_hms(hour, minute, second).map_err(|_| FrameError::Payload("无效设备时分秒"))?;
+    let beijing = UtcOffset::from_hms(8, 0, 0).expect("UTC+08:00 是有效偏移");
+    Ok(PrimitiveDateTime::new(date, time).assume_offset(beijing))
+}

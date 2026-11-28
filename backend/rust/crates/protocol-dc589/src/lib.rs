@@ -1,0 +1,16 @@
+//! DC589 字节协议。TCP 分帧适配由 `tcp` feature 提供。
+
+mod connection;
+mod frame;
+
+pub use connection::{
+    DeviceIdentity, HEARTBEAT_ACK, HEARTBEAT_SETTING, HeartbeatSetting, RegisterReply, TIME_REPLY,
+    heartbeat_ack, heartbeat_setting, heartbeat_setting_reply, idle_heartbeat, register,
+    register_reply, time_reply, time_request,
+};
+pub use frame::{Frame, FrameError, decode, encode};
+
+#[cfg(feature = "tcp")]
+mod codec;
+#[cfg(feature = "tcp")]
+pub use codec::{Codec, CodecError};
