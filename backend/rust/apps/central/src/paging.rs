@@ -40,3 +40,14 @@ fn parse(raw: &str, field: &str, default: u32, max: u32) -> Option<u32> {
         None => Some(default),
     }
 }
+
+/// 转义 MySQL LIKE 中的通配符，查询语句使用 ESCAPE '!'。
+pub(super) fn like_pattern(keyword: &str) -> String {
+    format!(
+        "%{}%",
+        keyword
+            .replace('!', "!!")
+            .replace('%', "!%")
+            .replace('_', "!_")
+    )
+}

@@ -109,7 +109,7 @@ pub(super) async fn unbind(
     }
 }
 
-fn valid(value: &str) -> bool {
+pub(crate) fn valid(value: &str) -> bool {
     matches!(value.as_bytes(), [b'1', b'3'..=b'9', rest @ ..] if rest.len() == 9 && rest.iter().all(u8::is_ascii_digit))
 }
 

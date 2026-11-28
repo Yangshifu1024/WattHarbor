@@ -19,6 +19,8 @@ mod wallet_refund;
 mod wallet_view;
 mod wechat;
 
+pub(crate) use phone::valid as valid_phone;
+
 use std::sync::Arc;
 
 use crate::jwt::{ACCESS_SECONDS, Jwt, Kind};

@@ -14,7 +14,7 @@ use super::super::{
 };
 use crate::{
     audit::{self, Actor, Change},
-    paging::Page,
+    paging::{Page, like_pattern},
 };
 
 const CONFLICT: &str = "当前记录状态不允许此操作，请刷新后重试";
@@ -60,13 +60,7 @@ pub(super) async fn list(
     keyword: &str,
     status: &str,
 ) -> Result<(Vec<Item>, i64), sqlx::Error> {
-    let pattern = format!(
-        "%{}%",
-        keyword
-            .replace('!', "!!")
-            .replace('%', "!%")
-            .replace('_', "!_")
-    );
+    let pattern = like_pattern(keyword);
     let mut count = QueryBuilder::new("SELECT COUNT(*) FROM admin_user u");
     let mut rows = QueryBuilder::new(
         "SELECT u.id,u.username,u.display_name,u.role_id,r.code AS role_code,r.name AS role_name,u.phone,

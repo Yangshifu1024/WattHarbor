@@ -12,6 +12,7 @@ mod repo;
 mod resource;
 mod roles;
 mod sessions;
+mod users;
 mod wallet_risk;
 
 use std::{
@@ -136,6 +137,7 @@ pub fn router(
         .merge(feedback::routes())
         .merge(faults::routes())
         .merge(roles::routes())
+        .merge(users::routes())
         .route("/api/v1/admin/online-cards", get(online_cards::list))
         .route("/api/v1/admin/online-cards/bind", post(online_cards::bind))
         .route(
