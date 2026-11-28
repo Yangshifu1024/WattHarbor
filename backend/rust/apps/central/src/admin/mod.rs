@@ -2,6 +2,7 @@
 
 mod accounts;
 mod announcements;
+mod audit_log;
 mod credentials;
 mod faults;
 mod feedback;
@@ -154,6 +155,7 @@ pub fn router(
         .merge(orders::routes())
         .merge(refunds::routes())
         .merge(meter_reviews::routes())
+        .route("/api/v1/admin/audit-logs", get(audit_log::list))
         .route("/api/v1/admin/payment-orders", get(payment_orders::list))
         .route("/api/v1/admin/online-cards", get(online_cards::list))
         .route("/api/v1/admin/online-cards/bind", post(online_cards::bind))
