@@ -10,6 +10,8 @@ pub(super) enum Error {
     Frozen,
     #[error("登录身份无效")]
     Identity,
+    #[error("手机号已绑定其他用户")]
+    PhoneTaken,
     #[error("Snowflake 时钟或状态无效")]
     Clock,
     #[error("登录重试次数已用尽")]
@@ -138,17 +140,48 @@ pub(super) async fn active(pool: &MySqlPool, id: u64) -> Result<bool, sqlx::Erro
 /// 锁住仍启用的用户再更新昵称，与冻结或删除串行。同值更新仍视为成功。
 pub(super) async fn set_nickname(pool: &MySqlPool, id: u64, nickname: &str) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
-    let active: Option<u64> = sqlx::query_scalar(
-        "SELECT id FROM `user` WHERE id = ? AND status = 'active' AND deleted_at IS NULL FOR UPDATE",
-    ).bind(id).fetch_optional(&mut *tx).await?;
-    if active.is_none() {
-        return Err(Error::Frozen);
-    }
+    lock_active(&mut tx, id).await?;
     sqlx::query("UPDATE `user` SET nickname = ? WHERE id = ?")
         .bind(nickname)
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// 加锁核对启用状态，避免已冻结或已删除用户的资料变更。
+async fn lock_active(tx: &mut Transaction<'_, MySql>, id: u64) -> Result<(), Error> {
+    let active: Option<u64> = sqlx::query_scalar(
+        "SELECT id FROM `user` WHERE id = ? AND status = 'active' AND deleted_at IS NULL FOR UPDATE",
+    ).bind(id).fetch_optional(&mut **tx).await?;
+    if active.is_none() {
+        return Err(Error::Frozen);
+    }
+    Ok(())
+}
+
+/// 绑定使用数据库手机号唯一键处理并发归属冲突。解绑写入 NULL。
+pub(super) async fn bind_phone(
+    pool: &MySqlPool,
+    id: u64,
+    phone: Option<&str>,
+) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
+    lock_active(&mut tx, id).await?;
+    let changed = sqlx::query("UPDATE `user` SET phone = ? WHERE id = ?")
+        .bind(phone)
+        .bind(id)
+        .execute(&mut *tx)
+        .await;
+    match changed {
+        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+            return Err(Error::PhoneTaken);
+        }
+        result => {
+            result?;
+        }
+    }
     tx.commit().await?;
     Ok(())
 }

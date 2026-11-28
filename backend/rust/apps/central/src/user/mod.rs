@@ -2,14 +2,16 @@
 
 mod jwt;
 mod nickname;
+mod phone;
 mod repo;
 mod session;
+mod wechat;
 
 pub use jwt::Jwt;
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use axum::{
     Extension, Router,
     body::Bytes,
@@ -32,51 +34,34 @@ pub enum LoginMode {
     Development,
 }
 
-/// 凭据只为微信 code 交换使用，永不写入日志。
-pub enum Login {
-    Wechat {
-        client: reqwest::Client,
-        app_id: String,
-        secret: String,
-    },
-    Development,
-}
+/// 微信凭据只用于向渠道交换身份及号码。
+#[derive(Clone)]
+pub struct Login(LoginChannel);
 
-#[derive(Deserialize)]
-struct Identity {
-    #[serde(default)]
-    openid: String,
-    unionid: Option<String>,
-    #[serde(default)]
-    errcode: i64,
+#[derive(Clone)]
+enum LoginChannel {
+    Wechat(Arc<wechat::Client>),
+    Development,
 }
 
 impl Login {
     pub fn new(mode: LoginMode, appid: Option<String>, secret: Option<String>) -> Result<Self> {
-        match mode {
-            LoginMode::Development => Ok(Self::Development),
-            LoginMode::Wechat => Ok(Self::Wechat {
-                client: reqwest::Client::builder()
-                    .connect_timeout(Duration::from_secs(3))
-                    .timeout(Duration::from_secs(5))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .retry(reqwest::retry::never())
-                    .build()
-                    .context("装配微信登录客户端")?,
-                app_id: appid
+        Ok(Self(match mode {
+            LoginMode::Development => LoginChannel::Development,
+            LoginMode::Wechat => LoginChannel::Wechat(Arc::new(wechat::Client::new(
+                appid
                     .filter(|value| !value.is_empty())
                     .context("缺少 WECHAT_APPID")?,
-                secret: secret
+                secret
                     .filter(|value| !value.is_empty())
                     .context("缺少 WECHAT_SECRET")?,
-            }),
-        }
+            )?)),
+        }))
     }
 
-    /// 只向微信的固定 HTTPS 入口交换一次用后即失效的 code。
-    async fn exchange(&self, code: &str) -> Result<Identity> {
-        match self {
-            Self::Development => {
+    async fn exchange(&self, code: &str) -> Result<wechat::Identity> {
+        match &self.0 {
+            LoginChannel::Development => {
                 let account = code
                     .strip_prefix("dev:")
                     .filter(|account| {
@@ -86,36 +71,12 @@ impl Login {
                             })
                     })
                     .context("开发登录编号无效")?;
-                Ok(Identity {
+                Ok(wechat::Identity {
                     openid: format!("development:{account}"),
                     unionid: None,
-                    errcode: 0,
                 })
             }
-            Self::Wechat {
-                client,
-                app_id,
-                secret,
-            } => {
-                let result: Identity = client
-                    .get("https://api.weixin.qq.com/sns/jscode2session")
-                    .query(&[
-                        ("appid", app_id.as_str()),
-                        ("secret", secret.as_str()),
-                        ("js_code", code),
-                        ("grant_type", "authorization_code"),
-                    ])
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json()
-                    .await?;
-                ensure!(
-                    result.errcode == 0 && !result.openid.is_empty(),
-                    "微信未返回用户身份"
-                );
-                Ok(result)
-            }
+            LoginChannel::Wechat(client) => client.exchange(code).await,
         }
     }
 }
@@ -125,7 +86,7 @@ struct Service {
     db: MySqlPool,
     cache: ConnectionManager,
     jwt: Arc<Jwt>,
-    login: Arc<Login>,
+    login: Login,
 }
 
 pub fn router(db: MySqlPool, cache: ConnectionManager, jwt: Jwt, login: Login) -> Router {
@@ -141,11 +102,16 @@ pub fn router(db: MySqlPool, cache: ConnectionManager, jwt: Jwt, login: Login) -
             "/api/v1/user/profile/nickname",
             post(nickname::set).layer(DefaultBodyLimit::max(4 << 10)),
         )
+        .route(
+            "/api/v1/user/phone/bind",
+            post(phone::bind).layer(DefaultBodyLimit::max(16 << 10)),
+        )
+        .route("/api/v1/user/phone/unbind", post(phone::unbind))
         .with_state(Service {
             db,
             cache,
             jwt: Arc::new(jwt),
-            login: Arc::new(login),
+            login,
         })
 }
 

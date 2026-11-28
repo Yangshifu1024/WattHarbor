@@ -374,6 +374,12 @@ Gateway 启动时及每小时清理 30 天以前已完成或缺源的同步退�
 
 本人昵称接口保留严格 JSON 请求、64 个 Unicode 字符上限和去除首尾空白的规则。更新在启用用户行上加锁，与冻结操作串行。同值重复请求成功。Go/Rust 响应对比及真实 MySQL 锁等待验证通过，冻结先提交时，待写请求返回账号已冻结，原昵称保留。[昵称接口](../../../backend/rust/apps/central/src/user/nickname.rs)
 
+### Central 手机号授权实施记录
+
+本人绑定和解绑沿用大陆手机号格式、掩码及 SQL `NULL`。开发模式接受明文号码，微信模式只接受授权 code，并从渠道响应读取 `purePhoneNumber`。微信访问凭据在进程内复用，渠道拒绝旧凭据时要求重新授权。MySQL 唯一键仲裁并发绑定。[手机号接口](../../../backend/rust/apps/central/src/user/phone.rs) · [微信授权客户端](../../../backend/rust/apps/central/src/user/wechat.rs)
+
+真实 MySQL 上通过 Go/Rust 竞争同号、重复绑定、掩码、解绑及重新归属测试。以本地渠道夹具验证了微信请求和响应字段、并发复用访问凭据及过期后停止重放。真实微信授权仍待验收。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |
