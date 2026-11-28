@@ -4,6 +4,29 @@ use serde::Serialize;
 use sqlx::{MySqlPool, Row};
 
 #[derive(Serialize)]
+pub(super) struct PendingOrder {
+    id: u64,
+    order_no: String,
+}
+
+/// 只扫描订单、支付意图和完整到账记录三方一致的待起充订单。
+pub(super) async fn pending(
+    pool: &MySqlPool,
+    after: u64,
+) -> Result<Vec<PendingOrder>, sqlx::Error> {
+    sqlx::query(
+        "SELECT c.id, c.order_no FROM charge_order c \
+         JOIN charge_payment_intent i ON i.charge_order_id = c.id AND i.user_id = c.user_id AND i.status = 'paid' \
+         JOIN payment_order p ON p.id = i.payment_order_id AND p.biz_type = 'charge' \
+         AND p.biz_id = c.id AND p.user_id = c.user_id AND p.status = 'paid' \
+         AND p.total_cents > 0 AND p.paid_cents >= p.total_cents \
+         WHERE c.status = 'paid' AND c.deleted_at IS NULL AND c.id > ? ORDER BY c.id LIMIT 100",
+    ).bind(after).try_map(|row: sqlx::mysql::MySqlRow| {
+        Ok(PendingOrder { id: row.try_get("id")?, order_no: row.try_get("order_no")? })
+    }).fetch_all(pool).await
+}
+
+#[derive(Serialize)]
 pub(super) struct Paid {
     pub charge_order_id: u64,
     order_no: String,

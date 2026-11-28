@@ -19,16 +19,9 @@ pub(super) async fn authorize(
     RawQuery(query): RawQuery,
 ) -> Response {
     let order_no = order_no.ok().map(|Path(value)| value).unwrap_or_default();
-    let user_id = form_urlencoded::parse(query.as_deref().unwrap_or_default().as_bytes())
-        .find(|(key, _)| key == "user_id")
-        .and_then(|(_, value)| {
-            // 与 Go 无符号十进制解析一致，不接受正号、负号和空白。
-            value
-                .bytes()
-                .all(|byte| byte.is_ascii_digit())
-                .then(|| value.parse::<u64>().ok())
-                .flatten()
-        })
+    let user_id = super::first_query(query.as_deref(), "user_id")
+        .as_deref()
+        .and_then(super::unsigned)
         .filter(|id| *id > 0);
     let Some(user_id) = user_id.filter(|_| !order_no.is_empty()) else {
         return respond(

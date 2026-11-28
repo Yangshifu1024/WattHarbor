@@ -4,7 +4,7 @@ mod repo;
 
 use axum::{
     Extension,
-    extract::{Path, State, rejection::PathRejection},
+    extract::{Path, RawQuery, State, rejection::PathRejection},
     http::StatusCode,
     response::Response,
 };
@@ -13,6 +13,39 @@ use protocol_dc589::platform::card_balance_units;
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::MySqlPool;
+
+#[derive(Serialize)]
+struct PendingReply {
+    items: Vec<repo::PendingOrder>,
+}
+
+/// 支付扫描按主键游标返回待启动集合，空页仍为数组。
+pub(super) async fn pending(
+    State(db): State<MySqlPool>,
+    Extension(id): Extension<RequestId>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let after = super::first_query(query.as_deref(), "after_id");
+    let Some(after) = super::unsigned(after.as_deref().unwrap_or("0")) else {
+        return respond(
+            &id,
+            StatusCode::BAD_REQUEST,
+            1005,
+            "invalid paid start cursor",
+            Value::Null,
+        );
+    };
+    match repo::pending(&db, after).await {
+        Ok(items) => respond(&id, StatusCode::OK, 0, "ok", PendingReply { items }),
+        Err(_) => respond(
+            &id,
+            StatusCode::SERVICE_UNAVAILABLE,
+            5001,
+            "paid orders unavailable",
+            Value::Null,
+        ),
+    }
+}
 
 #[derive(Serialize)]
 struct AuthorizationReply {
