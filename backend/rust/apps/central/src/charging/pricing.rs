@@ -5,7 +5,9 @@ mod catalogue;
 mod presentation;
 mod tariff;
 
-pub(crate) use catalogue::{CardQuote, Catalogue, CheckoutError, CheckoutQuote, Estimate};
+pub(crate) use catalogue::{
+    CardQuote, Catalogue, CheckoutError, CheckoutQuote, Estimate, first_package_spec,
+};
 pub(crate) use presentation::Presentation;
 
 use serde::{Deserialize, Serialize};
@@ -206,17 +208,17 @@ pub(crate) struct TimeCharge {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct Scheme {
-    name: String,
-    remark: String,
-    display: Display,
-    packages: Vec<Package>,
+    pub(crate) name: String,
+    pub(crate) remark: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     amount: Option<Amount>,
     #[serde(skip_serializing_if = "Option::is_none")]
     energy: Option<Energy>,
+    packages: Vec<Package>,
     policy: AmountPolicy,
     stop: TimeCharge,
     card: CardPolicy,
+    pub(crate) display: Display,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -256,11 +258,11 @@ struct Energy {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct AmountPolicy {
-    loss_rate_bp: i32,
-    channel_bp: i32,
     free_minutes: i32,
     min_electric_cents: i64,
     max_minutes: u16,
+    loss_rate_bp: i32,
+    channel_bp: i32,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -289,7 +291,7 @@ fn default_value<T: Default + PartialEq>(value: &T) -> bool {
 }
 
 impl Scheme {
-    fn normalize(&mut self) {
+    pub(crate) fn normalize(&mut self) {
         self.policy.max_minutes = minutes_or_default(self.policy.max_minutes);
         self.card.max_minutes = minutes_or_default(self.card.max_minutes);
         if self.policy.channel_bp == 0 {

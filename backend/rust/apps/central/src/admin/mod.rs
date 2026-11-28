@@ -16,6 +16,7 @@ mod online_cards;
 mod order_events;
 mod orders;
 mod payment_orders;
+mod pricing;
 mod refunds;
 mod repo;
 mod resource;
@@ -167,6 +168,7 @@ pub fn router(
         .merge(stations::routes())
         .merge(devices::routes())
         .merge(device_imports::routes())
+        .merge(pricing::routes())
         .route("/api/v1/admin/audit-logs", get(audit_log::list))
         .route("/api/v1/admin/diagnostics", get(diagnostics::read))
         .route("/api/v1/admin/payment-orders", get(payment_orders::list))

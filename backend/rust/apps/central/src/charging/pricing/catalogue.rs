@@ -255,13 +255,9 @@ impl Catalogue {
     }
 }
 
-impl Rule {
-    fn freeze(&self, offer: &Offer) -> Result<(FrozenRule<'_>, Estimate), CheckoutError> {
-        if !offer.valid() {
-            return Err(CheckoutError::Estimate);
-        }
-        let scheme = &self.scheme;
-        let mut spec = FrozenSpec {
+impl<'a> FrozenSpec<'a> {
+    fn for_package(scheme: &'a Scheme, mode: &str) -> Result<Self, CheckoutError> {
+        let mut spec = Self {
             mode: Mode::Invalid,
             scheme,
             display: &scheme.display,
@@ -271,15 +267,9 @@ impl Rule {
             free_minutes: 0,
             min_electric_cents: 0,
         };
-        let (minutes, mode, quantity) = match offer.mode.as_str() {
-            "duration" => {
-                spec.mode = Mode::DeviceDuration;
-                (offer.duration_minutes, 0, offer.duration_minutes)
-            }
-            "energy" => {
-                spec.mode = Mode::DeviceEnergy;
-                (0, 1, offer.energy_wh as u16)
-            }
+        match mode {
+            "duration" => spec.mode = Mode::DeviceDuration,
+            "energy" => spec.mode = Mode::DeviceEnergy,
             "amount" => {
                 let amount = scheme.amount.as_ref().ok_or(CheckoutError::Estimate)?;
                 let basis = amount
@@ -293,14 +283,39 @@ impl Rule {
                 });
                 spec.free_minutes = scheme.policy.free_minutes;
                 spec.min_electric_cents = scheme.policy.min_electric_cents;
-                let maximum = scheme.policy.max_minutes;
                 spec.time_charge = TimeCharge {
                     stop_when_full: scheme.stop.stop_when_full,
-                    max_minutes: maximum,
+                    max_minutes: scheme.policy.max_minutes,
                     ..TimeCharge::default()
                 };
-                (maximum, 4, maximum)
             }
+            _ => return Err(CheckoutError::Estimate),
+        };
+        Ok(spec)
+    }
+}
+
+/// 模板和发布规则保存完整方案及首个套餐的计价视图。
+pub(crate) fn first_package_spec(scheme: &Scheme) -> Result<Value, CheckoutError> {
+    let first = scheme.packages.first().ok_or(CheckoutError::Estimate)?;
+    let spec = FrozenSpec::for_package(scheme, &first.mode)?;
+    serde_json::to_value(spec).map_err(|_| CheckoutError::Estimate)
+}
+
+impl Rule {
+    fn freeze(&self, offer: &Offer) -> Result<(FrozenRule<'_>, Estimate), CheckoutError> {
+        if !offer.valid() {
+            return Err(CheckoutError::Estimate);
+        }
+        let spec = FrozenSpec::for_package(&self.scheme, &offer.mode)?;
+        let (minutes, mode, quantity) = match offer.mode.as_str() {
+            "duration" => (offer.duration_minutes, 0, offer.duration_minutes),
+            "energy" => (0, 1, offer.energy_wh as u16),
+            "amount" => (
+                self.scheme.policy.max_minutes,
+                4,
+                self.scheme.policy.max_minutes,
+            ),
             _ => return Err(CheckoutError::Estimate),
         };
         let estimate = Estimate {
