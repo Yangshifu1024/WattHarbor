@@ -1,6 +1,7 @@
 //! 独立 Gateway 入口，装配设备监听、存储和内部健康接口。
 
 mod device;
+mod outbox;
 mod repo;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
@@ -133,7 +134,7 @@ async fn main() -> Result<()> {
         )
         .with_state(Health {
             mysql: mysql.clone(),
-            redis,
+            redis: redis.clone(),
             stop: stop.clone(),
             connections: connections.clone(),
         });
@@ -153,9 +154,10 @@ async fn main() -> Result<()> {
         connections,
         stop.clone(),
     ));
+    services.spawn(outbox::run(mysql.clone(), redis, stop.clone()));
     let mut result = tokio::select! {
         result = shutdown() => result,
-        exiting = services.join_next() => exiting.expect("已启动两个服务").context("Gateway 服务任务未正常退出").and_then(|result| result),
+        exiting = services.join_next() => exiting.expect("已启动 Gateway 服务任务").context("Gateway 服务任务未正常退出").and_then(|result| result),
     };
     stop.cancel();
     while let Some(exiting) = services.join_next().await {

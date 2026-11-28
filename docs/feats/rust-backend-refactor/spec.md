@@ -232,7 +232,13 @@ Go 字节夹具覆盖 A0、A1、A4、A5、A6、A7 和 A9，并检查多帧遥测
 
 注册、心跳和校时通过真实 TCP 与 MySQL 验证。Go 和 Rust 模拟器均收到注册、校时及心跳应答。验收覆盖容量拒绝、坏帧断开、同板连接替换、60 秒与 15 秒周期切换，以及 Redis 停止时的就绪降级和恢复。事件与 Outbox 在同一事务写入，端口报告时间按新采样推进，保留充电占用。已迁移的测试库可用 `cargo test --locked -p gateway -- --ignored` 复跑真库用例，配置 `TEST_MYSQL_URL` 和 `TEST_MYSQL_CA`。[存储及测试](../../../backend/rust/apps/gateway/src/repo.rs)
 
-待办包括 Gateway 的 Outbox 发布、充电过程样本、命令及业务同步接口，以及 Central 的业务迁移。
+### Gateway 设备 Outbox 发布实施记录
+
+Gateway 每秒领取至多 100 条到期记录。MySQL 事务在 `READ COMMITTED` 下用 `FOR UPDATE SKIP LOCKED` 领取，按原有 `event_id`、`source` 和 `payload` 字段发布到 Redis。写入成功后记录发布时间，遇到超时或连接中断则持久化退避。Redis 已收到而 MySQL 未提交时，重试沿用同一 `event_id`，供下游去重。[发布任务](../../../backend/rust/apps/gateway/src/outbox.rs)
+
+两个 Gateway 进程同时连入同一套真实 MySQL 和 Redis，核对同一心跳只有一条 Stream 记录及现有 Go 信封字段。Redis 停止期间，Gateway 仍可确认已入库的心跳。恢复 Redis 后，失败记录按原事件标识发布，数据库保留重试次数并清除上一次错误。
+
+待办包括 Gateway 的充电过程样本、命令及业务同步接口，以及 Central 的业务迁移。
 
 ## 实施顺序
 
