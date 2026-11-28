@@ -1,6 +1,7 @@
 //! 在线卡状态、用户归属及设备可用余额。
 
 pub(crate) mod management;
+mod swipe;
 
 use axum::{
     Extension, Router,
@@ -18,7 +19,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sqlx::{MySql, MySqlPool, Row, Transaction, mysql::MySqlRow};
 
-use crate::paging;
+use crate::{charging::pricing::Catalogue, discovery::Discovery, paging};
 
 #[derive(Serialize)]
 pub(crate) struct Card {
@@ -34,14 +35,20 @@ pub(crate) struct Balance {
     pub balance_cents: i64,
 }
 
-pub(crate) fn internal_router(db: MySqlPool, token: &str) -> Router {
+pub(crate) fn internal_router(
+    db: MySqlPool,
+    discovery: Discovery,
+    catalogue: Catalogue,
+    token: &str,
+) -> Router {
     Router::new()
         .route("/api/v1/internal/cards/balance", get(balance_handler))
         .route_layer(middleware::from_fn_with_state(
             token_digest(token),
             authenticate,
         ))
-        .with_state(db)
+        .with_state(db.clone())
+        .merge(swipe::router(db, discovery, catalogue, token))
 }
 
 pub(crate) async fn list(db: &MySqlPool, user: u64) -> Result<Vec<Card>, sqlx::Error> {

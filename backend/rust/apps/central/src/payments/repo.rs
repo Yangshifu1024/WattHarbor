@@ -426,7 +426,7 @@ fn digest(verified: &VerifiedPayment) -> String {
     hex::encode(Sha256::digest(fields.join("\0")))
 }
 
-fn charge_number(device: &str, port: u8) -> Option<String> {
+pub(crate) fn charge_number(device: &str, port: u8) -> Option<String> {
     if device.is_empty()
         || !(1..=99).contains(&port)
         || !device

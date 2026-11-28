@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sqlx::{MySqlPool, types::Json};
 use time::OffsetDateTime;
 
-use super::{Display, Mode, Offer, Scheme, TimeCharge, default_value};
+use super::{Display, Mode, Offer, Package, Scheme, TimeCharge, default_value};
 use crate::discovery::{self, Discovery, Port};
 
 #[derive(Clone)]
@@ -98,6 +98,14 @@ pub(crate) struct CheckoutQuote {
     pub rule_id: u64,
     pub version: u32,
     pub estimate: Estimate,
+    pub snapshot: Value,
+}
+
+pub(crate) struct CardQuote {
+    pub rule_id: u64,
+    pub version: u32,
+    pub package: Package,
+    pub max_minutes: u16,
     pub snapshot: Value,
 }
 
@@ -198,6 +206,50 @@ impl Catalogue {
             rule_id: rule.id,
             version: rule.version,
             estimate,
+            snapshot,
+        })
+    }
+
+    pub(crate) async fn adapter(&self, station: u64, device: &str) -> Result<String, sqlx::Error> {
+        adapter(&self.pool, station, device).await
+    }
+
+    pub(crate) async fn card(
+        &self,
+        station: u64,
+        device: &str,
+    ) -> Result<CardQuote, CheckoutError> {
+        let mut rule = active(&self.pool, station, device)
+            .await
+            .map_err(|error| match error {
+                Error::Unavailable => CheckoutError::Pricing,
+                Error::Storage(error) => CheckoutError::Storage(error),
+            })?;
+        let package_id = rule.scheme.card.package_id;
+        let mut offer = rule
+            .scheme
+            .offers(rule.id, station, &rule.device)
+            .map_err(|_| CheckoutError::Estimate)?
+            .into_iter()
+            .find(|offer| offer.package_id == package_id && offer.mode == "duration")
+            .ok_or(CheckoutError::Offer)?;
+        offer.server_duration = true;
+        let max_minutes = rule.scheme.card.max_minutes;
+        let (frozen, mut estimate) = rule.freeze(&offer)?;
+        estimate.charge_mode = 4;
+        estimate.charge_quantity = max_minutes;
+        let snapshot = json!({"rule": frozen, "offer": offer, "estimate": estimate});
+        let index = rule
+            .scheme
+            .packages
+            .iter()
+            .position(|package| package.id == package_id)
+            .ok_or(CheckoutError::Offer)?;
+        Ok(CardQuote {
+            rule_id: rule.id,
+            version: rule.version,
+            package: rule.scheme.packages.remove(index),
+            max_minutes,
             snapshot,
         })
     }
@@ -369,19 +421,26 @@ async fn active(pool: &MySqlPool, station: u64, device: &str) -> Result<Rule, Er
 
 /// 设备能力由保存的协议决定。DC589 支持已校验方案中的时长、电量、功率、在线卡和满充停止。
 async fn check_adapter(pool: &MySqlPool, station: u64, device: &str) -> Result<(), String> {
-    let protocol: Option<String> = sqlx::query_scalar(
+    let protocol = adapter(pool, station, device)
+        .await
+        .map_err(|error| match error {
+            sqlx::Error::RowNotFound => "record not found".to_owned(),
+            _ => "设备协议暂不可读取".to_owned(),
+        })?;
+    match protocol.as_str() {
+        "dc589" => Ok(()),
+        other => Err(format!("不支持的设备协议：{other}")),
+    }
+}
+
+async fn adapter(pool: &MySqlPool, station: u64, device: &str) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar(
         "SELECT protocol_adapter FROM device_meta WHERE live_device_id = ? AND station_id = ?",
     )
     .bind(device)
     .bind(station)
-    .fetch_optional(pool)
+    .fetch_one(pool)
     .await
-    .map_err(|_| "设备协议暂不可读取".to_owned())?;
-    match protocol.as_deref() {
-        Some("dc589") => Ok(()),
-        Some(other) => Err(format!("不支持的设备协议：{other}")),
-        None => Err("record not found".into()),
-    }
 }
 
 fn missing_port(id: &RequestId) -> Response {

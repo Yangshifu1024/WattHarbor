@@ -5,7 +5,7 @@ mod catalogue;
 mod presentation;
 mod tariff;
 
-pub(crate) use catalogue::{Catalogue, CheckoutError, CheckoutQuote, Estimate};
+pub(crate) use catalogue::{CardQuote, Catalogue, CheckoutError, CheckoutQuote, Estimate};
 pub(crate) use presentation::Presentation;
 
 use serde::{Deserialize, Serialize};
@@ -209,7 +209,7 @@ pub(crate) struct Scheme {
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-struct Package {
+pub(crate) struct Package {
     id: u64,
     name: String,
     mode: String,
@@ -218,6 +218,13 @@ struct Package {
     minutes: u16,
     #[serde(skip_serializing_if = "default_value")]
     kwh: u16,
+}
+
+impl Package {
+    pub(crate) fn card_duration(&self) -> Option<(u16, i64)> {
+        (self.mode == "duration" && self.minutes > 0 && self.price_cents > 0)
+            .then_some((self.minutes, self.price_cents))
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]

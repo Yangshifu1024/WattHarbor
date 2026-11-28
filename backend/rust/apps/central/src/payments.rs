@@ -6,6 +6,9 @@ mod prepay;
 mod recharge;
 mod repo;
 
+pub(crate) use checkout::occupied_port;
+pub(crate) use repo::charge_number;
+
 use std::sync::Arc;
 
 use axum::{

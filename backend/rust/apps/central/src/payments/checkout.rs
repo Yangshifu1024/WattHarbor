@@ -258,15 +258,7 @@ async fn reserve(
     let merchant = format!("P{}", snowflake::next(&mut tx).await?);
     // 序列锁让新支付的占用检查与其他创建请求有序，唯一键处理待支付占用冲突。
     let port = quote.port;
-    let occupied: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM charge_payment_intent i LEFT JOIN charge_order c ON c.id = i.charge_order_id \
-         WHERE i.port_code = ? AND ((i.status = 'initiated' AND i.expires_at > UTC_TIMESTAMP(3)) \
-           OR (i.status = 'paid' AND c.status IN ('paid','charging')))",
-    )
-    .bind(&port.port_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if occupied != 0 {
+    if occupied_port(&mut tx, &port.port_id).await? {
         return Err(Error::Conflict);
     }
     let estimate = quote.estimate;
@@ -331,6 +323,21 @@ async fn reserve(
         discount: 0,
         expires,
     })
+}
+
+/// 扫码预付和刷卡创建在取得序列锁后使用同一占用口径。
+pub(crate) async fn occupied_port(
+    tx: &mut sqlx::Transaction<'_, sqlx::MySql>,
+    port: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM charge_payment_intent i LEFT JOIN charge_order c ON c.id = i.charge_order_id
+         WHERE i.port_code = ? AND ((i.status = 'initiated' AND i.expires_at > UTC_TIMESTAMP(3))
+           OR (i.status = 'paid' AND c.status IN ('paid','charging'))))",
+    )
+    .bind(port)
+    .fetch_one(&mut **tx)
+    .await
 }
 
 fn quote_failure(id: &RequestId, error: CheckoutError) -> Response {

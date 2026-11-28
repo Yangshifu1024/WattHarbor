@@ -13,7 +13,7 @@ pub struct LockedWallet {
     status: String,
 }
 
-struct Credit<'a> {
+struct Movement<'a> {
     number: &'a str,
     kind: &'a str,
     reference: &'a str,
@@ -28,7 +28,7 @@ pub enum Error {
     Storage(#[from] sqlx::Error),
 }
 
-/// 先锁钱包，再锁卡记录、订单或支付单，确保同一用户的资金变更串行。
+/// 在写会话、订单或支付单前锁钱包，确保同一用户的资金变更串行。
 pub async fn lock(tx: &mut Transaction<'_, MySql>, user: u64) -> Result<LockedWallet, sqlx::Error> {
     let (id, balance, frozen, status) = sqlx::query_as(
         "SELECT id, balance_cents, frozen_cents, CAST(status AS CHAR)
@@ -51,11 +51,11 @@ impl LockedWallet {
         self.id
     }
 
-    fn active(&self) -> bool {
+    pub(crate) fn active(&self) -> bool {
         self.status == "active"
     }
 
-    fn available(&self) -> i64 {
+    pub(crate) fn available(&self) -> i64 {
         self.balance.saturating_sub(self.frozen).max(0)
     }
 
@@ -121,7 +121,7 @@ impl LockedWallet {
         self.credit(
             tx,
             cents,
-            Credit {
+            Movement {
                 number: reference,
                 kind: "refund",
                 reference,
@@ -142,7 +142,7 @@ impl LockedWallet {
         self.credit(
             tx,
             cents,
-            Credit {
+            Movement {
                 number,
                 kind: "recharge",
                 reference: request,
@@ -156,15 +156,53 @@ impl LockedWallet {
         &mut self,
         tx: &mut Transaction<'_, MySql>,
         cents: i64,
-        entry: Credit<'_>,
+        entry: Movement<'_>,
     ) -> Result<(), Error> {
-        if self.balance < 0 || self.frozen < 0 || self.frozen > self.balance || cents <= 0 {
+        if cents <= 0 {
+            return Err(Error::InvalidBalance);
+        }
+        self.record(tx, cents, entry).await
+    }
+
+    /// 将刷卡扣款和原 CP 流水写在同一笔钱包行锁事务中。
+    pub(crate) async fn debit_card(
+        &mut self,
+        tx: &mut Transaction<'_, MySql>,
+        cents: i64,
+        reference: &str,
+        reason: &str,
+    ) -> Result<(), Error> {
+        if !self.active() || cents <= 0 || cents > self.available() {
+            return Err(Error::InvalidBalance);
+        }
+        self.record(
+            tx,
+            -cents,
+            Movement {
+                number: reference,
+                kind: "pay",
+                reference,
+                reason,
+            },
+        )
+        .await
+    }
+
+    async fn record(
+        &mut self,
+        tx: &mut Transaction<'_, MySql>,
+        delta: i64,
+        entry: Movement<'_>,
+    ) -> Result<(), Error> {
+        if self.balance < 0 || self.frozen < 0 || self.frozen > self.balance {
             return Err(Error::InvalidBalance);
         }
         let next = self
             .balance
-            .checked_add(cents)
+            .checked_add(delta)
             .ok_or(Error::InvalidBalance)?;
+        let amount = delta.checked_abs().ok_or(Error::InvalidBalance)?;
+        let direction = if delta > 0 { "in" } else { "out" };
         sqlx::query(
             "UPDATE wallet_account SET balance_cents = ?, version = version + 1 WHERE id = ?",
         )
@@ -174,8 +212,8 @@ impl LockedWallet {
         .await?;
         sqlx::query(
             "INSERT INTO wallet_txn (txn_no, user_id, wallet_account_id, direction, amount_cents, balance_after_cents, biz_type, biz_ref, note, created_month) \
-             VALUES (?, ?, ?, 'in', ?, ?, ?, ?, ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)",
-        ).bind(entry.number).bind(self.user).bind(self.id).bind(cents).bind(next).bind(entry.kind).bind(entry.reference).bind(entry.reason)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)",
+        ).bind(entry.number).bind(self.user).bind(self.id).bind(direction).bind(amount).bind(next).bind(entry.kind).bind(entry.reference).bind(entry.reason)
             .execute(&mut **tx).await?;
         self.balance = next;
         Ok(())

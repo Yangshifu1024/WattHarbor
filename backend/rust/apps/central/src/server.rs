@@ -261,6 +261,8 @@ pub async fn run(config: Config) -> Result<()> {
     let internal_routes = checks
         .merge(crate::card::internal_router(
             db.clone(),
+            discovery,
+            catalogue,
             &config.service_token,
         ))
         .merge(charging::internal_router(db.clone(), &config.service_token))
