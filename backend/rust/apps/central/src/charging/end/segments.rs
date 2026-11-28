@@ -176,6 +176,50 @@ pub(in crate::charging) struct Observation {
     pub meter: Meter,
 }
 
+/// 预算判定只接受新鲜的整 Wh 心跳，并按严格结算规则生成实测分段。
+pub(in crate::charging) fn budget_meter(
+    start: OffsetDateTime,
+    now: OffsetDateTime,
+    device: &str,
+    port: u8,
+    samples: &[Event],
+    max_age: Duration,
+) -> Option<Meter> {
+    for sample in samples.iter().rev() {
+        let at = sample.received_at;
+        if at > now || at < start || now - at > max_age {
+            break;
+        }
+        if sample.kind != "heartbeat" || sample.device_id != device {
+            continue;
+        }
+        let reading = sample
+            .charging_ports
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|reading| reading.port == port && reading.charged_mwh.is_multiple_of(1000));
+        let Some(reading) = reading else { continue };
+        let span = Span {
+            device_id: device,
+            port,
+            started_at: at - Duration::seconds(i64::from(reading.charged_seconds)),
+            ended_at: at,
+            energy_wh: reading.charged_mwh / 1000,
+            charged_seconds: reading.charged_seconds,
+        };
+        return Some(Meter {
+            review_required: false,
+            started_at: start,
+            ended_at: at,
+            charged_wh: span.energy_wh,
+            charged_seconds: span.charged_seconds,
+            segments: measured_span(start, &span, samples).unwrap_or_default(),
+        });
+    }
+    None
+}
+
 pub(in crate::charging) fn observe(
     start: OffsetDateTime,
     now: OffsetDateTime,

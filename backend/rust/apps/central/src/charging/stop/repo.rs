@@ -49,7 +49,7 @@ pub(super) async fn freeze_for_user(
     if reply.port_id > i64::MAX as u64 {
         return Err(Error::Lookup);
     }
-    insert_cutoff(&mut tx, reply.charge_order_id, None, "stop_request")
+    insert_cutoff(&mut tx, reply.charge_order_id, None, "stop_request", None)
         .await
         .map_err(|_| Error::Cutoff)?;
     tx.commit().await.map_err(|_| Error::Cutoff)?;
@@ -62,12 +62,13 @@ pub(super) async fn freeze_auto(
     id: u64,
     at: OffsetDateTime,
     reason: &str,
+    fee: Option<(i64, i64)>,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = begin_read_committed(pool).await?;
     if charging_start(&mut tx, id).await?.is_none() {
         return Ok(false);
     }
-    insert_cutoff(&mut tx, id, Some(at), reason).await?;
+    insert_cutoff(&mut tx, id, Some(at), reason, fee).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -102,7 +103,7 @@ pub(super) async fn freeze_card_deadline(
     if current == 0 || now < deadline {
         return Ok(false);
     }
-    insert_cutoff(&mut tx, id, Some(deadline), "card_duration_exhausted").await?;
+    insert_cutoff(&mut tx, id, Some(deadline), "card_duration_exhausted", None).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -126,19 +127,22 @@ async fn insert_cutoff(
     id: u64,
     at: Option<OffsetDateTime>,
     reason: &str,
+    fee: Option<(i64, i64)>,
 ) -> Result<(), sqlx::Error> {
     let at = at.map(|at| {
         let at = crate::charging::utc_millis(at);
         PrimitiveDateTime::new(at.date(), at.time())
     });
     sqlx::query(
-        "INSERT INTO charge_billing_cutoff (charge_order_id, cutoff_at, reason)
-         VALUES (?, COALESCE(?, UTC_TIMESTAMP(3)), ?)
+        "INSERT INTO charge_billing_cutoff (charge_order_id, cutoff_at, reason, electric_cents, service_cents)
+         VALUES (?, COALESCE(?, UTC_TIMESTAMP(3)), ?, ?, ?)
          ON DUPLICATE KEY UPDATE charge_order_id = charge_order_id",
     )
     .bind(id)
     .bind(at)
     .bind(reason)
+    .bind(fee.map(|(electric, _)| electric))
+    .bind(fee.map(|(_, service)| service))
     .execute(&mut **tx)
     .await?;
     Ok(())

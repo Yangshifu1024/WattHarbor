@@ -16,7 +16,7 @@ const BEIJING: UtcOffset = match UtcOffset::from_hms(8, 0, 0) {
     Err(_) => panic!("固定 UTC+8 偏移有效"),
 };
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Period {
     pub(super) end_minute: u16,
@@ -28,7 +28,7 @@ pub(super) struct Period {
     pub(super) tiers: Vec<Tier>,
 }
 
-#[derive(Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub(super) struct Tier {
     pub(super) max_watts: u32,

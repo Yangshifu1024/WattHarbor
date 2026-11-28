@@ -230,12 +230,10 @@ impl Rule {
             }
             "amount" => {
                 let amount = scheme.amount.as_ref().ok_or(CheckoutError::Estimate)?;
-                let basis = match amount.algorithm {
-                    Mode::ServerRealtimePower => "realtime_power",
-                    Mode::ServerMaxPower => "max_power",
-                    Mode::ServerEnergy => "energy",
-                    _ => return Err(CheckoutError::Estimate),
-                };
+                let basis = amount
+                    .algorithm
+                    .server_basis()
+                    .ok_or(CheckoutError::Estimate)?;
                 spec.mode = amount.algorithm;
                 spec.electric = Some(Electric {
                     basis,

@@ -1,5 +1,6 @@
 //! 以订单冻结的套餐和费率结算，电量按实测分段，金额精确到分。
 
+pub(super) mod budget;
 mod catalogue;
 mod presentation;
 mod tariff;
@@ -41,6 +42,15 @@ impl Fee {
             total_cents,
             ..Self::default()
         })
+    }
+
+    fn cap(self, limit: i64) -> Result<Self, Error> {
+        if self.total_cents <= limit {
+            return Ok(self);
+        }
+        let electric = (i128::from(self.electric_cents) * i128::from(limit)
+            / i128::from(self.total_cents)) as i64;
+        Self::split(electric, limit - electric)
     }
 }
 
@@ -86,6 +96,17 @@ pub(crate) enum Mode {
     #[serde(other)]
     #[default]
     Invalid,
+}
+
+impl Mode {
+    fn server_basis(self) -> Option<&'static str> {
+        match self {
+            Self::ServerRealtimePower => Some("realtime_power"),
+            Self::ServerMaxPower => Some("max_power"),
+            Self::ServerEnergy => Some("energy"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -146,6 +167,16 @@ pub(crate) struct RuleSpec {
     pub mode: Mode,
     pub scheme: Option<Scheme>,
     pub time_charge: Option<TimeCharge>,
+    electric: Option<ElectricLine>,
+    free_minutes: i32,
+    min_electric_cents: i64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ElectricLine {
+    basis: String,
+    periods: Vec<tariff::Period>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -189,7 +220,7 @@ struct Package {
     kwh: u16,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Amount {
     algorithm: Mode,
@@ -409,15 +440,7 @@ pub(crate) fn price(scheme: &Scheme, offer: &Offer, meter: &Meter) -> Result<Fee
             if scheme.policy.max_minutes > 4320 {
                 return Err(Error::Invalid);
             }
-            let fee = tariff::price(amount, &scheme.policy, meter)?;
-            let total = fee.total_cents.min(offer.price_cents);
-            if total < fee.total_cents {
-                let electric = (i128::from(fee.electric_cents) * i128::from(total)
-                    / i128::from(fee.total_cents)) as i64;
-                Fee::split(electric, total - electric)
-            } else {
-                Ok(fee)
-            }
+            tariff::price(amount, &scheme.policy, meter)?.cap(offer.price_cents)
         }
         _ => Err(Error::Invalid),
     }

@@ -1,4 +1,4 @@
-//! 扫描已购时长及连续零功率，首写计费截止点后交给 Gateway 停机。
+//! 扫描已购时长、金额预算及连续零功率，首写计费截止点后交给 Gateway 停机。
 
 use std::{collections::HashMap, time::Duration as Timeout};
 
@@ -20,10 +20,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::{repo, request};
 use crate::charging::{
-    end::segments::Event,
+    end::segments::{Event, budget_meter},
     evidence::{self, MAX_BATCH, Target},
     go_zero_time,
-    pricing::{Offer, Rule},
+    pricing::{Offer, Rule, budget},
 };
 
 const GAP: Duration = Duration::seconds(30);
@@ -52,6 +52,12 @@ struct Order {
 struct Frozen {
     rule: Option<Rule>,
     offer: Offer,
+}
+
+struct Cutoff {
+    at: OffsetDateTime,
+    reason: &'static str,
+    fee: Option<(i64, i64)>,
 }
 
 impl AutoStop {
@@ -266,7 +272,8 @@ async fn stop_order(
         "duration" => Some((frozen.offer.duration_minutes, "duration_exhausted")),
         "amount" => frozen
             .rule
-            .and_then(|rule| rule.spec.time_charge)
+            .as_ref()
+            .and_then(|rule| rule.spec.time_charge.as_ref())
             .filter(|time| time.max_minutes > 0)
             .map(|time| (time.max_minutes, "duration_limit")),
         _ => None,
@@ -276,17 +283,62 @@ async fn stop_order(
             order
                 .start
                 .checked_add(Duration::minutes(i64::from(minutes)))
-                .map(|at| (at, reason))
+                .map(|at| Cutoff {
+                    at,
+                    reason,
+                    fee: None,
+                })
         })
-        .filter(|(at, _)| now >= *at)
+        .filter(|cutoff| now >= cutoff.at)
         .or_else(|| {
-            no_power(samples, &order.device, order.port, now).then_some((now, "automatic_stop"))
-        });
-    let Some((at, reason)) = cutoff else {
+            no_power(samples, &order.device, order.port, now).then_some(Cutoff {
+                at: now,
+                reason: "automatic_stop",
+                fee: None,
+            })
+        })
+        .or_else(|| budget_cutoff(&order, &frozen, samples, now));
+    let Some(cutoff) = cutoff else {
         return Ok(false);
     };
-    let eligible = repo::freeze_auto(pool, order.id, at, reason).await?;
+    let eligible = repo::freeze_auto(pool, order.id, cutoff.at, cutoff.reason, cutoff.fee).await?;
     send_if_eligible(gateway, &order, eligible).await
+}
+
+fn budget_cutoff(
+    order: &Order,
+    frozen: &Frozen,
+    samples: &[Event],
+    now: OffsetDateTime,
+) -> Option<Cutoff> {
+    if frozen.offer.mode != "amount" {
+        return None;
+    }
+    let rule = frozen.rule.as_ref()?;
+    let meter = budget_meter(order.start, now, &order.device, order.port, samples, GAP)?;
+    match budget::reached(rule, &frozen.offer, &meter) {
+        Ok(Some(plan)) => {
+            let fee = plan
+                .exact_fee
+                .map(|fee| (fee.electric_cents, fee.service_cents));
+            tracing::info!(
+                order_id = order.id,
+                lower_cents = plan.accrued_cents,
+                exact = fee.is_some(),
+                "达到充电金额预算"
+            );
+            Some(Cutoff {
+                at: meter.ended_at,
+                reason: "budget_exhausted",
+                fee,
+            })
+        }
+        Ok(None) => None,
+        Err(cause) => {
+            tracing::warn!(order_id = order.id, %cause, "充电计量不足以判定预算");
+            None
+        }
+    }
 }
 
 async fn send_if_eligible(gateway: &Client, order: &Order, eligible: bool) -> Result<bool> {
