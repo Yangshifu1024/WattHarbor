@@ -298,7 +298,7 @@ async function s7() {
     assert(orderEndReceipt(id).length === 0, '应用停止期间订单应尚无结束回执', fail);
     assert(sampleCount() >= samples, '应用停止前已写入的采样应继续保留', fail);
   } finally {
-    execFileSync('docker', [...COMPOSE, 'start', '--wait', '--wait-timeout', '90', 'app'], { cwd: ROOT, stdio: 'pipe' });
+    execFileSync('docker', [...COMPOSE, 'up', '-d', '--no-deps', '--no-recreate', '--wait', '--wait-timeout', '90', 'app'], { cwd: ROOT, stdio: 'pipe' });
   }
 
   await waitDevice(true);

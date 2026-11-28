@@ -10,12 +10,15 @@ use protocol_dc589::{
 };
 use tokio::{
     net::TcpStream,
+    sync::mpsc,
     time::{Instant, MissedTickBehavior, interval, sleep, timeout},
 };
 use tokio_util::codec::Framed;
 
 mod charging;
+mod control;
 use charging::{Charging, Scenario};
+use control::{Event, Request};
 
 /// 连接、注册读取的单次截止时间。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -64,6 +67,19 @@ pub struct Args {
     /// 固定充电功率，单位 0.1 W。
     #[arg(long, default_value_t = 1500, value_parser = value_parser!(u16).range(1..))]
     power: u16,
+    /// 本地控制的环回地址，空字符串关闭，`--once` 模式无需监听。
+    #[arg(long, default_value = "127.0.0.1:9190")]
+    control: String,
+}
+
+/// 设备循环应用本地操作后需要的线上动作。
+enum ControlEffect {
+    /// 仅返回状态或输入错误。
+    None,
+    /// 插接或功率变更后更新状态。真表示有自然结束帧需要发送。
+    PortChanged { finished: bool },
+    /// 用户要求立即发送扩展心跳。
+    Heartbeat,
 }
 
 /// 模拟板的配置和充电状态，在 TCP 重连间保留。
@@ -102,7 +118,12 @@ impl<'a> Board<'a> {
     }
 
     /// 连接 `gateway` 并处理接入及充电。`once` 仅验证接入，收到校时和心跳应答后退出。
-    async fn connect(&mut self, gateway: &str, once: bool) -> Result<()> {
+    async fn connect(
+        &mut self,
+        gateway: &str,
+        once: bool,
+        input: &mut mpsc::Receiver<Request>,
+    ) -> Result<()> {
         let stream = timeout(CONNECT_TIMEOUT, TcpStream::connect(gateway))
             .await
             .context("连接网关超时")?
@@ -124,6 +145,7 @@ impl<'a> Board<'a> {
         let mut clock = (reply.server_time, Instant::now());
         let mut period = self.heartbeat_period;
         let mut port_status = false;
+        let mut force_port_status = false;
         let mut unacknowledged = 0;
         let mut confirmed_heartbeat = false;
         let mut synchronized_time = false;
@@ -179,11 +201,12 @@ impl<'a> Board<'a> {
                 }
                 _ = &mut next_heartbeat => {
                     ensure!(unacknowledged < 3, "连续三次心跳未确认");
-                    if port_status {
+                    if port_status || force_port_status {
                         let (states, meters) = self.charging.telemetry(Instant::now());
                         for heartbeat in port_heartbeats(&self.identity, &states, &meters)? {
                             send(&mut wire, heartbeat).await?;
                         }
+                        force_port_status = false;
                     } else {
                         send(&mut wire, self.heartbeat.clone()).await?;
                     }
@@ -198,6 +221,19 @@ impl<'a> Board<'a> {
                     ensure!(!end_ack_timeout, "结束上报等待 BC 超时");
                     ports_changed = self.charging.complete_due(now)?;
                 }
+                Some(request) = input.recv(), if !once => {
+                    match self.control(request, true, period) {
+                        ControlEffect::PortChanged { finished } => {
+                            ports_changed = finished;
+                            next_heartbeat.as_mut().reset(Instant::now());
+                        }
+                        ControlEffect::Heartbeat => {
+                            force_port_status = true;
+                            next_heartbeat.as_mut().reset(Instant::now());
+                        }
+                        ControlEffect::None => {}
+                    }
+                }
             }
             if ports_changed {
                 // 先发稳定 BB，再主动报告新的端口状态和相应心跳周期。
@@ -210,6 +246,62 @@ impl<'a> Board<'a> {
                 return Ok(());
             }
         }
+    }
+
+    /// 按设备循环当前的在线状态与心跳间隔处理本地请求。已超时的排队请求跳过。
+    fn control(&mut self, request: Request, online: bool, period: Duration) -> ControlEffect {
+        if request.reply.is_closed() {
+            return ControlEffect::None;
+        }
+        let now = Instant::now();
+        let effect = match request.event {
+            Event::State => Ok(ControlEffect::None),
+            Event::Heartbeat if online => Ok(ControlEffect::Heartbeat),
+            Event::Heartbeat => Err("设备尚未连接".to_owned()),
+            Event::Power {
+                port,
+                power_deciwatts,
+            } => self
+                .charging
+                .update_port(port, now, |state| state.power_deciwatts = power_deciwatts)
+                .map(|finished| ControlEffect::PortChanged { finished }),
+            Event::Plug { port } | Event::Unplug { port } => {
+                let connected = matches!(request.event, Event::Plug { .. });
+                self.charging
+                    .update_port(port, now, |state| state.connected = connected)
+                    .map(|finished| ControlEffect::PortChanged { finished })
+            }
+        };
+        match effect {
+            Ok(effect) => {
+                let _ = request
+                    .reply
+                    .send(Ok(self.charging.snapshot(online, period, now)));
+                effect
+            }
+            Err(error) => {
+                let _ = request.reply.send(Err(error));
+                ControlEffect::None
+            }
+        }
+    }
+
+    /// 持续连接网关，退避期间继续处理状态查询和物理端口操作。
+    async fn recover(&mut self, gateway: &str, input: &mut mpsc::Receiver<Request>) -> Result<()> {
+        while let Err(error) = self.connect(gateway, false, input).await {
+            eprintln!("DC589 连接结束，三秒后重连：{error:#}");
+            let delay = sleep(RECONNECT_DELAY);
+            tokio::pin!(delay);
+            loop {
+                tokio::select! {
+                    _ = &mut delay => break,
+                    Some(request) = input.recv() => {
+                        self.control(request, false, self.heartbeat_period);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// 发送当前 TCP 会话尚未发送的 BB。等待匹配端口的 BC 期间保留原始字节。
@@ -227,16 +319,21 @@ impl<'a> Board<'a> {
 /// 运行设备接入及充电模拟。一次性联调按结果退出，常驻运行在断开后重连。
 pub async fn run(gateway: &str, once: bool, args: &Args) -> Result<()> {
     let mut board = Board::new(args)?;
+    let (tx, mut rx) = mpsc::channel(16);
     if once {
-        return timeout(PROBE_TIMEOUT, board.connect(gateway, true))
+        return timeout(PROBE_TIMEOUT, board.connect(gateway, true, &mut rx))
             .await
             .context("等待注册、校时和心跳确认超时")?;
     }
-    while let Err(error) = board.connect(gateway, false).await {
-        eprintln!("DC589 连接结束，三秒后重连：{error:#}");
-        sleep(RECONNECT_DELAY).await;
+    if args.control.is_empty() {
+        return board.recover(gateway, &mut rx).await;
     }
-    Ok(())
+    let listener = control::bind(&args.control).await?;
+    println!("DC589 控制接口监听 {}", listener.local_addr()?);
+    tokio::select! {
+        result = board.recover(gateway, &mut rx) => result,
+        result = control::serve(listener, tx) => result,
+    }
 }
 
 /// 读取并校验一帧。对端结束字节流时返回断开错误。

@@ -81,6 +81,8 @@ async fn stop_replays_identical_end_on_reconnect_until_acknowledged() {
                 &listener.local_addr().unwrap().to_string(),
                 "--scenario",
                 "stop-on-command",
+                "--control",
+                "",
             ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
