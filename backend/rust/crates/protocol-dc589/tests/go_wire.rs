@@ -191,6 +191,24 @@ fn online_card_requests_and_replies_match_go() {
 }
 
 #[test]
+fn platform_fault_acknowledges_go_and_preserves_extension_codes() {
+    let mut frame = decode(&wire("EE0DC0000000000000FFAA82E700FD")).unwrap();
+    let fault = platform::parse_fault(&frame).unwrap();
+    assert_eq!((fault.port, fault.code), (0xff, 0xaa));
+    assert_eq!(
+        encode(&platform::fault_reply(frame.session, fault.port)).unwrap(),
+        wire("EE0AC100000000000000FF34")
+    );
+    frame.session = [7; 6];
+    frame.data[1] = 241;
+    assert_eq!(platform::parse_fault(&frame).unwrap().code, 241);
+    let reply = platform::fault_reply(frame.session, fault.port);
+    assert_eq!(reply.session, [7; 6]);
+    frame.data.pop();
+    assert!(platform::parse_fault(&frame).is_err());
+}
+
+#[test]
 fn five_tier_config_round_trips_go_wire_bytes() {
     let read = decode(&wire("EE09C501020304050600CB")).unwrap();
     assert_eq!(

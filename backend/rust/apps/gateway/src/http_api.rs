@@ -2,6 +2,7 @@
 
 mod curve;
 mod evidence;
+mod faults;
 mod process;
 mod sessions;
 mod status;
@@ -59,6 +60,15 @@ pub fn router(pool: MySqlPool, token: String, latest: Arc<LatestSamples>) -> Rou
         .route("/api/v1/internal/scan/resolve", get(status::scan))
         .route("/api/v1/internal/device-summaries", get(status::summaries))
         .route("/api/v1/internal/device-sessions", get(sessions::list))
+        .route("/api/v1/internal/device-faults", get(faults::list))
+        .route(
+            "/api/v1/internal/device-faults/mark-processed",
+            post(faults::mark),
+        )
+        .route(
+            "/api/v1/internal/devices/{device_id}/latest-heartbeat",
+            get(faults::latest),
+        )
         .route(
             "/api/v1/internal/device-sessions/cleanup-idle",
             post(sessions::cleanup),

@@ -291,6 +291,26 @@ async fn exchange(
                 repo::record_event(db, board, &frame, Event::HeartbeatSetting { accepted }, now)
                     .await?;
             }
+            protocol_dc589::FAULT => {
+                let report = platform::parse_fault(&frame)?;
+                repo::record_event(
+                    db,
+                    board,
+                    &frame,
+                    Event::Fault {
+                        port: report.port,
+                        code: report.code,
+                    },
+                    now,
+                )
+                .await?;
+                send(
+                    channel,
+                    audit,
+                    platform::fault_reply(frame.session, report.port),
+                )
+                .await?;
+            }
             command => tracing::debug!(%command, "设备指令暂未接入"),
         }
     }

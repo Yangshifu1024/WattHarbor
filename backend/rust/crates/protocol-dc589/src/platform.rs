@@ -3,7 +3,7 @@
 use time::OffsetDateTime;
 
 use crate::{DeviceTelemetry, Frame, FrameError, PortMeter, connection::encode_time};
-use crate::{HEARTBEAT_ACK, HEARTBEAT_SETTING, TIME_REPLY};
+use crate::{FAULT, FAULT_ACK, HEARTBEAT_ACK, HEARTBEAT_SETTING, TIME_REPLY};
 
 /// 设备发起注册的 A0。
 pub const REGISTER: u8 = 0xa0;
@@ -225,4 +225,32 @@ pub fn clock_reply(session: [u8; 6], now: OffsetDateTime) -> Result<Frame, Frame
         session,
         data: encode_time(now)?.to_vec(),
     })
+}
+
+/// C0 告警保留设备提供的原始故障码与端口，0xff 为整机告警。
+#[derive(Debug, Eq, PartialEq)]
+pub struct FaultReport {
+    pub port: u8,
+    pub code: u8,
+}
+
+/// Go Gateway 接收任意五字节 C0，允许厂商扩展码和非零会话。
+/// 温度、电压及未分类的字段由持久原始载荷保留。
+pub fn parse_fault(frame: &Frame) -> Result<FaultReport, FrameError> {
+    match frame.data.as_slice() {
+        [port, code, _, _, _] if frame.command == FAULT => Ok(FaultReport {
+            port: *port,
+            code: *code,
+        }),
+        _ => Err(FrameError::Payload("C0 故障上报")),
+    }
+}
+
+/// 构造 C1 成功确认，回显报告的会话及端口。
+pub fn fault_reply(session: [u8; 6], port: u8) -> Frame {
+    Frame {
+        command: FAULT_ACK,
+        session,
+        data: vec![0, port],
+    }
 }

@@ -74,6 +74,8 @@ pub enum Event<'a> {
     Clock,
     /// A7 心跳设置结果。
     HeartbeatSetting { accepted: bool },
+    /// C0 故障报告，原始端口号及故障码由告警服务解释。
+    Fault { port: u8, code: u8 },
 }
 
 /// 按现有事件键与 JSON 格式写入事件及 Outbox，提交后调用方才能确认帧。
@@ -88,6 +90,7 @@ pub async fn record_event(
         Event::Heartbeat(_) => "heartbeat",
         Event::Clock => "time_sync",
         Event::HeartbeatSetting { .. } => "config_result",
+        Event::Fault { .. } => "fault",
     };
     let received = now.format(&Rfc3339)?;
     let mut hash = Sha256::new();
@@ -102,15 +105,21 @@ pub async fn record_event(
         hash.update(b"\0");
         hash.update(&received);
     }
+    if matches!(event, Event::Fault { .. }) {
+        // 相同故障可在恢复后重新出现，使用接收时间保持独立报告。
+        hash.update(&received);
+    }
     let key = hex::encode(hash.finalize());
     let data = event_json(device, frame, event_type, &received, &event);
     let envelope = json!({"event_id": key, "event_type": event_type, "source": "gateway", "occurred_at": received, "data": data});
     let mut tx = pool.begin().await?;
     let mut snapshots = Vec::new();
     let inserted = sqlx::query(
-        "INSERT INTO device_event (event_key, protocol_name, device_id, event_type, event_json, received_at) \
-         VALUES (?, 'dc589', ?, ?, ?, ?) ON DUPLICATE KEY UPDATE event_key = event_key",
-    ).bind(&key).bind(device).bind(event_type).bind(Json(data)).bind(mysql_time(now))
+        "INSERT INTO device_event (event_key, protocol_name, device_id, event_type, port_no, event_json, received_at) \
+         VALUES (?, 'dc589', ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE event_key = event_key",
+    ).bind(&key).bind(device).bind(event_type)
+        .bind(match event { Event::Fault { port, .. } => port, _ => 0 })
+        .bind(Json(data)).bind(mysql_time(now))
         .execute(&mut *tx).await.context("持久化设备事件")?;
     sqlx::query(
         "INSERT INTO event_outbox (event_id, stream, envelope_json) \
@@ -192,6 +201,10 @@ fn event_json(
         Event::HeartbeatSetting { accepted } => {
             data["Signal"] = json!(frame.command);
             data["ResultCode"] = json!(u8::from(!accepted));
+        }
+        Event::Fault { port, code } => {
+            data["Port"] = json!(port);
+            data["FaultCode"] = json!(code);
         }
         Event::Clock => {}
     }
