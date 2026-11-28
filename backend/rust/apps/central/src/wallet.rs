@@ -1,5 +1,7 @@
 //! 钱包余额和流水共用调用方持有的用户钱包行锁。
 
+pub(crate) mod refund;
+
 use sqlx::{MySql, Transaction};
 
 pub struct LockedWallet {
@@ -7,6 +9,7 @@ pub struct LockedWallet {
     user: u64,
     balance: i64,
     frozen: i64,
+    status: String,
 }
 
 struct Credit<'a> {
@@ -26,20 +29,57 @@ pub enum Error {
 
 /// 先锁钱包，再锁卡记录、订单或支付单，确保同一用户的资金变更串行。
 pub async fn lock(tx: &mut Transaction<'_, MySql>, user: u64) -> Result<LockedWallet, sqlx::Error> {
-    let (id, balance, frozen) = sqlx::query_as(
-        "SELECT id, balance_cents, frozen_cents FROM wallet_account WHERE user_id = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE",
-    ).bind(user).fetch_one(&mut **tx).await?;
+    let (id, balance, frozen, status) = sqlx::query_as(
+        "SELECT id, balance_cents, frozen_cents, CAST(status AS CHAR)
+         FROM wallet_account WHERE user_id = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE",
+    )
+    .bind(user)
+    .fetch_one(&mut **tx)
+    .await?;
     Ok(LockedWallet {
         id,
         user,
         balance,
         frozen,
+        status,
     })
 }
 
 impl LockedWallet {
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    fn active(&self) -> bool {
+        self.status == "active"
+    }
+
+    fn available(&self) -> i64 {
+        self.balance.saturating_sub(self.frozen).max(0)
+    }
+
+    /// 申请在整笔金额可分摊时才预占，进渠道前账面余额保持原值。
+    async fn reserve_refund(
+        &mut self,
+        tx: &mut Transaction<'_, MySql>,
+        cents: i64,
+    ) -> Result<(), Error> {
+        if cents <= 0 || self.frozen < 0 || cents > self.available() {
+            return Err(Error::InvalidBalance);
+        }
+        let frozen = self
+            .frozen
+            .checked_add(cents)
+            .ok_or(Error::InvalidBalance)?;
+        sqlx::query(
+            "UPDATE wallet_account SET frozen_cents = ?, version = version + 1 WHERE id = ?",
+        )
+        .bind(frozen)
+        .bind(self.id)
+        .execute(&mut **tx)
+        .await?;
+        self.frozen = frozen;
+        Ok(())
     }
 
     /// 渠道已确认成功时同时冲减预占和余额，确认关闭时只解除预占。

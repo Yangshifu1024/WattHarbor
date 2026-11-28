@@ -10,6 +10,7 @@ mod phone;
 mod repo;
 mod session;
 mod stop;
+mod wallet_refund;
 mod wallet_view;
 mod wechat;
 
@@ -141,6 +142,10 @@ pub fn router(
         .route("/api/v1/user/wallet/txns", get(wallet_view::transactions))
         .route("/api/v1/user/wallet/recharges", get(wallet_view::recharges))
         .route("/api/v1/user/wallet/refunds", get(wallet_view::refunds))
+        .route(
+            "/api/v1/user/wallet/refund",
+            post(wallet_refund::apply).layer(DefaultBodyLimit::max(16 << 10)),
+        )
         .with_state(Service {
             db,
             cache,
