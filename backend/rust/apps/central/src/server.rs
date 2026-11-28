@@ -15,7 +15,7 @@ use ipnet::IpNet;
 use redis::aio::ConnectionManager;
 use sqlx::MySqlPool;
 use tokio::{net::TcpListener, task::JoinSet, time::timeout};
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
     admin,
@@ -146,6 +146,7 @@ pub async fn run(config: Config) -> Result<()> {
     .await
     .context("初始化后台账号")?;
     let stop = CancellationToken::new();
+    let operations = TaskTracker::new();
     let checks = Router::new()
         .route("/health/live", get(|| async { "ok" }))
         .route("/health/ready", get(ready))
@@ -162,7 +163,13 @@ pub async fn run(config: Config) -> Result<()> {
             jwt.clone(),
             exchanger,
         ))
-        .merge(admin::router(db.clone(), cache, jwt, trusted))
+        .merge(admin::router(
+            db.clone(),
+            cache,
+            jwt,
+            trusted,
+            operations.clone(),
+        ))
         .layer(middleware::from_fn(trace));
     let (http, internal) = tokio::try_join!(
         async {
@@ -202,6 +209,8 @@ pub async fn run(config: Config) -> Result<()> {
                 .and_then(|result| result),
         );
     }
+    operations.close();
+    operations.wait().await;
     db.close().await;
     result
 }

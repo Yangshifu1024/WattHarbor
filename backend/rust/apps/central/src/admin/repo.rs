@@ -13,18 +13,18 @@ use super::{
 };
 use crate::session::ExactId;
 
-struct Account {
-    id: u64,
-    username: String,
-    password_hash: String,
-    auth_version: u64,
-    status: String,
+pub(super) struct Account {
+    pub id: u64,
+    pub username: String,
+    pub password_hash: String,
+    pub auth_version: u64,
+    pub status: String,
     locked_until: Option<PrimitiveDateTime>,
     failed_attempts: u32,
-    mfa_enabled: bool,
-    mfa_secret: Option<String>,
+    pub mfa_enabled: bool,
+    pub mfa_secret: Option<String>,
     mfa_secret_version: u64,
-    mfa_last_step: Option<i64>,
+    pub mfa_last_step: Option<i64>,
 }
 
 impl Account {
@@ -192,7 +192,10 @@ pub(super) async fn complete_mfa(
     Ok(account.identity())
 }
 
-async fn lock_account(tx: &mut Transaction<'_, MySql>, id: u64) -> Result<Account, Error> {
+pub(super) async fn lock_account(
+    tx: &mut Transaction<'_, MySql>,
+    id: u64,
+) -> Result<Account, Error> {
     sqlx::query(
         "SELECT id, username, password_hash, auth_version, CAST(status AS CHAR) AS status, locked_until, failed_login_count, \
          mfa_enabled, mfa_secret, mfa_secret_version, mfa_last_step FROM admin_user \
@@ -255,6 +258,38 @@ async fn audit(
          VALUES (?, ?, 'auth', ?, 'admin_user', ?, ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)",
     ).bind(account).bind(username).bind(action).bind(account.to_string()).bind(ip)
         .execute(&mut **tx).await?;
+    Ok(())
+}
+
+/// 修改 MFA 并提升认证版本。启用时记录首次消费步，关闭时清除密钥和时间步。
+pub(super) async fn set_mfa(
+    tx: &mut Transaction<'_, MySql>,
+    account: &Account,
+    secret: Option<&str>,
+    step: Option<i64>,
+    ip: &str,
+) -> Result<(), Error> {
+    let enabled = secret.is_some();
+    let advance_generation = u8::from(account.mfa_secret.as_deref() != secret);
+    sqlx::query(
+        "UPDATE admin_user SET mfa_enabled = ?, mfa_secret = ?, mfa_last_step = ?, \
+         mfa_secret_version = mfa_secret_version + ?, auth_version = auth_version + 1 WHERE id = ?",
+    )
+    .bind(enabled)
+    .bind(secret)
+    .bind(step)
+    .bind(advance_generation)
+    .bind(account.id)
+    .execute(&mut **tx)
+    .await?;
+    audit(
+        tx,
+        account.id,
+        &account.username,
+        if enabled { "mfa_enable" } else { "mfa_disable" },
+        ip,
+    )
+    .await?;
     Ok(())
 }
 

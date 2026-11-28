@@ -384,11 +384,17 @@ Gateway 启动时及每小时清理 30 天以前已完成或缺源的同步退�
 
 后台账号登录、登录二次验证、刷新、当前账号、注销和改密沿用 Go 的 JWT 与 Redis 格式。角色与权限实时读取，账号版本变化立即使旧会话失效。bcrypt 在有并发上限的阻塞任务中执行。登录失败、锁定及成功审计与账号状态同事务提交，TOTP 登录挑战仅在正确验证码下原子消费，并在 MySQL 持久保存验证码时间步。代理 IP 按 `ADMIN_TRUSTED_PROXIES` 校验。[后台认证接口](../../../backend/rust/apps/central/src/admin/mod.rs) · [认证事务](../../../backend/rust/apps/central/src/admin/repo.rs)
 
-真实 MySQL 与 Redis 环境验证了 Go/Rust JWT 互认、旧整数会话与版本精度、轮换期限、72 字节密码双向校验、已用 TOTP 拒绝、连续失败锁定和过期恢复、来源限流及审计。后台账号初始化和自主 MFA 设置待迁移。
+真实 MySQL 与 Redis 环境验证了 Go/Rust JWT 互认、旧整数会话与版本精度、轮换期限、72 字节密码双向校验、已用 TOTP 拒绝、连续失败锁定和过期恢复、来源限流及审计。
 
 ### Central 后台账号初始化实施记录
 
 Central 启动时使用既有 `ADMIN_BOOTSTRAP_USER` 和 `ADMIN_BOOTSTRAP_PASSWORD`。在预置 `customer_admin` 角色上持有与 Go 相同的行锁，仅在没有未删除后台账号时写入首个账号和引导审计。隔离 MySQL 中观测到两个实例等待同一角色锁，解锁后只有一份账号及审计。重启时修改引导密码不会重置原凭据。[启动初始化](../../../backend/rust/apps/central/src/admin/repo.rs)
+
+### Central 自主 MFA 实施记录
+
+当前管理员可登记、确认和停用 MFA。Redis 租锁序列化同账号设置，待确认密钥绑定原会话及五分钟有效期。确认或停用同事务更新密钥、验证码时间步、认证版本和审计。确认后旧会话失效，已消费的时间步不能登录。敏感材料只在登记回执返回，进程退出时等待已受理操作收敛。[自主 MFA](../../../backend/rust/apps/central/src/admin/mfa_settings.rs)
+
+真实 MySQL 和 Redis 验证了跨版本登记及确认、错会话和旧登记拒绝、租锁所有者保留、账号限流、停用、会话撤销及审计。
 
 ## 实施顺序
 

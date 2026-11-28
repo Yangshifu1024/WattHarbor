@@ -1,6 +1,7 @@
 //! 管理员登录、二次验证和实时认证。
 
 mod credentials;
+mod mfa_settings;
 mod repo;
 mod sessions;
 
@@ -24,6 +25,7 @@ use redis::aio::ConnectionManager;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sqlx::MySqlPool;
+use tokio_util::task::TaskTracker;
 
 use self::credentials::Passwords;
 use crate::{
@@ -45,6 +47,18 @@ enum Error {
     Challenge,
     #[error("认证请求过于频繁")]
     Rate,
+    #[error("安全设置请求过于频繁")]
+    SettingsRate,
+    #[error("安全设置租锁已占用")]
+    SettingsBusy,
+    #[error("安全设置校验失败")]
+    SettingsProof,
+    #[error("安全设置状态已变化")]
+    SettingsState,
+    #[error("安全设置待确认记录无效")]
+    SettingsPending,
+    #[error("安全设置暂不可用")]
+    SettingsUnavailable,
     #[error("后台账号查询失败")]
     Database(#[from] sqlx::Error),
     #[error("后台 Redis 失败")]
@@ -66,6 +80,7 @@ struct Service {
     jwt: Arc<Jwt>,
     passwords: Passwords,
     trusted: Arc<[IpNet]>,
+    tasks: TaskTracker,
 }
 
 /// 沿用现有启动配置，账号表含有效记录时保留原有凭据。
@@ -93,6 +108,7 @@ pub fn router(
     cache: ConnectionManager,
     jwt: Arc<Jwt>,
     trusted: Vec<IpNet>,
+    tasks: TaskTracker,
 ) -> Router {
     Router::new()
         .route("/api/v1/admin/auth/login", post(login))
@@ -101,13 +117,15 @@ pub fn router(
         .route("/api/v1/admin/auth/me", get(me))
         .route("/api/v1/admin/auth/logout", post(logout))
         .route("/api/v1/admin/auth/change-password", post(change_password))
-        .layer(DefaultBodyLimit::max(32 << 10))
+        .route("/api/v1/admin/auth/mfa-settings", post(mfa_settings::set))
+        .layer(DefaultBodyLimit::max(64 << 10))
         .with_state(Service {
             db,
             cache,
             jwt,
             passwords: Passwords::default(),
             trusted: trusted.into(),
+            tasks,
         })
 }
 

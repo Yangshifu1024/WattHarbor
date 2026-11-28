@@ -32,11 +32,16 @@ pub(super) struct Challenge {
 }
 
 pub(super) async fn check_rate(cache: &ConnectionManager, ip: &str) -> Result<(), Error> {
-    let count: u64 = Script::new(CHECK_RATE)
-        .key(format!("admin:login-rate:{ip}"))
-        .invoke_async(&mut cache.clone())
-        .await?;
+    let count = count_attempt(cache, &format!("admin:login-rate:{ip}")).await?;
     if count > 5 { Err(Error::Rate) } else { Ok(()) }
+}
+
+/// 第一次增加计数时固定六十秒窗口。
+pub(super) async fn count_attempt(cache: &ConnectionManager, key: &str) -> Result<u64, Error> {
+    Ok(Script::new(CHECK_RATE)
+        .key(key)
+        .invoke_async(&mut cache.clone())
+        .await?)
 }
 
 pub(super) async fn create(
@@ -114,16 +119,25 @@ pub(super) async fn consume_mfa(
     cache: &ConnectionManager,
     challenge: &Challenge,
 ) -> Result<(), Error> {
-    let deleted: u64 = Script::new(COMPARE_DELETE)
-        .key(&challenge.key)
-        .arg(&challenge.raw)
-        .invoke_async(&mut cache.clone())
-        .await?;
-    if deleted == 1 {
+    if compare_delete(cache, &challenge.key, &challenge.raw).await? {
         Ok(())
     } else {
         Err(Error::Challenge)
     }
+}
+
+/// 原值仍一致时删除，用于挑战、待确认状态及租锁。
+pub(super) async fn compare_delete(
+    cache: &ConnectionManager,
+    key: &str,
+    raw: &str,
+) -> Result<bool, Error> {
+    let deleted: u64 = Script::new(COMPARE_DELETE)
+        .key(key)
+        .arg(raw)
+        .invoke_async(&mut cache.clone())
+        .await?;
+    Ok(deleted == 1)
 }
 
 fn mfa_key(token: &str) -> String {
