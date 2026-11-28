@@ -3,6 +3,7 @@
 pub(super) mod budget;
 mod catalogue;
 mod presentation;
+mod preview;
 mod tariff;
 
 pub(crate) use catalogue::{
@@ -10,6 +11,7 @@ pub(crate) use catalogue::{
     first_package_spec,
 };
 pub(crate) use presentation::Presentation;
+pub(crate) use preview::preview;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

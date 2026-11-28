@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use time::{Duration, OffsetDateTime, UtcOffset};
+use serde_json::{Value, json};
+use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use super::{
     Amount, AmountPolicy, Error, Fee, MAX_RATE_CENTS, Meter, MeterSegment, Mode, default_value,
@@ -146,6 +147,20 @@ impl Cost {
 }
 
 pub(super) fn price(amount: &Amount, policy: &AmountPolicy, meter: &Meter) -> Result<Fee, Error> {
+    calculate(amount, policy, meter, false)
+}
+
+/// 预览额外返回逐段量价，分项账务仍走同一条计价路径。
+pub(super) fn explain(amount: &Amount, policy: &AmountPolicy, meter: &Meter) -> Result<Fee, Error> {
+    calculate(amount, policy, meter, true)
+}
+
+fn calculate(
+    amount: &Amount,
+    policy: &AmountPolicy,
+    meter: &Meter,
+    explain: bool,
+) -> Result<Fee, Error> {
     validate(amount, policy)?;
     let minutes = regular_span(meter)?.whole_minutes();
     if meter.started_at.checked_to_offset(BEIJING).is_none()
@@ -194,11 +209,19 @@ pub(super) fn price(amount: &Amount, policy: &AmountPolicy, meter: &Meter) -> Re
         return Err(Error::Meter);
     }
     if energy == 0 || (policy.free_minutes > 0 && minutes <= i64::from(policy.free_minutes)) {
-        return Ok(Fee::default());
+        return Ok(Fee {
+            basis: if explain {
+                mode.server_basis().unwrap_or_default().into()
+            } else {
+                String::new()
+            },
+            ..Fee::default()
+        });
     }
     let metered_until = meter.started_at + Duration::minutes(minutes);
     let mut cost = Cost::default();
     let mut peaks = BTreeMap::new();
+    let mut fragments = Vec::new();
     for segment in segments {
         if mode == Mode::ServerEnergy {
             if !uniform(
@@ -212,6 +235,15 @@ pub(super) fn price(amount: &Amount, policy: &AmountPolicy, meter: &Meter) -> Re
             let kwh = i128::from(segment.energy_wh) * (DECIMAL_SCALE / 1000);
             cost.electric += kwh * i128::from(rate.electric_cents);
             cost.service += kwh * i128::from(rate.service_cents);
+            if explain {
+                fragments.push(fragment(
+                    (segment.started_at, segment.ended_at),
+                    0,
+                    kwh,
+                    "度",
+                    (rate.electric_cents, rate.service_cents),
+                )?);
+            }
             continue;
         }
         let power = if mode == Mode::ServerMaxPower {
@@ -219,7 +251,7 @@ pub(super) fn price(amount: &Amount, policy: &AmountPolicy, meter: &Meter) -> Re
         } else {
             segment.power_w.unwrap_or_default()
         };
-        let last = metered_until.min(segment.ended_at);
+        let last = segment.ended_at.min(metered_until);
         let mut at = segment.started_at;
         while at < last {
             let rate = period_at(periods, at);
@@ -230,17 +262,38 @@ pub(super) fn price(amount: &Amount, policy: &AmountPolicy, meter: &Meter) -> Re
             );
             if mode == Mode::ServerMaxPower {
                 let key = (at.to_offset(BEIJING).date(), rate.end_minute);
-                let (elapsed, peak, _) = peaks.entry(key).or_insert((0, 0, rate));
+                let (elapsed, peak, _, _, end) = peaks.entry(key).or_insert((0, 0, rate, at, next));
                 *elapsed += minutes;
                 *peak = (*peak).max(power);
+                *end = next;
             } else {
-                cost.add_power(minutes, rate.tier(power));
+                let tier = rate.tier(power);
+                cost.add_power(minutes, tier);
+                if explain {
+                    fragments.push(fragment(
+                        (at, next),
+                        power,
+                        half_up(minutes, 60),
+                        "小时",
+                        (tier.electric_cents, tier.service_cents),
+                    )?);
+                }
             }
             at = next;
         }
     }
-    for (_, (minutes, power, rate)) in peaks {
-        cost.add_power(minutes, rate.tier(power));
+    for (_, (minutes, power, rate, start, end)) in peaks {
+        let tier = rate.tier(power);
+        cost.add_power(minutes, tier);
+        if explain {
+            fragments.push(fragment(
+                (start, end),
+                power,
+                half_up(minutes, 60),
+                "小时",
+                (tier.electric_cents, tier.service_cents),
+            )?);
+        }
     }
     let to_cents = |value| i64::try_from(half_up(value, DECIMAL_SCALE)).map_err(|_| Error::Invalid);
     let electric = to_cents(cost.electric)?;
@@ -249,7 +302,39 @@ pub(super) fn price(amount: &Amount, policy: &AmountPolicy, meter: &Meter) -> Re
     } else {
         electric
     };
-    Fee::split(electric, to_cents(cost.service)?)
+    let mut fee = Fee::split(electric, to_cents(cost.service)?)?;
+    if explain {
+        fragments.sort_by_key(|(start, _)| *start);
+        fee.fragments = fragments.into_iter().map(|(_, part)| part).collect();
+        fee.basis = mode.server_basis().unwrap_or_default().into();
+        fee.billable_wh = energy;
+    }
+    Ok(fee)
+}
+
+fn fragment(
+    (start, end): (OffsetDateTime, OffsetDateTime),
+    power: u32,
+    quantity: i128,
+    unit: &str,
+    (electric, service): (i64, i64),
+) -> Result<(OffsetDateTime, Value), Error> {
+    let dec = |value| {
+        let fixed = half_up(value, DECIMAL_SCALE / 1_000_000);
+        let (whole, fraction) = (fixed / 1_000_000, fixed % 1_000_000);
+        format!("{whole}.{fraction:06}")
+    };
+    Ok((
+        start,
+        json!({
+            "started_at":start.format(&Rfc3339).map_err(|_| Error::Meter)?,
+            "ended_at":end.format(&Rfc3339).map_err(|_| Error::Meter)?,
+            "power_w":power,"quantity":dec(quantity),"unit":unit,
+            "electric_rate":electric,"service_rate":service,
+            "electric_cents":dec(quantity * i128::from(electric)),
+            "service_cents":dec(quantity * i128::from(service)),
+        }),
+    ))
 }
 
 #[cfg(test)]

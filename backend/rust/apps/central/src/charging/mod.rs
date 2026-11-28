@@ -2,6 +2,7 @@
 
 mod billing;
 mod end;
+pub(crate) use end::MeterSegment;
 mod evidence;
 pub(crate) mod funding;
 mod lifecycle;
@@ -78,6 +79,6 @@ fn canonical_uuid(value: &str) -> bool {
     Uuid::parse_str(value).is_ok_and(|uuid| uuid.to_string() == value)
 }
 
-fn go_zero_time() -> OffsetDateTime {
+pub(crate) fn go_zero_time() -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(-62_135_596_800).expect("Go 零时刻在有效时间范围内")
 }

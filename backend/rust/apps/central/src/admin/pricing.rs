@@ -1,5 +1,6 @@
 //! 后台计费方案与发布接口。
 
+mod preview;
 mod publication;
 mod templates;
 
@@ -10,7 +11,9 @@ use serde_json::Value;
 use super::Service;
 
 pub(super) fn routes() -> Router<Service> {
-    templates::routes().merge(publication::routes())
+    templates::routes()
+        .merge(publication::routes())
+        .merge(preview::routes())
 }
 
 const CONFLICT: &str = "当前记录状态不允许此操作，请刷新后重试";
