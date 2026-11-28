@@ -55,6 +55,15 @@ pub struct Config {
     /// 逗号分隔的受信代理 IP 或网段，默认忽略所有转发头。
     #[arg(long, env = "ADMIN_TRUSTED_PROXIES", value_delimiter = ',')]
     admin_trusted_proxies: Vec<String>,
+    #[arg(long, env = "ADMIN_BOOTSTRAP_USER")]
+    admin_bootstrap_user: Option<String>,
+    #[arg(
+        long,
+        env = "ADMIN_BOOTSTRAP_PASSWORD",
+        hide = true,
+        hide_env_values = true
+    )]
+    admin_bootstrap_password: Option<String>,
 }
 
 /// 原配置同时接受 `:端口` 和完整地址。
@@ -129,6 +138,13 @@ pub async fn run(config: Config) -> Result<()> {
         ),
         redis_stream::connect(&config.redis_url),
     )?;
+    admin::bootstrap(
+        &db,
+        config.admin_bootstrap_user,
+        config.admin_bootstrap_password,
+    )
+    .await
+    .context("初始化后台账号")?;
     let stop = CancellationToken::new();
     let checks = Router::new()
         .route("/health/live", get(|| async { "ok" }))

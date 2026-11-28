@@ -9,6 +9,7 @@ use std::{
     sync::Arc,
 };
 
+use anyhow::ensure;
 use axum::{
     Extension, Router,
     body::Bytes,
@@ -65,6 +66,26 @@ struct Service {
     jwt: Arc<Jwt>,
     passwords: Passwords,
     trusted: Arc<[IpNet]>,
+}
+
+/// 沿用现有启动配置，账号表含有效记录时保留原有凭据。
+pub async fn bootstrap(
+    db: &MySqlPool,
+    username: Option<String>,
+    password: Option<String>,
+) -> anyhow::Result<()> {
+    let username = username.unwrap_or_default();
+    let password = password.unwrap_or_default();
+    if username.is_empty() && password.is_empty() {
+        return Ok(());
+    }
+    ensure!(
+        !username.is_empty() && username.len() <= 64 && (12..=72).contains(&password.len()),
+        "后台初始化需要用户名和 12 至 72 字节密码"
+    );
+    let hash = Passwords::default().hash(password).await?;
+    repo::bootstrap(db, &username, &hash).await?;
+    Ok(())
 }
 
 pub fn router(

@@ -72,6 +72,37 @@ pub(super) struct Login {
     pub mfa_required: bool,
 }
 
+/// 与旧实例在同一个内置角色上串行，只在没有未删除账号时初始化。
+pub(super) async fn bootstrap(
+    pool: &MySqlPool,
+    username: &str,
+    hash: &str,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let role: u64 =
+        sqlx::query_scalar("SELECT id FROM role WHERE active_code = 'customer_admin' FOR UPDATE")
+            .fetch_one(&mut *tx)
+            .await?;
+    let existing: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM admin_user WHERE deleted_at IS NULL")
+            .fetch_one(&mut *tx)
+            .await?;
+    if existing == 0 {
+        let account = sqlx::query(
+            "INSERT INTO admin_user (username, password_hash, role_id) VALUES (?, ?, ?)",
+        )
+        .bind(username)
+        .bind(hash)
+        .bind(role)
+        .execute(&mut *tx)
+        .await?
+        .last_insert_id();
+        audit(&mut tx, account, username, "bootstrap", "").await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// 锁定账号后验证密码。失败次数、临时锁和审计同时提交。
 pub(super) async fn login(
     pool: &MySqlPool,
@@ -196,7 +227,7 @@ async fn rejected(
     .bind(account.id)
     .execute(&mut **tx)
     .await?;
-    audit(tx, account, action, ip).await?;
+    audit(tx, account.id, &account.username, action, ip).await?;
     Ok(if locked { Error::Locked } else { failure })
 }
 
@@ -209,19 +240,20 @@ async fn accepted(
 ) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE admin_user SET failed_login_count = 0, status = 'active', locked_until = NULL, last_login_at = ? WHERE id = ?")
         .bind(utc(now)).bind(account.id).execute(&mut **tx).await?;
-    audit(tx, account, action, ip).await
+    audit(tx, account.id, &account.username, action, ip).await
 }
 
 async fn audit(
     tx: &mut Transaction<'_, MySql>,
-    account: &Account,
+    account: u64,
+    username: &str,
     action: &str,
     ip: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO audit_log (actor_id, actor_name, module, action, target_type, target_id, client_ip, created_month) \
          VALUES (?, ?, 'auth', ?, 'admin_user', ?, ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)",
-    ).bind(account.id).bind(&account.username).bind(action).bind(account.id.to_string()).bind(ip)
+    ).bind(account).bind(username).bind(action).bind(account.to_string()).bind(ip)
         .execute(&mut **tx).await?;
     Ok(())
 }
@@ -317,7 +349,14 @@ pub(super) async fn change_password(
     .bind(account.id)
     .execute(&mut *tx)
     .await?;
-    audit(&mut tx, &account, "change_password", ip).await?;
+    audit(
+        &mut tx,
+        account.id,
+        &account.username,
+        "change_password",
+        ip,
+    )
+    .await?;
     tx.commit().await?;
     Ok(())
 }

@@ -386,6 +386,10 @@ Gateway 启动时及每小时清理 30 天以前已完成或缺源的同步退�
 
 真实 MySQL 与 Redis 环境验证了 Go/Rust JWT 互认、旧整数会话与版本精度、轮换期限、72 字节密码双向校验、已用 TOTP 拒绝、连续失败锁定和过期恢复、来源限流及审计。后台账号初始化和自主 MFA 设置待迁移。
 
+### Central 后台账号初始化实施记录
+
+Central 启动时使用既有 `ADMIN_BOOTSTRAP_USER` 和 `ADMIN_BOOTSTRAP_PASSWORD`。在预置 `customer_admin` 角色上持有与 Go 相同的行锁，仅在没有未删除后台账号时写入首个账号和引导审计。隔离 MySQL 中观测到两个实例等待同一角色锁，解锁后只有一份账号及审计。重启时修改引导密码不会重置原凭据。[启动初始化](../../../backend/rust/apps/central/src/admin/repo.rs)
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |
