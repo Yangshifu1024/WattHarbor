@@ -2,7 +2,7 @@
 
 use sqlx::{MySql, Transaction};
 
-pub(super) struct Refund<'a> {
+pub(crate) struct Refund<'a> {
     pub number: &'a str,
     pub payment: u64,
     pub user: u64,
@@ -13,7 +13,7 @@ pub(super) struct Refund<'a> {
 }
 
 /// 调用方持有支付行锁。退款记录沿用原支付和订单归属及 UTC 月分区。
-pub(super) async fn record(
+pub(crate) async fn record(
     tx: &mut Transaction<'_, MySql>,
     refund: Refund<'_>,
 ) -> Result<(), sqlx::Error> {
@@ -26,7 +26,7 @@ pub(super) async fn record(
 }
 
 /// 钱包账本已写入后，同步已成功退款金额及支付和订单的展示状态。
-pub(super) async fn confirm_balance_refund(
+pub(crate) async fn confirm_balance_refund(
     tx: &mut Transaction<'_, MySql>,
     id: u64,
     user: u64,

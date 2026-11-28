@@ -3,8 +3,11 @@
 mod admin;
 mod charging;
 mod jwt;
+mod marketing;
 mod migrations;
 mod outbox;
+mod payment_channel;
+mod payments;
 mod refunds;
 mod server;
 mod session;

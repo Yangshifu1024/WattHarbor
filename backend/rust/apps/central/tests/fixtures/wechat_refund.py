@@ -101,6 +101,30 @@ class Scenario(BaseHTTPRequestHandler):
     def do_GET(self):
         self.authenticate(b'')
         url=urlsplit(self.path)
+        if url.path.startswith('/v3/local-test/notify/'):
+            scenario = url.path.rsplit('/', 1)[1]
+            transaction = {
+                'mchid': '90002' if scenario == 'wrong-merchant' else '90001',
+                'appid': 'wxwrong' if scenario == 'wrong-app' else 'wxmock',
+                'out_trade_no': 'P10001',
+                'transaction_id': '420000000001',
+                'trade_state': 'CLOSED' if scenario == 'wrong-state' else 'SUCCESS',
+                'trade_type': 'JSAPI',
+                'payer': {'openid': 'test-payer'},
+                'amount': {'total': 300, 'currency': 'USD' if scenario == 'wrong-currency' else 'CNY'},
+                'success_time': now.isoformat(),
+            }
+            nonce = f'N{len(self.server.seen_nonce):011d}'.encode()
+            encrypted = AESGCM(key_bytes).encrypt(nonce, json_bytes(transaction), b'transaction')
+            if scenario == 'wrong-tag':
+                encrypted = encrypted[:-1] + bytes([encrypted[-1] ^ 1])
+            envelope = {
+                'event_type': 'TRANSACTION.SUCCESS',
+                'resource': {'algorithm': 'AEAD_AES_256_GCM', 'associated_data': 'transaction',
+                             'nonce': nonce.decode(), 'ciphertext': base64.b64encode(encrypted).decode()},
+            }
+            self.respond(200, envelope, '1ABC' if scenario != 'unsigned' else None)
+            return
         if url.path=='/v3/certificates':
             assert 'Wechatpay-Serial' not in self.headers
             self.server.certificates+=1

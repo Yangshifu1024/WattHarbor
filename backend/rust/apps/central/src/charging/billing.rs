@@ -1,7 +1,6 @@
 //! 按持久任务计算费用，冻结计费输入和待入账结果。
 
 mod bill;
-mod campaign;
 mod delivery;
 mod pricing;
 mod source;
@@ -39,6 +38,8 @@ enum Error {
     Json(#[from] serde_json::Error),
     #[error("结算余额退款失败")]
     Wallet(#[from] crate::wallet::Error),
+    #[error("结算活动发券失败")]
+    Marketing(#[from] crate::marketing::Error),
 }
 
 #[derive(Serialize)]

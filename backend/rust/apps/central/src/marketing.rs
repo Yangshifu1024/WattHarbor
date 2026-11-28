@@ -1,4 +1,4 @@
-//! 计费入账在同一事务内执行订单门槛和节日发券规则。
+//! 资金入账事务内执行门槛、节日和充值活动发券。
 
 use std::collections::BTreeMap;
 
@@ -6,7 +6,13 @@ use sha2::{Digest, Sha256};
 use sqlx::{MySql, QueryBuilder, Row, Transaction, mysql::MySqlRow};
 use time::{Duration, PrimitiveDateTime};
 
-use super::Error;
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Error {
+    #[error("活动发券身份冲突")]
+    Conflict,
+    #[error("活动发券持久化失败")]
+    Storage(#[from] sqlx::Error),
+}
 
 struct Rule {
     id: u64,
@@ -23,19 +29,18 @@ struct Coupon {
     end: Option<PrimitiveDateTime>,
 }
 
-pub(super) async fn apply(
+pub(crate) async fn grant_for(
     tx: &mut Transaction<'_, MySql>,
+    trigger: &str,
     user: u64,
-    order_no: &str,
+    event_key: &str,
     total_cents: i64,
     now: PrimitiveDateTime,
 ) -> Result<(), Error> {
-    for trigger in ["threshold_redeem", "holiday"] {
-        let rules = lock_rules(tx, trigger, total_cents, now).await?;
-        let coupons = lock_coupons(tx, &rules, now).await?;
-        for rule in rules {
-            grant(tx, &rule, coupons.get(&rule.coupon), user, order_no, now).await?;
-        }
+    let rules = lock_rules(tx, trigger, total_cents, now).await?;
+    let coupons = lock_coupons(tx, &rules, now).await?;
+    for rule in rules {
+        grant(tx, &rule, coupons.get(&rule.coupon), user, event_key, now).await?;
     }
     Ok(())
 }
@@ -152,10 +157,10 @@ async fn grant(
     rule: &Rule,
     coupon: Option<&Coupon>,
     user: u64,
-    order_no: &str,
+    event_key: &str,
     now: PrimitiveDateTime,
 ) -> Result<(), Error> {
-    let identity = format!("{}\0{user}\0order:{order_no}", rule.id);
+    let identity = format!("{}\0{user}\0{event_key}", rule.id);
     let digest = Sha256::digest(identity.as_bytes());
     let event = hex::encode(&digest[..16]);
     let existing: Option<u64> = sqlx::query_scalar(

@@ -2,7 +2,7 @@
 
 mod billing;
 mod end;
-mod funding;
+pub(crate) mod funding;
 mod lifecycle;
 mod start;
 mod stop;

@@ -7,8 +7,11 @@ use time::{OffsetDateTime, PrimitiveDateTime, UtcOffset};
 
 use backend_infra::mysql::begin_read_committed;
 
-use super::provider::{Receipt, Request};
-use crate::{outbox, wallet};
+use crate::{
+    outbox,
+    payment_channel::{Receipt, Request},
+    wallet,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Error {

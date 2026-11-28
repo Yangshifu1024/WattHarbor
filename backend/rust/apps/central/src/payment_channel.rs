@@ -1,4 +1,4 @@
-//! 渠道退款查询和创建接口。资金入账由已校验的业务事务负责。
+//! 微信与模拟支付渠道。报文验证与资金事务分离。
 
 mod wechat;
 
@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, ensure};
 use clap::ValueEnum;
+use reqwest::header::HeaderMap;
 use time::OffsetDateTime;
 
 pub use wechat::Config as WechatConfig;
@@ -20,14 +21,14 @@ pub enum Mode {
 }
 
 #[derive(Clone)]
-pub(super) enum Provider {
+pub(crate) enum Provider {
     Simulation,
     WechatDirect(Arc<Wechat>),
 }
 
 /// 一次领取固定同一商户号、退款号、渠道交易号和人民币分。
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct Request {
+pub(crate) struct Request {
     pub refund_no: String,
     pub merchant_order_no: String,
     pub transaction_id: String,
@@ -35,15 +36,27 @@ pub(super) struct Request {
     pub refund_cents: i64,
 }
 
-pub(super) struct Receipt {
+pub(crate) struct Receipt {
     pub original: Request,
     pub refund_id: String,
     pub status: String,
     pub success_at: Option<OffsetDateTime>,
 }
 
+/// 只有完成渠道验签和核对后才能构造；模拟模式以已保存的支付意图为依据。
+pub(crate) struct VerifiedPayment {
+    pub provider: &'static str,
+    pub merchant: String,
+    pub app: String,
+    pub order_no: String,
+    pub transaction: String,
+    pub openid: String,
+    pub cents: i64,
+    pub at: OffsetDateTime,
+}
+
 impl Mode {
-    pub(super) async fn provider(
+    pub(crate) async fn provider(
         self,
         app: Option<&str>,
         wechat: WechatConfig,
@@ -59,22 +72,33 @@ impl Mode {
 }
 
 impl Provider {
-    pub(super) fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Simulation => "simulation",
             Self::WechatDirect(_) => "wechat_direct",
         }
     }
 
+    pub(crate) async fn verify_payment(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> Result<VerifiedPayment> {
+        match self {
+            Self::WechatDirect(wechat) => wechat.verify_payment(headers, body).await,
+            Self::Simulation => anyhow::bail!("当前支付渠道不接受微信通知"),
+        }
+    }
+
     /// 明确缺单才返回空，其他错误保留在途状态。
-    pub(super) async fn query(&self, request: &Request) -> Result<Option<Receipt>> {
+    pub(crate) async fn query(&self, request: &Request) -> Result<Option<Receipt>> {
         match self {
             Self::Simulation => Ok(None),
             Self::WechatDirect(wechat) => wechat.query(request).await,
         }
     }
 
-    pub(super) async fn create(&self, request: &Request) -> Result<Receipt> {
+    pub(crate) async fn create(&self, request: &Request) -> Result<Receipt> {
         match self {
             Self::Simulation => {
                 ensure!(

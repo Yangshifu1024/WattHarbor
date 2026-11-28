@@ -9,6 +9,13 @@ pub struct LockedWallet {
     frozen: i64,
 }
 
+struct Credit<'a> {
+    number: &'a str,
+    kind: &'a str,
+    reference: &'a str,
+    reason: &'a str,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("钱包金额超出账本范围")]
@@ -70,6 +77,46 @@ impl LockedWallet {
         reference: &str,
         reason: &str,
     ) -> Result<(), Error> {
+        self.credit(
+            tx,
+            cents,
+            Credit {
+                number: reference,
+                kind: "refund",
+                reference,
+                reason,
+            },
+        )
+        .await
+    }
+
+    /// 在付款回执事务中记入充值金额，冻结额度继续保留。
+    pub async fn credit_recharge(
+        &mut self,
+        tx: &mut Transaction<'_, MySql>,
+        cents: i64,
+        request: &str,
+        number: &str,
+    ) -> Result<(), Error> {
+        self.credit(
+            tx,
+            cents,
+            Credit {
+                number,
+                kind: "recharge",
+                reference: request,
+                reason: "wechat recharge settled",
+            },
+        )
+        .await
+    }
+
+    async fn credit(
+        &mut self,
+        tx: &mut Transaction<'_, MySql>,
+        cents: i64,
+        entry: Credit<'_>,
+    ) -> Result<(), Error> {
         if self.balance < 0 || self.frozen < 0 || self.frozen > self.balance || cents <= 0 {
             return Err(Error::InvalidBalance);
         }
@@ -86,8 +133,8 @@ impl LockedWallet {
         .await?;
         sqlx::query(
             "INSERT INTO wallet_txn (txn_no, user_id, wallet_account_id, direction, amount_cents, balance_after_cents, biz_type, biz_ref, note, created_month) \
-             VALUES (?, ?, ?, 'in', ?, ?, 'refund', ?, ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)",
-        ).bind(reference).bind(self.user).bind(self.id).bind(cents).bind(next).bind(reference).bind(reason)
+             VALUES (?, ?, ?, 'in', ?, ?, ?, ?, ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)",
+        ).bind(entry.number).bind(self.user).bind(self.id).bind(cents).bind(next).bind(entry.kind).bind(entry.reference).bind(entry.reason)
             .execute(&mut **tx).await?;
         self.balance = next;
         Ok(())

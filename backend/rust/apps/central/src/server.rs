@@ -23,7 +23,9 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use crate::{
     admin, charging,
     jwt::Jwt,
-    refunds::{Mode as PaymentMode, Refunds, WechatConfig},
+    payment_channel::{Mode as PaymentMode, WechatConfig},
+    payments::Payments,
+    refunds::Refunds,
     user::{self, LoginMode},
 };
 
@@ -170,13 +172,18 @@ pub async fn run(config: Config) -> Result<()> {
         ),
         redis_stream::connect(&config.redis_url),
     )?;
-    let refunds = Refunds::new(
+    let channel = config
+        .payment_mode
+        .provider(config.wechat_app_id.as_deref(), config.wechat_payment)
+        .await?;
+    let refunds = Refunds::new(db.clone(), channel.clone());
+    let payments = Payments::new(
         db.clone(),
-        config.payment_mode,
-        config.wechat_app_id.as_deref(),
-        config.wechat_payment,
-    )
-    .await?;
+        cache.clone(),
+        jwt.clone(),
+        channel,
+        config.wechat_app_id,
+    );
     admin::bootstrap(
         &db,
         config.admin_bootstrap_user,
@@ -203,6 +210,7 @@ pub async fn run(config: Config) -> Result<()> {
             jwt.clone(),
             exchanger,
         ))
+        .merge(payments.public_router())
         .merge(admin::router(
             db.clone(),
             cache,
@@ -214,6 +222,7 @@ pub async fn run(config: Config) -> Result<()> {
     let internal_routes = checks
         .merge(charging::internal_router(db.clone(), &config.service_token))
         .merge(refunds.router(&config.service_token))
+        .merge(payments.internal_router(&config.service_token))
         .layer(middleware::from_fn(trace));
     let (http, internal) = tokio::try_join!(
         async {

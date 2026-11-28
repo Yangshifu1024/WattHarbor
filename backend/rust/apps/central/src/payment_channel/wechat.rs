@@ -25,7 +25,7 @@ use time::OffsetDateTime;
 use tokio::{sync::Mutex, time::Instant};
 use webpki::EndEntityCert;
 
-use super::{Receipt, Request};
+use super::{Receipt, Request, VerifiedPayment};
 
 const MAX_PAYLOAD: usize = 1 << 20;
 const CLOCK_WINDOW: u64 = 300;
@@ -48,8 +48,9 @@ pub struct Config {
 }
 
 /// 商户私钥只用于签名，平台证书只用于验证渠道对原始报文的签名。
-pub(in crate::refunds) struct Wechat {
+pub(crate) struct Wechat {
     merchant: String,
+    app: String,
     serial: String,
     key: RsaKeyPair,
     aead: LessSafeKey,
@@ -130,6 +131,37 @@ struct FailureReply {
     code: String,
 }
 
+#[derive(Deserialize)]
+struct Notification {
+    event_type: String,
+    resource: Encrypted,
+}
+
+#[derive(Deserialize)]
+struct Transaction {
+    mchid: String,
+    appid: String,
+    out_trade_no: String,
+    transaction_id: String,
+    trade_state: String,
+    trade_type: String,
+    payer: Payer,
+    amount: PaidAmount,
+    #[serde(with = "time::serde::rfc3339")]
+    success_time: OffsetDateTime,
+}
+
+#[derive(Deserialize)]
+struct Payer {
+    openid: String,
+}
+
+#[derive(Deserialize)]
+struct PaidAmount {
+    total: i64,
+    currency: String,
+}
+
 impl Wechat {
     pub(super) async fn open(app: Option<&str>, config: Config) -> Result<Self> {
         let merchant = config
@@ -145,10 +177,9 @@ impl Wechat {
             .private_key
             .as_deref()
             .context("微信商户私钥路径未配置")?;
-        ensure!(
-            app.is_some_and(alpha_digits),
-            "微信支付应用 ID 未配置或无效"
-        );
+        let app = app
+            .filter(|value| alpha_digits(value))
+            .context("微信支付应用 ID 未配置或无效")?;
         ensure!(
             config
                 .notify_url
@@ -171,7 +202,15 @@ impl Wechat {
             .timeout(Duration::from_secs(7))
             .user_agent(concat!("WattHarbor/", env!("CARGO_PKG_VERSION")))
             .build()?;
-        let client = Self::configured(merchant, serial, aead.as_bytes(), key_file, origin, http)?;
+        let client = Self::configured(
+            merchant,
+            app.into(),
+            serial,
+            aead.as_bytes(),
+            key_file,
+            origin,
+            http,
+        )?;
         {
             let mut certificates = client.certificates.lock().await;
             client.refresh(&mut certificates, None).await?;
@@ -181,6 +220,7 @@ impl Wechat {
 
     fn configured(
         merchant: String,
+        app: String,
         serial: String,
         key: &[u8],
         pem: &Path,
@@ -191,12 +231,48 @@ impl Wechat {
             .map_err(|_| anyhow::anyhow!("微信 APIv3 密钥须为 32 字节"))?;
         Ok(Self {
             merchant,
+            app,
             serial,
             key: merchant_key(pem)?,
             aead: LessSafeKey::new(aead),
             origin,
             http,
             certificates: Mutex::new(Certificates::default()),
+        })
+    }
+
+    pub(super) async fn verify_payment(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> Result<VerifiedPayment> {
+        self.verify(headers, body).await?;
+        let envelope: Notification =
+            serde_json::from_slice(body).context("微信支付通知格式无效")?;
+        ensure!(
+            envelope.event_type == "TRANSACTION.SUCCESS",
+            "微信支付通知并非交易成功"
+        );
+        let plaintext = self.decrypt(envelope.resource)?;
+        let payment: Transaction =
+            serde_json::from_slice(&plaintext).context("微信到账报文格式无效")?;
+        ensure!(
+            payment.trade_state == "SUCCESS"
+                && payment.trade_type == "JSAPI"
+                && payment.mchid == self.merchant
+                && payment.appid == self.app
+                && payment.amount.currency == "CNY",
+            "微信到账状态、币种或商户身份不一致"
+        );
+        Ok(VerifiedPayment {
+            provider: "wechat_direct",
+            merchant: payment.mchid,
+            app: payment.appid,
+            order_no: payment.out_trade_no,
+            transaction: payment.transaction_id,
+            openid: payment.payer.openid,
+            cents: payment.amount.total,
+            at: payment.success_time,
         })
     }
 

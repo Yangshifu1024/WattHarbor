@@ -1,0 +1,450 @@
+//! 已验签的到账、原支付意图和权益同事务更新。
+
+use backend_infra::mysql::begin_read_committed;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{MySql, MySqlPool, Row, Transaction, mysql::MySqlRow, types::Json};
+use time::{Duration, OffsetDateTime, PrimitiveDateTime, UtcOffset};
+
+use super::{Error, Reply, coupon};
+use crate::{marketing, outbox, payment_channel::VerifiedPayment, wallet};
+
+pub(super) struct Payment {
+    id: u64,
+    user: u64,
+    biz: u64,
+    kind: String,
+    status: String,
+    transaction: Option<String>,
+    total: i64,
+    paid: i64,
+}
+
+struct Intent {
+    id: String,
+    user: u64,
+    payment: u64,
+    port: u8,
+    device: String,
+    port_code: String,
+    total: i64,
+    discount: i64,
+    openid: Vec<u8>,
+    status: String,
+    expires: PrimitiveDateTime,
+    order: Option<u64>,
+    coupon: Option<u64>,
+    mode: u8,
+    quantity: u16,
+    snapshot: Json<Value>,
+}
+
+pub(super) async fn apply(pool: &MySqlPool, verified: &VerifiedPayment) -> Result<Reply, Error> {
+    if !valid(verified) {
+        return Err(Error::Conflict);
+    }
+    let at = utc_millis(verified.at).ok_or(Error::Conflict)?;
+    let digest = digest(verified);
+    // 同用户的充值、退款先锁钱包，再锁支付及业务申请。普通充电不修改钱包。
+    let reference: Option<(u64, u64, String, String)> = sqlx::query_as(
+        "SELECT id, user_id, CAST(biz_type AS CHAR), CAST(status AS CHAR) FROM payment_order \
+         WHERE order_no = ? AND pay_method = 'wechat' AND deleted_at IS NULL LIMIT 1",
+    )
+    .bind(&verified.order_no)
+    .fetch_optional(pool)
+    .await?;
+    let (payment_id, user, kind, status) = reference.ok_or(Error::Conflict)?;
+    let mut tx = begin_read_committed(pool).await?;
+    let mut wallet = if kind == "wallet_recharge" && status == "initiated" {
+        Some(wallet::lock(&mut tx, user).await?)
+    } else {
+        None
+    };
+    let payment = lock_payment(&mut tx, payment_id, &verified.order_no).await?;
+    if payment.user != user || payment.kind != kind || payment.total != verified.cents {
+        return Err(Error::Conflict);
+    }
+    let previous: Option<(Option<String>,)> = sqlx::query_as(
+        "SELECT request_digest FROM payment_callback_idempotent WHERE wechat_transaction_id = ?",
+    )
+    .bind(&verified.transaction)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if previous
+        .as_ref()
+        .is_some_and(|(saved,)| saved.as_deref() != Some(&digest))
+    {
+        return Err(Error::Conflict);
+    }
+    let already = matches!(
+        payment.status.as_str(),
+        "paid" | "partial_refunded" | "refunded"
+    );
+    if already {
+        if previous.is_none()
+            || payment.transaction.as_deref() != Some(&verified.transaction)
+            || payment.paid != verified.cents
+        {
+            return Err(Error::Conflict);
+        }
+    } else if payment.status != "initiated"
+        || payment.biz != 0
+        || payment.paid != 0
+        || previous.is_some()
+    {
+        return Err(Error::Conflict);
+    }
+
+    let reply = match payment.kind.as_str() {
+        "charge" => charge(&mut tx, &payment, verified, &digest, at, already).await?,
+        "wallet_recharge" => {
+            recharge(&mut tx, &payment, verified, &digest, at, wallet.as_mut()).await?
+        }
+        _ => return Err(Error::Conflict),
+    };
+    tx.commit().await?;
+    Ok(reply)
+}
+
+async fn lock_payment(
+    tx: &mut Transaction<'_, MySql>,
+    id: u64,
+    order: &str,
+) -> Result<Payment, Error> {
+    sqlx::query(
+        "SELECT id, user_id, biz_id, CAST(biz_type AS CHAR) AS kind, CAST(status AS CHAR) AS status, \
+         wechat_transaction_id, total_cents, paid_cents FROM payment_order \
+         WHERE id = ? AND order_no = ? AND pay_method = 'wechat' AND deleted_at IS NULL LIMIT 1 FOR UPDATE",
+    ).bind(id).bind(order).try_map(|row: MySqlRow| Ok(Payment {
+        id: row.try_get("id")?, user: row.try_get("user_id")?, biz: row.try_get("biz_id")?,
+        kind: row.try_get("kind")?, status: row.try_get("status")?, transaction: row.try_get("wechat_transaction_id")?,
+        total: row.try_get("total_cents")?, paid: row.try_get("paid_cents")?,
+    })).fetch_optional(&mut **tx).await?.ok_or(Error::Conflict)
+}
+
+async fn lock_intent(tx: &mut Transaction<'_, MySql>, no: &str) -> Result<Intent, Error> {
+    sqlx::query(
+        "SELECT intent_id, user_id, payment_order_id, port_no, device_id, port_code, total_cents, discount_cents, openid, \
+         CAST(status AS CHAR) AS status, expires_at, charge_order_id, coupon_grant_id, charge_mode, charge_quantity, pricing_snapshot \
+         FROM charge_payment_intent WHERE merchant_order_no = ? FOR UPDATE",
+    ).bind(no).try_map(|row: MySqlRow| Ok(Intent {
+        id: row.try_get("intent_id")?, user: row.try_get("user_id")?, payment: row.try_get("payment_order_id")?,
+        port: row.try_get("port_no")?, device: row.try_get("device_id")?, port_code: row.try_get("port_code")?,
+        total: row.try_get("total_cents")?, discount: row.try_get("discount_cents")?, openid: row.try_get("openid")?,
+        status: row.try_get("status")?, expires: row.try_get("expires_at")?, order: row.try_get("charge_order_id")?,
+        coupon: row.try_get("coupon_grant_id")?, mode: row.try_get("charge_mode")?,
+        quantity: row.try_get("charge_quantity")?, snapshot: row.try_get("pricing_snapshot")?,
+    })).fetch_optional(&mut **tx).await?.ok_or(Error::Conflict)
+}
+
+async fn charge(
+    tx: &mut Transaction<'_, MySql>,
+    payment: &Payment,
+    verified: &VerifiedPayment,
+    digest: &str,
+    at: PrimitiveDateTime,
+    already: bool,
+) -> Result<Reply, Error> {
+    let intent = lock_intent(tx, &verified.order_no).await?;
+    if intent.payment != payment.id
+        || intent.user != payment.user
+        || intent.openid != verified.openid.as_bytes()
+        || intent.total != payment.total
+        || intent.quantity == 0
+        || intent.port == 0
+        || payment.id > i64::MAX as u64
+    {
+        return Err(Error::Conflict);
+    }
+    if already {
+        if intent.status == "refund_required" && intent.order.is_none() && payment.biz == 0 {
+            return Ok(Reply {
+                refund_required: true,
+                replayed: true,
+                ..Reply::default()
+            });
+        }
+        if intent.status != "paid" || intent.order != Some(payment.biz) || payment.biz == 0 {
+            return Err(Error::Conflict);
+        }
+        let number: String = sqlx::query_scalar(
+            "SELECT order_no FROM charge_order WHERE id = ? AND payment_order_id = ? AND deleted_at IS NULL LIMIT 1",
+        ).bind(payment.biz).bind(payment.id).fetch_one(&mut **tx).await?;
+        return Ok(Reply {
+            charge_order_id: Some(payment.biz),
+            charge_order_no: Some(number),
+            replayed: true,
+            ..Reply::default()
+        });
+    }
+    mark_paid(tx, payment, verified, digest, at).await?;
+    if intent.status != "initiated" || at > intent.expires || super::payment_now() > intent.expires
+    {
+        late_refund(tx, &intent, payment, digest, at).await?;
+        return Ok(Reply {
+            refund_required: true,
+            ..Reply::default()
+        });
+    }
+    if let Some(grant) = intent.coupon.filter(|grant| *grant > 0) {
+        coupon::redeem(
+            tx,
+            grant,
+            intent.user,
+            payment.id,
+            intent.total,
+            intent.discount,
+        )
+        .await?;
+    }
+    let (id, number) = create_order(tx, &intent, payment, at).await?;
+    let event = format!("P{}", &digest[..32]);
+    sqlx::query(
+        "INSERT INTO charge_event_log (charge_order_id, event_id, event, actor, detail, occurred_at) \
+         VALUES (?, ?, 'payment_confirmed', 'payment_callback', 'verified payment callback', ?)",
+    ).bind(id).bind(&event).bind(at).execute(&mut **tx).await?;
+    outbox::append(tx, &event, "charge_payment_confirmed_stream", json!({
+        "event_id":event, "charge_order_id": id, "order_no": number, "payment_order_id": payment.id
+    })).await?;
+    Ok(Reply {
+        charge_order_id: Some(id),
+        charge_order_no: Some(number),
+        ..Reply::default()
+    })
+}
+
+async fn mark_paid(
+    tx: &mut Transaction<'_, MySql>,
+    payment: &Payment,
+    verified: &VerifiedPayment,
+    digest: &str,
+    at: PrimitiveDateTime,
+) -> Result<(), Error> {
+    let receipt = sqlx::query(
+        "INSERT INTO payment_callback_idempotent (wechat_transaction_id, request_digest) VALUES (?, ?)",
+    ).bind(&verified.transaction).bind(digest).execute(&mut **tx).await;
+    match receipt {
+        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+            return Err(Error::Conflict);
+        }
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
+    let updated = sqlx::query(
+        "UPDATE payment_order SET status = 'paid', paid_cents = ?, wechat_transaction_id = ?, paid_at = ? \
+         WHERE id = ? AND order_no = ? AND status = 'initiated' AND total_cents = ? AND paid_cents = 0",
+    ).bind(verified.cents).bind(&verified.transaction).bind(at).bind(payment.id).bind(&verified.order_no)
+        .bind(verified.cents).execute(&mut **tx).await?;
+    if updated.rows_affected() != 1 {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}
+
+async fn late_refund(
+    tx: &mut Transaction<'_, MySql>,
+    intent: &Intent,
+    payment: &Payment,
+    digest: &str,
+    at: PrimitiveDateTime,
+) -> Result<(), Error> {
+    let changed = sqlx::query(
+        "UPDATE charge_payment_intent SET status = 'refund_required', paid_at = ? \
+         WHERE intent_id = ? AND status IN ('initiated','expired') AND charge_order_id IS NULL",
+    )
+    .bind(at)
+    .bind(&intent.id)
+    .execute(&mut **tx)
+    .await?;
+    if changed.rows_affected() != 1 {
+        return Err(Error::Conflict);
+    }
+    let event = format!("R{}", &digest[..32]);
+    let refund = format!("REF{}", &digest[..32]);
+    crate::charging::funding::record(
+        tx,
+        crate::charging::funding::Refund {
+            number: &refund,
+            payment: payment.id,
+            user: intent.user,
+            order: 0,
+            cents: intent.total,
+            reason: "payment arrived after intent expired",
+            status: "pending",
+        },
+    )
+    .await?;
+    outbox::append(tx, &event, "refund_required_stream", json!({
+        "event_id":event, "refund_no":refund, "payment_order_id":payment.id, "amount_cents":intent.total
+    })).await?;
+    Ok(())
+}
+
+async fn create_order(
+    tx: &mut Transaction<'_, MySql>,
+    intent: &Intent,
+    payment: &Payment,
+    at: PrimitiveDateTime,
+) -> Result<(u64, String), Error> {
+    let number = charge_number(&intent.device, intent.port).ok_or(Error::OrderNumber)?;
+    let existing: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM charge_order WHERE order_no = ? AND deleted_at IS NULL)",
+    )
+    .bind(&number)
+    .fetch_one(&mut **tx)
+    .await?;
+    if existing {
+        return Err(Error::OrderNumber);
+    }
+    let inserted = sqlx::query(
+        "INSERT INTO charge_order (order_no, user_id, device_id, port_no, port_code, payment_order_id, \
+         status, payment_status, charge_mode, charge_quantity, discount_cents, created_month) \
+         VALUES (?, ?, ?, ?, ?, ?, 'paid', 'paid', ?, ?, ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)",
+    ).bind(&number).bind(intent.user).bind(&intent.device).bind(intent.port).bind(&intent.port_code).bind(payment.id)
+        .bind(intent.mode).bind(intent.quantity).bind(intent.discount).execute(&mut **tx).await?;
+    let id = inserted.last_insert_id();
+    if id == 0 || id > i64::MAX as u64 {
+        return Err(Error::Conflict);
+    }
+    sqlx::query(
+        "INSERT INTO charge_order_pricing (charge_order_id, payment_intent_id, user_id, port_code, pricing_snapshot) \
+         VALUES (?, ?, ?, ?, ?)",
+    ).bind(id).bind(&intent.id).bind(intent.user).bind(&intent.port_code).bind(&intent.snapshot).execute(&mut **tx).await?;
+    let linked = sqlx::query(
+        "UPDATE payment_order SET biz_id = ? WHERE id = ? AND biz_id = 0 AND status = 'paid'",
+    )
+    .bind(id)
+    .bind(payment.id)
+    .execute(&mut **tx)
+    .await?;
+    let changed = sqlx::query(
+        "UPDATE charge_payment_intent SET status = 'paid', paid_at = ?, charge_order_id = ? \
+         WHERE intent_id = ? AND status = 'initiated' AND charge_order_id IS NULL",
+    )
+    .bind(at)
+    .bind(id)
+    .bind(&intent.id)
+    .execute(&mut **tx)
+    .await?;
+    if linked.rows_affected() != 1 || changed.rows_affected() != 1 {
+        return Err(Error::Conflict);
+    }
+    Ok((id, number))
+}
+
+async fn recharge(
+    tx: &mut Transaction<'_, MySql>,
+    payment: &Payment,
+    verified: &VerifiedPayment,
+    digest: &str,
+    at: PrimitiveDateTime,
+    wallet: Option<&mut wallet::LockedWallet>,
+) -> Result<Reply, Error> {
+    let (id, user, cents): (String, u64, i64) = sqlx::query_as(
+        "SELECT request_id, user_id, amount_cents FROM wallet_recharge_request WHERE payment_order_id = ? LIMIT 1 FOR UPDATE",
+    ).bind(payment.id).fetch_optional(&mut **tx).await?.ok_or(Error::Conflict)?;
+    let openid: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT openid FROM user WHERE id = ? AND deleted_at IS NULL")
+            .bind(user)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if payment.user != user
+        || openid.as_deref() != Some(verified.openid.as_bytes())
+        || cents != verified.cents
+    {
+        return Err(Error::Conflict);
+    }
+    if payment.status != "initiated" {
+        return Ok(Reply {
+            replayed: true,
+            ..Reply::default()
+        });
+    }
+    let wallet = wallet.ok_or(Error::Conflict)?;
+    mark_paid(tx, payment, verified, digest, at).await?;
+    wallet
+        .credit_recharge(
+            tx,
+            cents,
+            &id,
+            &format!("RC{}", digest[..32].to_ascii_uppercase()),
+        )
+        .await?;
+    marketing::grant_for(
+        tx,
+        "first_recharge",
+        user,
+        &format!("recharge:{id}"),
+        cents,
+        at,
+    )
+    .await?;
+    let event = format!("W{}", &digest[..32]);
+    outbox::append(tx, &event, "wallet_recharge_settled_stream", json!({
+        "event_id":event, "user_id":user, "payment_order_id":payment.id, "recharge_request_id":id, "amount_cents":cents
+    })).await?;
+    Ok(Reply::default())
+}
+
+fn valid(verified: &VerifiedPayment) -> bool {
+    [
+        verified.provider,
+        &verified.merchant,
+        &verified.app,
+        &verified.order_no,
+        &verified.transaction,
+        &verified.openid,
+    ]
+    .iter()
+    .all(|value| !value.is_empty() && !value.contains('\0'))
+        && verified.order_no.len() <= 64
+        && verified.transaction.len() <= 64
+        && verified.cents > 0
+        && verified.at.unix_timestamp() != -62_135_596_800
+        && verified.at <= OffsetDateTime::now_utc() + Duration::minutes(5)
+}
+
+fn utc_millis(at: OffsetDateTime) -> Option<PrimitiveDateTime> {
+    let at = at
+        .checked_to_offset(UtcOffset::UTC)?
+        .replace_nanosecond(u32::from(at.millisecond()) * 1_000_000)
+        .ok()?;
+    Some(PrimitiveDateTime::new(at.date(), at.time()))
+}
+
+/// 与 Go 包含同样的七个字段，重放可使用不同查询时间。
+fn digest(verified: &VerifiedPayment) -> String {
+    let fields = [
+        verified.provider,
+        &verified.merchant,
+        &verified.app,
+        &verified.openid,
+        &verified.order_no,
+        &verified.transaction,
+        &verified.cents.to_string(),
+    ];
+    hex::encode(Sha256::digest(fields.join("\0")))
+}
+
+fn charge_number(device: &str, port: u8) -> Option<String> {
+    if device.is_empty()
+        || !(1..=99).contains(&port)
+        || !device
+            .chars()
+            .all(|c| c.is_alphabetic() || c.is_numeric() || matches!(c, '_' | '-'))
+    {
+        return None;
+    }
+    let offset = UtcOffset::from_hms(8, 0, 0).ok()?;
+    let now = OffsetDateTime::now_utc().to_offset(offset);
+    let number = format!(
+        "C{:04}{:02}{:02}{:02}{:02}{:02}{device}{port:02}",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second()
+    );
+    (number.len() <= 64).then_some(number)
+}

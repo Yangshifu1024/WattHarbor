@@ -438,7 +438,7 @@ Central 按订单冻结的金额、时长或电量套餐计算费用。金额套
 
 ### Central 费用入账实施记录
 
-Central 核对冻结的价格、计量及计算号，再原子保存入账回执、订单费用、计费通知、活动发券和退款差额。钱包按原余额流水号入账，同时保留冻结余额。微信差额扣除已退和在途退款后登记待执行单，沿用原退款号及事件编号。Rust 进程扫描和原内网调度路径共用同一事务。[入账事务](../../../backend/rust/apps/central/src/charging/billing/delivery.rs) · [活动发券](../../../backend/rust/apps/central/src/charging/billing/campaign.rs)
+Central 核对冻结的价格、计量及计算号，再原子保存入账回执、订单费用、计费通知、活动发券和退款差额。钱包按原余额流水号入账，同时保留冻结余额。微信差额扣除已退和在途退款后登记待执行单，沿用原退款号及事件编号。Rust 进程扫描和原内网调度路径共用同一事务。[入账事务](../../../backend/rust/apps/central/src/charging/billing/delivery.rs) · [活动发券](../../../backend/rust/apps/central/src/marketing.rs)
 
 两个 Rust Central 在隔离 MySQL 上并发入账，验证余额退回 163 分、微信差额 118 分待处理、门槛及节日券限额，以及费用展示开关。注入结算 Outbox 冲突后，费用、退款、钱包及发券整体回滚。恢复后重试，并重放已经入账但投递标记未保存的费用，确认账本和活动券只写入一次。账单生成和退款渠道执行仍待接入。
 
@@ -456,9 +456,15 @@ Central 领取已批准的退款，保存原退款号及退避后才访问渠道
 
 ### Central 微信退款渠道实施记录
 
-Central 在 `PAYMENT_MODE=wechat_direct` 下沿用现有商户号、证书序列号、APIv3 密钥和私钥配置。退款访问固定微信 HTTPS 源，按 API v3 签名原始请求，下载并解密有效平台证书，按原始响应验签。查询明确缺单才进入创建流程，金额或币种不一致不入账。[微信渠道](../../../backend/rust/apps/central/src/refunds/provider/wechat.rs)
+Central 在 `PAYMENT_MODE=wechat_direct` 下沿用现有商户号、证书序列号、APIv3 密钥和私钥配置。退款访问固定微信 HTTPS 源，按 API v3 签名原始请求，下载并解密有效平台证书，按原始响应验签。查询明确缺单才进入创建流程，金额或币种不一致不入账。[微信渠道](../../../backend/rust/apps/central/src/payment_channel/wechat.rs)
 
 签名 HTTPS 夹具独立验证商户签名、查询缺单、同号创建、平台证书轮换及异常状态。篡改响应、缺失或重复签名头、过期签名及非人民币金额均拒绝。可用安装了 `cryptography` 的 Python 3 执行 `cargo test --locked -p central signed_refund_transport -- --ignored`。真实商户环境仍待验收，微信预支付与付款通知也在迁移中。[HTTPS 夹具](../../../backend/rust/apps/central/tests/fixtures/wechat_refund.py)
+
+### Central 付款成功回调实施记录
+
+微信付款通知按原始报文验签并使用 APIv3 解密，核对商户、应用、JSAPI 状态、币种和交易身份。模拟确认沿用用户及内网两个入口，与微信共用到账事务。Central 保存原交易摘要、支付状态、充电订单、价格快照、券核销及 Outbox。迟到付款保留原单号并登记原路退款，钱包充值写入余额流水及首充活动。[到账入口](../../../backend/rust/apps/central/src/payments.rs) · [到账事务](../../../backend/rust/apps/central/src/payments/repo.rs)
+
+签名 HTTPS 夹具覆盖签名、解密和商户身份错误。实际 Rust 模拟支付确认触发 B8 和 BB、计费及原路退款，原 Go 回调可在同一数据上重放。真实 MySQL 验证了两实例并发回执、资金及券核销故障回滚、迟到付款退款、首充入账、冻结金额保留和真实渠道参数隔离。支付意图创建和预支付尚待迁移，微信真实商户仍待验收。
 
 ## 实施顺序
 

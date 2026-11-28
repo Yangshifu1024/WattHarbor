@@ -317,7 +317,7 @@ async fn profile(
     }
 }
 
-enum AuthError {
+pub(crate) enum AuthError {
     InvalidToken,
     Expired,
     SessionUnavailable,
@@ -326,7 +326,7 @@ enum AuthError {
 }
 
 impl AuthError {
-    fn authenticated_response(self, id: &RequestId) -> Response {
+    pub(crate) fn authenticated_response(self, id: &RequestId) -> Response {
         match self {
             Self::InvalidToken | Self::Expired => {
                 error(id, StatusCode::UNAUTHORIZED, 1001, "登录已失效，请重新登录")
@@ -364,16 +364,34 @@ impl AuthError {
 
 /// 每次请求验证令牌、当前 Redis 会话和用户状态。
 async fn authenticate(service: &Service, token: &str) -> Result<u64, AuthError> {
-    let (user, sid) = service
-        .jwt
+    check_session(&service.db, &service.cache, &service.jwt, token).await
+}
+
+/// 业务入口复用当前用户 JWT、会话与冻结检查。
+pub(crate) async fn require(
+    db: &MySqlPool,
+    cache: &ConnectionManager,
+    jwt: &Jwt,
+    headers: &HeaderMap,
+) -> Result<u64, AuthError> {
+    check_session(db, cache, jwt, bearer(headers)).await
+}
+
+async fn check_session(
+    db: &MySqlPool,
+    cache: &ConnectionManager,
+    jwt: &Jwt,
+    token: &str,
+) -> Result<u64, AuthError> {
+    let (user, sid) = jwt
         .verify(token, Kind::User)
         .ok_or(AuthError::InvalidToken)?;
-    match session::exists(&service.cache, &sid).await {
+    match session::exists(cache, &sid).await {
         Ok(true) => {}
         Ok(false) => return Err(AuthError::Expired),
         Err(_) => return Err(AuthError::SessionUnavailable),
     }
-    match repo::active(&service.db, user).await {
+    match repo::active(db, user).await {
         Ok(true) => Ok(user),
         Ok(false) => Err(AuthError::Frozen),
         Err(_) => Err(AuthError::UserUnavailable),

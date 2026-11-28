@@ -1,0 +1,355 @@
+//! 付款成功入口。已验证的渠道身份和已保存的意图是唯一到账依据。
+
+mod coupon;
+mod repo;
+
+use std::sync::Arc;
+
+use axum::{
+    Extension, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, State, rejection::BytesRejection},
+    http::{HeaderMap, StatusCode},
+    middleware,
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use backend_infra::http::{RequestId, authenticate, respond, token_digest};
+use redis::aio::ConnectionManager;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::MySqlPool;
+use time::{OffsetDateTime, PrimitiveDateTime};
+
+use crate::{
+    jwt::Jwt,
+    payment_channel::{Provider, VerifiedPayment},
+    user,
+};
+
+#[derive(Debug, thiserror::Error)]
+enum Error {
+    #[error("已验证付款与原支付申请不一致")]
+    Conflict,
+    #[error("冻结优惠券无法核销")]
+    Coupon,
+    #[error("充电订单号冲突或设备编号无效")]
+    OrderNumber,
+    #[error("保存到账的数据库操作失败")]
+    Storage(#[from] sqlx::Error),
+    #[error("钱包充值无法入账")]
+    Wallet(#[from] crate::wallet::Error),
+    #[error("钱包充值活动发券失败")]
+    Marketing(#[from] crate::marketing::Error),
+}
+
+#[derive(Default, Serialize)]
+struct Reply {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    charge_order_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    charge_order_no: Option<String>,
+    refund_required: bool,
+    replayed: bool,
+}
+
+#[derive(Clone)]
+pub struct Payments {
+    pool: MySqlPool,
+    cache: ConnectionManager,
+    jwt: Arc<Jwt>,
+    provider: Option<Provider>,
+    app: Option<String>,
+}
+
+impl Payments {
+    pub fn new(
+        pool: MySqlPool,
+        cache: ConnectionManager,
+        jwt: Arc<Jwt>,
+        provider: Option<Provider>,
+        app: Option<String>,
+    ) -> Self {
+        Self {
+            pool,
+            cache,
+            jwt,
+            provider,
+            app,
+        }
+    }
+
+    pub fn public_router(&self) -> Router {
+        match self.provider.as_ref().map(Provider::name) {
+            Some("wechat_direct") => Router::new()
+                .route(
+                    "/api/v1/public/payments/wechat/callback",
+                    post(notified).layer(DefaultBodyLimit::max(1 << 20)),
+                )
+                .with_state(self.clone()),
+            Some("simulation") => Router::new()
+                .route(
+                    "/api/v1/user/development/payments/confirm",
+                    post(confirm_user).layer(DefaultBodyLimit::max(16 << 10)),
+                )
+                .with_state(self.clone()),
+            _ => Router::new(),
+        }
+    }
+
+    pub fn internal_router(&self, token: &str) -> Router {
+        if !matches!(self.provider, Some(Provider::Simulation)) {
+            return Router::new();
+        }
+        Router::new()
+            .route(
+                "/api/v1/internal/payments/simulate-success",
+                post(confirm_intent).layer(DefaultBodyLimit::max(16 << 10)),
+            )
+            .route_layer(middleware::from_fn_with_state(
+                token_digest(token),
+                authenticate,
+            ))
+            .with_state(self.clone())
+    }
+}
+
+async fn notified(
+    State(service): State<Payments>,
+    Extension(id): Extension<RequestId>,
+    headers: HeaderMap,
+    input: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Some(provider) = &service.provider else {
+        return failure(
+            &id,
+            StatusCode::SERVICE_UNAVAILABLE,
+            5003,
+            "payment callback unavailable",
+        );
+    };
+    let Ok(body) = input else {
+        return failure(
+            &id,
+            StatusCode::BAD_REQUEST,
+            3001,
+            "invalid payment notification",
+        );
+    };
+    let Ok(verified) = provider.verify_payment(&headers, &body).await else {
+        return failure(
+            &id,
+            StatusCode::BAD_REQUEST,
+            3001,
+            "invalid payment notification",
+        );
+    };
+    match repo::apply(&service.pool, &verified).await {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(Error::Conflict) => failure(
+            &id,
+            StatusCode::CONFLICT,
+            3001,
+            "payment does not match intent",
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "支付通知到账失败");
+            failure(
+                &id,
+                StatusCode::SERVICE_UNAVAILABLE,
+                5001,
+                "payment persistence unavailable",
+            )
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct SimulationRequest {
+    merchant_order_no: String,
+}
+
+fn simulation(input: Result<Bytes, BytesRejection>) -> Option<String> {
+    let input = input.ok()?;
+    let request: SimulationRequest = serde_json::from_slice(&input).ok()?;
+    (1..=64)
+        .contains(&request.merchant_order_no.len())
+        .then_some(request.merchant_order_no)
+}
+
+async fn confirm_intent(
+    State(service): State<Payments>,
+    Extension(id): Extension<RequestId>,
+    input: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Some(order) = simulation(input) else {
+        return failure(
+            &id,
+            StatusCode::BAD_REQUEST,
+            1005,
+            "invalid simulation request",
+        );
+    };
+    let lookup = sqlx::query_as::<_, (String, Vec<u8>, i64, Option<String>)>(
+        "SELECT i.intent_id, i.openid, i.total_cents, JSON_UNQUOTE(JSON_EXTRACT(p.params_json, '$.provider')) \
+         FROM charge_payment_intent i LEFT JOIN charge_prepay p ON p.payment_order_id = i.payment_order_id \
+         WHERE i.merchant_order_no = ?",
+    ).bind(&order).fetch_optional(&service.pool).await;
+    let (intent, openid, cents, provider) = match lookup {
+        Ok(Some(row)) => row,
+        Ok(None) => return failure(&id, StatusCode::NOT_FOUND, 1004, "payment intent not found"),
+        Err(_) => {
+            return failure(
+                &id,
+                StatusCode::SERVICE_UNAVAILABLE,
+                5001,
+                "payment intent unavailable",
+            );
+        }
+    };
+    if provider
+        .as_deref()
+        .is_some_and(|provider| provider != "simulation")
+    {
+        return failure(
+            &id,
+            StatusCode::CONFLICT,
+            3001,
+            "simulation payment conflict",
+        );
+    }
+    let transaction = format!("SIMTX{intent}");
+    confirm(
+        &service,
+        &id,
+        order,
+        transaction,
+        openid,
+        cents,
+        OffsetDateTime::now_utc(),
+    )
+    .await
+}
+
+async fn confirm_user(
+    State(service): State<Payments>,
+    Extension(id): Extension<RequestId>,
+    headers: HeaderMap,
+    input: Result<Bytes, BytesRejection>,
+) -> Response {
+    let user = match user::require(&service.pool, &service.cache, &service.jwt, &headers).await {
+        Ok(user) => user,
+        Err(error) => return error.authenticated_response(&id),
+    };
+    let Some(order) = simulation(input) else {
+        return failure(
+            &id,
+            StatusCode::BAD_REQUEST,
+            1005,
+            "invalid payment request",
+        );
+    };
+    let lookup = sqlx::query_as::<_, (u64, Vec<u8>, i64, PrimitiveDateTime)>(
+        "SELECT p.id, u.openid, p.total_cents, p.created_at FROM payment_order p \
+         JOIN user u ON u.id = p.user_id AND u.deleted_at IS NULL \
+         WHERE p.order_no = ? AND p.user_id = ? AND p.pay_method = 'wechat' AND p.deleted_at IS NULL LIMIT 1",
+    ).bind(&order).bind(user).fetch_optional(&service.pool).await;
+    let (payment, openid, cents, at) = match lookup {
+        Ok(Some(row)) => row,
+        Ok(None) => return failure(&id, StatusCode::NOT_FOUND, 1004, "payment not found"),
+        Err(_) => {
+            return failure(
+                &id,
+                StatusCode::SERVICE_UNAVAILABLE,
+                5001,
+                "payment unavailable",
+            );
+        }
+    };
+    let params: Result<Option<Option<String>>, _> = sqlx::query_scalar(
+        "SELECT JSON_UNQUOTE(JSON_EXTRACT(params_json, '$.provider')) FROM charge_prepay WHERE payment_order_id = ?",
+    ).bind(payment).fetch_optional(&service.pool).await;
+    if !matches!(params, Ok(Some(Some(provider))) if provider == "simulation") {
+        return failure(
+            &id,
+            StatusCode::CONFLICT,
+            3001,
+            "payment is not a simulated checkout",
+        );
+    }
+    let transaction = format!("SIMH5{order}");
+    confirm(
+        &service,
+        &id,
+        order,
+        transaction,
+        openid,
+        cents,
+        at.assume_utc(),
+    )
+    .await
+}
+
+async fn confirm(
+    service: &Payments,
+    id: &RequestId,
+    order_no: String,
+    transaction: String,
+    openid: Vec<u8>,
+    cents: i64,
+    at: OffsetDateTime,
+) -> Response {
+    let Some(app) = service.app.as_ref().filter(|value| !value.is_empty()) else {
+        return failure(
+            id,
+            StatusCode::SERVICE_UNAVAILABLE,
+            5001,
+            "simulation persistence unavailable",
+        );
+    };
+    let Ok(openid) = String::from_utf8(openid) else {
+        return failure(
+            id,
+            StatusCode::SERVICE_UNAVAILABLE,
+            5001,
+            "simulation persistence unavailable",
+        );
+    };
+    let verified = VerifiedPayment {
+        provider: "simulation",
+        merchant: "local-simulation".into(),
+        app: app.clone(),
+        order_no,
+        transaction,
+        openid,
+        cents,
+        at,
+    };
+    match repo::apply(&service.pool, &verified).await {
+        Ok(reply) => respond(id, StatusCode::OK, 0, "ok", reply),
+        Err(Error::Conflict) => failure(
+            id,
+            StatusCode::CONFLICT,
+            3001,
+            "simulation payment conflict",
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "模拟支付到账失败");
+            failure(
+                id,
+                StatusCode::SERVICE_UNAVAILABLE,
+                5001,
+                "simulation persistence unavailable",
+            )
+        }
+    }
+}
+
+fn failure(id: &RequestId, status: StatusCode, code: u16, message: &str) -> Response {
+    respond(id, status, code, message, Value::Null)
+}
+
+fn payment_now() -> PrimitiveDateTime {
+    let utc = OffsetDateTime::now_utc();
+    PrimitiveDateTime::new(utc.date(), utc.time())
+}

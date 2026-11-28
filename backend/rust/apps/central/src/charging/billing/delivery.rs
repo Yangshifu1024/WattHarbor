@@ -7,13 +7,13 @@ use serde_json::{Value, json};
 use sqlx::{MySql, MySqlPool, Row, Transaction, types::Json};
 use time::PrimitiveDateTime;
 
-use super::{Error, calculation_number, campaign, event_id_for, pricing::Fee, source, utc_now};
+use super::{Error, calculation_number, event_id_for, pricing::Fee, source, utc_now};
 use crate::{
     charging::{
         funding::{self, Refund},
         lifecycle,
     },
-    outbox, wallet,
+    marketing, outbox, wallet,
 };
 
 #[derive(Deserialize)]
@@ -131,7 +131,18 @@ async fn apply(pool: &MySqlPool, id: u64) -> Result<bool, Error> {
         sqlx::query("UPDATE charge_order SET electric_cents = ?, service_cents = ?, total_cents = ? WHERE id = ?")
             .bind(frozen.fee.electric_cents).bind(frozen.fee.service_cents).bind(frozen.fee.total_cents)
             .bind(id).execute(&mut *tx).await?;
-        campaign::apply(&mut tx, user, &order_no, frozen.fee.total_cents, now).await?;
+        let event_key = format!("order:{order_no}");
+        for trigger in ["threshold_redeem", "holiday"] {
+            marketing::grant_for(
+                &mut tx,
+                trigger,
+                user,
+                &event_key,
+                frozen.fee.total_cents,
+                now,
+            )
+            .await?;
+        }
         refund_surplus(&mut tx, &source, &frozen, &payment, wallet.as_mut()).await?;
         settled(&mut tx, &source, &frozen, payment.paid, now).await?;
     }

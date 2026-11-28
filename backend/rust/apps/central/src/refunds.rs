@@ -1,6 +1,5 @@
 //! 扫描已批准的渠道退款。渠道确认前保留原编号与资金预占。
 
-mod provider;
 mod repo;
 
 use std::time::Duration;
@@ -16,9 +15,7 @@ use sqlx::MySqlPool;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
 
-use provider::Provider;
-
-pub use provider::{Mode, WechatConfig};
+use crate::payment_channel::Provider;
 
 #[derive(Clone)]
 pub struct Refunds {
@@ -27,16 +24,8 @@ pub struct Refunds {
 }
 
 impl Refunds {
-    pub async fn new(
-        pool: MySqlPool,
-        mode: Mode,
-        app: Option<&str>,
-        wechat: WechatConfig,
-    ) -> Result<Self> {
-        Ok(Self {
-            pool,
-            provider: mode.provider(app, wechat).await?,
-        })
+    pub fn new(pool: MySqlPool, provider: Option<Provider>) -> Self {
+        Self { pool, provider }
     }
 
     pub fn router(&self, token: &str) -> Router {

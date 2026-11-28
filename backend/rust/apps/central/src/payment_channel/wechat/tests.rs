@@ -70,6 +70,7 @@ async fn signed_refund_transport() -> Result<()> {
         .build()?;
     let client = Wechat::configured(
         "90001".into(),
+        "wxmock".into(),
         "A100".into(),
         b"0123456789abcdef0123456789abcdef",
         &mock.dir.path().join("merchant-key.pem"),
@@ -93,6 +94,43 @@ async fn signed_refund_transport() -> Result<()> {
     assert_eq!(query.status, "SUCCESS");
     assert_eq!(query.refund_id, "wx-ready");
     assert!(query.success_at.is_some());
+
+    let verifier = &client;
+    let notify = |scenario: &'static str| async move {
+        verifier
+            .send(
+                Method::GET,
+                &["v3", "local-test", "notify", scenario],
+                "",
+                Some("1ABC"),
+            )
+            .await
+    };
+    let notification = notify("valid").await?;
+    let paid = client
+        .verify_payment(&notification.headers, &notification.body)
+        .await?;
+    assert_eq!(paid.order_no, "P10001");
+    assert_eq!(paid.transaction, "420000000001");
+    assert_eq!(paid.openid, "test-payer");
+    assert_eq!(paid.cents, 300);
+    for scenario in [
+        "wrong-merchant",
+        "wrong-app",
+        "wrong-state",
+        "wrong-currency",
+        "wrong-tag",
+        "unsigned",
+    ] {
+        let notification = notify(scenario).await?;
+        assert!(
+            client
+                .verify_payment(&notification.headers, &notification.body)
+                .await
+                .is_err(),
+            "{scenario}"
+        );
+    }
 
     for invalid in [
         "TAMPER", "UNSIGNED", "STALE", "DOUBLE", "UNCLEAR", "CURRENCY",
