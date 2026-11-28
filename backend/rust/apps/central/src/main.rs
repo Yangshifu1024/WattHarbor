@@ -6,6 +6,7 @@ mod audit;
 mod card;
 mod charging;
 mod discovery;
+mod feedback;
 mod jwt;
 mod marketing;
 mod migrations;
@@ -20,6 +21,7 @@ mod snowflake;
 mod stations;
 mod user;
 mod wallet;
+mod web_url;
 
 use std::path::PathBuf;
 

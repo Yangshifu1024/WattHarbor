@@ -3,6 +3,7 @@
 mod bills;
 mod cards;
 mod coupons;
+mod feedback;
 mod invoice;
 mod nickname;
 mod order_curve;
@@ -157,6 +158,10 @@ pub fn router(
             get(order_curve::historical),
         )
         .route("/api/v1/user/charge/{order_no}", get(order_detail::detail))
+        .route(
+            "/api/v1/user/charge/{order_id}/feedback",
+            post(feedback::submit).layer(DefaultBodyLimit::max(32 << 10)),
+        )
         .route("/api/v1/user/wallet/balance", get(wallet_view::balance))
         .route("/api/v1/user/wallet/txns", get(wallet_view::transactions))
         .route("/api/v1/user/wallet/recharges", get(wallet_view::recharges))

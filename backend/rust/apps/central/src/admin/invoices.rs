@@ -16,7 +16,6 @@ use axum::{
     routing::{get, post},
 };
 use backend_infra::http::{RequestId, respond};
-use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Row, mysql::MySqlRow};
@@ -25,7 +24,7 @@ use time::{OffsetDateTime, PrimitiveDateTime};
 use super::{
     Service, bad_request, client_ip, failure, require_permission, resource, resource_input,
 };
-use crate::audit::Actor;
+use crate::{audit::Actor, web_url::valid_https_url};
 
 const PERMISSION: &str = "invoice.review";
 
@@ -134,7 +133,7 @@ async fn decide(
     let url = input.invoice_url.as_deref().unwrap_or_default();
     let reason = input.reason.as_deref().unwrap_or_default();
     let valid = match action {
-        Action::Approve => invoice_url(url),
+        Action::Approve => valid_https_url(url),
         Action::Reject => !reason.trim().is_empty() && reason.chars().count() <= 255,
     };
     if !valid {
@@ -161,22 +160,6 @@ async fn decide(
         ),
         Err(cause) => resource_failure(&id, cause),
     }
-}
-
-fn invoice_url(value: &str) -> bool {
-    if value.len() > 512 || value.trim() != value || value.chars().any(char::is_control) {
-        return false;
-    }
-    let Some(authority) = value
-        .split_once("://")
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("https"))
-        .and_then(|(_, tail)| tail.split(['/', '?', '#']).next())
-    else {
-        return false;
-    };
-    !authority.is_empty()
-        && !authority.contains(['@', '\\'])
-        && Url::parse(value).is_ok_and(|url| url.host().is_some())
 }
 
 fn resource_failure(id: &RequestId, cause: review::Error) -> Response {
