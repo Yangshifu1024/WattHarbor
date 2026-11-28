@@ -119,7 +119,7 @@ impl Coupon {
     }
 }
 
-pub(super) fn valid_name(name: &str) -> bool {
+fn valid_name(name: &str) -> bool {
     !name.trim().is_empty() && name.chars().count() <= 128
 }
 
@@ -145,6 +145,7 @@ struct GrantReply {
 }
 
 pub(super) enum Error {
+    Input(&'static str),
     Conflict,
     Auth(super::Error),
     Storage(sqlx::Error),
@@ -338,6 +339,7 @@ async fn grant(
 pub(super) fn response<T: Serialize>(id: &RequestId, result: Result<T, Error>) -> Response {
     let (status, code, message) = match result {
         Ok(value) => return respond(id, StatusCode::OK, 0, "ok", value),
+        Err(Error::Input(message)) => return bad_request(id, message),
         Err(Error::Conflict) => (
             StatusCode::CONFLICT,
             2009,

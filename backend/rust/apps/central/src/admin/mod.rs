@@ -1,6 +1,7 @@
 //! 管理员登录、二次验证和实时认证。
 
 mod accounts;
+mod activities;
 mod announcements;
 mod audit_log;
 mod coupons;
@@ -171,6 +172,7 @@ pub fn router(
         .merge(device_imports::routes())
         .merge(pricing::routes())
         .merge(coupons::routes())
+        .merge(activities::routes())
         .route("/api/v1/admin/audit-logs", get(audit_log::list))
         .route("/api/v1/admin/diagnostics", get(diagnostics::read))
         .route("/api/v1/admin/payment-orders", get(payment_orders::list))
