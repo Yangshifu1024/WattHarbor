@@ -6,6 +6,7 @@ mod end_events;
 mod evidence;
 mod faults;
 mod process;
+mod provision;
 mod sessions;
 mod settlement;
 mod start;
@@ -104,6 +105,10 @@ pub fn router(
         )
         .route("/api/v1/internal/scan/resolve", get(status::scan))
         .route("/api/v1/internal/device-summaries", get(status::summaries))
+        .route(
+            "/api/v1/internal/devices/provision",
+            post(provision::request).layer(DefaultBodyLimit::max(64 << 10)),
+        )
         .route(
             "/api/v1/internal/vendors",
             get(vendors::list)

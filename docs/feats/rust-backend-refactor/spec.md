@@ -328,7 +328,13 @@ Gateway 经 `CENTRAL_INTERNAL_URL` 和服务令牌复查订单授权，先保存
 
 真实 MySQL 和 HTTP 验证覆盖唯一键竞争、转义关键词、分页去重、启用时刻及历史设备引用。
 
-待办包括 Gateway 的设备开通、在线卡，以及 Central 的业务迁移。
+### Gateway 设备批量开通实施记录
+
+设备开通在同一事务登记厂商、首次请求、设备及全部端口。重试核对首次请求及已保存的归属，保留订单外的设备运行状态。厂商配置与设备开通在同一行上互斥，现有 DC589 上限仍为 20 端口。[批量开通接口](../../../backend/rust/apps/gateway/src/http_api/provision.rs)
+
+真实 MySQL 和 HTTP 验证覆盖整批回滚、并发重放、最大无符号站点 ID、端口编号和二维码。通过 `performance_schema` 确认开通等待厂商锁，厂商禁用提交后开通被拒绝。
+
+待办包括 Gateway 的在线卡、其他协议回执及运维任务，以及 Central 的业务迁移。
 
 ## 实施顺序
 
