@@ -275,12 +275,6 @@ async fn exchange(
                 )
                 .await?;
             }
-            platform::HEARTBEAT_SETTING_REPLY => {
-                // 兼容 Go 对畸形 A7 保留连接并记录默认结果值的行为。
-                let accepted = platform::heartbeat_setting_accepted(&frame).unwrap_or(true);
-                repo::record_event(db, board, &frame, Event::HeartbeatSetting { accepted }, now)
-                    .await?;
-            }
             protocol_dc589::FAULT => {
                 let report = platform::parse_fault(&frame)?;
                 repo::record_event(
@@ -346,7 +340,26 @@ async fn exchange(
                 )
                 .await?;
             }
-            command => tracing::debug!(%command, "设备指令暂未接入"),
+            platform::REMOTE_CONTROL_RESULT => {
+                let code = platform::remote_result(&frame)?;
+                repo::record_event(db, board, &frame, Event::Remote { code }, now).await?;
+            }
+            platform::BAND_REPORT => {
+                let meter = platform::band_meter(&frame)?;
+                let event = Event::Band {
+                    id: uuid::Uuid::new_v4(),
+                    meter: &meter,
+                };
+                repo::record_event(db, board, &frame, event, now).await?;
+            }
+            command => {
+                if let Some(code) = platform::config_result(&frame) {
+                    repo::record_event(db, board, &frame, Event::Configuration { code }, now)
+                        .await?;
+                } else {
+                    tracing::debug!(%command, "设备指令暂未接入");
+                }
+            }
         }
         read_by = Instant::now() + Duration::from_secs(u64::from(period) * 3);
     }

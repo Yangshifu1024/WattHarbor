@@ -340,7 +340,11 @@ Gateway 接收 B6 和 D0，为每次接收分配事件 UUID，并在设备事件
 
 Go 字节夹具和真实 TCP、MySQL、HTTP 验证覆盖重复刷卡独立接收、无效零卡号、并发冻结、退避、回复续送及离线错误。
 
-待办包括 Gateway 的其他协议回执及运维任务，以及 Central 的业务迁移。
+### Gateway 配置回执与分档上报实施记录
+
+Gateway 保存 A3 远程控制结果、A7/C4/C6/E1 配置回执及 C2 分档上报。畸形配置回执仍保留原始报文和旧版诊断码，设备连接可继续使用。相同 C2 报文在不同接收时刻保留独立事件，沿用剩余时间以秒、功率以分瓦入库。[协议解析](../../../backend/rust/crates/protocol-dc589/src/platform/notices.rs)
+
+Go 字节夹具、Rust 工作区测试和真实 TCP/MySQL 验证覆盖配置拒绝、畸形回执后的校时、C2 的两个独立事件及其 Outbox。待办包括 Gateway 的运维任务及 Central 业务迁移。
 
 ## 实施顺序
 

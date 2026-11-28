@@ -329,12 +329,61 @@ fn band_report_matches_go_encoder() {
         minutes_after: 90,
         power_deciwatts: 2000,
     };
+    let raw = wire("EE11C2000000000000010164005A0002D00738");
+    assert_eq!(encode(&charging_band(&report).unwrap()).unwrap(), raw);
+    let mut frame = decode(&raw).unwrap();
     assert_eq!(
-        encode(&charging_band(&report).unwrap()).unwrap(),
-        wire("EE11C2000000000000010164005A0002D00738")
+        platform::band_meter(&frame).unwrap(),
+        PortMeter {
+            port: 1,
+            remaining_seconds: 5400,
+            charged_seconds: 0,
+            remaining_wh: 0,
+            charged_wh: 0,
+            power_deciwatts: 2000,
+        }
     );
+    frame.data[0] = 0;
+    assert!(platform::band_meter(&frame).is_err());
     report.band_after = 6;
     assert!(charging_band(&report).is_err());
+}
+
+#[test]
+fn platform_notice_result_codes_match_go_adapter() {
+    let mut remote = Frame {
+        command: 0xa3,
+        session: [0; 6],
+        data: vec![0x12, 0x34],
+    };
+    assert_eq!(platform::remote_result(&remote).unwrap(), 0x34);
+    assert_eq!(platform::config_result(&remote), None);
+    remote.data.pop();
+    assert!(platform::remote_result(&remote).is_err());
+
+    let cases: &[(u8, &[u8], u8)] = &[
+        (0xa7, &[], 0),
+        (0xa7, &[1], 1),
+        (0xc4, &[7], 7),
+        (0xc4, &[], 255),
+        (0xc6, &[0; 33], 0),
+        (0xc6, &[0; 32], 255),
+        (0xe1, &[0, 0, 125, 0, 0, 0], 0),
+        (0xe1, &[0, 0, 0xf1, 0xff, 0, 0], 1),
+        (0xe1, &[2, 1, 0, 0, 1, 0], 1),
+        (0xe1, &[1, 1, 125, 0, 0, 0], 255),
+    ];
+    for &(command, data, expected) in cases {
+        assert_eq!(
+            platform::config_result(&Frame {
+                command,
+                session: [0; 6],
+                data: data.to_vec()
+            }),
+            Some(expected),
+            "{command:#x} {data:?}"
+        );
+    }
 }
 
 #[test]

@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use protocol_dc589::{
-    Frame,
+    Frame, PortMeter,
     platform::{EndReport, Heartbeat, Registration},
 };
 use serde_json::{Value, json};
@@ -74,8 +74,12 @@ pub enum Event<'a> {
     Heartbeat(&'a Heartbeat),
     /// A8 校时。提交后才能向设备回复。
     Clock,
-    /// A7 心跳设置结果。
-    HeartbeatSetting { accepted: bool },
+    /// A7/C4/C6/E1 配置回执，保留固件的拒绝码。
+    Configuration { code: u8 },
+    /// A3 远程控制应答。
+    Remote { code: u8 },
+    /// C2 上报每个档位的变化，即使两次采样的报文相同。
+    Band { id: Uuid, meter: &'a PortMeter },
     /// C0 故障报告，原始端口号及故障码由告警服务解释。
     Fault { port: u8, code: u8 },
     /// B8 启动执行结果。
@@ -103,7 +107,9 @@ pub async fn record_event(
     let event_type = match &event {
         Event::Heartbeat(_) => "heartbeat",
         Event::Clock => "time_sync",
-        Event::HeartbeatSetting { .. } => "config_result",
+        Event::Configuration { .. } => "config_result",
+        Event::Remote { .. } => "remote_result",
+        Event::Band { .. } => "telemetry",
         Event::Fault { .. } => "fault",
         Event::Start { .. } => "start_result",
         Event::Stop { .. } => "stop_result",
@@ -129,7 +135,7 @@ pub async fn record_event(
         hash.update(&received);
     }
     let key = match event {
-        Event::Card { id, .. } => id.to_string(),
+        Event::Band { id, .. } | Event::Card { id, .. } => id.to_string(),
         _ => hex::encode(hash.finalize()),
     };
     let data = event_json(device, frame, event_type, &received, &event);
@@ -143,6 +149,7 @@ pub async fn record_event(
         .bind(match event {
             Event::Fault { port, .. } | Event::Start { port, .. } | Event::Stop { port, .. } => port,
             Event::End(report) => report.port,
+            Event::Band { meter, .. } => meter.port,
             Event::Card { port, .. } => port.unwrap_or(0),
             _ => 0,
         })
@@ -173,15 +180,15 @@ pub async fn record_event(
                     .await
                     .context("应用停止回执")?
             }
-            Event::End(_) => {
-                // 与软删除设备串行。结束上报确认只确认收件，不释放端口。
+            Event::End(_) | Event::Band { .. } => {
+                // 与软删除设备串行。收到结束报告或分档上报不改变端口占用。
                 sqlx::query_scalar::<_, u64>(
                     "SELECT id FROM device WHERE live_device_id = ? FOR UPDATE",
                 )
                 .bind(device)
                 .fetch_one(&mut *tx)
                 .await
-                .context("核验结束报告的设备")?;
+                .context("核验充电报告的设备")?;
             }
             _ => {}
         }
@@ -236,27 +243,22 @@ fn event_json(
                 data["TemperatureC"] = json!(sample.device.temperature_c);
                 data["PortStates"] = json!(STANDARD.encode(&sample.port_states));
                 if !sample.meters.is_empty() {
-                    data["ChargingPorts"] = Value::Array(
-                        sample
-                            .meters
-                            .iter()
-                            .map(|meter| {
-                                json!({
-                                    "Port": meter.port, "RemainingSecs": meter.remaining_seconds,
-                                    "ChargedSeconds": meter.charged_seconds,
-                                    "RemainingMWh": u32::from(meter.remaining_wh) * 1000,
-                                    "ChargedMWh": u32::from(meter.charged_wh) * 1000,
-                                    "PowerDeciWatts": meter.power_deciwatts,
-                                })
-                            })
-                            .collect(),
-                    );
+                    data["ChargingPorts"] =
+                        Value::Array(sample.meters.iter().map(meter_json).collect());
                 }
             }
         }
-        Event::HeartbeatSetting { accepted } => {
+        Event::Configuration { code } => {
             data["Signal"] = json!(frame.command);
-            data["ResultCode"] = json!(u8::from(!accepted));
+            data["ResultCode"] = json!(code);
+        }
+        Event::Remote { code } => {
+            data["ResultCode"] = json!(code);
+        }
+        Event::Band { meter, .. } => {
+            data["Port"] = json!(meter.port);
+            data["PowerDeciWatts"] = json!(meter.power_deciwatts);
+            data["ChargingPorts"] = json!([meter_json(meter)]);
         }
         Event::Fault { port, code } => {
             data["Port"] = json!(port);
@@ -296,6 +298,16 @@ fn event_json(
         Event::Clock => {}
     }
     data
+}
+
+fn meter_json(meter: &PortMeter) -> Value {
+    json!({
+        "Port": meter.port, "RemainingSecs": meter.remaining_seconds,
+        "ChargedSeconds": meter.charged_seconds,
+        "RemainingMWh": u32::from(meter.remaining_wh) * 1000,
+        "ChargedMWh": u32::from(meter.charged_wh) * 1000,
+        "PowerDeciWatts": meter.power_deciwatts,
+    })
 }
 
 /// 记录接收时间与已提供的信号和端口读数。状态值不修改端口占用。
