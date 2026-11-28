@@ -99,6 +99,16 @@ impl Registry {
             .contains_key(board)
     }
 
+    /// 提供重试扫描使用的当前设备快照，下发前仍须校验在线和订单归属。
+    pub fn online_devices(&self) -> Vec<String> {
+        self.sessions
+            .lock()
+            .expect("设备会话注册表锁未中毒")
+            .keys()
+            .cloned()
+            .collect()
+    }
+
     /// 有界入队并等待写入结果。超时的命令可能已触发执行，由上层安排补偿。
     pub async fn send(&self, board: &str, frame: Frame) -> Result<()> {
         let sender = self

@@ -15,7 +15,7 @@ use sqlx::MySqlPool;
 
 use crate::{
     central::Client,
-    commands::{self, AuthorizedStart, StartError},
+    commands::{self, AuthorizedStart, CommandError},
     device::Registry,
 };
 
@@ -64,7 +64,7 @@ pub(super) async fn request(
         .await;
     match result {
         Ok(Ok(reply)) => respond(&id, StatusCode::ACCEPTED, 0, "accepted", reply),
-        Ok(Err(StartError::Conflict)) => unavailable(&id, StatusCode::CONFLICT),
+        Ok(Err(CommandError::Conflict)) => unavailable(&id, StatusCode::CONFLICT),
         Ok(Err(error)) => {
             tracing::warn!(error = %format_args!("{error:#}"), "启动请求执行失败");
             unavailable(&id, StatusCode::SERVICE_UNAVAILABLE)

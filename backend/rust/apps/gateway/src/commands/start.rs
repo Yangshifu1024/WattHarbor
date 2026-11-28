@@ -10,6 +10,8 @@ use uuid::Uuid;
 
 use crate::device::Registry;
 
+use super::CommandError;
+
 /// 启动授权包含已冻结的设备额度、订单身份和在线卡信息。
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -35,16 +37,6 @@ pub struct StartReply {
     device_acknowledged: bool,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum StartError {
-    #[error("启动授权或端口占用冲突")]
-    Conflict,
-    #[error("启动命令存储失败")]
-    Storage(#[from] sqlx::Error),
-    #[error("准备启动命令失败")]
-    Dependency(#[from] anyhow::Error),
-}
-
 struct Reservation {
     command_id: String,
     status: String,
@@ -57,7 +49,7 @@ pub async fn start(
     pool: &MySqlPool,
     registry: &Registry,
     mut paid: AuthorizedStart,
-) -> Result<StartReply, StartError> {
+) -> Result<StartReply, CommandError> {
     paid.normalize()?;
     let wire = paid.wire()?;
     let _operation = registry.operation(&paid.device_id).await;
@@ -74,7 +66,7 @@ pub async fn start(
                     prepare_compensation(pool, &command.command_id),
                 )
                 .await
-                .map_err(|error| StartError::Dependency(error.into()))??;
+                .map_err(|error| CommandError::Dependency(error.into()))??;
                 command.status = "stopping".to_owned();
                 if mark_stop_sent(pool, &command.command_id).await? {
                     let _ = registry.send(&paid.device_id, command.stop).await;
@@ -101,7 +93,7 @@ async fn reserve(
     pool: &MySqlPool,
     paid: &AuthorizedStart,
     wire: &StartCommand,
-) -> Result<Reservation, StartError> {
+) -> Result<Reservation, CommandError> {
     if let Some(command) = known(pool, paid, wire).await? {
         return Ok(command);
     }
@@ -115,7 +107,7 @@ async fn reserve(
     let Some((port_id, port_code)) = port else {
         // 其他进程可能刚占用了同一订单，结束旧事务后再次按授权身份读取。
         tx.rollback().await?;
-        return known(pool, paid, wire).await?.ok_or(StartError::Conflict);
+        return known(pool, paid, wire).await?.ok_or(CommandError::Conflict);
     };
     let command_id = Uuid::new_v4().to_string();
     let stop_id = Uuid::new_v4().to_string();
@@ -134,7 +126,7 @@ async fn reserve(
     let reserved = sqlx::query("UPDATE device_port SET current_order_id = ? WHERE id = ? AND status = 'idle' AND current_order_id IS NULL")
         .bind(&paid.order_no).bind(port_id).execute(&mut *tx).await?;
     if reserved.rows_affected() != 1 {
-        return Err(StartError::Conflict);
+        return Err(CommandError::Conflict);
     }
     let insert = sqlx::query(
         "INSERT INTO charge_command (command_id, stop_command_id, charge_order_id, payment_order_id, order_no, user_id, \
@@ -155,7 +147,7 @@ async fn reserve(
                 .is_some_and(|error| error.is_unique_violation()) =>
         {
             tx.rollback().await?;
-            known(pool, paid, wire).await?.ok_or(StartError::Conflict)
+            known(pool, paid, wire).await?.ok_or(CommandError::Conflict)
         }
         Err(error) => Err(error.into()),
     }
@@ -166,7 +158,7 @@ async fn known(
     pool: &MySqlPool,
     paid: &AuthorizedStart,
     wire: &StartCommand,
-) -> Result<Option<Reservation>, StartError> {
+) -> Result<Option<Reservation>, CommandError> {
     let row = sqlx::query(
         "SELECT command_id, CAST(status AS CHAR) AS status, charge_order_id, payment_order_id, user_id, device_id, \
          port_no, charge_mode, quantity, consumer_type, card_number, card_balance_units, session_id, stop_session_id \
@@ -186,7 +178,7 @@ async fn known(
         || row.try_get::<u32, _>("card_number")? != paid.card_number
         || row.try_get::<u16, _>("card_balance_units")? != paid.card_balance_units
     {
-        return Err(StartError::Conflict);
+        return Err(CommandError::Conflict);
     }
     let start = from_hex(row.try_get("session_id")?)?;
     let stop = from_hex(row.try_get("stop_session_id")?)?;
@@ -199,10 +191,10 @@ async fn known(
     )?))
 }
 
-fn from_hex(encoded: Option<String>) -> Result<[u8; 6], StartError> {
+pub(super) fn from_hex(encoded: Option<String>) -> Result<[u8; 6], CommandError> {
     let mut result = [0; 6];
-    let encoded = encoded.ok_or(StartError::Conflict)?;
-    hex::decode_to_slice(encoded, &mut result).map_err(|_| StartError::Conflict)?;
+    let encoded = encoded.ok_or(CommandError::Conflict)?;
+    hex::decode_to_slice(encoded, &mut result).map_err(|_| CommandError::Conflict)?;
     Ok(result)
 }
 
@@ -212,9 +204,9 @@ fn reservation(
     start_session: [u8; 6],
     stop_session: [u8; 6],
     wire: &StartCommand,
-) -> Result<Reservation, StartError> {
-    let start = platform::start_frame(start_session, wire).map_err(|_| StartError::Conflict)?;
-    let stop = platform::stop_frame(stop_session, wire.port).map_err(|_| StartError::Conflict)?;
+) -> Result<Reservation, CommandError> {
+    let start = platform::start_frame(start_session, wire).map_err(|_| CommandError::Conflict)?;
+    let stop = platform::stop_frame(stop_session, wire.port).map_err(|_| CommandError::Conflict)?;
     Ok(Reservation {
         command_id,
         status,
@@ -240,7 +232,7 @@ async fn mark_stop_sent(pool: &MySqlPool, id: &str) -> Result<bool, sqlx::Error>
 }
 
 impl AuthorizedStart {
-    fn normalize(&mut self) -> Result<(), StartError> {
+    fn normalize(&mut self) -> Result<(), CommandError> {
         if self.consumer_type == 0 {
             self.consumer_type = 2;
         }
@@ -257,18 +249,18 @@ impl AuthorizedStart {
             || (self.consumer_type == 3 && self.card_number == 0)
             || (self.consumer_type == 2 && (self.card_number != 0 || self.card_balance_units != 0))
         {
-            return Err(StartError::Conflict);
+            return Err(CommandError::Conflict);
         }
         Ok(())
     }
 
-    fn wire(&self) -> Result<StartCommand, StartError> {
+    fn wire(&self) -> Result<StartCommand, CommandError> {
         let digits = format!("{:016}", self.charge_order_id);
         let mut order = [0; 8];
         if digits.len() != 16 {
-            return Err(StartError::Conflict);
+            return Err(CommandError::Conflict);
         }
-        hex::decode_to_slice(digits, &mut order).map_err(|_| StartError::Conflict)?;
+        hex::decode_to_slice(digits, &mut order).map_err(|_| CommandError::Conflict)?;
         Ok(StartCommand {
             port: self.port_no,
             order,

@@ -9,6 +9,7 @@ mod sessions;
 mod settlement;
 mod start;
 mod status;
+mod stop;
 mod sync;
 
 use std::{borrow::Cow, sync::Arc};
@@ -72,6 +73,7 @@ pub fn router(
         .route("/api/v1/internal/end-events", get(end_events::list))
         .route("/api/v1/internal/start-results", get(sync::list))
         .route("/api/v1/internal/charge-orders/start", post(start::request))
+        .route("/api/v1/internal/charge-orders/stop", post(stop::request))
         .route(
             "/api/v1/internal/start-results/mark-reported",
             post(sync::mark),

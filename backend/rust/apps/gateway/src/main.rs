@@ -183,11 +183,12 @@ async fn main() -> Result<()> {
         mysql.clone(),
         connections,
         latest,
-        registry,
+        registry.clone(),
         stop.clone(),
         stop_devices,
     ));
     services.spawn(outbox::run(mysql.clone(), redis, stop.clone()));
+    services.spawn(commands::retry_stops(mysql.clone(), registry, stop.clone()));
     let mut result = tokio::select! {
         result = shutdown() => result,
         exiting = services.join_next() => exiting.expect("已启动 Gateway 服务任务").context("Gateway 服务任务未正常退出").and_then(|result| result),

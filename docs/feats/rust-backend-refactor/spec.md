@@ -310,7 +310,13 @@ Gateway 经 `CENTRAL_INTERNAL_URL` 和服务令牌复查订单授权，先保存
 
 用 HTTP 授权测试服务及真实 MySQL 验证拒绝授权、身份不符、离线恢复、并发启动与端口冲突。真实 Rust Simulator 收到 B7 并回报 B8。Go 字节夹具覆盖平台发出的 B7、B9。
 
-待办包括 Gateway 的用户停机、停止补偿及重试、设备开通、在线卡，以及 Central 的业务迁移。
+### Gateway 用户停机及重发实施记录
+
+首次停机核对 Central 用户授权及原启动命令、设备、端口和订单占用，提交停止命令后才发送 B9。重复停机沿用原命令及会话。每五秒扫描到期任务，在线及占用过滤位于批量限制前，发送前再次核对占用和重发时限。[用户停机](../../../backend/rust/apps/gateway/src/commands/stop.rs)
+
+真实 MySQL 和 TCP 测试覆盖原用户校验、离线恢复、同会话重发和端口换单。使用授权测试服务和真实 Rust Simulator 验证了 B7/B8、B9/BA、BB/BC。
+
+待办包括 Gateway 的停止补偿及重试、设备开通、在线卡，以及 Central 的业务迁移。
 
 ## 实施顺序
 
