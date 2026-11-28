@@ -3,6 +3,7 @@
 mod curve;
 mod evidence;
 mod process;
+mod status;
 
 use std::{borrow::Cow, sync::Arc};
 
@@ -54,6 +55,8 @@ pub fn router(pool: MySqlPool, token: String, latest: Arc<LatestSamples>) -> Rou
             get(evidence::single),
         )
         .route("/api/v1/internal/charging-evidence", post(evidence::batch))
+        .route("/api/v1/internal/scan/resolve", get(status::scan))
+        .route("/api/v1/internal/device-summaries", get(status::summaries))
         .route_layer(middleware::from_fn_with_state(expected, authenticate))
         .with_state(pool)
         .layer(Extension(latest))
@@ -164,6 +167,13 @@ impl<'a> Parameters<'a> {
         self.0
             .iter()
             .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_ref())
+    }
+
+    fn values<'b>(&'b self, key: &'b str) -> impl Iterator<Item = &'b str> + 'b {
+        self.0
+            .iter()
+            .filter(move |(name, _)| name == key)
             .map(|(_, value)| value.as_ref())
     }
 }
