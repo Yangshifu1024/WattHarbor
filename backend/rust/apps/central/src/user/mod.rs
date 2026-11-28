@@ -1,16 +1,14 @@
 //! 用户登录、刷新、注销与档案服务。
 
-mod jwt;
 mod nickname;
 mod phone;
 mod repo;
 mod session;
 mod wechat;
 
-pub use jwt::Jwt;
-
 use std::sync::Arc;
 
+use crate::jwt::{ACCESS_SECONDS, Jwt, Kind};
 use anyhow::{Context, Result};
 use axum::{
     Extension, Router,
@@ -22,7 +20,6 @@ use axum::{
 };
 use backend_infra::http::{RequestId, respond};
 use clap::ValueEnum;
-use jwt::ACCESS_SECONDS;
 use redis::aio::ConnectionManager;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -89,7 +86,7 @@ struct Service {
     login: Login,
 }
 
-pub fn router(db: MySqlPool, cache: ConnectionManager, jwt: Jwt, login: Login) -> Router {
+pub fn router(db: MySqlPool, cache: ConnectionManager, jwt: Arc<Jwt>, login: Login) -> Router {
     Router::new()
         .route(
             "/api/v1/user/auth/login",
@@ -110,7 +107,7 @@ pub fn router(db: MySqlPool, cache: ConnectionManager, jwt: Jwt, login: Login) -
         .with_state(Service {
             db,
             cache,
-            jwt: Arc::new(jwt),
+            jwt,
             login,
         })
 }
@@ -232,7 +229,7 @@ async fn refresh(
             );
         }
     };
-    match repo::active(&service.db, rotated.user_id).await {
+    match repo::active(&service.db, rotated.record.uid.0).await {
         Ok(true) => {}
         Ok(false) => {
             let _ = session::revoke(&service.cache, &rotated.refresh).await;
@@ -249,8 +246,8 @@ async fn refresh(
     }
     match signed_session(
         &service,
-        rotated.user_id,
-        &rotated.openid,
+        rotated.record.uid.0,
+        &rotated.record.openid,
         &rotated.sid,
         rotated.refresh,
     )
@@ -274,7 +271,7 @@ async fn signed_session(
     sid: &str,
     refresh: String,
 ) -> Option<SessionReply> {
-    match service.jwt.sign(id, openid, sid) {
+    match service.jwt.sign_user(id, openid, sid) {
         Ok(access) => Some(SessionReply::new(access, refresh)),
         Err(_) => {
             let _ = session::revoke(&service.cache, &refresh).await;
@@ -367,7 +364,10 @@ impl AuthError {
 
 /// 每次请求验证令牌、当前 Redis 会话和用户状态。
 async fn authenticate(service: &Service, token: &str) -> Result<u64, AuthError> {
-    let (user, sid) = service.jwt.verify(token).ok_or(AuthError::InvalidToken)?;
+    let (user, sid) = service
+        .jwt
+        .verify(token, Kind::User)
+        .ok_or(AuthError::InvalidToken)?;
     match session::exists(&service.cache, &sid).await {
         Ok(true) => {}
         Ok(false) => return Err(AuthError::Expired),

@@ -1,17 +1,27 @@
 //! 组装 Central 的资源及 HTTP 监听器。
 
-use std::{net::SocketAddr, path::PathBuf, time::Duration};
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, ensure};
 use axum::{Router, extract::State, http::StatusCode, middleware, routing::get};
 use backend_infra::{http::trace, mysql, redis_stream};
 use clap::Args;
+use ipnet::IpNet;
 use redis::aio::ConnectionManager;
 use sqlx::MySqlPool;
 use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 use tokio_util::sync::CancellationToken;
 
-use crate::user::{self, LoginMode};
+use crate::{
+    admin,
+    jwt::Jwt,
+    user::{self, LoginMode},
+};
 
 #[derive(Args)]
 pub struct Config {
@@ -42,6 +52,9 @@ pub struct Config {
     wechat_app_id: Option<String>,
     #[arg(long, env = "WECHAT_SECRET", hide = true, hide_env_values = true)]
     wechat_secret: Option<String>,
+    /// 逗号分隔的受信代理 IP 或网段，默认忽略所有转发头。
+    #[arg(long, env = "ADMIN_TRUSTED_PROXIES", value_delimiter = ',')]
+    admin_trusted_proxies: Vec<String>,
 }
 
 /// 原配置同时接受 `:端口` 和完整地址。
@@ -73,7 +86,19 @@ async fn ready(State(health): State<Health>) -> (StatusCode, &'static str) {
 }
 
 pub async fn run(config: Config) -> Result<()> {
-    let jwt = user::Jwt::new(&config.jwt_secret)?;
+    let jwt = Arc::new(Jwt::new(&config.jwt_secret)?);
+    let trusted = config
+        .admin_trusted_proxies
+        .iter()
+        .map(|entry| entry.trim())
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            entry
+                .parse::<IpNet>()
+                .or_else(|_| entry.parse::<IpAddr>().map(IpNet::from))
+                .context("ADMIN_TRUSTED_PROXIES 中的 IP 或网段无效")
+        })
+        .collect::<Result<Vec<_>>>()?;
     let exchanger = user::Login::new(
         config.login_mode,
         config.wechat_app_id,
@@ -115,7 +140,13 @@ pub async fn run(config: Config) -> Result<()> {
         });
     let public = checks
         .clone()
-        .merge(user::router(db.clone(), cache, jwt, exchanger))
+        .merge(user::router(
+            db.clone(),
+            cache.clone(),
+            jwt.clone(),
+            exchanger,
+        ))
+        .merge(admin::router(db.clone(), cache, jwt, trusted))
         .layer(middleware::from_fn(trace));
     let (http, internal) = tokio::try_join!(
         async {
@@ -134,10 +165,13 @@ pub async fn run(config: Config) -> Result<()> {
     for (listener, router) in [(http, public), (internal, checks)] {
         let cancel = stop.clone();
         services.spawn(async move {
-            axum::serve(listener, router)
-                .with_graceful_shutdown(cancel.cancelled_owned())
-                .await
-                .context("Central HTTP 服务退出")
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(cancel.cancelled_owned())
+            .await
+            .context("Central HTTP 服务退出")
         });
     }
     let mut result = tokio::select! {

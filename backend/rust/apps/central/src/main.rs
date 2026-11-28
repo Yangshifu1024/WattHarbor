@@ -1,7 +1,10 @@
 //! Central 应用入口。
 
+mod admin;
+mod jwt;
 mod migrations;
 mod server;
+mod session;
 mod user;
 
 use std::path::PathBuf;
@@ -20,7 +23,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// 启动 Central 的公开和内网 HTTP 入口。
-    Serve(server::Config),
+    Serve(Box<server::Config>),
     /// 用现有 Goose 版本记录执行 MySQL 迁移。
     Migrate {
         /// 默认迁移开发环境的三个数据库，单库部署指定 unified。
@@ -35,7 +38,7 @@ enum Command {
 #[tokio::main]
 async fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Serve(config) => server::run(config).await,
+        Command::Serve(config) => server::run(*config).await,
         Command::Migrate { schema, mysql_ca } => migrations::run(schema, &mysql_ca).await,
     }
 }

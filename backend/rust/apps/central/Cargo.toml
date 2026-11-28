@@ -9,9 +9,11 @@ anyhow.workspace = true
 axum.workspace = true
 backend-infra.workspace = true
 base64 = "0.22"
+bcrypt = "0.19"
 clap = { workspace = true, features = ["env"] }
 getrandom = "0.4"
 hex = "0.4"
+ipnet = "2"
 jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs"] }
 redis.workspace = true
 reqwest = { workspace = true, features = ["query"] }
@@ -19,9 +21,11 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 sqlx.workspace = true
+subtle = "2"
 time = { workspace = true, features = ["formatting", "serde-well-known"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
+totp-rs = "5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
