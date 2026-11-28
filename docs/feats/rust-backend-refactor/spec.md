@@ -1,6 +1,6 @@
 # WattHarbor Rust 后端重构方案
 
-**状态：实施中。Rust 模拟器已接通 Go Gateway，支持充电链路和本地功率及插拔控制。** 实施以三个 Rust 可执行应用 `gateway`、`central`、`simulator` 为终态。生产运行 Gateway 和 Central，Simulator 按需运行。首轮以现有业务行为和数据可回滚为准，先迁移运行程序，再评估存储布局和扩容策略。[架构决策](../../adr/0004-rust-gateway-central-deployment.md) · [技术选型](technology-stack.md)
+**状态：实施中。Rust 模拟器已接通 Go Gateway，支持充电链路、本地功率及插拔控制、进程重启恢复。** 实施以三个 Rust 可执行应用 `gateway`、`central`、`simulator` 为终态。生产运行 Gateway 和 Central，Simulator 按需运行。首轮以现有业务行为和数据可回滚为准，先迁移运行程序，再评估存储布局和扩容策略。[架构决策](../../adr/0004-rust-gateway-central-deployment.md) · [技术选型](technology-stack.md)
 
 ## 当前实现与目标边界
 
@@ -111,7 +111,23 @@ curl -fsS -H 'Content-Type: application/json' -d '{"type":"plug","port":1}' http
 
 现有联调脚本的 S2、S5、S7 已通过。S2 在充电中调到 250 W，MySQL 同时保留 150 W 和 250 W 的 A4 样本，停止后结算 2 分、退回 98 分。S5 拔出后写入 0 W 样本，平台自动停机，结算 0 分并全额退回 100 分。S7 在 Go 单体中断期间保留进行中的订单，恢复后同一模拟器进程重新注册并继续写采样，用户停机只登记一条结束回执。S7 使用 `docker compose up --no-recreate --wait` 启动原容器并等待就绪。[联调脚本](../../../scripts/dev/e2e/scenarios.mjs)
 
-待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及模拟器的进程重启恢复、TUI 和剩余协议及控制事件。
+### 进程重启与旧状态导入实施记录
+
+使用 `--state-file` 启用状态保存，路径所在目录需已存在。重启时传入同一路径即可恢复设备身份、端口配置、进行中的订单、累计电量和待确认的 BB 结束帧。通过相邻的 `.lock` 文件防止多个进程同时写入。进行中约每秒保存一次，回复启动、停止及首次发送结束帧前先写入检查点。收到 BC 确认后删除对应待发记录。停机时长计入订单已用时间，停机期间的功率不计入累计电量。[状态文件实现](../../../backend/rust/apps/simulator/src/dc589/charging/state.rs)
+
+从 Go 切换时，先关闭 Go 模拟器。首次启动传入新路径和原 Go 快照，板号及端口数须匹配。导入只读取 Go 文件，此后的启动直接使用 Rust 状态文件。
+
+```sh
+cargo run --locked -p simulator -- --scenario stop-on-command \
+  --state-file /tmp/wattharbor-dc589-rust.json \
+  --import-go-state /path/to/go-dc589-state.json
+```
+
+首批导入覆盖运行订单和待确认 BB，其他待发帧及有烟雾、端口故障或卡片贴合的快照会被拒绝。设备参数配置和卡片缓存仍保存在原 Go 文件。使用 Go 生成的快照校验了跨版本计量与 BB 字节。TCP 测试分别在 B8 应答后和 BB 确认前强制结束进程，验证活动订单恢复、逐字节重发 BB、确认后移除，以及写入失败时终止而不回复启动成功。[TCP 恢复测试](../../../backend/rust/apps/simulator/tests/tcp_charging.rs) · [Go 快照样本](../../../backend/rust/apps/simulator/tests/fixtures/go_dc589_snapshot.json)
+
+Go 开发栈联调使用模拟支付。充电时将功率调至 250 W，强制结束 Rust 模拟器进程并用同一状态文件启动。Go Gateway 继续为同一订单写入 250 W 采样，用户停止后生成一条结束回执，计费任务完成，端口占用释放，模拟器将已确认的 BB 从状态文件移除。
+
+待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及模拟器的 TUI 和剩余协议及控制事件。
 
 ## 实施顺序
 
@@ -138,4 +154,4 @@ curl -fsS -H 'Content-Type: application/json' -d '{"type":"plug","port":1}' http
 - **恢复**。在 Gateway 已持久化但未发 ACK、Central 已提交但响应丢失、Gateway 释放失败、Redis 已收但发布标记未提交等位置注入中断。重启后按既有幂等契约恢复，核对原命令、原支付/退款编号及原端口归属。跑接入断线重连和旧进行中订单跨版本接管。
 - **业务**。按现有联调场景逐表核对金额、快照、计量和流转。包含重复支付回调、钱包并发、同卡加时、零功率自动停、计量缺失进入复核、退款额度并发及双人审核。覆盖空库、历史备份恢复、Go → Rust → Go 回滚，以及适用的真实微信支付和实机验收。[现有全链路场景](../../operations.md#全链路场景验收) · [首发验收](../first-release/spec.md)
 
-现状依据 Go 源码、调用契约、初始化 SQL、Compose 和运行手册核对。技术选型依据项目约束和上游文档整理。已完成的验证见[首批实施记录](#首批实施记录)、[充电链路实施记录](#充电链路实施记录)及[本地控制与动态计量实施记录](#本地控制与动态计量实施记录)。
+现状依据 Go 源码、调用契约、初始化 SQL、Compose 和运行手册核对。技术选型依据项目约束和上游文档整理。已完成的验证见[首批实施记录](#首批实施记录)、[充电链路实施记录](#充电链路实施记录)、[本地控制与动态计量实施记录](#本地控制与动态计量实施记录)及[进程重启与旧状态导入实施记录](#进程重启与旧状态导入实施记录)。

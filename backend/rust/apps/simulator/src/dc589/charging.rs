@@ -5,10 +5,12 @@ use protocol_dc589::{
     ChargeEndReport, Frame, FrameError, PortMeter, StartCommand, charge_end, charge_end_ack,
     start_command, start_reply, stop_command, stop_reply,
 };
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use tokio::time::{Duration, Instant};
 
 use super::control::{ChargeView, PortView, Snapshot};
+pub(super) mod state;
 
 /// 1 mWh 等于 36 个 0.1 W·s。使用纳秒累积保留调功率和插拔发生时的分秒余量。
 const DECIWATT_NANOS_PER_MWH: u128 = 36 * NANOS_PER_SECOND;
@@ -54,18 +56,47 @@ pub(super) struct PendingEnd {
 
 /// 正在充电的端口及其原始授权。
 struct ActiveCharge {
-    /// 启动命令保存额定额度、计量模式和订单号。
-    command: StartCommand,
+    /// 启动命令中用于匹配重复授权和充电结束的身份字段。
+    authorization: Authorization,
+    /// 设备按此额度自然结束。
+    quota: Quota,
     /// 校时后的启动时间，编码 BB 时使用。
     started_at: OffsetDateTime,
-    /// 计量的单调时钟起点，后续校时和重连不改变计量起点。
-    started: Instant,
-    /// 最近一次结清旧功率区间的单调时间，未调整功率时等于启动时刻。
-    measured_until: Instant,
+    /// 当前进程的单调计时锚点。
+    anchor: Instant,
+    /// 到锚点时自订单启动的时间，包含进程停机时间。
+    elapsed_at_anchor: Duration,
+    /// 最近一次结清能量的订单时长，进程恢复时推进到恢复点。
+    measured_until: Duration,
     /// 截至 `measured_until` 的能量，单位 0.1 W·ns。
     energy: u128,
     /// 充电期间见到的最高功率，单位 0.1 W，用于结束档位。
     peak: u16,
+}
+
+/// 用于匹配设备订单的 B7 授权字段。重复下发只保留首次额度。
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct Authorization {
+    /// 1 开始的端口号。
+    port: u8,
+    /// 设备分配的八字节 BCD 订单号。
+    number: [u8; 8],
+    /// B7 充电模式。
+    mode: u8,
+    /// 2 为扫码，3 为在线卡。
+    consumer: u8,
+    /// 在线卡号，扫码时为零。
+    card: u32,
+}
+
+/// 原授权额度或 Go 状态文件中保存的调整后额度。
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Quota {
+    /// 从原订单启动起计的停止时长。
+    Duration(Duration),
+    /// 累计交付阈值，单位 mWh。
+    EnergyMwh(u32),
 }
 
 impl Charging {
@@ -100,36 +131,36 @@ impl Charging {
             );
         };
         let port = command.port;
+        let authorization = Authorization::from(&command);
         // BC 无法区分同一端口的两笔订单，确认旧 BB 之前只能拒绝新的 B7。
         let result = if self.port_index(port).is_none() {
             3
         } else if self.scenario == Scenario::RejectStart {
             1
-        } else if !matches!(command.mode, 0 | 1 | 4 | 10..=12)
+        } else if !authorization.valid()
             || command.quantity == 0
-            || !matches!(command.consumer, 2 | 3)
-            || (command.consumer == 3 && command.card == 0)
             || self.pending.contains_key(&port)
             || self.completed.contains(&(port, command.order))
         {
             2
         } else if let Some(active) = self.active.get(&port) {
-            let previous = &active.command;
             // Go 实现按原订单号、模式、卡和消费类型识别重发，保留第一次授权数量。
-            u8::from(
-                previous.order != command.order
-                    || previous.mode != command.mode
-                    || previous.card != command.card
-                    || previous.consumer != command.consumer,
-            ) * 2
+            u8::from(active.authorization != authorization) * 2
         } else {
+            let quota = if authorization.by_energy() {
+                Quota::EnergyMwh(u32::from(command.quantity) * 1000)
+            } else {
+                Quota::Duration(Duration::from_secs(u64::from(command.quantity) * 60))
+            };
             self.active.insert(
                 port,
                 ActiveCharge {
-                    command,
+                    authorization,
+                    quota,
                     started_at: at,
-                    started: now,
-                    measured_until: now,
+                    anchor: now,
+                    elapsed_at_anchor: Duration::ZERO,
+                    measured_until: Duration::ZERO,
                     energy: 0,
                     peak: self.effective_power(port),
                 },
@@ -146,7 +177,7 @@ impl Charging {
         now: Instant,
     ) -> Result<(Frame, bool), FrameError> {
         let port = stop_command(frame)?;
-        if !self.active.contains_key(&port) {
+        let Some(active) = self.active.get(&port) else {
             return Ok((
                 stop_reply(
                     frame.session,
@@ -155,8 +186,8 @@ impl Charging {
                 ),
                 false,
             ));
-        }
-        self.finish(port, now, 7)?;
+        };
+        self.finish(port, active.elapsed(now), 7)?;
         Ok((stop_reply(frame.session, 0x10, port), true))
     }
 
@@ -169,8 +200,16 @@ impl Charging {
             .active
             .iter()
             .filter_map(|(&port, active)| {
-                let limit = active.limit_at(self.effective_power(port))?;
-                (now >= limit).then_some((port, limit, if active.by_energy() { 10 } else { 0 }))
+                let limit = active.limit_elapsed(self.effective_power(port))?;
+                (active.elapsed(now) >= limit).then_some((
+                    port,
+                    limit,
+                    if active.authorization.by_energy() {
+                        10
+                    } else {
+                        0
+                    },
+                ))
             })
             .collect();
         for &(port, limit, reason) in &due {
@@ -180,27 +219,27 @@ impl Charging {
     }
 
     /// 冻结一个结束帧后才移除活动记录。编码失败时仍保留原充电以便诊断。
-    fn finish(&mut self, port: u8, ended: Instant, reason: u8) -> Result<(), FrameError> {
+    fn finish(&mut self, port: u8, elapsed: Duration, reason: u8) -> Result<(), FrameError> {
         let active = &self.active[&port];
-        let meter = active.meter(self.effective_power(port), ended);
-        let band = if matches!(active.command.mode, 0 | 1) && meter.charged_seconds > 0 {
+        let meter = active.meter(self.effective_power(port), elapsed);
+        let band = if matches!(active.authorization.mode, 0 | 1) && meter.charged_seconds > 0 {
             active.peak.div_ceil(1000).clamp(1, 5) as u8
         } else {
             1
         };
-        let command = &active.command;
+        let authorization = &active.authorization;
         let frame = charge_end(&ChargeEndReport {
             ended_at: active.started_at + time::Duration::seconds(i64::from(meter.charged_seconds)),
             meter,
-            order: command.order,
+            order: authorization.number,
             started_at: active.started_at,
-            mode: command.mode,
-            consumer: command.consumer,
-            card: command.card,
+            mode: authorization.mode,
+            consumer: authorization.consumer,
+            card: authorization.card,
             reason,
             band,
         })?;
-        self.completed.insert((port, command.order));
+        self.completed.insert((port, authorization.number));
         self.active.remove(&port);
         self.pending.insert(
             port,
@@ -213,7 +252,7 @@ impl Charging {
     }
 
     /// 仅对当前连接已发送的 BB 接受匹配端口的成功 BC，其他端口和拒绝应答保留待处理状态。
-    pub(super) fn acknowledge(&mut self, frame: &Frame) {
+    pub(super) fn acknowledge(&mut self, frame: &Frame) -> bool {
         if let Some(port) = charge_end_ack(frame)
             && self
                 .pending
@@ -221,7 +260,9 @@ impl Charging {
                 .is_some_and(|end| end.sent_at.is_some())
         {
             self.pending.remove(&port);
+            return true;
         }
+        false
     }
 
     /// 返回按端口号排列的状态与计量。空闲端口的状态为零，充电端口为一。
@@ -230,7 +271,7 @@ impl Charging {
         let mut meters = Vec::with_capacity(self.active.len());
         for (&port, active) in &self.active {
             states[usize::from(port - 1)] = 1;
-            meters.push(active.meter(self.effective_power(port), now));
+            meters.push(active.meter(self.effective_power(port), active.elapsed(now)));
         }
         (states, meters)
     }
@@ -258,8 +299,9 @@ impl Charging {
         if let Some(active) = self.active.get_mut(&port)
             && previous != current
         {
-            active.energy = active.energy_at(previous, now);
-            active.measured_until = now;
+            let elapsed = active.elapsed(now);
+            active.energy = active.energy_at(previous, elapsed);
+            active.measured_until = elapsed;
             active.peak = active.peak.max(current);
         }
         Ok(finished)
@@ -281,9 +323,10 @@ impl Charging {
                 .iter()
                 .map(|(&port, active)| ChargeView {
                     port,
-                    order: active.command.order,
-                    mode: active.command.mode,
-                    energy: (active.energy_at(self.effective_power(port), now) / NANOS_PER_SECOND)
+                    order: active.authorization.number,
+                    mode: active.authorization.mode,
+                    energy: (active.energy_at(self.effective_power(port), active.elapsed(now))
+                        / NANOS_PER_SECOND)
                         .min(u128::from(u64::MAX)) as u64,
                 })
                 .collect(),
@@ -309,67 +352,93 @@ impl Charging {
     }
 }
 
-impl ActiveCharge {
-    /// 原始模式 1 和 11 使用 Wh 授权。
-    fn by_energy(&self) -> bool {
-        matches!(self.command.mode, 1 | 11)
+impl From<&StartCommand> for Authorization {
+    fn from(command: &StartCommand) -> Self {
+        Self {
+            port: command.port,
+            number: command.order,
+            mode: command.mode,
+            consumer: command.consumer,
+            card: command.card,
+        }
+    }
+}
+
+impl Authorization {
+    /// 校验状态文件中的订单编号及允许的模式和消费信息。
+    fn valid(&self) -> bool {
+        self.number
+            .iter()
+            .all(|byte| byte >> 4 <= 9 && byte & 0x0f <= 9)
+            && matches!(self.mode, 0 | 1 | 4 | 10..=12)
+            && matches!(self.consumer, 2 | 3)
+            && (self.consumer != 3 || self.card != 0)
     }
 
-    /// 返回当前充电的整秒数，早于启动的样本按零秒处理。
-    fn elapsed(&self, now: Instant) -> u64 {
-        now.saturating_duration_since(self.started).as_secs()
+    /// 原始模式 1 和 11 使用 Wh 授权。
+    fn by_energy(&self) -> bool {
+        matches!(self.mode, 1 | 11)
+    }
+}
+
+impl ActiveCharge {
+    /// 返回自原始启动累计的订单时长，进程内使用单调时钟。
+    fn elapsed(&self, now: Instant) -> Duration {
+        self.elapsed_at_anchor
+            .saturating_add(now.saturating_duration_since(self.anchor))
     }
 
     /// 按累计能量和当前功率预测自然结束。待充电量大于零且功率为零时无法预测。
-    fn limit_at(&self, power: u16) -> Option<Instant> {
-        if !self.by_energy() {
-            return Some(self.started + Duration::from_secs(u64::from(self.command.quantity) * 60));
-        }
-        let target = u128::from(self.command.quantity) * 1000 * DECIWATT_NANOS_PER_MWH;
+    fn limit_elapsed(&self, power: u16) -> Option<Duration> {
+        let target = match self.quota {
+            Quota::Duration(limit) => return Some(limit),
+            Quota::EnergyMwh(mwh) => u128::from(mwh) * DECIWATT_NANOS_PER_MWH,
+        };
         let to_deliver = target.saturating_sub(self.energy);
         let threshold = if to_deliver == 0 {
             self.measured_until
         } else if power == 0 {
             return None;
         } else {
-            // 授权最多 u16::MAX Wh，按最小正功率计算的纳秒数仍在 u64 范围内。
-            self.measured_until
-                + Duration::from_nanos(to_deliver.div_ceil(u128::from(power)) as u64)
+            let nanos = to_deliver.div_ceil(u128::from(power));
+            // Go 文件可能含调整后的 u32 mWh 额度，所以分别转换秒数和亚秒部分。
+            self.measured_until.saturating_add(Duration::new(
+                (nanos / NANOS_PER_SECOND) as u64,
+                (nanos % NANOS_PER_SECOND) as u32,
+            ))
         };
-        let elapsed = threshold.duration_since(self.started).as_nanos();
-        Some(self.started + Duration::from_secs(elapsed.div_ceil(NANOS_PER_SECOND) as u64))
+        Some(Duration::from_secs(
+            threshold
+                .as_secs()
+                .saturating_add(u64::from(threshold.subsec_nanos() != 0)),
+        ))
     }
 
     /// 加上最后一次功率变更之后的积分，返回读数时刻的累计 0.1 W·ns。
-    fn energy_at(&self, power: u16, now: Instant) -> u128 {
-        self.energy
-            + now
-                .saturating_duration_since(self.measured_until)
-                .as_nanos()
-                * u128::from(power)
+    fn energy_at(&self, power: u16, elapsed: Duration) -> u128 {
+        self.energy.saturating_add(
+            elapsed.saturating_sub(self.measured_until).as_nanos() * u128::from(power),
+        )
     }
 
     /// 生成 A4 和 BB 的共同计量。能量先换算 mWh，再按协议换算整数 Wh。
-    fn meter(&self, power: u16, now: Instant) -> PortMeter {
-        let elapsed = self.elapsed(now);
-        let charged_mwh = self.energy_at(power, now) / DECIWATT_NANOS_PER_MWH;
-        let (remaining_seconds, remaining_mwh) = if self.by_energy() {
-            let left = (u128::from(self.command.quantity) * 1000).saturating_sub(charged_mwh);
-            let remaining = (left * DECIWATT_NANOS_PER_MWH / NANOS_PER_SECOND)
-                .checked_div(u128::from(power))
-                .unwrap_or(0);
-            (remaining as u64, left)
-        } else {
-            (
-                (u64::from(self.command.quantity) * 60).saturating_sub(elapsed),
-                0,
-            )
+    fn meter(&self, power: u16, elapsed: Duration) -> PortMeter {
+        let charged_mwh = self.energy_at(power, elapsed) / DECIWATT_NANOS_PER_MWH;
+        let (remaining_seconds, remaining_mwh) = match self.quota {
+            Quota::EnergyMwh(target) => {
+                let left = u128::from(target).saturating_sub(charged_mwh);
+                let remaining = (left * DECIWATT_NANOS_PER_MWH / NANOS_PER_SECOND)
+                    .checked_div(u128::from(power))
+                    .unwrap_or(0);
+                (remaining as u64, left)
+            }
+            Quota::Duration(limit) => (limit.saturating_sub(elapsed).as_secs(), 0),
         };
         PortMeter {
-            port: self.command.port,
+            port: self.authorization.port,
             remaining_seconds: remaining_seconds.min(MAX_WIRE_SECONDS) as u32,
-            charged_seconds: elapsed.min(MAX_WIRE_SECONDS) as u32,
-            remaining_wh: (remaining_mwh / 1000) as u16,
+            charged_seconds: elapsed.as_secs().min(MAX_WIRE_SECONDS) as u32,
+            remaining_wh: (remaining_mwh / 1000).min(u128::from(u16::MAX)) as u16,
             charged_wh: (charged_mwh / 1000).min(u128::from(u16::MAX)) as u16,
             power_deciwatts: power,
         }

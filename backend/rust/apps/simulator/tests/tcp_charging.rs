@@ -1,4 +1,5 @@
 use std::{
+    path::Path,
     process::{Child, Command, Stdio},
     time::Duration,
 };
@@ -13,6 +14,32 @@ use tokio_util::codec::Framed;
 
 /// 测试结束或断言失败时回收模拟器进程。
 struct Simulator(Child);
+
+impl Simulator {
+    /// 启动使用测试 TCP 端口的设备，按需启用独立状态文件。
+    fn start(listener: &TcpListener, state: Option<&Path>, power: u16) -> Self {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_simulator"));
+        cmd.args([
+            "--gateway",
+            &listener.local_addr().unwrap().to_string(),
+            "--scenario",
+            "stop-on-command",
+            "--control",
+            "",
+            "--power",
+            &power.to_string(),
+        ]);
+        if let Some(state) = state {
+            cmd.arg("--state-file").arg(state);
+        }
+        Self(
+            cmd.stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    }
+}
 
 impl Drop for Simulator {
     fn drop(&mut self) {
@@ -74,21 +101,7 @@ async fn register(listener: &TcpListener) -> Framed<TcpStream, Codec> {
 #[tokio::test]
 async fn stop_replays_identical_end_on_reconnect_until_acknowledged() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let _simulator = Simulator(
-        Command::new(env!("CARGO_BIN_EXE_simulator"))
-            .args([
-                "--gateway",
-                &listener.local_addr().unwrap().to_string(),
-                "--scenario",
-                "stop-on-command",
-                "--control",
-                "",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
+    let _simulator = Simulator::start(&listener, None, 1500);
 
     let mut stream = register(&listener).await;
     let start = wire("EE1BB70102030405060100123456789012340002020000000000000014");
@@ -146,4 +159,76 @@ async fn stop_replays_identical_end_on_reconnect_until_acknowledged() {
     assert_eq!(receive(&mut stream, 0xb8).await.data, [2, 1]);
     stream.send(new_order).await.unwrap();
     assert_eq!(receive(&mut stream, 0xb8).await.data, [0, 1]);
+}
+
+#[tokio::test]
+async fn process_restart_recovers_active_order_and_original_end_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("simulator.json");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let start = wire("EE1BB70102030405060100123456789012340002020000000000000014");
+
+    let simulator = Simulator::start(&listener, Some(&path), 2500);
+    let mut stream = register(&listener).await;
+    stream.send(start.clone()).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xb8).await.data, [0, 1]);
+    // 在 B8 后立即杀掉进程，依赖命令应答前的检查点恢复活动订单。
+    drop(simulator);
+    drop(stream);
+
+    let simulator = Simulator::start(&listener, Some(&path), 1500);
+    let mut stream = register(&listener).await;
+    let charging = receive(&mut stream, 0xa4).await;
+    assert_eq!(&charging.data[22..26], &[1, 0, 1, 1]);
+    assert_eq!(
+        &charging.data[charging.data.len() - 2..],
+        &2500_u16.to_le_bytes()
+    );
+    stream.send(wire("EE09B901020304050601B6")).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xba).await.data, [0x10, 1]);
+    let original = encode(&receive(&mut stream, 0xbb).await).unwrap();
+    // BB 已发出但 BC 尚未到达，恢复必须重发完整的原始字节。
+    drop(simulator);
+    drop(stream);
+
+    let _simulator = Simulator::start(&listener, Some(&path), 1500);
+    let mut stream = register(&listener).await;
+    assert_eq!(encode(&receive(&mut stream, 0xbb).await).unwrap(), original);
+    stream.send(wire("EE0ABC0000000000000001B7")).await.unwrap();
+    stream.send(start).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xb8).await.data, [2, 1]);
+    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(state["pending"], serde_json::json!([]));
+    assert_eq!(state["active"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn checkpoint_failure_exits_without_acknowledging_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("simulator.json");
+    let backup = dir.path().join("before.json");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut simulator = Simulator::start(&listener, Some(&path), 1500);
+    let mut stream = register(&listener).await;
+    receive(&mut stream, 0xa4).await;
+
+    // 把目标替换成目录，使下一次文件原子替换失败。上一份检查点仍可读取。
+    std::fs::rename(&path, &backup).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    stream
+        .send(wire(
+            "EE1BB70102030405060100123456789012340002020000000000000014",
+        ))
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(10), async {
+        while let Some(Ok(frame)) = stream.next().await {
+            assert_ne!(frame.command, 0xb8);
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!simulator.0.wait().unwrap().success());
+    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(backup).unwrap()).unwrap();
+    assert_eq!(state["active"], serde_json::json!([]));
 }

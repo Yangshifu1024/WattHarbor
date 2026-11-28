@@ -1,12 +1,12 @@
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use clap::value_parser;
 use futures_util::{SinkExt, StreamExt};
 use protocol_dc589::{
-    CHARGE_END_ACK, Codec, DeviceIdentity, Frame, HEARTBEAT_ACK, HEARTBEAT_SETTING, START_CHARGE,
-    STOP_CHARGE, TIME_REPLY, heartbeat_ack, heartbeat_setting, heartbeat_setting_reply,
-    idle_heartbeat, port_heartbeats, register, register_reply, time_reply, time_request,
+    CHARGE_END_ACK, Codec, Frame, HEARTBEAT_ACK, HEARTBEAT_SETTING, START_CHARGE, STOP_CHARGE,
+    TIME_REPLY, heartbeat_ack, heartbeat_setting, heartbeat_setting_reply, idle_heartbeat,
+    port_heartbeats, register, register_reply, time_reply, time_request,
 };
 use tokio::{
     net::TcpStream,
@@ -17,6 +17,7 @@ use tokio_util::codec::Framed;
 
 mod charging;
 mod control;
+use charging::state::{Identity, SaveError, SavedBoard, StateFile};
 use charging::{Charging, Scenario};
 use control::{Event, Request};
 
@@ -70,6 +71,12 @@ pub struct Args {
     /// 本地控制的环回地址，空字符串关闭，`--once` 模式无需监听。
     #[arg(long, default_value = "127.0.0.1:9190")]
     control: String,
+    /// Rust 状态文件，用于恢复端口、活动订单和待确认的结束帧。
+    #[arg(long)]
+    state_file: Option<PathBuf>,
+    /// 从旧 Go 模拟器状态导入，新 Rust 状态文件已有内容时优先恢复该文件。
+    #[arg(long, requires = "state_file")]
+    import_go_state: Option<PathBuf>,
 }
 
 /// 设备循环应用本地操作后需要的线上动作。
@@ -83,9 +90,9 @@ enum ControlEffect {
 }
 
 /// 模拟板的配置和充电状态，在 TCP 重连间保留。
-struct Board<'a> {
+struct Board {
     /// 用于编码带动态端口读数的 A4。
-    identity: DeviceIdentity<'a>,
+    identity: Identity,
     /// A0 注册帧。
     registration: Frame,
     /// 平台关闭遥测时使用的短 A4。
@@ -94,26 +101,48 @@ struct Board<'a> {
     heartbeat_period: Duration,
     /// 活动充电和待确认 BB。
     charging: Charging,
+    /// 启用状态文件时持有独占锁，直到当前进程和最后一次写入均退出。
+    state_file: Option<StateFile>,
 }
 
-impl<'a> Board<'a> {
+impl Board {
     /// 预先校验设备配置并生成报文，参数错误时在连接网关前返回。
-    fn new(args: &'a Args) -> Result<Self> {
-        let identity = DeviceIdentity {
-            board_id: &args.board_id,
-            hardware_version: &args.hardware,
-            software_id: &args.software_id,
+    fn new(args: &Args, once: bool) -> Result<Self> {
+        let mut identity = Identity {
+            board_id: args.board_id.clone(),
+            hardware_version: args.hardware.clone(),
+            software_id: args.software_id.clone(),
             software_version: args.software_version,
-            module_id: &args.module,
-            sim: &args.sim,
+            module_id: args.module.clone(),
+            sim: args.sim.clone(),
             signal: args.signal,
         };
+        let mut charging = Charging::new(args.ports, args.power, args.scenario);
+        let state_file = if once {
+            None
+        } else {
+            args.state_file
+                .as_deref()
+                .map(StateFile::open)
+                .transpose()?
+        };
+        if let Some(file) = &state_file
+            && let Some(saved) = file.load(args.import_go_state.as_deref())?
+        {
+            identity = saved.restore(
+                &args.board_id,
+                &mut charging,
+                Instant::now(),
+                time::OffsetDateTime::now_utc(),
+            )?;
+        }
         Ok(Self {
-            registration: register(&identity)?,
-            heartbeat: idle_heartbeat(&identity, None)?,
+            registration: register(&identity.wire())?,
+            heartbeat: idle_heartbeat(&identity.wire(), None)?,
             identity,
             heartbeat_period: Duration::from_secs(u64::from(args.heartbeat_seconds)),
-            charging: Charging::new(args.ports, args.power, args.scenario),
+            charging,
+            state_file,
         })
     }
 
@@ -137,6 +166,9 @@ impl<'a> Board<'a> {
         ensure!(reply.status == 0, "网关拒绝注册，状态码 {}", reply.status);
         println!("DC589 已注册，平台时间 {}", reply.server_time);
         send(&mut wire, time_request()).await?;
+        if self.charging.complete_due(Instant::now())? {
+            self.checkpoint().await?;
+        }
         for pending in self.charging.pending.values_mut() {
             pending.sent_at = None;
         }
@@ -187,15 +219,25 @@ impl<'a> Board<'a> {
                             let elapsed_seconds = now.duration_since(clock.1).as_secs();
                             let at = clock.0 + time::Duration::seconds(elapsed_seconds as i64);
                             let (reply, changed) = self.charging.start(&frame, now, at);
+                            if changed {
+                                // 断电后重发 B7 时必须能找到这次授权，再回复 B8。
+                                self.checkpoint().await?;
+                            }
                             send(&mut wire, reply).await?;
                             ports_changed = changed;
                         }
                         STOP_CHARGE if !once => {
                             let (reply, changed) = self.charging.stop(&frame, Instant::now())?;
+                            if changed {
+                                // 把结束状态及原始 BB 一并保存，再发送 BA 和 BB。
+                                self.checkpoint().await?;
+                            }
                             send(&mut wire, reply).await?;
                             ports_changed = changed;
                         }
-                        CHARGE_END_ACK => self.charging.acknowledge(&frame),
+                        CHARGE_END_ACK if self.charging.acknowledge(&frame) => {
+                            self.checkpoint().await?;
+                        }
                         _ => {}
                     }
                 }
@@ -203,7 +245,7 @@ impl<'a> Board<'a> {
                     ensure!(unacknowledged < 3, "连续三次心跳未确认");
                     if port_status || force_port_status {
                         let (states, meters) = self.charging.telemetry(Instant::now());
-                        for heartbeat in port_heartbeats(&self.identity, &states, &meters)? {
+                        for heartbeat in port_heartbeats(&self.identity.wire(), &states, &meters)? {
                             send(&mut wire, heartbeat).await?;
                         }
                         force_port_status = false;
@@ -220,9 +262,12 @@ impl<'a> Board<'a> {
                     });
                     ensure!(!end_ack_timeout, "结束上报等待 BC 超时");
                     ports_changed = self.charging.complete_due(now)?;
+                    if ports_changed || self.charging.is_charging() {
+                        self.checkpoint().await?;
+                    }
                 }
                 Some(request) = input.recv(), if !once => {
-                    match self.control(request, true, period) {
+                    match self.control(request, true, period).await? {
                         ControlEffect::PortChanged { finished } => {
                             ports_changed = finished;
                             next_heartbeat.as_mut().reset(Instant::now());
@@ -249,9 +294,14 @@ impl<'a> Board<'a> {
     }
 
     /// 按设备循环当前的在线状态与心跳间隔处理本地请求。已超时的排队请求跳过。
-    fn control(&mut self, request: Request, online: bool, period: Duration) -> ControlEffect {
+    async fn control(
+        &mut self,
+        request: Request,
+        online: bool,
+        period: Duration,
+    ) -> Result<ControlEffect> {
         if request.reply.is_closed() {
-            return ControlEffect::None;
+            return Ok(ControlEffect::None);
         }
         let now = Instant::now();
         let effect = match request.event {
@@ -272,8 +322,11 @@ impl<'a> Board<'a> {
                     .map(|finished| ControlEffect::PortChanged { finished })
             }
         };
-        match effect {
+        Ok(match effect {
             Ok(effect) => {
+                if matches!(effect, ControlEffect::PortChanged { .. }) {
+                    self.checkpoint().await?;
+                }
                 let _ = request
                     .reply
                     .send(Ok(self.charging.snapshot(online, period, now)));
@@ -283,20 +336,43 @@ impl<'a> Board<'a> {
                 let _ = request.reply.send(Err(error));
                 ControlEffect::None
             }
+        })
+    }
+
+    /// 生成并写入当前状态。无状态文件配置时直接返回。
+    async fn checkpoint(&self) -> Result<()> {
+        if let Some(file) = &self.state_file {
+            let snapshot = SavedBoard::capture(
+                &self.identity,
+                &self.charging,
+                Instant::now(),
+                time::OffsetDateTime::now_utc(),
+            )?;
+            file.save(snapshot).await?;
         }
+        Ok(())
     }
 
     /// 持续连接网关，退避期间继续处理状态查询和物理端口操作。
     async fn recover(&mut self, gateway: &str, input: &mut mpsc::Receiver<Request>) -> Result<()> {
         while let Err(error) = self.connect(gateway, false, input).await {
+            if error.is::<SaveError>() {
+                return Err(error);
+            }
             eprintln!("DC589 连接结束，三秒后重连：{error:#}");
             let delay = sleep(RECONNECT_DELAY);
             tokio::pin!(delay);
+            let mut meter = interval(Duration::from_secs(1));
+            meter.set_missed_tick_behavior(MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
                     _ = &mut delay => break,
                     Some(request) = input.recv() => {
-                        self.control(request, false, self.heartbeat_period);
+                        self.control(request, false, self.heartbeat_period).await?;
+                    }
+                    _ = meter.tick(), if self.state_file.is_some() && self.charging.is_charging() => {
+                        self.charging.complete_due(Instant::now())?;
+                        self.checkpoint().await?;
                     }
                 }
             }
@@ -318,7 +394,7 @@ impl<'a> Board<'a> {
 
 /// 运行设备接入及充电模拟。一次性联调按结果退出，常驻运行在断开后重连。
 pub async fn run(gateway: &str, once: bool, args: &Args) -> Result<()> {
-    let mut board = Board::new(args)?;
+    let mut board = Board::new(args, once)?;
     let (tx, mut rx) = mpsc::channel(16);
     if once {
         return timeout(PROBE_TIMEOUT, board.connect(gateway, true, &mut rx))
@@ -326,9 +402,11 @@ pub async fn run(gateway: &str, once: bool, args: &Args) -> Result<()> {
             .context("等待注册、校时和心跳确认超时")?;
     }
     if args.control.is_empty() {
+        board.checkpoint().await?;
         return board.recover(gateway, &mut rx).await;
     }
     let listener = control::bind(&args.control).await?;
+    board.checkpoint().await?;
     println!("DC589 控制接口监听 {}", listener.local_addr()?);
     tokio::select! {
         result = board.recover(gateway, &mut rx) => result,

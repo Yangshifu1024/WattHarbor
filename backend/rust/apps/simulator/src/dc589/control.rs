@@ -68,7 +68,7 @@ pub(super) struct Snapshot {
 }
 
 /// 本地控制的端口状态，保留 Go 的功率字段语义。
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 pub(super) struct PortView {
     /// 插头当前是否接通。
     pub(super) connected: bool,
