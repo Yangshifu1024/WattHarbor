@@ -10,7 +10,7 @@ use sqlx::MySqlPool;
 use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
-use crate::device::Registry;
+use crate::{device::Registry, ops::Scanners};
 
 pub use compensation::request as compensate_start;
 pub use start::{AuthorizedStart, start};
@@ -30,6 +30,7 @@ pub enum CommandError {
 pub async fn retry_stops(
     pool: MySqlPool,
     registry: Arc<Registry>,
+    scanners: Arc<Scanners>,
     cancel: CancellationToken,
 ) -> anyhow::Result<()> {
     let mut clock = interval(Duration::from_secs(5));
@@ -40,10 +41,10 @@ pub async fn retry_stops(
             biased;
             _ = cancel.cancelled() => return Ok(()),
             _ = clock.tick() => {
-                if let Err(error) = compensation::retry_batch(&pool, &registry, &cancel).await {
+                if let Err(error) = scanners.run("compensation stop retry", compensation::retry_batch(&pool, &registry, &cancel)).await {
                     tracing::warn!(%error, "补偿任务查询失败");
                 }
-                if !cancel.is_cancelled() && let Err(error) = stop::retry_batch(&pool, &registry, &cancel).await {
+                if !cancel.is_cancelled() && let Err(error) = scanners.run("user stop retry", stop::retry_batch(&pool, &registry, &cancel)).await {
                     tracing::warn!(%error, "用户停机重试查询失败");
                 }
             }

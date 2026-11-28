@@ -344,7 +344,13 @@ Go 字节夹具和真实 TCP、MySQL、HTTP 验证覆盖重复刷卡独立接收
 
 Gateway 保存 A3 远程控制结果、A7/C4/C6/E1 配置回执及 C2 分档上报。畸形配置回执仍保留原始报文和旧版诊断码，设备连接可继续使用。相同 C2 报文在不同接收时刻保留独立事件，沿用剩余时间以秒、功率以分瓦入库。[协议解析](../../../backend/rust/crates/protocol-dc589/src/platform/notices.rs)
 
-Go 字节夹具、Rust 工作区测试和真实 TCP/MySQL 验证覆盖配置拒绝、畸形回执后的校时、C2 的两个独立事件及其 Outbox。待办包括 Gateway 的运维任务及 Central 业务迁移。
+Go 字节夹具、Rust 工作区测试和真实 TCP/MySQL 验证覆盖配置拒绝、畸形回执后的校时、C2 的两个独立事件及其 Outbox。
+
+### Gateway 运维及混合栈联调记录
+
+Gateway 启动时及每小时清理 30 天以前已完成或缺源的同步退避，单轮最多 500 条。事务先锁源记录，再重查退避更新时间。受服务令牌保护的诊断路由输出待确认启停命令和三个扫描任务的状态。真实 MySQL 验证覆盖完成、缺源、近期、在途记录及单轮上限，HTTP 验证覆盖鉴权和最早发送时间。[维护任务](../../../backend/rust/apps/gateway/src/ops.rs) · [数据清理](../../../backend/rust/apps/gateway/src/repo/sync_history.rs)
+
+开发 Compose 的 Go Central、Rust Gateway 和 Rust Simulator 通过 S2、S5、S8。S2 预付 100 分、实收 2 分、退 98 分，七段计量均有功率。S5 零功率持续一分钟触发自动停机，实收零分并全额退款。S8 充电期间反复断线重连，订单持续充电直至用户主动停机并完成结算。上述场景使用模拟支付。
 
 ## 实施顺序
 

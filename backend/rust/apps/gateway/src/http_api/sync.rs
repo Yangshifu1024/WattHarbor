@@ -16,6 +16,7 @@ use sqlx::{MySql, MySqlPool, QueryBuilder, Row, Transaction};
 use time::{Duration, OffsetDateTime, PrimitiveDateTime};
 
 use super::{Parameters, RequestId, decode_json, respond, sql_time, unsigned};
+use crate::repo::sync_history::{pending_end, pending_start};
 
 const COMMAND_FIELDS: &str = "SELECT c.command_id, c.stop_command_id, c.charge_order_id, c.order_no, c.device_id, \
     c.port_no, c.port_id, CAST(c.status AS CHAR) AS status, c.result_code, c.ack_at FROM charge_command c";
@@ -209,13 +210,7 @@ async fn defer_delivery(
     let mut tx = pool.begin().await?;
     // 先锁源记录，再变更退避行。迟到的失败无法恢复已完成投递的退避。
     let pending = if let Some(end_id) = end_id {
-        let processed = sqlx::query_scalar::<_, Option<PrimitiveDateTime>>(
-            "SELECT processed_at FROM device_event WHERE id = ? LIMIT 1 FOR UPDATE",
-        )
-        .bind(end_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        matches!(processed, Some(None))
+        pending_end(&mut tx, end_id).await?
     } else {
         pending_start(&mut tx, &request.key).await?
     };
@@ -245,16 +240,6 @@ async fn defer_delivery(
         .bind(state).bind(attempts.saturating_add(1)).bind(request.category.as_str())
         .bind(sql_time(OffsetDateTime::now_utc() + delay)).bind(kind).bind(request.key).execute(&mut *tx).await?;
     tx.commit().await
-}
-
-async fn pending_start(tx: &mut Transaction<'_, MySql>, key: &str) -> Result<bool, sqlx::Error> {
-    let reported = sqlx::query_scalar::<_, bool>(
-        "SELECT result_reported FROM charge_command WHERE command_id = ? LIMIT 1 FOR UPDATE",
-    )
-    .bind(key)
-    .fetch_optional(&mut **tx)
-    .await?;
-    Ok(reported == Some(false))
 }
 
 async fn delete_retry(

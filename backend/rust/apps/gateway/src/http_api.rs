@@ -35,7 +35,7 @@ use subtle::ConstantTimeEq;
 use time::{OffsetDateTime, PrimitiveDateTime, UtcOffset};
 
 use crate::repo::LatestSamples;
-use crate::{central, device::Registry};
+use crate::{central, device::Registry, ops};
 
 /// 可回传给调用方的请求编号，沿用 Go 的允许字符和长度。
 #[derive(Clone)]
@@ -61,6 +61,7 @@ pub fn router(
 ) -> Router {
     let expected: [u8; 32] = Sha256::digest(token.as_bytes()).into();
     Router::new()
+        .route("/api/v1/internal/diagnostics", get(diagnostics))
         .route(
             "/api/v1/internal/charge-orders/{order_no}/process",
             get(process::get),
@@ -172,6 +173,20 @@ pub fn router(
             )
         })
         .layer(middleware::from_fn(trace))
+}
+
+async fn diagnostics(
+    State(pool): State<MySqlPool>,
+    Extension(id): Extension<RequestId>,
+    Extension(scanners): Extension<Arc<ops::Scanners>>,
+) -> Response {
+    respond(
+        &id,
+        StatusCode::OK,
+        0,
+        "ok",
+        ops::diagnostics(&pool, &scanners).await,
+    )
 }
 
 /// 使用固定长度摘要与恒定时间比较校验服务令牌。请求凭据不进入日志。

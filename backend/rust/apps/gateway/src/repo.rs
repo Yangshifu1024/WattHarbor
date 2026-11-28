@@ -3,6 +3,7 @@
 mod process;
 mod receipts;
 mod snapshots;
+pub mod sync_history;
 
 pub use snapshots::{LatestSamples, Snapshot};
 

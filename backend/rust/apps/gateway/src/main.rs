@@ -4,6 +4,7 @@ mod central;
 mod commands;
 mod device;
 mod http_api;
+mod ops;
 mod outbox;
 mod repo;
 
@@ -11,7 +12,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use axum::{
-    Router,
+    Extension, Router,
     extract::State,
     http::{StatusCode, header},
     routing::get,
@@ -131,6 +132,7 @@ async fn main() -> Result<()> {
     let stop_devices = CancellationToken::new();
     let registry = Arc::new(device::Registry::default());
     let latest = Arc::new(repo::LatestSamples::default());
+    let scanners = Arc::new(ops::Scanners::default());
     let connections = Arc::new(device::ConnectionLimit::new(
         config.device_max_connections as usize,
     ));
@@ -155,13 +157,16 @@ async fn main() -> Result<()> {
             stop: stop.clone(),
             connections: connections.clone(),
         })
-        .merge(http_api::router(
-            mysql.clone(),
-            config.service_token,
-            latest.clone(),
-            registry.clone(),
-            central,
-        ));
+        .merge(
+            http_api::router(
+                mysql.clone(),
+                config.service_token,
+                latest.clone(),
+                registry.clone(),
+                central,
+            )
+            .layer(Extension(scanners.clone())),
+        );
     tracing::info!(http = %http.local_addr()?, dc589 = %dc589.local_addr()?, "Gateway 开始监听");
 
     let mut services = JoinSet::new();
@@ -188,7 +193,17 @@ async fn main() -> Result<()> {
         stop_devices,
     ));
     services.spawn(outbox::run(mysql.clone(), redis, stop.clone()));
-    services.spawn(commands::retry_stops(mysql.clone(), registry, stop.clone()));
+    services.spawn(commands::retry_stops(
+        mysql.clone(),
+        registry,
+        scanners.clone(),
+        stop.clone(),
+    ));
+    services.spawn(ops::maintain_sync_history(
+        mysql.clone(),
+        scanners,
+        stop.clone(),
+    ));
     let mut result = tokio::select! {
         result = shutdown() => result,
         exiting = services.join_next() => exiting.expect("已启动 Gateway 服务任务").context("Gateway 服务任务未正常退出").and_then(|result| result),
