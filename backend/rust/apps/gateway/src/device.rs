@@ -1,10 +1,13 @@
 //! DC589 监听、设备连接替换与每连接串行处理。
 
+mod registry;
+
+pub use registry::Registry;
+
 use std::{
-    collections::HashMap,
     net::SocketAddr,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -17,9 +20,9 @@ use sqlx::MySqlPool;
 use time::OffsetDateTime;
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::Semaphore,
+    sync::{Semaphore, mpsc},
     task::JoinSet,
-    time::timeout,
+    time::{Instant, sleep_until, timeout},
 };
 use tokio_util::{codec::Framed, sync::CancellationToken};
 
@@ -31,16 +34,6 @@ const CHARGING_HEARTBEAT: u16 = 15;
 const REGISTER_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const AUDIT_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// 每板只保留一个活动连接。同步锁仅包住内存变更，网络操作在锁外执行。
-type Registry = Arc<Mutex<HashMap<String, ActiveSession>>>;
-
-struct ActiveSession {
-    /// 注册后用于当前连接的六字节会话号。
-    id: [u8; 6],
-    /// 新连接附着时通知旧连接退出。
-    superseded: CancellationToken,
-}
 
 /// 共享设备容量和接入计数，供内部指标查询。
 pub struct ConnectionLimit {
@@ -86,9 +79,10 @@ pub async fn serve(
     db: MySqlPool,
     connections_limit: Arc<ConnectionLimit>,
     latest: Arc<LatestSamples>,
+    registry: Arc<Registry>,
     stop: CancellationToken,
+    stop_connections: CancellationToken,
 ) -> Result<()> {
-    let registry = Registry::default();
     let mut connections = JoinSet::new();
     let outcome = loop {
         tokio::select! {
@@ -112,7 +106,7 @@ pub async fn serve(
                 let db = db.clone();
                 let registry = registry.clone();
                 let latest = latest.clone();
-                let stop = stop.clone();
+                let stop = stop_connections.clone();
                 connections.spawn(async move {
                     if let Err(error) = serve_device(socket, remote, db, registry, latest, stop).await {
                         tracing::debug!(error = %format_args!("{error:#}"), "设备连接结束");
@@ -137,7 +131,7 @@ async fn serve_device(
     socket: TcpStream,
     remote: SocketAddr,
     db: MySqlPool,
-    registry: Registry,
+    registry: Arc<Registry>,
     latest: Arc<LatestSamples>,
     stop: CancellationToken,
 ) -> Result<()> {
@@ -151,17 +145,7 @@ async fn serve_device(
     let mut id = [0; 6];
     getrandom::fill(&mut id).map_err(|error| anyhow::anyhow!("生成设备会话号失败：{error}"))?;
     let superseded = CancellationToken::new();
-    let active = ActiveSession {
-        id,
-        superseded: superseded.clone(),
-    };
-    let previous = registry
-        .lock()
-        .expect("设备连接表未中毒")
-        .insert(board.clone(), active);
-    if let Some(previous) = previous {
-        previous.superseded.cancel();
-    }
+    let mut sends = registry.attach(&board, id, superseded.clone());
     let now = OffsetDateTime::now_utc();
     let mut audit = SessionAudit {
         id,
@@ -177,19 +161,14 @@ async fn serve_device(
         biased;
         _ = stop.cancelled() => ("context_ended", Ok(())),
         _ = superseded.cancelled() => ("replaced", Ok(())),
-        result = exchange(&mut channel, &db, &board, &mut audit, charging, &latest) => match result {
+        result = exchange(&mut channel, &db, &board, &mut audit, charging, &latest, &mut sends) => match result {
             Ok(reason) => (reason, Ok(())),
             Err(error) => ("protocol_error", Err(error)),
         },
     };
     drop(channel);
-    {
-        let mut current = registry.lock().expect("设备连接表未中毒");
-        // 旧连接退出只移除自己的记录，避免删除已经接管的新连接。
-        if current.get(&board).is_some_and(|active| active.id == id) {
-            current.remove(&board);
-        }
-    }
+    drop(sends);
+    registry.detach(&board, id);
     match timeout(
         AUDIT_TIMEOUT,
         repo::record_session(&db, &board, &audit, reason),
@@ -226,6 +205,7 @@ async fn exchange(
     audit: &mut SessionAudit,
     charging: bool,
     latest: &LatestSamples,
+    writes: &mut mpsc::Receiver<registry::Transmission>,
 ) -> Result<&'static str> {
     let mut period = heartbeat_period(charging);
     send(
@@ -240,12 +220,22 @@ async fn exchange(
         platform::set_heartbeat(audit.id, period, true)?,
     )
     .await?;
+    let mut read_by = Instant::now() + Duration::from_secs(u64::from(period) * 3);
     loop {
-        let frame = match timeout(Duration::from_secs(u64::from(period) * 3), channel.next()).await
-        {
-            Err(_) => return Ok("read_timeout"),
-            Ok(None) => return Ok("device_closed"),
-            Ok(Some(frame)) => frame?,
+        let frame = tokio::select! {
+            _ = sleep_until(read_by) => return Ok("read_timeout"),
+            inbound = channel.next() => match inbound {
+                None => return Ok("device_closed"),
+                Some(frame) => frame?,
+            },
+            outgoing = writes.recv() => {
+                let Some(outgoing) = outgoing else { return Ok("device_closed"); };
+                let result = send(channel, audit, outgoing.frame).await;
+                let sent = result.is_ok();
+                let _ = outgoing.done.send(result);
+                ensure!(sent, "设备命令写入失败");
+                continue;
+            }
         };
         let now = OffsetDateTime::now_utc();
         audit.frames_in += 1;
@@ -338,6 +328,7 @@ async fn exchange(
             }
             command => tracing::debug!(%command, "设备指令暂未接入"),
         }
+        read_by = Instant::now() + Duration::from_secs(u64::from(period) * 3);
     }
 }
 

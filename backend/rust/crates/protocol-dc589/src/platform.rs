@@ -350,3 +350,43 @@ pub fn end_report_reply(session: [u8; 6], port: u8) -> Frame {
         data: vec![0, port],
     }
 }
+
+/// 普通启动指令只接受时长、电量或平台计费模式，在线卡必须携卡号和余额。
+pub fn start_frame(session: [u8; 6], command: &crate::StartCommand) -> Result<Frame, FrameError> {
+    if command.port == 0
+        || command.quantity == 0
+        || !matches!(command.mode, 0 | 1 | 4)
+        || !crate::charge::is_bcd_order(command.order)
+    {
+        return Err(FrameError::Payload("B7 启动参数"));
+    }
+    let consumer = match command.consumer {
+        3 if command.card != 0 => 3,
+        0 | 2 if command.card == 0 && command.card_balance == 0 => 2,
+        _ => return Err(FrameError::Payload("B7 消费类型或卡参数")),
+    };
+    let mut data = Vec::with_capacity(19);
+    data.push(command.port);
+    data.extend_from_slice(&command.order);
+    data.extend([command.mode, consumer]);
+    data.extend(command.quantity.to_le_bytes());
+    data.extend(command.card.to_le_bytes());
+    data.extend(command.card_balance.to_le_bytes());
+    Ok(Frame {
+        command: crate::START_CHARGE,
+        session,
+        data,
+    })
+}
+
+/// 构造 B9，命令会话应在发送前持久化。
+pub fn stop_frame(session: [u8; 6], port: u8) -> Result<Frame, FrameError> {
+    if port == 0 {
+        return Err(FrameError::Payload("B9 端口号"));
+    }
+    Ok(Frame {
+        command: crate::STOP_CHARGE,
+        session,
+        data: vec![port],
+    })
+}

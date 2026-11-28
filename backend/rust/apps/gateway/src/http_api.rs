@@ -7,6 +7,7 @@ mod faults;
 mod process;
 mod sessions;
 mod settlement;
+mod start;
 mod status;
 mod sync;
 
@@ -29,6 +30,7 @@ use subtle::ConstantTimeEq;
 use time::{OffsetDateTime, PrimitiveDateTime, UtcOffset};
 
 use crate::repo::LatestSamples;
+use crate::{central, device::Registry};
 
 /// 可回传给调用方的请求编号，沿用 Go 的允许字符和长度。
 #[derive(Clone)]
@@ -45,7 +47,13 @@ struct Envelope<'a, T> {
 }
 
 /// 注册内部接口。服务令牌只作用于已匹配的业务路由，便于独立健康探测。
-pub fn router(pool: MySqlPool, token: String, latest: Arc<LatestSamples>) -> Router {
+pub fn router(
+    pool: MySqlPool,
+    token: String,
+    latest: Arc<LatestSamples>,
+    registry: Arc<Registry>,
+    central: central::Client,
+) -> Router {
     let expected: [u8; 32] = Sha256::digest(token.as_bytes()).into();
     Router::new()
         .route(
@@ -63,6 +71,7 @@ pub fn router(pool: MySqlPool, token: String, latest: Arc<LatestSamples>) -> Rou
         .route("/api/v1/internal/charging-evidence", post(evidence::batch))
         .route("/api/v1/internal/end-events", get(end_events::list))
         .route("/api/v1/internal/start-results", get(sync::list))
+        .route("/api/v1/internal/charge-orders/start", post(start::request))
         .route(
             "/api/v1/internal/start-results/mark-reported",
             post(sync::mark),
@@ -104,6 +113,8 @@ pub fn router(pool: MySqlPool, token: String, latest: Arc<LatestSamples>) -> Rou
         .route_layer(middleware::from_fn_with_state(expected, authenticate))
         .with_state(pool)
         .layer(Extension(latest))
+        .layer(Extension(registry))
+        .layer(Extension(central))
         .fallback(async |Extension(id): Extension<RequestId>| {
             respond(
                 &id,

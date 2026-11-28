@@ -198,7 +198,7 @@ pub fn charge_end_ack(frame: &Frame) -> Option<u8> {
 }
 
 /// 检查订单号的每个半字节是否为十进制数字。
-fn is_bcd_order(order: [u8; 8]) -> bool {
+pub(crate) fn is_bcd_order(order: [u8; 8]) -> bool {
     order.iter().all(|byte| byte >> 4 <= 9 && byte & 0x0f <= 9)
 }
 

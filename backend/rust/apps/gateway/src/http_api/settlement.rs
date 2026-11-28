@@ -1,5 +1,7 @@
 //! 结算投递冻结、确认与端口归还。
 
+use std::sync::Arc;
+
 use axum::{
     Extension,
     body::Bytes,
@@ -10,6 +12,8 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{MySqlPool, mysql::MySqlDatabaseError};
+
+use crate::device::Registry;
 
 use super::{RequestId, decode_json, respond};
 
@@ -138,6 +142,7 @@ fn same_identity(stored: &str, candidate: &str) -> bool {
 pub(super) async fn release(
     State(pool): State<MySqlPool>,
     Extension(id): Extension<RequestId>,
+    Extension(registry): Extension<Arc<Registry>>,
     input: Result<Bytes, BytesRejection>,
 ) -> Response {
     let input = decode_json::<ReleaseRequest>(input).filter(|input| {
@@ -146,7 +151,7 @@ pub(super) async fn release(
     let Some(input) = input else {
         return bad_request(&id, "端口释放请求无效");
     };
-    match release_port(&pool, input).await {
+    match release_port(&pool, &registry, input).await {
         Ok(Some(already)) => respond(
             &id,
             StatusCode::OK,
@@ -174,8 +179,14 @@ pub(super) async fn release(
 
 async fn release_port(
     pool: &MySqlPool,
+    registry: &Registry,
     input: ReleaseRequest,
 ) -> Result<Option<bool>, sqlx::Error> {
+    let device = sqlx::query_scalar::<_, String>("SELECT device_id FROM device_port WHERE id = ?")
+        .bind(input.port_id)
+        .fetch_one(pool)
+        .await?;
+    let _operation = registry.operation(&device).await;
     let mut tx = pool.begin().await?;
     let (status, order): (String, Option<String>) = sqlx::query_as(
         "SELECT CAST(status AS CHAR), current_order_id FROM device_port WHERE id = ? FOR UPDATE",

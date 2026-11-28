@@ -485,6 +485,10 @@ fn charging_frames_match_go_across_midnight() {
     .unwrap();
     let command = start_command(&start).unwrap();
     assert_eq!(
+        platform::start_frame(start.session, &command).unwrap(),
+        start
+    );
+    assert_eq!(
         (
             command.port,
             command.quantity,
@@ -499,6 +503,7 @@ fn charging_frames_match_go_across_midnight() {
     );
     let stop = decode(&wire("EE09B901020304050601B6")).unwrap();
     assert_eq!(stop_command(&stop), Ok(1));
+    assert_eq!(platform::stop_frame(stop.session, 1).unwrap(), stop);
     assert_eq!(
         encode(&stop_reply(stop.session, 0x10, 1)).unwrap(),
         wire("EE0ABA0102030405061001A6")

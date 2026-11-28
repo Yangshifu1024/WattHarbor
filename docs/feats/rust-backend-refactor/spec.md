@@ -304,7 +304,13 @@ Gateway 提供启动结果列表、按订单查询及上报标记。首次投递
 
 真实 MySQL 并发验证覆盖到期重试、上报幂等、指数退避、人工复核、待处理记录保留，以及完成标记与迟到失败竞争时清除退避。
 
-待办包括 Gateway 的命令下发、停止重试、设备开通、在线卡，以及 Central 的业务迁移。
+### Gateway 已支付启动下发实施记录
+
+Gateway 经 `CENTRAL_INTERNAL_URL` 和服务令牌复查订单授权，先保存端口占用、命令 UUID 及启动和补偿会话，再发送 B7。设备离线时命令保持待下发。重试核对原授权并复用命令。每台设备串行处理命令及端口释放，TCP 写队列有上限，发送结果未知时进入停止补偿。[启动命令](../../../backend/rust/apps/gateway/src/commands/start.rs) · [内部授权](../../../backend/rust/apps/gateway/src/central.rs) · [设备写队列](../../../backend/rust/apps/gateway/src/device/registry.rs)
+
+用 HTTP 授权测试服务及真实 MySQL 验证拒绝授权、身份不符、离线恢复、并发启动与端口冲突。真实 Rust Simulator 收到 B7 并回报 B8。Go 字节夹具覆盖平台发出的 B7、B9。
+
+待办包括 Gateway 的用户停机、停止补偿及重试、设备开通、在线卡，以及 Central 的业务迁移。
 
 ## 实施顺序
 

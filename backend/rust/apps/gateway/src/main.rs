@@ -1,5 +1,7 @@
 //! 独立 Gateway 入口，装配设备监听、存储和内部健康接口。
 
+mod central;
+mod commands;
 mod device;
 mod http_api;
 mod outbox;
@@ -54,6 +56,13 @@ struct Config {
     /// 受控内网的服务令牌，与 Go Central 的服务配置共用。
     #[arg(long, env = "SERVICE_TOKEN", hide = true, hide_env_values = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
     service_token: String,
+    /// Central 授权接口的受控内网 HTTP(S) 根地址。
+    #[arg(
+        long,
+        env = "CENTRAL_INTERNAL_URL",
+        default_value = "http://127.0.0.1:8081"
+    )]
+    central_internal_url: String,
 }
 
 /// 接受完整 SocketAddr 及现有部署格式 `:port`。
@@ -91,6 +100,7 @@ async fn ready(State(health): State<Health>) -> StatusCode {
 #[tokio::main]
 async fn main() -> Result<()> {
     let config = Config::parse();
+    let central = central::Client::new(&config.central_internal_url, &config.service_token)?;
     let log_filter = tracing_subscriber::EnvFilter::builder()
         .with_default_directive(tracing::level_filters::LevelFilter::INFO.into())
         .from_env_lossy();
@@ -118,6 +128,8 @@ async fn main() -> Result<()> {
         .await
         .context("绑定 DC589 TCP 失败")?;
     let stop = CancellationToken::new();
+    let stop_devices = CancellationToken::new();
+    let registry = Arc::new(device::Registry::default());
     let latest = Arc::new(repo::LatestSamples::default());
     let connections = Arc::new(device::ConnectionLimit::new(
         config.device_max_connections as usize,
@@ -147,23 +159,33 @@ async fn main() -> Result<()> {
             mysql.clone(),
             config.service_token,
             latest.clone(),
+            registry.clone(),
+            central,
         ));
     tracing::info!(http = %http.local_addr()?, dc589 = %dc589.local_addr()?, "Gateway 开始监听");
 
     let mut services = JoinSet::new();
     let http_stop = stop.clone();
+    let close_devices = stop_devices.clone();
+    let operations = registry.tasks.clone();
     services.spawn(async move {
-        axum::serve(http, router)
+        let result = axum::serve(http, router)
             .with_graceful_shutdown(http_stop.cancelled_owned())
             .await
-            .context("Gateway HTTP 服务退出")
+            .context("Gateway HTTP 服务退出");
+        operations.close();
+        operations.wait().await;
+        close_devices.cancel();
+        result
     });
     services.spawn(device::serve(
         dc589,
         mysql.clone(),
         connections,
         latest,
+        registry,
         stop.clone(),
+        stop_devices,
     ));
     services.spawn(outbox::run(mysql.clone(), redis, stop.clone()));
     let mut result = tokio::select! {
