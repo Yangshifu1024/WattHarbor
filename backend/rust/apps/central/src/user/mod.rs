@@ -2,6 +2,7 @@
 
 mod bills;
 mod cards;
+mod invoice;
 mod nickname;
 mod order_curve;
 mod order_detail;
@@ -132,6 +133,11 @@ pub fn router(
         .route("/api/v1/user/bills", get(bills::list))
         .route("/api/v1/user/bills/{id}", get(bills::detail))
         .route("/api/v1/user/bills/{id}/read", post(bills::mark))
+        .route("/api/v1/user/invoice/my", get(invoice::list))
+        .route(
+            "/api/v1/user/invoice/apply",
+            post(invoice::apply).layer(DefaultBodyLimit::max(16 << 10)),
+        )
         .route(
             "/api/v1/user/charge/stop",
             post(stop::submit).layer(DefaultBodyLimit::max(16 << 10)),
