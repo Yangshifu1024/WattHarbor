@@ -5,6 +5,7 @@ mod coupon;
 mod prepay;
 mod recharge;
 mod repo;
+pub(crate) mod view;
 
 pub(crate) use checkout::occupied_port;
 pub(crate) use repo::charge_number;

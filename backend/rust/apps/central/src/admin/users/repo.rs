@@ -8,6 +8,7 @@ use time::{OffsetDateTime, PrimitiveDateTime};
 
 use crate::{
     paging::{Page, like_pattern},
+    payments,
     user::valid_phone,
 };
 
@@ -248,65 +249,25 @@ pub(super) async fn detail(db: &MySqlPool, user: u64) -> Result<Detail, sqlx::Er
     })
 }
 
-#[derive(Serialize)]
-pub(super) struct Recharge {
-    payment_order_id: u64,
-    order_no: String,
-    user_id: String,
-    biz_type: String,
-    pay_method: String,
-    status: String,
-    payment_status: String,
-    total_cents: i64,
-    paid_cents: i64,
-    refunded_cents: i64,
-    #[serde(with = "time::serde::rfc3339::option")]
-    paid_at: Option<OffsetDateTime>,
-    #[serde(with = "time::serde::rfc3339")]
-    created_at: OffsetDateTime,
-    charge_order_id: Option<u64>,
-    charge_order_no: Option<String>,
-}
-
 pub(super) async fn recharges(
     db: &MySqlPool,
     user: u64,
     page: &Page,
-) -> Result<(Vec<Recharge>, i64), sqlx::Error> {
+) -> Result<(Vec<payments::view::Order>, i64), sqlx::Error> {
     sqlx::query_scalar::<_, u64>("SELECT id FROM `user` WHERE id=? AND deleted_at IS NULL")
         .bind(user)
         .fetch_one(db)
         .await?;
-    let total = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM payment_order WHERE deleted_at IS NULL AND biz_type='wallet_recharge' AND user_id=?",
-    ).bind(user).fetch_one(db).await?;
-    let user_id = user.to_string();
-    let items = sqlx::query(
-        "SELECT id,order_no,CAST(biz_type AS CHAR) AS biz_type,CAST(pay_method AS CHAR) AS pay_method,
-         CAST(status AS CHAR) AS status,
-         CASE WHEN paid_cents>0 AND refunded_cents>=paid_cents THEN 'refunded'
-              WHEN refunded_cents>0 THEN 'partial_refunded'
-              WHEN paid_cents>0 OR status IN ('paid','partial_refunded','refunded') THEN 'paid'
-              ELSE 'pending' END AS payment_status,total_cents,paid_cents,refunded_cents,paid_at,created_at
-         FROM payment_order WHERE deleted_at IS NULL AND biz_type='wallet_recharge' AND user_id=?
-         ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",
-    ).bind(user).bind(page.size).bind(page.offset()).try_map(|row| Ok(Recharge {
-        payment_order_id: row.try_get("id")?,
-        order_no: row.try_get("order_no")?,
-        user_id: user_id.clone(),
-        biz_type: row.try_get("biz_type")?,
-        pay_method: row.try_get("pay_method")?,
-        status: row.try_get("status")?,
-        payment_status: row.try_get("payment_status")?,
-        total_cents: row.try_get("total_cents")?,
-        paid_cents: row.try_get("paid_cents")?,
-        refunded_cents: row.try_get("refunded_cents")?,
-        paid_at: optional_timestamp(&row, "paid_at")?,
-        created_at: timestamp(&row, "created_at")?,
-        charge_order_id: None,
-        charge_order_no: None,
-    })).fetch_all(db).await?;
-    Ok((items, total))
+    payments::view::list(
+        db,
+        page,
+        payments::view::Filter {
+            owner: Some(user),
+            biz_type: "wallet_recharge",
+            ..Default::default()
+        },
+    )
+    .await
 }
 
 fn timestamp(row: &MySqlRow, column: &str) -> Result<OffsetDateTime, sqlx::Error> {

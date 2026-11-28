@@ -8,6 +8,7 @@ mod feedback;
 mod invoices;
 mod mfa_settings;
 mod online_cards;
+mod payment_orders;
 mod repo;
 mod resource;
 mod roles;
@@ -138,6 +139,7 @@ pub fn router(
         .merge(faults::routes())
         .merge(roles::routes())
         .merge(users::routes())
+        .route("/api/v1/admin/payment-orders", get(payment_orders::list))
         .route("/api/v1/admin/online-cards", get(online_cards::list))
         .route("/api/v1/admin/online-cards/bind", post(online_cards::bind))
         .route(
