@@ -4,6 +4,41 @@ use crate::{Frame, FrameError, PortMeter, charge::encode_duration, connection::e
 
 /// 平台请求单路状态的 B2。
 pub const SINGLE_PORT_QUERY: u8 = 0xb2;
+/// 设备主动上报本地启动的 B4。
+pub const LOCAL_START: u8 = 0xb4;
+/// 平台确认本地启动的 B5。
+pub const LOCAL_START_ACK: u8 = 0xb5;
+
+/// 编码 Go 兼容的 B4。本地启动与 B3 使用相同的端口数据布局。
+pub fn local_start_report(charge: &PortChargeReport) -> Result<Frame, FrameError> {
+    let mut frame = single_port_reply([0; 6], charge.meter.port, 1, Some(charge))?;
+    frame.command = LOCAL_START;
+    Ok(frame)
+}
+
+/// 校验状态文件中保存的本地启动报告，返回其端口。
+pub fn local_start_port(frame: &Frame) -> Result<u8, FrameError> {
+    if frame.command == LOCAL_START
+        && frame.session == [0; 6]
+        && frame.data.len() == 36
+        && frame.data[0] != 0
+        && frame.data[1] == 1
+        && matches!(frame.data[23], 0 | 1 | 4)
+    {
+        return Ok(frame.data[0]);
+    }
+    Err(FrameError::Payload("B4 本地启动"))
+}
+
+/// 只有匹配 B4 零会话且结果成功的 B5 才确认该端口。
+pub fn local_start_ack(frame: &Frame) -> Option<u8> {
+    match frame.data.as_slice() {
+        [0, port] if frame.command == LOCAL_START_ACK && frame.session == [0; 6] && *port != 0 => {
+            Some(*port)
+        }
+        _ => None,
+    }
+}
 
 /// B3 活动端口的完整订单读数。
 pub struct PortChargeReport {

@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, HashSet};
 use clap::ValueEnum;
 use protocol_dc589::{
     ChargeEndReport, Frame, FrameError, PortChargeReport, PortMeter, StartCommand, charge_end,
-    charge_end_ack, single_port_reply, start_command, start_reply, stop_command, stop_reply,
+    charge_end_ack, local_start_ack, local_start_report, single_port_reply, start_command,
+    start_reply, stop_command, stop_reply,
 };
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -56,15 +57,29 @@ pub(super) struct Charging {
     /// 同一端口已结束的原始设备订单号用于拒绝迟到 START。
     completed: HashSet<(u8, [u8; 8])>,
     /// BC 只包含端口号，所以每个端口至多有一条尚未确认的 BB。
-    pub(super) pending: BTreeMap<u8, PendingEnd>,
+    pub(super) pending: BTreeMap<u8, PendingReport>,
+    /// 端口的待确认 B4。B5 只含端口号，每端口至多一条。
+    pub(super) pending_start: BTreeMap<u8, PendingReport>,
 }
 
-/// 一条等待 BC 的稳定 BB 及当前连接的投递状态。
-pub(super) struct PendingEnd {
-    /// 重连时重发相同的 BB 字节。
+/// 待确认的原始设备报告及当前连接的投递状态。
+pub(super) struct PendingReport {
+    /// 重连时重发相同的字节。
     pub(super) frame: Frame,
-    /// 该 BB 在当前连接发送的时刻。未发送或即将重连时为空。
+    /// 报告在当前连接发送的时刻。未发送或即将重连时为空。
     pub(super) sent_at: Option<Instant>,
+}
+
+/// 本地充电控制请求。
+pub(super) struct LocalStart {
+    /// 端口编号。
+    pub(super) port: u8,
+    /// 0 投币、1 离线卡、4 免费按键。
+    pub(super) consumer: u8,
+    /// 卡号，非卡模式可填零。
+    pub(super) card: u32,
+    /// 本地额度，零时采用板配置。
+    pub(super) quantity: u16,
 }
 
 /// 正在充电的端口及其原始授权。
@@ -134,6 +149,7 @@ impl Charging {
             active: BTreeMap::new(),
             completed: HashSet::new(),
             pending: BTreeMap::new(),
+            pending_start: BTreeMap::new(),
         }
     }
 
@@ -159,6 +175,7 @@ impl Charging {
         let result = if self.ports[index].fault != 0 || self.scenario == Scenario::RejectStart {
             1
         } else if !authorization.valid()
+            || !authorization.is_remote()
             || command.quantity == 0
             || self.pending.contains_key(&port)
             || self.completed.contains(&(port, command.order))
@@ -173,32 +190,105 @@ impl Charging {
             } else {
                 Quota::Duration(Duration::from_secs(u64::from(command.quantity) * 60))
             };
-            let power = self.effective_power(port);
-            let mut detection = Detection::default();
-            detection.update(
-                Duration::ZERO,
-                power,
-                self.ports[index].connected,
-                &self.rules,
-            );
-            self.active.insert(
-                port,
-                ActiveCharge {
-                    authorization,
-                    quota,
-                    started_at: at,
-                    anchor: now,
-                    elapsed_at_anchor: Duration::ZERO,
-                    measured_until: Duration::ZERO,
-                    energy: 0,
-                    peak: power,
-                    band: 1,
-                    detection,
-                },
-            );
+            let active = self.new_charge(authorization, quota, index, now, at);
+            self.active.insert(port, active);
             return (start_reply(frame.session, 0, port), true);
         };
         (start_reply(frame.session, result, port), false)
+    }
+
+    /// 启动本地订单并冻结待确认 B4。忙碌、故障或存在同端口未确认报告时拒绝。
+    pub(super) fn start_local(
+        &mut self,
+        input: LocalStart,
+        now: Instant,
+        at: OffsetDateTime,
+        settings: &Settings,
+    ) -> Result<(), String> {
+        let port = input.port;
+        let index = self
+            .port_index(port)
+            .ok_or_else(|| "端口号越界".to_owned())?;
+        if !matches!(input.consumer, 0 | 1 | 4) {
+            return Err("本地启动的消费类型必须为 0、1 或 4".to_owned());
+        }
+        if self.ports[index].fault != 0
+            || self.active.contains_key(&port)
+            || self.pending.contains_key(&port)
+            || self.pending_start.contains_key(&port)
+        {
+            return Err("端口忙碌、故障或仍有未确认报告".to_owned());
+        }
+        let config = settings.parameters.table();
+        let quantity = match (input.quantity, input.consumer) {
+            (0, 1) => config.local_card_time,
+            (0, _) => config.local_coin_time,
+            (quantity, _) => quantity,
+        };
+        if quantity == 0 {
+            return Err("本地启动额度必须大于零".to_owned());
+        }
+        let mode = u8::from(matches!(config.run_mode, 3 | 4));
+        let quota = if mode == 1 {
+            Quota::EnergyMwh(u32::from(quantity) * 10_000)
+        } else {
+            Quota::Duration(Duration::from_secs(u64::from(quantity) * 60))
+        };
+        let active = self.new_charge(
+            Authorization {
+                port,
+                number: [0; 8],
+                mode,
+                consumer: input.consumer,
+                card: input.card,
+            },
+            quota,
+            index,
+            now,
+            at,
+        );
+        let report = active.port_report(
+            self.effective_power(port),
+            now,
+            (config.card_amount_cents / 10) as u8,
+        );
+        let frame = local_start_report(&report).map_err(|error| error.to_string())?;
+        self.active.insert(port, active);
+        self.pending_start.insert(
+            port,
+            PendingReport {
+                frame,
+                sent_at: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// 用相同的计量初值和检测条件创建远程或本地订单。
+    fn new_charge(
+        &self,
+        authorization: Authorization,
+        quota: Quota,
+        index: usize,
+        now: Instant,
+        at: OffsetDateTime,
+    ) -> ActiveCharge {
+        let physical = self.ports[index];
+        let power = physical.effective_power();
+        let mut detection = Detection::default();
+        detection.update(Duration::ZERO, power, physical.connected, &self.rules);
+        ActiveCharge {
+            authorization,
+            quota,
+            started_at: at,
+            anchor: now,
+            elapsed_at_anchor: Duration::ZERO,
+            measured_until: Duration::ZERO,
+            energy: 0,
+            peak: power,
+            band: 1,
+            detection,
+        }
     }
 
     /// 回复 B9，活动端口先登记稳定 BB，空闲端口只回复 BA。返回是否结束一次充电。
@@ -345,18 +435,39 @@ impl Charging {
             consumer: authorization.consumer,
             card: authorization.card,
             reason,
+            amount_cents: if matches!(authorization.consumer, 0 | 1) {
+                self.rules.amount_cents
+            } else {
+                0
+            },
             band: active.band,
         })?;
-        self.completed.insert((port, authorization.number));
+        if authorization.is_remote() {
+            self.completed.insert((port, authorization.number));
+        }
         self.active.remove(&port);
         self.pending.insert(
             port,
-            PendingEnd {
+            PendingReport {
                 frame,
                 sent_at: None,
             },
         );
         Ok(())
+    }
+
+    /// 接受本次连接已发送的 B4 的 B5 确认。
+    pub(super) fn acknowledge_local(&mut self, frame: &Frame) -> bool {
+        if let Some(port) = local_start_ack(frame)
+            && self
+                .pending_start
+                .get(&port)
+                .is_some_and(|report| report.sent_at.is_some())
+        {
+            self.pending_start.remove(&port);
+            return true;
+        }
+        false
     }
 
     /// 仅对当前连接已发送的 BB 接受匹配端口的成功 BC，其他端口和拒绝应答保留待处理状态。
@@ -405,16 +516,8 @@ impl Charging {
         } else {
             u8::from(active.is_some())
         };
-        let report = active.map(|charge| PortChargeReport {
-            meter: charge.meter(self.effective_power(port), charge.elapsed(now)),
-            order: charge.authorization.number,
-            started_at: charge.started_at,
-            mode: charge.authorization.mode,
-            consumer: charge.authorization.consumer,
-            band: charge.band,
-            debit_tenths,
-            card: charge.authorization.card,
-        });
+        let report =
+            active.map(|charge| charge.port_report(self.effective_power(port), now, debit_tenths));
         single_port_reply(session, port, status, report.as_ref())
     }
 
@@ -531,8 +634,16 @@ impl Authorization {
             .iter()
             .all(|byte| byte >> 4 <= 9 && byte & 0x0f <= 9)
             && matches!(self.mode, 0 | 1 | 4 | 10..=12)
-            && matches!(self.consumer, 2 | 3)
+            && (self.is_remote()
+                || (matches!(self.consumer, 0 | 1 | 4)
+                    && matches!(self.mode, 0 | 1)
+                    && self.number == [0; 8]))
             && (self.consumer != 3 || self.card != 0)
+    }
+
+    /// 远程授权保持 B7 的扫码与在线卡约束。
+    fn is_remote(&self) -> bool {
+        matches!(self.consumer, 2 | 3)
     }
 
     /// 原始模式 1 和 11 使用 Wh 授权。
@@ -542,6 +653,19 @@ impl Authorization {
 }
 
 impl ActiveCharge {
+    /// 共享 B3 与 B4 的活动订单状态。
+    fn port_report(&self, power: u16, now: Instant, debit_tenths: u8) -> PortChargeReport {
+        PortChargeReport {
+            meter: self.meter(power, self.elapsed(now)),
+            order: self.authorization.number,
+            started_at: self.started_at,
+            mode: self.authorization.mode,
+            consumer: self.authorization.consumer,
+            band: self.band,
+            debit_tenths,
+            card: self.authorization.card,
+        }
+    }
     /// 返回自原始启动累计的订单时长，进程内使用单调时钟。
     fn elapsed(&self, now: Instant) -> Duration {
         self.elapsed_at_anchor

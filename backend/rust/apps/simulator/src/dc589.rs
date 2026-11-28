@@ -3,6 +3,7 @@ use std::{path::PathBuf, time::Duration};
 use anyhow::{Context, Result, ensure};
 use clap::value_parser;
 use futures_util::{SinkExt, StreamExt};
+use protocol_dc589::LOCAL_START_ACK;
 use protocol_dc589::{ALL_PORTS_QUERY, SINGLE_PORT_QUERY, all_ports_reply};
 use protocol_dc589::{
     CARD_BALANCE_REPLY, CARD_DENIED, CHARGE_END_ACK, Codec, FAULT_ACK, Frame, HEARTBEAT_ACK,
@@ -12,6 +13,7 @@ use protocol_dc589::{
     heartbeat_setting_reply, idle_heartbeat, port_heartbeats_with_telemetry, power_control_reply,
     reboot_requested, register, register_reply, time_reply, time_request,
 };
+use time::OffsetDateTime;
 use tokio::{
     net::TcpStream,
     sync::mpsc,
@@ -26,7 +28,7 @@ mod health;
 mod settings;
 use cards::Cards;
 use charging::state::{Identity, SaveError, SavedBoard, StateFile};
-use charging::{Charging, Scenario};
+use charging::{Charging, LocalStart, Scenario};
 use control::{Event, Request};
 use health::Health;
 use settings::Settings;
@@ -101,6 +103,8 @@ enum ControlEffect {
     Changed { finished: bool },
     /// 用户要求立即发送扩展心跳。
     Heartbeat,
+    /// 本地启动已保存，设备应发送 B4 并刷新心跳。
+    StartedLocal,
     /// 模拟断线，当前会话应结束并进入重连等待。
     Disconnect,
     /// 模拟复位，保存订单结束结果后离开当前连接。
@@ -121,6 +125,8 @@ struct Board {
     heartbeat: Frame,
     /// 收到 A6 前的初始心跳间隔。
     heartbeat_period: Duration,
+    /// 最近一次平台校时和配对的单调时钟。
+    clock: Option<(OffsetDateTime, Instant)>,
     /// 退避及主动断开的等待时间。
     reconnect_after: Duration,
     /// 起充至故障场景生效的时长。
@@ -176,6 +182,7 @@ impl Board {
             heartbeat: idle_heartbeat(&identity.wire(), None)?,
             identity,
             heartbeat_period: Duration::from_secs(u64::from(args.heartbeat_seconds)),
+            clock: None,
             reconnect_after: Duration::from_secs(u64::from(args.reconnect_after_seconds)),
             fault_after: Duration::from_secs(u64::from(args.fault_after_seconds)),
             charging,
@@ -204,6 +211,7 @@ impl Board {
             .context("注册应答超时")??;
         let reply = register_reply(&response)?;
         ensure!(reply.status == 0, "网关拒绝注册，状态码 {}", reply.status);
+        self.clock = Some((reply.server_time, Instant::now()));
         println!("DC589 已注册，平台时间 {}", reply.server_time);
         send(&mut wire, time_request()).await?;
         if !once && self.charging.scenario == Scenario::Silent {
@@ -226,13 +234,16 @@ impl Board {
         for pending in self.charging.pending.values_mut() {
             pending.sent_at = None;
         }
+        for pending in self.charging.pending_start.values_mut() {
+            pending.sent_at = None;
+        }
         for queue in self.health.faults.queues.values_mut() {
             queue.sent_at = None;
         }
         self.send_fault_reports(&mut wire).await?;
+        self.send_local_reports(&mut wire, false).await?;
         self.send_end_reports(&mut wire).await?;
 
-        let mut clock = (reply.server_time, Instant::now());
         let mut period = self.heartbeat_period;
         let mut port_status = false;
         let mut force_port_status = false;
@@ -292,13 +303,12 @@ impl Board {
                         }
                         TIME_REPLY => {
                             ensure!(frame.session == [0; 6], "A9 会话号不匹配");
-                            clock = (time_reply(&frame)?, Instant::now());
+                            self.clock = Some((time_reply(&frame)?, Instant::now()));
                             synchronized_time = true;
                         }
                         START_CHARGE if !once => {
                             let now = Instant::now();
-                            let elapsed_seconds = now.duration_since(clock.1).as_secs();
-                            let at = clock.0 + time::Duration::seconds(elapsed_seconds as i64);
+                            let at = self.device_time(now);
                             let (reply, changed) = self.charging.start(&frame, now, at);
                             if changed {
                                 // 断电后重发 B7 时必须能找到这次授权，再回复 B8。
@@ -317,6 +327,9 @@ impl Board {
                             ports_changed = changed;
                         }
                         CHARGE_END_ACK if self.charging.acknowledge(&frame) => {
+                            self.checkpoint().await?;
+                        }
+                        LOCAL_START_ACK if self.charging.acknowledge_local(&frame) => {
                             self.checkpoint().await?;
                         }
                         FAULT_ACK if self.health.faults.acknowledge(&frame) => {
@@ -371,6 +384,7 @@ impl Board {
                         send(&mut wire, self.heartbeat.clone()).await?;
                     }
                     unacknowledged += 1;
+                    self.send_local_reports(&mut wire, true).await?;
                     next_heartbeat.as_mut().reset(Instant::now() + period);
                 }
                 _ = meter.tick(), if !once => {
@@ -399,6 +413,12 @@ impl Board {
                             next_heartbeat.as_mut().reset(Instant::now());
                         }
                         ControlEffect::Heartbeat => {
+                            force_port_status = true;
+                            next_heartbeat.as_mut().reset(Instant::now());
+                        }
+                        ControlEffect::StartedLocal => {
+                            self.send_local_reports(&mut wire, false).await?;
+                            period = Duration::from_secs(15);
                             force_port_status = true;
                             next_heartbeat.as_mut().reset(Instant::now());
                         }
@@ -440,6 +460,27 @@ impl Board {
         let now = Instant::now();
         let effect = match request.event {
             Event::State => Ok(ControlEffect::None),
+            Event::LocalStart {
+                port,
+                consumer,
+                card,
+                quantity,
+            } => {
+                let at = self.device_time(now);
+                self.charging
+                    .start_local(
+                        LocalStart {
+                            port,
+                            consumer,
+                            card,
+                            quantity,
+                        },
+                        now,
+                        at,
+                        &self.settings,
+                    )
+                    .map(|()| ControlEffect::StartedLocal)
+            }
             Event::Heartbeat if can_send => Ok(ControlEffect::Heartbeat),
             Event::RequestTime if can_send => Ok(ControlEffect::SendFrame {
                 frame: time_request(),
@@ -539,6 +580,7 @@ impl Board {
                     ControlEffect::Changed { .. }
                         | ControlEffect::Persist
                         | ControlEffect::Restart
+                        | ControlEffect::StartedLocal
                         | ControlEffect::SendFrame { persist: true, .. }
                 ) {
                     self.checkpoint().await?;
@@ -571,6 +613,16 @@ impl Board {
                 ControlEffect::None
             }
         })
+    }
+
+    /// 将当前读数转换为秒精度的设备时钟。首次联网前使用系统时间。
+    fn device_time(&self, now: Instant) -> OffsetDateTime {
+        if let Some((at, synced)) = self.clock {
+            at + time::Duration::seconds(now.saturating_duration_since(synced).as_secs() as i64)
+        } else {
+            let at = OffsetDateTime::now_utc();
+            at - time::Duration::nanoseconds(i64::from(at.nanosecond()))
+        }
     }
 
     /// 推进到期订单。故障场景把 C0 与原因码 3 的 BB 一起纳入下一份检查点。
@@ -683,6 +735,24 @@ impl Board {
             if pending.sent_at.is_none() {
                 send(wire, pending.frame.clone()).await?;
                 pending.sent_at = Some(Instant::now());
+            }
+        }
+        Ok(())
+    }
+
+    /// 每次连接及心跳重试待确认 B4。本地启动立即发送尚未投递的一条。
+    async fn send_local_reports(
+        &mut self,
+        wire: &mut Framed<TcpStream, Codec>,
+        retry: bool,
+    ) -> Result<()> {
+        for report in self.charging.pending_start.values_mut() {
+            if report
+                .sent_at
+                .is_none_or(|sent| retry && sent.elapsed() >= REPORT_ACK_TIMEOUT)
+            {
+                send(wire, report.frame.clone()).await?;
+                report.sent_at = Some(Instant::now());
             }
         }
         Ok(())

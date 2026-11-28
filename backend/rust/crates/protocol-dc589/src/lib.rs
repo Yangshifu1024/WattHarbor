@@ -31,7 +31,10 @@ pub use connection::{
 pub use connection::{REMOTE_CONTROL, reboot_requested};
 pub use fault::{FAULT, FAULT_ACK, fault_ack, fault_port, fault_report};
 pub use frame::{Frame, FrameError, decode, encode};
-pub use port::{PortChargeReport, SINGLE_PORT_QUERY, single_port_reply};
+pub use port::{
+    LOCAL_START, LOCAL_START_ACK, PortChargeReport, SINGLE_PORT_QUERY, local_start_ack,
+    local_start_port, local_start_report, single_port_reply,
+};
 
 #[cfg(feature = "tcp")]
 mod codec;

@@ -10,8 +10,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use protocol_dc589::{
-    ConfigTable, DeviceIdentity, FAULT, Frame, POWER_CONTROL_FAILURE, Parameters, decode, encode,
-    fault_port,
+    ConfigTable, DeviceIdentity, FAULT, Frame, LOCAL_START, POWER_CONTROL_FAILURE, Parameters,
+    decode, encode, fault_port, local_start_port,
 };
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +24,7 @@ use crate::dc589::{
 use super::Quota;
 use super::{
     ActiveCharge, Authorization, Charging, ChargingRules, Detection, Duration, Instant,
-    NANOS_PER_SECOND, OffsetDateTime, PendingEnd, PortView,
+    NANOS_PER_SECOND, OffsetDateTime, PendingReport, PortView,
 };
 
 /// 板号与固件身份。字段拼写沿用 Go，导入后仍能注册同一设备身份。
@@ -96,7 +96,7 @@ pub(in crate::dc589) struct SavedBoard {
     /// E0 设置的移除检测阈值，单位 0.1 W。旧快照默认为 0。
     #[serde(default)]
     remove_power_deciwatts: u16,
-    /// 含 XOR 的完整 BB 和 C0 字节。恢复后无需重算即可发送同一帧。
+    /// 含 XOR 的完整 B4、BB 和 C0 字节。恢复后无需重算即可发送同一帧。
     pending: Vec<Vec<u8>>,
 }
 
@@ -256,6 +256,7 @@ impl SavedBoard {
         let pending = charging
             .pending
             .values()
+            .chain(charging.pending_start.values())
             .map(|report| &report.frame)
             .chain(
                 health
@@ -330,6 +331,7 @@ impl SavedBoard {
         let rules = ChargingRules::from(&settings);
         let mut active = std::collections::BTreeMap::new();
         let mut pending = std::collections::BTreeMap::new();
+        let mut pending_start = std::collections::BTreeMap::new();
         let mut completed = std::collections::HashSet::new();
         for (port, order) in self.completed {
             ensure!(
@@ -354,7 +356,8 @@ impl SavedBoard {
                 "活动订单启动日期超出 DC589 范围"
             );
             ensure!(
-                !completed.contains(&(port, saved.authorization.number)),
+                !saved.authorization.is_remote()
+                    || !completed.contains(&(port, saved.authorization.number)),
                 "同一订单同时标记为活动和已完成"
             );
             let elapsed = saved.elapsed.saturating_add(downtime);
@@ -397,6 +400,23 @@ impl SavedBoard {
         }
         for bytes in self.pending {
             let frame = decode(&bytes).context("待确认报文损坏")?;
+            if frame.command == LOCAL_START {
+                let port = local_start_port(&frame)?;
+                ensure!(charging.port_index(port).is_some(), "待确认 B4 端口无效");
+                ensure!(
+                    pending_start
+                        .insert(
+                            port,
+                            PendingReport {
+                                frame,
+                                sent_at: None
+                            }
+                        )
+                        .is_none(),
+                    "同一端口存在多份待确认 B4"
+                );
+                continue;
+            }
             if frame.command == FAULT {
                 let port = fault_port(&frame)?;
                 ensure!(
@@ -407,6 +427,9 @@ impl SavedBoard {
                 continue;
             }
             let (port, number) = end_identity(&frame)?;
+            if matches!(frame.data[29], 2 | 3) {
+                completed.insert((port, number));
+            }
             ensure!(
                 charging.port_index(port).is_some() && !active.contains_key(&port),
                 "待确认报文端口无效或正在充电"
@@ -415,7 +438,7 @@ impl SavedBoard {
                 pending
                     .insert(
                         port,
-                        PendingEnd {
+                        PendingReport {
                             frame,
                             sent_at: None
                         }
@@ -423,13 +446,13 @@ impl SavedBoard {
                     .is_none(),
                 "同一端口存在多份待确认 BB"
             );
-            completed.insert((port, number));
         }
         charging.ports = self.ports;
         charging.rules = rules;
         charging.active = active;
         charging.completed = completed;
         charging.pending = pending;
+        charging.pending_start = pending_start;
         Ok((self.identity, health, cards, settings))
     }
 
@@ -891,6 +914,35 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(&restored.pending[&1].frame.data[40..42], &[1, 2]);
+    }
+
+    #[test]
+    fn imports_go_local_order_and_unacknowledged_b4() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("go.json");
+        let mut snapshot: serde_json::Value = serde_json::from_slice(GO_SNAPSHOT).unwrap();
+        snapshot["charging"][0]["Consumer"] = 1.into();
+        snapshot["charging"][0]["Order"] = serde_json::to_value([0_u8; 8]).unwrap();
+        let mut data = [0_u8; 36];
+        data[..2].copy_from_slice(&[1, 1]);
+        data[23] = 1;
+        snapshot["pending_reports"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "Command": LOCAL_START,
+                "Session": [0, 0, 0, 0, 0, 0],
+                "Data": STANDARD.encode(data),
+            }));
+        fs::write(&source, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        let saved = SavedBoard::import_go(&source).unwrap();
+        let at = saved.saved_at;
+        let mut charging = Charging::new(2, 1500, Scenario::StopOnCommand);
+        saved
+            .restore("5348240514082652", &mut charging, Instant::now(), at)
+            .unwrap();
+        assert_eq!(charging.active[&1].authorization.consumer, 1);
+        assert_eq!(charging.pending_start[&1].frame.data, data);
     }
 
     #[test]

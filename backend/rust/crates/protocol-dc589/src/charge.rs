@@ -63,6 +63,8 @@ pub struct ChargeEndReport {
     pub card: u32,
     /// 结束原因，0 为时间耗尽，7 为远程停止，10 为电量耗尽。
     pub reason: u8,
+    /// 投币或离线卡的本地金额，单位分。
+    pub amount_cents: u16,
     /// 设备充电档位，范围 1 至 5。
     pub band: u8,
 }
@@ -137,6 +139,7 @@ pub fn charge_end(report: &ChargeEndReport) -> Result<Frame, FrameError> {
     data[29] = report.consumer;
     data[30..32].copy_from_slice(&meter.remaining_wh.to_le_bytes());
     data[32..34].copy_from_slice(&meter.charged_wh.to_le_bytes());
+    data[34..36].copy_from_slice(&report.amount_cents.to_le_bytes());
     data[36..40].copy_from_slice(&report.card.to_le_bytes());
     data[40] = report.reason;
     data[41] = report.band;

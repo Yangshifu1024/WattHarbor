@@ -5,7 +5,7 @@ use std::{
 };
 
 use futures_util::{SinkExt, StreamExt};
-use protocol_dc589::{Codec, Frame, decode, encode};
+use protocol_dc589::{Codec, CodecError, Frame, decode, encode};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -248,12 +248,31 @@ async fn reconnect_keeps_the_order_and_reboot_ends_it() {
         })
         .await
         .unwrap();
-    let reply = receive_until(&mut stream, |command| matches!(command, 0xa3 | 0xbb)).await;
-    assert_eq!(reply.command, 0xbb);
-    assert_eq!(reply.data[40], 3);
+    // 复位时 TCP 可能在 BB 到达之前断开。下一次注册必须重发原报告。
+    let reply = timeout(Duration::from_secs(3), async {
+        let mut end = None;
+        while let Some(frame) = stream.next().await {
+            match frame {
+                Ok(frame) => {
+                    assert_ne!(frame.command, 0xa3);
+                    if frame.command == 0xbb {
+                        end = Some(frame);
+                    }
+                }
+                Err(CodecError::Io(_)) => break,
+                Err(error) => panic!("复位前收到非法报文：{error}"),
+            }
+        }
+        end
+    })
+    .await
+    .unwrap();
     let mut stream = register(&listener).await;
     let end = receive(&mut stream, 0xbb).await;
-    assert_eq!(end, reply);
+    assert_eq!(end.data[40], 3);
+    if let Some(reply) = reply {
+        assert_eq!(end, reply);
+    }
     assert_eq!(event(&address, json!({"type":"restart"})).await.0, 200);
 }
 
@@ -800,4 +819,46 @@ async fn all_port_and_single_port_queries_report_the_current_order() {
             assert!(report.data[2..].iter().all(|&byte| byte == 0));
         }
     }
+}
+
+#[tokio::test]
+async fn local_start_replays_original_report_until_valid_ack() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("simulator.json");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = control_address();
+    let simulator = Simulator::with_control(&listener, Some(&path), 1500, &address);
+    let mut stream = register(&listener).await;
+    receive(&mut stream, 0xa8).await;
+    let input = json!({"type":"local-start","port":1,"consumer":1,"card":16909060});
+    assert_eq!(event(&address, input.clone()).await.0, 200);
+    let original = receive(&mut stream, 0xb4).await;
+    assert_eq!(original.session, [0; 6]);
+    assert_eq!(&original.data[..10], &[1, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(&original.data[16..20], &[60, 0, 0, 0]);
+    assert_eq!(original.data[23], 1);
+    assert_eq!(&original.data[31..], &[10, 4, 3, 2, 1]);
+    assert_eq!(event(&address, input.clone()).await.0, 400);
+    drop(simulator);
+    drop(stream);
+
+    let _simulator = Simulator::with_control(&listener, Some(&path), 0x05dc, &address);
+    let mut stream = register(&listener).await;
+    assert_eq!(receive(&mut stream, 0xb4).await, original);
+    let mut wrong = wire("EE0AB50000000000000001BE");
+    wrong.data[1] = 2;
+    stream.send(wrong).await.unwrap();
+    stream.send(wire("EE09B901020304050601B6")).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xba).await.data, [0x10, 1]);
+    let end = receive(&mut stream, 0xbb).await;
+    assert_eq!(end.data[29], 1);
+    assert_eq!(&end.data[34..40], &[100, 0, 4, 3, 2, 1]);
+    let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["pending"].as_array().unwrap().len(), 2);
+    stream.send(wire("EE0AB50000000000000001BE")).await.unwrap();
+    stream.send(wire("EE0ABC0000000000000001B7")).await.unwrap();
+    stream.send(wire("EE09B201020304050601BD")).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xb3).await.data[1], 0);
+    assert_eq!(event(&address, input).await.0, 200);
+    assert_eq!(receive(&mut stream, 0xb4).await.data[23], 1);
 }

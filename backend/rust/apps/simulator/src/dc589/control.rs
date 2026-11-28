@@ -103,6 +103,20 @@ pub(super) enum Event {
     Disconnect,
     /// 模拟主板复位，结束活动充电后重新接入。
     Restart,
+    /// 模拟投币、离线卡或按键启动。
+    LocalStart {
+        /// 从 1 开始的端口号。
+        port: u8,
+        /// 0 为投币，1 为离线卡，4 为免费按键。
+        #[serde(default)]
+        consumer: u8,
+        /// 离线卡号，其余场景可填零。
+        #[serde(default)]
+        card: u32,
+        /// 本地额度，零时采用配置的默认值。时间模式为分钟，电量为 0.01 kWh。
+        #[serde(default)]
+        quantity: u16,
+    },
 }
 
 /// 排入设备循环的一次操作和对应的一次性回复。

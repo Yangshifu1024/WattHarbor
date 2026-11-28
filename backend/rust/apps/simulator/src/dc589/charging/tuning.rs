@@ -9,6 +9,8 @@ pub(super) struct ChargingRules {
     tier_watts: [u16; 5],
     /// 各档剩余额度的调整比例。
     tier_ratios: [u8; 5],
+    /// 本地投币、离线卡的 BB 金额，单位分。
+    pub(super) amount_cents: u16,
     /// 拔出或功率低于阈值时触发移除计时。
     pub(super) removal: DetectionRule,
     /// 开启充满自停时，低功率区间触发浮充计时。
@@ -30,6 +32,7 @@ impl From<&Settings> for ChargingRules {
         Self {
             tier_watts: table.tier_watts,
             tier_ratios: table.tier_ratio_percent,
+            amount_cents: table.card_amount_cents,
             removal: DetectionRule {
                 power_deciwatts: settings.remove_power_deciwatts,
                 hold: Duration::from_secs(u64::from(table.remove_seconds)),

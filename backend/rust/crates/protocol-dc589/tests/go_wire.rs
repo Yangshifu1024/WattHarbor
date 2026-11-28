@@ -369,6 +369,7 @@ fn charging_frames_match_go_across_midnight() {
         consumer: command.consumer,
         card: command.card,
         reason: 7,
+        amount_cents: 0,
         band: 2,
     })
     .unwrap();

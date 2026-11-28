@@ -194,7 +194,13 @@ B0 接收完整和精简两种查询。B1 与 A4 共用状态和计量编码，�
 
 协议测试比对 B3 规范样本并校验 B1 分片，TCP 测试覆盖活动、空闲与不存在的端口，以及精简回复的字段边界。[TCP 测试](../../../backend/rust/apps/simulator/tests/tcp_charging.rs)
 
-待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及模拟器的 TUI 与本地启动。
+### 本地启动实施记录
+
+`POST /events` 的 `local-start` 模拟投币、离线卡及免费按键，消费类型为 0、1 和 4。填写端口及消费类型，离线卡可附卡号。额度为零时读取板配置，时间模式使用分钟，电量模式使用 0.01 kWh。B4 按 Go 格式带全零设备订单号、本地金额和秒精度启动时间，后续 BB 保留消费方式和卡号。[本地启动报文](../../../backend/rust/crates/protocol-dc589/src/port.rs)
+
+启用状态文件时，发送前持久化活动订单和原始 B4。重连会重发相同字节，匹配端口的 B5 成功确认后才移除。旧 Go 快照支持导入本地活动订单和单端口待确认 B4。当前 Go Gateway 仍跳过 B4，兼容报文、强制重启重发及错误确认使用真实 TCP 测试夹具验证。[TCP 测试](../../../backend/rust/apps/simulator/tests/tcp_charging.rs)
+
+待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及模拟器的 TUI 和开发脚本接入。
 
 ## 实施顺序
 
