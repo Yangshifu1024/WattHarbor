@@ -10,11 +10,12 @@ use axum::{
 };
 use backend_infra::http::{RequestId, bad_request, respond};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::{MySqlPool, types::Json};
+use time::OffsetDateTime;
 
-use super::{Display, Offer, Scheme};
-use crate::discovery::{self, Discovery};
+use super::{Display, Mode, Offer, Scheme, TimeCharge, default_value};
+use crate::discovery::{self, Discovery, Port};
 
 #[derive(Clone)]
 pub(crate) struct Catalogue {
@@ -39,7 +40,87 @@ struct OffersReply {
 struct Rule {
     id: u64,
     device: String,
+    version: u32,
+    channel: String,
     scheme: Scheme,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct Estimate {
+    estimated_kwh: String,
+    pub estimated_minutes: u16,
+    mode: Mode,
+    pub electric_cents: i64,
+    pub service_cents: i64,
+    pub total_cents: i64,
+    prepaid_cents: i64,
+    pub charge_mode: u8,
+    pub charge_quantity: u16,
+}
+
+#[derive(Serialize)]
+struct FrozenRule<'a> {
+    rule_id: u64,
+    station_id: u64,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    device_id: &'a str,
+    version: u32,
+    spec: FrozenSpec<'a>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    channel: &'a str,
+}
+
+#[derive(Serialize)]
+struct FrozenSpec<'a> {
+    mode: Mode,
+    scheme: &'a Scheme,
+    display: &'a Display,
+    card_max_minutes: u16,
+    time_charge: TimeCharge,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    electric: Option<Electric<'a>>,
+    #[serde(skip_serializing_if = "default_value")]
+    free_minutes: i32,
+    #[serde(skip_serializing_if = "default_value")]
+    min_electric_cents: i64,
+}
+
+#[derive(Serialize)]
+struct Electric<'a> {
+    basis: &'static str,
+    periods: &'a [super::tariff::Period],
+}
+
+pub(crate) struct CheckoutQuote {
+    pub port: Port,
+    pub station: u64,
+    pub rule_id: u64,
+    pub version: u32,
+    pub estimate: Estimate,
+    pub snapshot: Value,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CheckoutError {
+    #[error("端口不存在")]
+    NotFound,
+    #[error("扫码服务不可用")]
+    Gateway(#[source] discovery::Error),
+    #[error("设备已暂停服务，请选择其他设备")]
+    Paused,
+    #[error("端口不可用")]
+    Port,
+    #[error("当前无有效计价方案")]
+    Pricing,
+    #[error("读取计价方案失败")]
+    Storage(#[source] sqlx::Error),
+    #[error("充电方案已下架")]
+    Offer,
+    #[error("{0}")]
+    Protocol(String),
+    #[error("计价快照无效")]
+    Estimate,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -62,6 +143,138 @@ impl Catalogue {
                 post(offers).layer(DefaultBodyLimit::max(8 << 10)),
             )
             .with_state(self.clone())
+    }
+
+    pub(crate) async fn checkout(
+        &self,
+        code: &str,
+        id: u64,
+        at: OffsetDateTime,
+    ) -> Result<CheckoutQuote, CheckoutError> {
+        let scan = self.discovery.lookup(code).await.map_err(|e| match e {
+            discovery::Error::NotFound => CheckoutError::NotFound,
+            other => CheckoutError::Gateway(other),
+        })?;
+        if scan.device_status != "enabled" {
+            return Err(CheckoutError::Paused);
+        }
+        let port = scan
+            .port
+            .filter(|p| {
+                scan.kind == "port"
+                    && p.available
+                    && scan.station_id != 0
+                    && !p.port_id.is_empty()
+                    && p.device_id == scan.device_id
+                    && p.port_no > 0
+            })
+            .ok_or(CheckoutError::Port)?;
+        let rule = active(&self.pool, scan.station_id, &scan.device_id)
+            .await
+            .map_err(|error| match error {
+                Error::Unavailable => CheckoutError::Pricing,
+                Error::Storage(error) => CheckoutError::Storage(error),
+            })?;
+        let offer = rule
+            .scheme
+            .offers(rule.id, scan.station_id, &rule.device)
+            .map_err(|_| CheckoutError::Estimate)?
+            .into_iter()
+            .find(|offer| offer.id == id)
+            .ok_or(CheckoutError::Offer)?;
+        check_adapter(&self.pool, scan.station_id, &scan.device_id)
+            .await
+            .map_err(CheckoutError::Protocol)?;
+        let (frozen, estimate) = rule.freeze(&offer)?;
+        let computed_at = at
+            .format(&time::format_description::well_known::Rfc3339)
+            .map_err(|_| CheckoutError::Estimate)?;
+        let snapshot = json!({
+            "rule": frozen, "estimate": estimate, "offer": offer, "computed_at": computed_at,
+        });
+        Ok(CheckoutQuote {
+            port,
+            station: scan.station_id,
+            rule_id: rule.id,
+            version: rule.version,
+            estimate,
+            snapshot,
+        })
+    }
+}
+
+impl Rule {
+    fn freeze(&self, offer: &Offer) -> Result<(FrozenRule<'_>, Estimate), CheckoutError> {
+        if !offer.valid() {
+            return Err(CheckoutError::Estimate);
+        }
+        let scheme = &self.scheme;
+        let mut spec = FrozenSpec {
+            mode: Mode::Invalid,
+            scheme,
+            display: &scheme.display,
+            card_max_minutes: scheme.card.max_minutes,
+            time_charge: scheme.stop.clone(),
+            electric: None,
+            free_minutes: 0,
+            min_electric_cents: 0,
+        };
+        let (minutes, mode, quantity) = match offer.mode.as_str() {
+            "duration" => {
+                spec.mode = Mode::DeviceDuration;
+                (offer.duration_minutes, 0, offer.duration_minutes)
+            }
+            "energy" => {
+                spec.mode = Mode::DeviceEnergy;
+                (0, 1, offer.energy_wh as u16)
+            }
+            "amount" => {
+                let amount = scheme.amount.as_ref().ok_or(CheckoutError::Estimate)?;
+                let basis = match amount.algorithm {
+                    Mode::ServerRealtimePower => "realtime_power",
+                    Mode::ServerMaxPower => "max_power",
+                    Mode::ServerEnergy => "energy",
+                    _ => return Err(CheckoutError::Estimate),
+                };
+                spec.mode = amount.algorithm;
+                spec.electric = Some(Electric {
+                    basis,
+                    periods: &amount.periods,
+                });
+                spec.free_minutes = scheme.policy.free_minutes;
+                spec.min_electric_cents = scheme.policy.min_electric_cents;
+                let maximum = scheme.policy.max_minutes;
+                spec.time_charge = TimeCharge {
+                    stop_when_full: scheme.stop.stop_when_full,
+                    max_minutes: maximum,
+                    ..TimeCharge::default()
+                };
+                (maximum, 4, maximum)
+            }
+            _ => return Err(CheckoutError::Estimate),
+        };
+        let estimate = Estimate {
+            mode: spec.mode,
+            estimated_kwh: "0.000".into(),
+            estimated_minutes: minutes,
+            electric_cents: 0,
+            service_cents: 0,
+            total_cents: offer.price_cents,
+            prepaid_cents: offer.price_cents,
+            charge_mode: mode,
+            charge_quantity: quantity,
+        };
+        Ok((
+            FrozenRule {
+                rule_id: self.id,
+                station_id: offer.station_id,
+                device_id: &self.device,
+                version: self.version,
+                spec,
+                channel: &self.channel,
+            },
+            estimate,
+        ))
     }
 }
 
@@ -134,21 +347,24 @@ async fn active(pool: &MySqlPool, station: u64, device: &str) -> Result<Rule, Er
     if station == 0 || station > i64::MAX as u64 {
         return Err(Error::Unavailable);
     }
-    let row: Option<(u64, Option<String>, Json<Value>)> = sqlx::query_as(
-        "SELECT r.id, r.device_id, r.spec_json FROM pricing_rule r JOIN station s ON s.id = r.station_id \
+    let row = sqlx::query_as::<_, (u64, Option<String>, u32, String, Json<Value>)>(
+        "SELECT r.id, r.device_id, r.version, CAST(r.channel AS CHAR), r.spec_json FROM pricing_rule r JOIN station s ON s.id = r.station_id \
          WHERE r.station_id = ? AND s.status = 'active' AND s.deleted_at IS NULL \
          AND r.status = 'active' AND r.deleted_at IS NULL AND (r.device_id = ? OR r.device_id IS NULL) \
          AND (r.effective_from IS NULL OR r.effective_from <= UTC_TIMESTAMP(3)) \
          AND (r.effective_to IS NULL OR r.effective_to > UTC_TIMESTAMP(3)) \
          ORDER BY r.device_id IS NULL, r.version DESC, r.id DESC LIMIT 1",
     ).bind(station).bind(device).fetch_optional(pool).await?;
-    let (id, device, Json(mut spec)) = row.ok_or(Error::Unavailable)?;
-    let scheme: Scheme =
+    let (id, device, version, channel, Json(mut spec)) = row.ok_or(Error::Unavailable)?;
+    let mut scheme: Scheme =
         serde_json::from_value(spec["scheme"].take()).map_err(|_| Error::Unavailable)?;
     scheme.validate().map_err(|_| Error::Unavailable)?;
+    scheme.normalize();
     Ok(Rule {
         id,
         device: device.unwrap_or_default(),
+        version,
+        channel,
         scheme,
     })
 }

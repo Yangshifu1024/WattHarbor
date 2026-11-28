@@ -33,7 +33,7 @@ tokio-util = { workspace = true, features = ["rt"] }
 totp-rs = "5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-uuid = { version = "1", features = ["v5"] }
+uuid = { version = "1", features = ["v4", "v5"] }
 webpki = { package = "rustls-webpki", version = "0.103", features = ["aws-lc-rs"] }
 
 [dev-dependencies]

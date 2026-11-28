@@ -3,7 +3,7 @@
 mod catalogue;
 mod tariff;
 
-pub(crate) use catalogue::Catalogue;
+pub(crate) use catalogue::{Catalogue, CheckoutError, CheckoutQuote, Estimate};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -146,55 +146,62 @@ pub(crate) struct RuleSpec {
     pub time_charge: Option<TimeCharge>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct TimeCharge {
     stop_when_full: bool,
+    #[serde(skip_serializing_if = "default_value")]
     pub max_minutes: u16,
+    #[serde(skip_serializing_if = "default_value")]
     float_power_deci_watts: u16,
+    #[serde(skip_serializing_if = "default_value")]
     float_seconds: u16,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct Scheme {
     name: String,
     remark: String,
     display: Display,
     packages: Vec<Package>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     amount: Option<Amount>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     energy: Option<Energy>,
     policy: AmountPolicy,
     stop: TimeCharge,
     card: CardPolicy,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Package {
     id: u64,
     name: String,
     mode: String,
     price_cents: i64,
+    #[serde(skip_serializing_if = "default_value")]
     minutes: u16,
+    #[serde(skip_serializing_if = "default_value")]
     kwh: u16,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Amount {
     algorithm: Mode,
     periods: Vec<tariff::Period>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Energy {
     electric_cents: i64,
     service_cents: i64,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct AmountPolicy {
     loss_rate_bp: i32,
@@ -204,7 +211,7 @@ struct AmountPolicy {
     max_minutes: u16,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct CardPolicy {
     package_id: u64,
@@ -230,6 +237,14 @@ fn default_value<T: Default + PartialEq>(value: &T) -> bool {
 }
 
 impl Scheme {
+    fn normalize(&mut self) {
+        self.policy.max_minutes = minutes_or_default(self.policy.max_minutes);
+        self.card.max_minutes = minutes_or_default(self.card.max_minutes);
+        if self.policy.channel_bp == 0 {
+            self.policy.channel_bp = 10_000;
+        }
+    }
+
     fn validate(&self) -> Result<(), Error> {
         let maximum = minutes_or_default(self.policy.max_minutes);
         let card_maximum = minutes_or_default(self.card.max_minutes);

@@ -404,7 +404,7 @@ fn valid(verified: &VerifiedPayment) -> bool {
         && verified.at <= OffsetDateTime::now_utc() + Duration::minutes(5)
 }
 
-fn utc_millis(at: OffsetDateTime) -> Option<PrimitiveDateTime> {
+pub(super) fn utc_millis(at: OffsetDateTime) -> Option<PrimitiveDateTime> {
     let at = at
         .checked_to_offset(UtcOffset::UTC)?
         .replace_nanosecond(u32::from(at.millisecond()) * 1_000_000)

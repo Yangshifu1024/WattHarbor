@@ -1,5 +1,6 @@
 //! 付款成功入口。已验证的渠道身份和已保存的意图是唯一到账依据。
 
+mod checkout;
 mod coupon;
 mod prepay;
 mod recharge;
@@ -24,6 +25,7 @@ use sqlx::MySqlPool;
 use time::{OffsetDateTime, PrimitiveDateTime};
 
 use crate::{
+    charging::pricing::Catalogue,
     jwt::Jwt,
     payment_channel::{Provider, VerifiedPayment},
     user,
@@ -60,6 +62,7 @@ pub struct Payments {
     pool: MySqlPool,
     cache: ConnectionManager,
     jwt: Arc<Jwt>,
+    catalogue: Catalogue,
     provider: Option<Provider>,
     app: Option<String>,
 }
@@ -69,6 +72,7 @@ impl Payments {
         pool: MySqlPool,
         cache: ConnectionManager,
         jwt: Arc<Jwt>,
+        catalogue: Catalogue,
         provider: Option<Provider>,
         app: Option<String>,
     ) -> Self {
@@ -76,16 +80,17 @@ impl Payments {
             pool,
             cache,
             jwt,
+            catalogue,
             provider,
             app,
         }
     }
 
     pub fn public_router(&self) -> Router {
-        let router = Router::new().route(
-            "/api/v1/user/wallet/recharge",
-            post(recharge::create).layer(DefaultBodyLimit::max(16 << 10)),
-        );
+        let router = Router::new()
+            .route("/api/v1/user/wallet/recharge", post(recharge::create))
+            .route("/api/v1/user/scan/start", post(checkout::start))
+            .layer(DefaultBodyLimit::max(16 << 10));
         let router = match self.provider.as_ref().map(Provider::name) {
             Some("wechat_direct") => router.route(
                 "/api/v1/public/payments/wechat/callback",

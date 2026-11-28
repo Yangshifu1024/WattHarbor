@@ -179,10 +179,13 @@ pub async fn run(config: Config) -> Result<()> {
         .provider(config.wechat_app_id.as_deref(), config.wechat_payment)
         .await?;
     let refunds = Refunds::new(db.clone(), channel.clone());
+    let discovery = Discovery::new(db.clone(), gateway.clone());
+    let catalogue = Catalogue::new(db.clone(), discovery.clone());
     let payments = Payments::new(
         db.clone(),
         cache.clone(),
         jwt.clone(),
+        catalogue.clone(),
         channel,
         config.wechat_app_id,
     );
@@ -204,8 +207,6 @@ pub async fn run(config: Config) -> Result<()> {
             stop: stop.clone(),
             sync_ready: sync_ready.clone(),
         });
-    let discovery = Discovery::new(db.clone(), gateway.clone());
-    let catalogue = Catalogue::new(db.clone(), discovery.clone());
     let public = checks
         .clone()
         .merge(user::router(

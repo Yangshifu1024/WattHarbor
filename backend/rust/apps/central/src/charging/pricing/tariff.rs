@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime, UtcOffset};
 
 use super::{
-    Amount, AmountPolicy, Error, Fee, MAX_RATE_CENTS, Meter, MeterSegment, Mode, regular_span,
+    Amount, AmountPolicy, Error, Fee, MAX_RATE_CENTS, Meter, MeterSegment, Mode, default_value,
+    regular_span,
 };
 
 const DECIMAL_SCALE: i128 = 10_000_000_000_000_000;
@@ -15,20 +16,24 @@ const BEIJING: UtcOffset = match UtcOffset::from_hms(8, 0, 0) {
     Err(_) => panic!("固定 UTC+8 偏移有效"),
 };
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Period {
     end_minute: u16,
+    #[serde(skip_serializing_if = "default_value")]
     electric_cents: i64,
+    #[serde(skip_serializing_if = "default_value")]
     service_cents: i64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     tiers: Vec<Tier>,
 }
 
-#[derive(Default, Deserialize, PartialEq, Eq)]
+#[derive(Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 struct Tier {
     max_watts: u32,
     electric_cents: i64,
+    #[serde(skip_serializing_if = "default_value")]
     service_cents: i64,
 }
 
