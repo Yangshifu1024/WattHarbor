@@ -694,6 +694,12 @@ Go 与 Rust 的真实 DC589 已结算订单、历史快照与闭区间筛选逐�
 
 通过实际 Central、Gateway、MySQL 和 Redis 验证任务运行记录、审计回滚、内部令牌、缺失配置、部分上游积压和慢响应降级。两应用的七项积压统计与 Go 逐字段一致。
 
+### Central 后台厂商管理实施记录
+
+Central 核对当前权限和厂商范围，经带内部令牌的 Gateway 接口查询和管理资料。导入选项只包含启用厂商。Gateway 持有厂商写事务和已关联适配器保护，Central 保存确认后的前后审计快照。[后台厂商 API](../../../backend/rust/apps/central/src/admin/vendors.rs) · [Gateway 厂商事务](../../../backend/rust/apps/gateway/src/http_api/vendors.rs)
+
+实际双应用验证八路并发创建仅成功一次、厂商与站点范围差异、不可变编码、已关联协议保护、中央审计失败时保留 Gateway 已确认的写入，以及上游越界和认证异常降级。Go 与 Rust 经同一 Gateway 返回的厂商列表、导入选项和详情逐字段一致。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |

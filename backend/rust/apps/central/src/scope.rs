@@ -38,6 +38,14 @@ impl DataScope {
         restrict(query, column, &self.stations);
     }
 
+    pub(crate) fn vendor_ids(&self) -> &[u64] {
+        &self.vendors
+    }
+
+    pub(crate) fn allows_vendor(&self, id: u64) -> bool {
+        self.vendors.is_empty() || self.vendors.contains(&id)
+    }
+
     pub(crate) fn vendors(&self, query: &mut QueryBuilder<MySql>, column: &'static str) {
         restrict(query, column, &self.vendors);
     }

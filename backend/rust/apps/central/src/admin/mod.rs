@@ -20,6 +20,7 @@ mod resource;
 mod roles;
 mod sessions;
 mod users;
+mod vendors;
 mod wallet_risk;
 
 use std::{
@@ -159,6 +160,7 @@ pub fn router(
         .merge(orders::routes())
         .merge(refunds::routes())
         .merge(meter_reviews::routes())
+        .merge(vendors::routes())
         .route("/api/v1/admin/audit-logs", get(audit_log::list))
         .route("/api/v1/admin/diagnostics", get(diagnostics::read))
         .route("/api/v1/admin/payment-orders", get(payment_orders::list))

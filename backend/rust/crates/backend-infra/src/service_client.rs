@@ -99,7 +99,7 @@ impl Client {
 
     /// 支持需要单独映射 HTTP 状态的接口，并保留其原有响应体上限。
     pub async fn bounded_json<T: DeserializeOwned>(
-        mut response: Response,
+        response: Response,
         expected: StatusCode,
         max: usize,
     ) -> Result<T> {
@@ -108,6 +108,16 @@ impl Client {
             "内部服务返回 HTTP {}",
             response.status()
         );
+        Self::bounded_decode::<Envelope<T>>(response, max)
+            .await?
+            .into_data()
+    }
+
+    /// 读取有大小上限的内部 JSON，调用方负责校验可公开的业务状态。
+    pub async fn bounded_decode<T: DeserializeOwned>(
+        mut response: Response,
+        max: usize,
+    ) -> Result<T> {
         let mut body = Vec::new();
         while let Some(chunk) = response
             .chunk()
@@ -117,9 +127,7 @@ impl Client {
             ensure!(chunk.len() <= max - body.len(), "内部服务响应超长");
             body.extend_from_slice(&chunk);
         }
-        let envelope: Envelope<T> =
-            serde_json::from_slice(&body).context("内部服务响应无法解码")?;
-        envelope.into_data()
+        serde_json::from_slice(&body).context("内部服务响应无法解码")
     }
 
     /// 检查受控内部服务的就绪接口。
