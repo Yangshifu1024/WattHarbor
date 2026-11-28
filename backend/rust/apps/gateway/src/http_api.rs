@@ -8,18 +8,20 @@ mod process;
 mod sessions;
 mod settlement;
 mod status;
+mod sync;
 
 use std::{borrow::Cow, sync::Arc};
 
 use axum::{
     Extension, Json, Router,
-    extract::{Request, State},
+    body::Bytes,
+    extract::{Request, State, rejection::BytesRejection},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::MySqlPool;
@@ -60,6 +62,16 @@ pub fn router(pool: MySqlPool, token: String, latest: Arc<LatestSamples>) -> Rou
         )
         .route("/api/v1/internal/charging-evidence", post(evidence::batch))
         .route("/api/v1/internal/end-events", get(end_events::list))
+        .route("/api/v1/internal/start-results", get(sync::list))
+        .route(
+            "/api/v1/internal/start-results/mark-reported",
+            post(sync::mark),
+        )
+        .route(
+            "/api/v1/internal/charge-commands/by-order/{order_id}",
+            get(sync::by_order),
+        )
+        .route("/api/v1/internal/sync-deliveries/defer", post(sync::defer))
         .route(
             "/api/v1/internal/charge-end-deliveries/freeze",
             post(settlement::freeze),
@@ -223,4 +235,11 @@ fn unsigned(input: &str) -> Option<u64> {
 fn sql_time(at: OffsetDateTime) -> PrimitiveDateTime {
     let at = at.to_offset(UtcOffset::UTC);
     PrimitiveDateTime::new(at.date(), at.time())
+}
+
+/// 从已受 Axum 大小限制的内容读取内部 JSON 载荷。
+fn decode_json<T: DeserializeOwned>(input: Result<Bytes, BytesRejection>) -> Option<T> {
+    input
+        .ok()
+        .and_then(|body| serde_json::from_slice(&body).ok())
 }

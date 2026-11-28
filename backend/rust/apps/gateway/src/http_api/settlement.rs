@@ -7,11 +7,11 @@ use axum::{
     http::StatusCode,
     response::Response,
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{MySqlPool, mysql::MySqlDatabaseError};
 
-use super::{RequestId, respond};
+use super::{RequestId, decode_json, respond};
 
 #[derive(Deserialize)]
 struct FreezeRequest {
@@ -37,7 +37,7 @@ pub(super) async fn freeze(
     Extension(id): Extension<RequestId>,
     input: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let input = decode::<FreezeRequest>(input).filter(|request| {
+    let input = decode_json::<FreezeRequest>(input).filter(|request| {
         request.device_event_id > 0
             && request.charge_order_id > 0
             && !request.payload.is_empty()
@@ -140,7 +140,7 @@ pub(super) async fn release(
     Extension(id): Extension<RequestId>,
     input: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let input = decode::<ReleaseRequest>(input).filter(|input| {
+    let input = decode_json::<ReleaseRequest>(input).filter(|input| {
         input.port_id > 0 && !input.order_no.is_empty() && input.order_no.chars().count() <= 64
     });
     let Some(input) = input else {
@@ -203,7 +203,8 @@ pub(super) async fn mark(
     Extension(id): Extension<RequestId>,
     input: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let input = decode::<MarkRequest>(input).filter(|input| (1..=100).contains(&input.ids.len()));
+    let input =
+        decode_json::<MarkRequest>(input).filter(|input| (1..=100).contains(&input.ids.len()));
     let Some(input) = input else {
         return bad_request(&id, "处理标记请求无效");
     };
@@ -238,12 +239,6 @@ async fn mark_events(pool: &MySqlPool, mut ids: Vec<u64>) -> Result<u64, sqlx::E
     }
     tx.commit().await?;
     Ok(marked)
-}
-
-fn decode<T: DeserializeOwned>(input: Result<Bytes, BytesRejection>) -> Option<T> {
-    input
-        .ok()
-        .and_then(|body| serde_json::from_slice(&body).ok())
 }
 
 fn bad_request(id: &RequestId, message: &str) -> Response {
