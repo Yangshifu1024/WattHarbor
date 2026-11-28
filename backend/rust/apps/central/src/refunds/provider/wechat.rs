@@ -33,6 +33,7 @@ const CERT_REFRESH: Duration = Duration::from_secs(12 * 60 * 60);
 const CERT_RETRY: Duration = Duration::from_secs(20);
 
 #[derive(Args)]
+#[group(id = "wechat_pay")]
 pub struct Config {
     #[arg(long, env = "WECHAT_MCH_ID", hide_env_values = true)]
     merchant: Option<String>,

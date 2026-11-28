@@ -46,3 +46,13 @@ async fn main() -> Result<()> {
         Command::Migrate { schema, mysql_ca } => migrations::run(schema, &mysql_ca).await,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_groups_and_flags_are_unique() {
+        super::Cli::command().debug_assert();
+    }
+}
