@@ -9,7 +9,7 @@ use protocol_dc589::{
     STOP_CHARGE, TIME_REPLY, card_balance_query, card_status_reply, card_swipe, config_ack,
     config_report, config_request, fault_report, heartbeat_ack, heartbeat_setting,
     heartbeat_setting_reply, idle_heartbeat, port_heartbeats_with_telemetry, power_control_reply,
-    register, register_reply, time_reply, time_request,
+    reboot_requested, register, register_reply, time_reply, time_request,
 };
 use tokio::{
     net::TcpStream,
@@ -34,8 +34,6 @@ use settings::Settings;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// 与 Go 模拟器一致，每帧写入最多等待十秒，超时后丢弃该连接。
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-/// 普通模式连接结束后等待三秒再注册。
-const RECONNECT_DELAY: Duration = Duration::from_secs(3);
 /// 一次性联调的总截止时间，现有 Go Gateway 会在注册后立即下发 A6。
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// 等待 BC 或 C1 超时则重新建立会话并重发原报告。
@@ -74,6 +72,12 @@ pub struct Args {
     /// 充电场景。
     #[arg(long, value_enum, default_value = "by-energy")]
     scenario: Scenario,
+    /// 重连前等待秒数。reconnect 场景也以此值决定何时主动断开。
+    #[arg(long, default_value_t = 3, value_parser = value_parser!(u16).range(1..))]
+    reconnect_after_seconds: u16,
+    /// fault 场景起充后等待多少秒再上报故障。
+    #[arg(long, default_value_t = 5, value_parser = value_parser!(u16).range(1..))]
+    fault_after_seconds: u16,
     /// 固定充电功率，单位 0.1 W。
     #[arg(long, default_value_t = 1500, value_parser = value_parser!(u16).range(1..))]
     power: u16,
@@ -96,6 +100,10 @@ enum ControlEffect {
     Changed { finished: bool },
     /// 用户要求立即发送扩展心跳。
     Heartbeat,
+    /// 模拟断线，当前会话应结束并进入重连等待。
+    Disconnect,
+    /// 模拟复位，保存订单结束结果后离开当前连接。
+    Restart,
     /// 保存本地状态，等待后续线上命令。
     Persist,
     /// 单次发送本地请求。刷卡先持久化贴卡状态。
@@ -112,6 +120,10 @@ struct Board {
     heartbeat: Frame,
     /// 收到 A6 前的初始心跳间隔。
     heartbeat_period: Duration,
+    /// 退避及主动断开的等待时间。
+    reconnect_after: Duration,
+    /// 起充至故障场景生效的时长。
+    fault_after: Duration,
     /// 活动充电和待确认 BB。
     charging: Charging,
     /// 整机传感器和待确认 C0。
@@ -163,6 +175,8 @@ impl Board {
             heartbeat: idle_heartbeat(&identity.wire(), None)?,
             identity,
             heartbeat_period: Duration::from_secs(u64::from(args.heartbeat_seconds)),
+            reconnect_after: Duration::from_secs(u64::from(args.reconnect_after_seconds)),
+            fault_after: Duration::from_secs(u64::from(args.fault_after_seconds)),
             charging,
             health,
             cards,
@@ -191,17 +205,31 @@ impl Board {
         ensure!(reply.status == 0, "网关拒绝注册，状态码 {}", reply.status);
         println!("DC589 已注册，平台时间 {}", reply.server_time);
         send(&mut wire, time_request()).await?;
-        if self.charging.complete_due(Instant::now())? {
+        if !once && self.charging.scenario == Scenario::Silent {
+            while let Some(request) = input.recv().await {
+                match self
+                    .control(request, None, true, self.heartbeat_period)
+                    .await?
+                {
+                    ControlEffect::Disconnect | ControlEffect::Restart => {
+                        anyhow::bail!("主动结束静默会话")
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(());
+        }
+        if self.advance_orders(Instant::now())? {
             self.checkpoint().await?;
         }
         for pending in self.charging.pending.values_mut() {
             pending.sent_at = None;
         }
-        self.send_end_reports(&mut wire).await?;
         for queue in self.health.faults.queues.values_mut() {
             queue.sent_at = None;
         }
         self.send_fault_reports(&mut wire).await?;
+        self.send_end_reports(&mut wire).await?;
 
         let mut clock = (reply.server_time, Instant::now());
         let mut period = self.heartbeat_period;
@@ -214,13 +242,24 @@ impl Board {
         tokio::pin!(next_heartbeat);
         let mut meter = interval(Duration::from_secs(1));
         meter.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let reconnect = sleep(self.reconnect_after);
+        tokio::pin!(reconnect);
 
         loop {
             let mut ports_changed = false;
             tokio::select! {
+                _ = &mut reconnect, if !once && self.charging.scenario == Scenario::Reconnect => {
+                    anyhow::bail!("重连场景主动断开设备连接");
+                }
                 frame = receive(&mut wire) => {
                     let frame = frame?;
                     match frame.command {
+                        _ if !once && reboot_requested(&frame) => {
+                            self.charging.restart(Instant::now())?;
+                            self.checkpoint().await?;
+                            self.send_end_reports(&mut wire).await?;
+                            anyhow::bail!("收到 A2 复位，关闭当前连接");
+                        }
                         HEARTBEAT_SETTING => {
                             let setting = heartbeat_setting(&frame)?;
                             send(&mut wire, heartbeat_setting_reply(frame.session, &setting)).await?;
@@ -328,17 +367,18 @@ impl Board {
                     });
                     ensure!(!end_ack_timeout, "结束上报等待 BC 超时");
                     ensure!(!self.health.faults.timed_out(now, REPORT_ACK_TIMEOUT), "故障上报等待 C1 超时");
-                    ports_changed = self.charging.complete_due(now)?;
+                    ports_changed = self.advance_orders(now)?;
                     let bands = self.charging.update_bands(now)?;
                     if ports_changed || self.charging.is_charging() {
                         self.checkpoint().await?;
                     }
+                    self.send_fault_reports(&mut wire).await?;
                     for frame in bands {
                         send(&mut wire, frame).await?;
                     }
                 }
                 Some(request) = input.recv(), if !once => {
-                    match self.control(request, Some(&mut wire), period).await? {
+                    match self.control(request, Some(&mut wire), true, period).await? {
                         ControlEffect::Changed { finished } => {
                             self.send_fault_reports(&mut wire).await?;
                             ports_changed = finished;
@@ -348,6 +388,11 @@ impl Board {
                         ControlEffect::Heartbeat => {
                             force_port_status = true;
                             next_heartbeat.as_mut().reset(Instant::now());
+                        }
+                        ControlEffect::Disconnect => anyhow::bail!("控制端主动断开设备连接"),
+                        ControlEffect::Restart => {
+                            self.send_end_reports(&mut wire).await?;
+                            anyhow::bail!("控制端复位，关闭当前连接");
                         }
                         ControlEffect::None | ControlEffect::Persist => {}
                         ControlEffect::SendFrame { .. } => unreachable!("请求已由本地控制发送"),
@@ -372,17 +417,29 @@ impl Board {
         &mut self,
         request: Request,
         wire: Option<&mut Framed<TcpStream, Codec>>,
+        online: bool,
         period: Duration,
     ) -> Result<ControlEffect> {
         if request.reply.is_closed() {
             return Ok(ControlEffect::None);
         }
-        let online = wire.is_some();
+        let can_send = wire.is_some();
         let now = Instant::now();
         let effect = match request.event {
             Event::State => Ok(ControlEffect::None),
-            Event::Heartbeat if online => Ok(ControlEffect::Heartbeat),
-            Event::Heartbeat => Err("设备尚未连接".to_owned()),
+            Event::Heartbeat if can_send => Ok(ControlEffect::Heartbeat),
+            Event::RequestTime if can_send => Ok(ControlEffect::SendFrame {
+                frame: time_request(),
+                persist: false,
+            }),
+            Event::Disconnect if online => Ok(ControlEffect::Disconnect),
+            Event::Restart if online => {
+                self.charging.restart(now)?;
+                Ok(ControlEffect::Restart)
+            }
+            Event::Heartbeat | Event::RequestTime | Event::Disconnect | Event::Restart => {
+                Err("设备当前无法执行该操作".to_owned())
+            }
             Event::Power {
                 port,
                 power_deciwatts,
@@ -424,7 +481,7 @@ impl Board {
                 self.queue_fault(0xff, if code != 0 { 0xbb } else { 0 })
                     .map(|()| ControlEffect::Changed { finished: false })
             }
-            Event::Card { port, card } => self.place_card(port, card, online),
+            Event::Card { port, card } => self.place_card(port, card, can_send),
             Event::RemoveCard { port } => self.charging.present_card_mut(port).map(|present| {
                 if std::mem::take(present) == 0 {
                     ControlEffect::None
@@ -432,7 +489,7 @@ impl Board {
                     ControlEffect::Persist
                 }
             }),
-            Event::Balance { card } if online => card_balance_query(card)
+            Event::Balance { card } if can_send => card_balance_query(card)
                 .map(|frame| ControlEffect::SendFrame {
                     frame,
                     persist: false,
@@ -456,7 +513,7 @@ impl Board {
                 }
                 Err(error) => Err(error.to_string()),
             },
-            Event::RequestConfig if online => Ok(ControlEffect::SendFrame {
+            Event::RequestConfig if can_send => Ok(ControlEffect::SendFrame {
                 frame: config_request(),
                 persist: false,
             }),
@@ -468,6 +525,7 @@ impl Board {
                     effect,
                     ControlEffect::Changed { .. }
                         | ControlEffect::Persist
+                        | ControlEffect::Restart
                         | ControlEffect::SendFrame { persist: true, .. }
                 ) {
                     self.checkpoint().await?;
@@ -486,7 +544,7 @@ impl Board {
                     effect => effect,
                 };
                 let _ = request.reply.send(Ok(self.charging.snapshot(
-                    online,
+                    online && !matches!(effect, ControlEffect::Disconnect | ControlEffect::Restart),
                     period,
                     now,
                     self.health.sensors,
@@ -500,6 +558,19 @@ impl Board {
                 ControlEffect::None
             }
         })
+    }
+
+    /// 推进到期订单。故障场景把 C0 与原因码 3 的 BB 一起纳入下一份检查点。
+    fn advance_orders(&mut self, now: Instant) -> Result<bool> {
+        let mut finished = self.charging.complete_due(now)?;
+        if self.charging.scenario == Scenario::Fault {
+            let ports = self.charging.inject_faults(now, self.fault_after)?;
+            finished |= !ports.is_empty();
+            for port in ports {
+                self.queue_fault(port, 0x35).map_err(anyhow::Error::msg)?;
+            }
+        }
+        Ok(finished)
     }
 
     /// 更新板参数，保留旧参数下已到期的停机结果。
@@ -569,8 +640,11 @@ impl Board {
             if error.is::<SaveError>() {
                 return Err(error);
             }
-            eprintln!("DC589 连接结束，三秒后重连：{error:#}");
-            let delay = sleep(RECONNECT_DELAY);
+            eprintln!(
+                "DC589 连接结束，{} 秒后重连：{error:#}",
+                self.reconnect_after.as_secs()
+            );
+            let delay = sleep(self.reconnect_after);
             tokio::pin!(delay);
             let mut meter = interval(Duration::from_secs(1));
             meter.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -578,10 +652,10 @@ impl Board {
                 tokio::select! {
                     _ = &mut delay => break,
                     Some(request) = input.recv() => {
-                        self.control(request, None, self.heartbeat_period).await?;
+                        self.control(request, None, false, self.heartbeat_period).await?;
                     }
                     _ = meter.tick(), if self.state_file.is_some() && self.charging.is_charging() => {
-                        self.charging.complete_due(Instant::now())?;
+                        self.advance_orders(Instant::now())?;
                         self.checkpoint().await?;
                     }
                 }

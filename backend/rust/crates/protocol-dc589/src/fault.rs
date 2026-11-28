@@ -27,7 +27,8 @@ pub fn fault_port(frame: &Frame) -> Result<u8, FrameError> {
     if frame.command == FAULT
         && frame.session == [0; 6]
         && let [port, code, _, _, _] = frame.data.as_slice()
-        && matches!((port, code), (1..=64, 3 | 4) | (0xff, 0xaa | 0xbb | 0xcc))
+        // 0x35 是现有 Go 模拟器故障场景的样本码。
+        && matches!((port, code), (1..=64, 3 | 4 | 0x35) | (0xff, 0xaa | 0xbb | 0xcc))
     {
         return Ok(*port);
     }

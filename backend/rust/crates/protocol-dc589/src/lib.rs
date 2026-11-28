@@ -26,6 +26,7 @@ pub use connection::{
     idle_heartbeat, port_heartbeats, port_heartbeats_with_telemetry, register, register_reply,
     time_reply, time_request,
 };
+pub use connection::{REMOTE_CONTROL, reboot_requested};
 pub use fault::{FAULT, FAULT_ACK, fault_ack, fault_port, fault_report};
 pub use frame::{Frame, FrameError, decode, encode};
 

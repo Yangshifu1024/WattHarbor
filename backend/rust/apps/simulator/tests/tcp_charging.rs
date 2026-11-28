@@ -30,17 +30,30 @@ impl Simulator {
         power: u16,
         control: &str,
     ) -> Self {
+        Self::with_scenario(listener, state, power, control, "stop-on-command", &[])
+    }
+
+    /// 启动指定场景的模拟器，可覆盖测试计时。
+    fn with_scenario(
+        listener: &TcpListener,
+        state: Option<&Path>,
+        power: u16,
+        control: &str,
+        scenario: &str,
+        extra: &[&str],
+    ) -> Self {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_simulator"));
         cmd.args([
             "--gateway",
             &listener.local_addr().unwrap().to_string(),
             "--scenario",
-            "stop-on-command",
+            scenario,
             "--control",
             control,
             "--power",
             &power.to_string(),
         ]);
+        cmd.args(extra);
         if let Some(state) = state {
             cmd.arg("--state-file").arg(state);
         }
@@ -139,6 +152,109 @@ async fn register(listener: &TcpListener) -> Framed<TcpStream, Codec> {
         .await
         .unwrap();
     stream
+}
+
+#[tokio::test]
+async fn fault_scenario_saves_the_end_report_before_sending() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("simulator.json");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _simulator = Simulator::with_scenario(
+        &listener,
+        Some(&path),
+        1500,
+        "",
+        "fault",
+        &["--fault-after-seconds", "1"],
+    );
+    let mut stream = register(&listener).await;
+    stream
+        .send(wire(
+            "EE1BB70102030405060100123456789012340002020000000000000014",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(receive(&mut stream, 0xb8).await.data, [0, 1]);
+    let fault = receive(&mut stream, 0xc0).await;
+    assert_eq!(fault.data, [1, 0x35, 75, 220, 0]);
+    let end = receive(&mut stream, 0xbb).await;
+    assert_eq!(end.data[40], 3);
+    let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["active"], json!([]));
+    let queued = saved["pending"].as_array().unwrap();
+    assert!(queued.contains(&json!(encode(&fault).unwrap())));
+    assert!(queued.contains(&json!(encode(&end).unwrap())));
+}
+
+#[tokio::test]
+async fn silent_scenario_sends_initial_time_request_then_holds_the_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = control_address();
+    let _simulator = Simulator::with_scenario(&listener, None, 1500, &address, "silent", &[]);
+    let mut stream = register(&listener).await;
+    receive(&mut stream, 0xa8).await;
+    let (_, snapshot) = event(&address, json!({"type":"state"})).await;
+    assert_eq!(snapshot["state"]["online"], true);
+    assert_eq!(event(&address, json!({"type":"request-time"})).await.0, 400);
+    assert!(
+        timeout(Duration::from_millis(350), stream.next())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn reconnect_keeps_the_order_and_reboot_ends_it() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = control_address();
+    let _simulator = Simulator::with_scenario(
+        &listener,
+        None,
+        1500,
+        &address,
+        "reconnect",
+        &["--reconnect-after-seconds", "2"],
+    );
+    let mut stream = register(&listener).await;
+    receive(&mut stream, 0xa8).await;
+    assert_eq!(event(&address, json!({"type":"request-time"})).await.0, 200);
+    receive(&mut stream, 0xa8).await;
+    stream
+        .send(wire(
+            "EE1BB70102030405060100123456789012340002020000000000000014",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(receive(&mut stream, 0xb8).await.data, [0, 1]);
+    timeout(Duration::from_secs(4), async {
+        while stream.next().await.is_some() {}
+    })
+    .await
+    .unwrap();
+
+    let mut stream = register(&listener).await;
+    let active = receive(&mut stream, 0xa4).await;
+    assert_eq!(active.data[22], 1);
+    // 本地断线保留充电，A2 复位结束充电。
+    assert_eq!(event(&address, json!({"type":"disconnect"})).await.0, 200);
+    let mut stream = register(&listener).await;
+    let mut data = vec![0; 10];
+    data[0] = 1;
+    stream
+        .send(Frame {
+            command: 0xa2,
+            session: [1, 2, 3, 4, 5, 6],
+            data,
+        })
+        .await
+        .unwrap();
+    let reply = receive_until(&mut stream, |command| matches!(command, 0xa3 | 0xbb)).await;
+    assert_eq!(reply.command, 0xbb);
+    assert_eq!(reply.data[40], 3);
+    let mut stream = register(&listener).await;
+    let end = receive(&mut stream, 0xbb).await;
+    assert_eq!(end, reply);
+    assert_eq!(event(&address, json!({"type":"restart"})).await.0, 200);
 }
 
 #[tokio::test]

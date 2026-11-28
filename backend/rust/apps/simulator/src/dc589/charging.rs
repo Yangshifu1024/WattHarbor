@@ -35,6 +35,12 @@ pub(super) enum Scenario {
     StopOnCommand,
     /// 用 B8 明确拒绝启动。
     RejectStart,
+    /// 启动后定时上报故障并结束订单。
+    Fault,
+    /// 注册、发送校时请求后停止发送，供网关读超时联调。
+    Silent,
+    /// 按指定周期断开并重新注册，保留活动订单。
+    Reconnect,
 }
 
 /// 模拟板上的活动充电、已完成订单和待确认结束帧。该状态在 TCP 重连间保留。
@@ -42,7 +48,7 @@ pub(super) struct Charging {
     /// 每个端口的插接与配置功率，下标等于端口编号减一。
     ports: Vec<PortView>,
     /// 设备行为场景。
-    scenario: Scenario,
+    pub(super) scenario: Scenario,
     /// 当前影响额度与停机的主板参数。
     rules: ChargingRules,
     /// 以端口号索引的充电记录。
@@ -296,6 +302,33 @@ impl Charging {
             }
         }
         Ok(reports)
+    }
+
+    /// 结束达到故障延迟的订单，返回需上报 C0 的端口。
+    pub(super) fn inject_faults(
+        &mut self,
+        now: Instant,
+        after: Duration,
+    ) -> Result<Vec<u8>, FrameError> {
+        let ports: Vec<_> = self
+            .active
+            .iter()
+            .filter_map(|(&port, active)| (active.elapsed(now) >= after).then_some(port))
+            .collect();
+        for &port in &ports {
+            self.finish(port, after, 3)?;
+        }
+        Ok(ports)
+    }
+
+    /// 复位前结束所有活动订单，BB 按故障原因为各端口保留。
+    pub(super) fn restart(&mut self, now: Instant) -> Result<(), FrameError> {
+        let ports: Vec<_> = self.active.keys().copied().collect();
+        for port in ports {
+            let elapsed = self.active[&port].elapsed(now);
+            self.finish(port, elapsed, 3)?;
+        }
+        Ok(())
     }
 
     /// 冻结一个结束帧后才移除活动记录。编码失败时仍保留原充电以便诊断。

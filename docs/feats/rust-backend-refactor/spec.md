@@ -180,7 +180,15 @@ Go 开发栈联调通过本地 TCP 转发注入测试命令，Go Gateway 将 C4 
 
 Go 开发栈使用模拟支付创建订单，并将模拟板的拔出检测设为 5 秒。拔出后设备主动发送原因码 1 的 BB，平台保存一条结束回执，完成计费并释放端口占用。
 
-待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及模拟器的 TUI、剩余场景和其他控制事件。
+### 场景与连接控制实施记录
+
+Rust 模拟器补齐 `fault`、`silent` 和 `reconnect` 场景。故障场景默认起充后 5 秒模拟端口故障，先保存 C0 与原因码 3 的 BB，再上报。静默场景完成注册和首次 A8 后保持静默，供网关验证读超时。主动重连场景默认在线 3 秒后断开，再等待 3 秒重新注册，充电记录在连接间保留。可用 `--fault-after-seconds` 和 `--reconnect-after-seconds` 调整计时。[设备会话](../../../backend/rust/apps/simulator/src/dc589.rs)
+
+控制接口的 `request-time` 可重新请求平台时间，`disconnect` 主动断线并保留充电。控制操作 `restart` 和平台 A2 复位会结束当前充电，保存并发送 BB 后重新注册。TCP 测试验证了故障场景的持久化、静默场景的线缆行为，以及主动重连与复位对同一订单的不同结果。[TCP 测试](../../../backend/rust/apps/simulator/tests/tcp_charging.rs)
+
+Go 开发栈 S8 通过。模拟器在 5 秒连接和 5 秒退避的设置下反复重新注册，平台保留同一订单，最终由用户停机并完成计费，没有触发零功率误停。[S8 验收脚本](../../../scripts/dev/e2e/scenarios.mjs)
+
+待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及模拟器的 TUI、端口查询与本地启动。
 
 ## 实施顺序
 

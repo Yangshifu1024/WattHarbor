@@ -97,6 +97,12 @@ pub(super) enum Event {
     },
     /// 手动执行旧固件的 C7 参数同步请求。
     RequestConfig,
+    /// 向在线网关发送 A8 校时。
+    RequestTime,
+    /// 关闭当前连接，保留订单并自动重新注册。
+    Disconnect,
+    /// 模拟主板复位，结束活动充电后重新接入。
+    Restart,
 }
 
 /// 排入设备循环的一次操作和对应的一次性回复。

@@ -14,6 +14,14 @@ pub const HEARTBEAT_ACK: u8 = 0xa5;
 pub const HEARTBEAT_SETTING: u8 = 0xa6;
 /// 平台回答 A8 校时请求的指令 A9。
 pub const TIME_REPLY: u8 = 0xa9;
+/// 平台下发复位或升级的 A2。
+pub const REMOTE_CONTROL: u8 = 0xa2;
+
+/// 判断 A2 是否为 Go 模拟板接受的复位请求。
+pub fn reboot_requested(frame: &Frame) -> bool {
+    frame.command == REMOTE_CONTROL
+        && matches!(frame.data.as_slice(), [1, 0, _, _, _, _, _, _, _, _])
+}
 
 /// 模拟板在注册与心跳中的设备身份。
 pub struct DeviceIdentity<'a> {
