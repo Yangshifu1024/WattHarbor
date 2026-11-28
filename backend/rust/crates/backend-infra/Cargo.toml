@@ -1,0 +1,15 @@
+[package]
+name = "backend-infra"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+redis.workspace = true
+sqlx.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "time"] }

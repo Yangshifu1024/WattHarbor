@@ -220,7 +220,13 @@ Linux 伪终端测试验证切页、打开菜单、粘贴并提交调功率事�
 
 Go 字节夹具覆盖 A0、A1、A4、A5、A6、A7 和 A9，并检查多帧遥测以及板号、端口范围、秒数和截断校验。有无 TCP feature 的协议测试均通过。[兼容测试](../../../backend/rust/crates/protocol-dc589/tests/go_wire.rs)
 
-待办包括 SQLx/MySQL 与 Redis 连接验证，以及 Gateway 和 Central 的业务迁移。
+### Rust 数据连接实施记录
+
+共享连接库使用 SQLx 0.9.1 和 redis-rs 1.8.3。MySQL 连接必须提供 CA 文件，校验服务端证书和主机名。连接池在新建会话时设置 UTC，并按用途配置 `REPEATABLE READ` 或 `READ COMMITTED`。Redis 使用可重连的共享连接句柄。[连接库](../../../backend/rust/crates/backend-infra/src/lib.rs)
+
+使用隔离的开发 Compose 服务验证 MySQL 8.4 和 Redis 8。MySQL 使用新初始化账号验证 TLS，重启后再次连接成功，错误主机和错误 CA 均被拒绝。验证了 `BIGINT UNSIGNED` 最大值、十进制精度、毫秒时间、JSON、空值和更新行数。Redis 测试断开指定连接后确认自动重连，并通过 Lua 读写 Stream。运行真库用例时，从 `backend/rust/` 执行 `cargo test --locked -p backend-infra --test mysql_redis -- --ignored`，配置 `TEST_MYSQL_URL`、`TEST_MYSQL_CA`、`TEST_MYSQL_WRONG_HOST_URL`、`TEST_MYSQL_WRONG_CA` 和 `TEST_REDIS_URL`。[真库测试](../../../backend/rust/crates/backend-infra/tests/mysql_redis.rs)
+
+待办包括 Gateway 和 Central 的业务迁移。
 
 ## 实施顺序
 
