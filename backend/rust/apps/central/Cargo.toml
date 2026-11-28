@@ -22,7 +22,7 @@ redis.workspace = true
 reqwest = { workspace = true, features = ["query"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = "0.11"
 sqlx.workspace = true
 subtle = "2"
