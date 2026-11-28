@@ -31,14 +31,14 @@ const ORDER_STATES: [&str; 8] = [
 
 #[derive(Serialize)]
 pub(super) struct Summary {
-    order_no: String,
+    pub(super) order_no: String,
     pub(super) status: String,
-    device_id: String,
-    port_no: u8,
+    pub(super) device_id: String,
+    pub(super) port_no: u8,
     #[serde(with = "time::serde::rfc3339::option")]
-    started_at: Option<OffsetDateTime>,
+    pub(super) started_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339::option")]
-    ended_at: Option<OffsetDateTime>,
+    pub(super) ended_at: Option<OffsetDateTime>,
 }
 
 impl Summary {

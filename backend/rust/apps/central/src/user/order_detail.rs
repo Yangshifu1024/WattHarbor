@@ -16,13 +16,29 @@ use super::orders::{ORDER_SUMMARY, Summary, order_failure, read_fees};
 use super::{Service, error, require};
 use crate::charging::pricing::Presentation;
 
-struct Order {
-    id: u64,
-    summary: Summary,
-    charged_kwh: Option<String>,
+pub(super) struct Order {
+    pub id: u64,
+    pub summary: Summary,
+    pub charged_kwh: Option<String>,
     charged_seconds: Option<u32>,
     discount_cents: i64,
     payment_id: Option<u64>,
+}
+
+pub(super) enum OwnedError {
+    Invalid,
+    Missing,
+    Storage(sqlx::Error),
+}
+
+impl OwnedError {
+    pub(super) fn response(self, id: &RequestId) -> Response {
+        match self {
+            Self::Invalid => bad_request(id, "订单号无效", &[]),
+            Self::Missing => error(id, StatusCode::NOT_FOUND, 1004, "充电订单不存在"),
+            Self::Storage(cause) => order_failure(id, cause),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -102,14 +118,9 @@ pub(super) async fn detail(
         Err(cause) => return cause.authenticated_response(&id),
     };
     let path = path.ok().map(|Path(value)| value).unwrap_or_default();
-    let number = path.trim();
-    if !(1..=64).contains(&number.len()) {
-        return bad_request(&id, "订单号无效", &[]);
-    }
-    let order = match owned(&service.db, user, number).await {
-        Ok(Some(row)) => row,
-        Ok(None) => return error(&id, StatusCode::NOT_FOUND, 1004, "充电订单不存在"),
-        Err(cause) => return order_failure(&id, cause),
+    let order = match owned(&service.db, user, &path).await {
+        Ok(row) => row,
+        Err(cause) => return cause.response(&id),
     };
     let mut fees = match read_fees(&service.db, std::iter::once(order.id)).await {
         Ok(fees) => fees,
@@ -159,7 +170,11 @@ pub(super) async fn detail(
     )
 }
 
-async fn owned(db: &MySqlPool, user: u64, number: &str) -> Result<Option<Order>, sqlx::Error> {
+pub(super) async fn owned(db: &MySqlPool, user: u64, raw: &str) -> Result<Order, OwnedError> {
+    let number = raw.trim();
+    if !(1..=64).contains(&number.len()) {
+        return Err(OwnedError::Invalid);
+    }
     QueryBuilder::<MySql>::new("SELECT ")
         .push(ORDER_SUMMARY)
         .push(", id, CAST(charged_kwh AS CHAR) AS charged_kwh, charged_seconds, discount_cents, payment_order_id")
@@ -179,6 +194,8 @@ async fn owned(db: &MySqlPool, user: u64, number: &str) -> Result<Option<Order>,
         }))
         .fetch_optional(db)
         .await
+        .map_err(OwnedError::Storage)?
+        .ok_or(OwnedError::Missing)
 }
 
 async fn frozen(
