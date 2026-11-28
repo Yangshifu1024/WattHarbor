@@ -3,6 +3,7 @@
 mod curve;
 mod evidence;
 mod process;
+mod sessions;
 mod status;
 
 use std::{borrow::Cow, sync::Arc};
@@ -57,6 +58,11 @@ pub fn router(pool: MySqlPool, token: String, latest: Arc<LatestSamples>) -> Rou
         .route("/api/v1/internal/charging-evidence", post(evidence::batch))
         .route("/api/v1/internal/scan/resolve", get(status::scan))
         .route("/api/v1/internal/device-summaries", get(status::summaries))
+        .route("/api/v1/internal/device-sessions", get(sessions::list))
+        .route(
+            "/api/v1/internal/device-sessions/cleanup-idle",
+            post(sessions::cleanup),
+        )
         .route_layer(middleware::from_fn_with_state(expected, authenticate))
         .with_state(pool)
         .layer(Extension(latest))
