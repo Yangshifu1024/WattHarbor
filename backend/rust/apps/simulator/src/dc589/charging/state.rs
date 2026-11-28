@@ -9,8 +9,10 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use protocol_dc589::{DeviceIdentity, Frame, decode, encode};
+use protocol_dc589::{DeviceIdentity, FAULT, Frame, decode, encode, fault_port};
 use serde::{Deserialize, Serialize};
+
+use crate::dc589::health::{Health, Sensors};
 
 use super::Quota;
 use super::{
@@ -75,7 +77,10 @@ pub(in crate::dc589) struct SavedBoard {
     active: Vec<SavedCharge>,
     /// 端口及其已完成的 BCD 订单号，用于拒绝迟到启动。
     completed: Vec<(u8, [u8; 8])>,
-    /// 含 XOR 的完整 BB 字节。恢复后无需重算即可发送同一帧。
+    /// 整机传感器读数与阈值。旧 Rust 文件使用默认值。
+    #[serde(default)]
+    sensors: Sensors,
+    /// 含 XOR 的完整 BB 和 C0 字节。恢复后无需重算即可发送同一帧。
     pending: Vec<Vec<u8>>,
 }
 
@@ -182,10 +187,11 @@ fn write_checkpoint(path: &Path, state: &SavedBoard) -> Result<()> {
 }
 
 impl SavedBoard {
-    /// 冻结单一时刻的设备状态和原始待确认 BB。
+    /// 冻结单一时刻的设备状态和原始待确认 BB、C0。
     pub(in crate::dc589) fn capture(
         identity: &Identity,
         charging: &Charging,
+        health: &Health,
         now: Instant,
         wall: OffsetDateTime,
     ) -> Result<Self> {
@@ -209,7 +215,15 @@ impl SavedBoard {
         let pending = charging
             .pending
             .values()
-            .map(|report| encode(&report.frame))
+            .map(|report| &report.frame)
+            .chain(
+                health
+                    .faults
+                    .queues
+                    .values()
+                    .flat_map(|queue| &queue.frames),
+            )
+            .map(encode)
             .collect::<Result<_, _>>()?;
         Ok(Self {
             version: 1,
@@ -218,11 +232,12 @@ impl SavedBoard {
             ports: charging.ports.clone(),
             active,
             completed,
+            sensors: health.sensors,
             pending,
         })
     }
 
-    /// 验证身份和端口归属，再恢复活动订单、待确认 BB 和物理状态。
+    /// 验证身份和端口归属，再恢复活动订单、待确认报告和物理状态。
     /// 订单时钟计入停机时长，计量能量从最后的检查点值继续累计。
     pub(in crate::dc589) fn restore(
         self,
@@ -230,13 +245,24 @@ impl SavedBoard {
         charging: &mut Charging,
         now: Instant,
         wall: OffsetDateTime,
-    ) -> Result<Identity> {
+    ) -> Result<(Identity, Health)> {
         ensure!(self.version == 1, "不支持的模拟器状态版本 {}", self.version);
         ensure!(self.identity.board_id == board_id, "模拟器状态属于另一块板");
         ensure!(
             self.ports.len() == charging.ports.len(),
             "状态文件端口数量与启动参数不一致"
         );
+        ensure!(self.sensors.valid(), "状态文件传感器读数或配置无效");
+        ensure!(
+            self.ports
+                .iter()
+                .all(|port| matches!(port.fault, 0 | 3 | 4)),
+            "状态文件端口故障码无效"
+        );
+        let mut health = Health {
+            sensors: self.sensors,
+            ..Health::default()
+        };
         let downtime = nonnegative_duration(wall - self.saved_at);
         let mut active = std::collections::BTreeMap::new();
         let mut pending = std::collections::BTreeMap::new();
@@ -288,6 +314,15 @@ impl SavedBoard {
         }
         for bytes in self.pending {
             let frame = decode(&bytes).context("待确认报文损坏")?;
+            if frame.command == FAULT {
+                let port = fault_port(&frame)?;
+                ensure!(
+                    port == 0xff || charging.port_index(port).is_some(),
+                    "待确认 C0 端口无效"
+                );
+                health.faults.push(frame)?;
+                continue;
+            }
             let (port, number) = end_identity(&frame)?;
             ensure!(
                 charging.port_index(port).is_some() && !active.contains_key(&port),
@@ -311,28 +346,29 @@ impl SavedBoard {
         charging.active = active;
         charging.completed = completed;
         charging.pending = pending;
-        Ok(self.identity)
+        Ok((self.identity, health))
     }
 
-    /// 转换旧 `Snapshot` 中受支持的订单、端口配置和 BB。保留旧文件用于回退或排查。
+    /// 转换旧 `Snapshot` 中的订单、传感器、端口配置及待确认报告。源文件只读。
     fn import_go(path: &Path) -> Result<Self> {
         let legacy: Legacy =
             serde_json::from_slice(&fs::read(path).context("打开 Go 模拟器状态文件失败")?)
                 .context("解析 Go 模拟器状态文件失败")?;
-        ensure!(!legacy.smoke, "旧文件仍有活动烟感状态");
+        let mut sensors = legacy.sensors;
+        if let Some(config) = legacy.config {
+            sensors.temperature_guard = config.temperature_guard;
+        }
         let mut ports = Vec::with_capacity(legacy.ports.len());
         for (index, (port, old)) in legacy.ports.into_iter().enumerate() {
             ensure!(
                 usize::from(port) == index + 1,
                 "Go 状态文件的端口编号不连续"
             );
-            ensure!(
-                old.fault == 0 && old.present_card == 0,
-                "旧文件的端口仍有故障或在场卡"
-            );
+            ensure!(old.present_card == 0, "旧文件的端口仍有在场卡");
             ports.push(PortView {
                 connected: old.connected,
                 power_deciwatts: old.power_deciwatts,
+                fault: old.fault,
             });
         }
         let active = legacy
@@ -361,8 +397,7 @@ impl SavedBoard {
                     session: saved.session,
                     data,
                 };
-                end_identity(&frame)?;
-                encode(&frame).context("Go 待确认 BB 超出报文长度")
+                encode(&frame).context("Go 待确认报告超出报文长度")
             })
             .collect::<Result<_>>()?;
         Ok(Self {
@@ -372,12 +407,13 @@ impl SavedBoard {
             ports,
             active,
             completed,
+            sensors,
             pending,
         })
     }
 }
 
-/// 读取 Go 的序列化快照。配置表和卡缓存仍留在来源文件，导入所需运行状态在此声明。
+/// 读取 Go 快照中本模拟器已支持的配置和运行状态。
 #[derive(Deserialize)]
 struct Legacy {
     /// Go 写入的板身份。
@@ -385,9 +421,11 @@ struct Legacy {
     /// 旧检查点时刻。
     #[serde(with = "time::serde::rfc3339")]
     saved_at: OffsetDateTime,
-    /// 是否处于烟感报警。
-    #[serde(default)]
-    smoke: bool,
+    /// Go 快照顶层的温度、烟雾和电压。
+    #[serde(flatten)]
+    sensors: Sensors,
+    /// 完整 Go 配置表中读取高温阈值。
+    config: Option<LegacyConfig>,
     /// 以十进制端口号为键的物理状态。
     ports: std::collections::BTreeMap<u8, LegacyPort>,
     /// Go 的活动订单列表，空设备可能写为 null。
@@ -398,7 +436,15 @@ struct Legacy {
     pending_reports: Option<Vec<LegacyFrame>>,
 }
 
-/// Go 的端口字段，活跃故障和在场卡由导入前检查处理。
+/// Go 配置表中已经支持的字段。
+#[derive(Deserialize)]
+struct LegacyConfig {
+    /// 高温阈值，单位 °C，0xff 表示关闭。
+    #[serde(rename = "TemperatureGuard")]
+    temperature_guard: u8,
+}
+
+/// Go 的端口字段，在场卡需在导入前移除。
 #[derive(Deserialize)]
 struct LegacyPort {
     /// 插接状态。
@@ -542,7 +588,7 @@ mod tests {
         let mut charging = Charging::new(2, 1500, Scenario::ByEnergy);
         let wall = saved.saved_at + time::Duration::minutes(1);
         let now = Instant::now();
-        let identity = saved
+        let (identity, health) = saved
             .restore("5348240514082652", &mut charging, now, wall)
             .unwrap();
         assert_eq!(identity.software_id, "DC589SW2");
@@ -568,7 +614,7 @@ mod tests {
             "EE34BB000000000000010200000000000000022611282128002611282129000000000001000002000002000000000000000702DC0552"
         );
 
-        file.save(SavedBoard::capture(&identity, &charging, now, wall).unwrap())
+        file.save(SavedBoard::capture(&identity, &charging, &health, now, wall).unwrap())
             .await
             .unwrap();
         assert_eq!(fs::read(&source).unwrap(), GO_SNAPSHOT);
@@ -576,6 +622,45 @@ mod tests {
             file.load(Some(&directory.path().join("missing.json")))
                 .unwrap()
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn imports_go_sensor_state_and_pending_faults() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("go.json");
+        let mut legacy: serde_json::Value = serde_json::from_slice(GO_SNAPSHOT).unwrap();
+        legacy["smoke"] = true.into();
+        legacy["temperature_c"] = 80.into();
+        legacy["voltage_v"] = 231.into();
+        legacy["config"]["TemperatureGuard"] = 95.into();
+        legacy["ports"]["1"]["fault"] = 3.into();
+        // C0 使用 Go 快照的逻辑帧格式，与活动订单可以属于同一端口。
+        legacy["pending_reports"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "Command": 192,
+                "Session": [0, 0, 0, 0, 0, 0],
+                "Data": STANDARD.encode([1, 3, 130, 231, 0]),
+            }));
+        fs::write(&source, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let saved = SavedBoard::import_go(&source).unwrap();
+        let now = Instant::now();
+        let wall = saved.saved_at;
+        let mut charging = Charging::new(2, 1500, Scenario::ByEnergy);
+        let (_, health) = saved
+            .restore("5348240514082652", &mut charging, now, wall)
+            .unwrap();
+        assert!(health.sensors.smoke);
+        assert_eq!(health.sensors.temperature_guard, 95);
+        assert_eq!(health.sensors.telemetry().status, 2);
+        assert_eq!(charging.ports[0].fault, 3);
+        assert_eq!(charging.telemetry(now).1[0].power_deciwatts, 0);
+        let fault = &health.faults.queues[&1].frames[0];
+        assert_eq!(
+            encode(fault).unwrap(),
+            [0xee, 0x0d, 0xc0, 0, 0, 0, 0, 0, 0, 1, 3, 130, 231, 0, 0xaa]
         );
     }
 

@@ -4,9 +4,10 @@ use anyhow::{Context, Result, ensure};
 use clap::value_parser;
 use futures_util::{SinkExt, StreamExt};
 use protocol_dc589::{
-    CHARGE_END_ACK, Codec, Frame, HEARTBEAT_ACK, HEARTBEAT_SETTING, START_CHARGE, STOP_CHARGE,
-    TIME_REPLY, heartbeat_ack, heartbeat_setting, heartbeat_setting_reply, idle_heartbeat,
-    port_heartbeats, register, register_reply, time_reply, time_request,
+    CHARGE_END_ACK, Codec, FAULT_ACK, Frame, HEARTBEAT_ACK, HEARTBEAT_SETTING, START_CHARGE,
+    STOP_CHARGE, TIME_REPLY, fault_report, heartbeat_ack, heartbeat_setting,
+    heartbeat_setting_reply, idle_heartbeat, port_heartbeats_with_telemetry, register,
+    register_reply, time_reply, time_request,
 };
 use tokio::{
     net::TcpStream,
@@ -17,9 +18,11 @@ use tokio_util::codec::Framed;
 
 mod charging;
 mod control;
+mod health;
 use charging::state::{Identity, SaveError, SavedBoard, StateFile};
 use charging::{Charging, Scenario};
 use control::{Event, Request};
+use health::Health;
 
 /// 连接、注册读取的单次截止时间。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -29,8 +32,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const RECONNECT_DELAY: Duration = Duration::from_secs(3);
 /// 一次性联调的总截止时间，现有 Go Gateway 会在注册后立即下发 A6。
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
-/// 每条 BB 在同一 TCP 会话中最多发送一次。等待 BC 超时则重连并重发。
-const END_ACK_TIMEOUT: Duration = Duration::from_secs(15);
+/// 等待 BC 或 C1 超时则重新建立会话并重发原报告。
+const REPORT_ACK_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// DC589 模拟板使用的命令行参数。默认值与现有开发设备一致。
 #[derive(clap::Args)]
@@ -71,7 +74,7 @@ pub struct Args {
     /// 本地控制的环回地址，空字符串关闭，`--once` 模式无需监听。
     #[arg(long, default_value = "127.0.0.1:9190")]
     control: String,
-    /// Rust 状态文件，用于恢复端口、活动订单和待确认的结束帧。
+    /// Rust 状态文件，用于恢复设备、活动订单和待确认的结束及故障帧。
     #[arg(long)]
     state_file: Option<PathBuf>,
     /// 从旧 Go 模拟器状态导入，新 Rust 状态文件已有内容时优先恢复该文件。
@@ -83,8 +86,8 @@ pub struct Args {
 enum ControlEffect {
     /// 仅返回状态或输入错误。
     None,
-    /// 插接或功率变更后更新状态。真表示有自然结束帧需要发送。
-    PortChanged { finished: bool },
+    /// 持久化的物理状态已变化。真表示有自然结束帧需要发送。
+    Changed { finished: bool },
     /// 用户要求立即发送扩展心跳。
     Heartbeat,
 }
@@ -101,6 +104,8 @@ struct Board {
     heartbeat_period: Duration,
     /// 活动充电和待确认 BB。
     charging: Charging,
+    /// 整机传感器和待确认 C0。
+    health: Health,
     /// 启用状态文件时持有独占锁，直到当前进程和最后一次写入均退出。
     state_file: Option<StateFile>,
 }
@@ -126,10 +131,11 @@ impl Board {
                 .map(StateFile::open)
                 .transpose()?
         };
+        let mut health = Health::default();
         if let Some(file) = &state_file
             && let Some(saved) = file.load(args.import_go_state.as_deref())?
         {
-            identity = saved.restore(
+            (identity, health) = saved.restore(
                 &args.board_id,
                 &mut charging,
                 Instant::now(),
@@ -142,6 +148,7 @@ impl Board {
             identity,
             heartbeat_period: Duration::from_secs(u64::from(args.heartbeat_seconds)),
             charging,
+            health,
             state_file,
         })
     }
@@ -173,6 +180,10 @@ impl Board {
             pending.sent_at = None;
         }
         self.send_end_reports(&mut wire).await?;
+        for queue in self.health.faults.queues.values_mut() {
+            queue.sent_at = None;
+        }
+        self.send_fault_reports(&mut wire).await?;
 
         let mut clock = (reply.server_time, Instant::now());
         let mut period = self.heartbeat_period;
@@ -238,6 +249,13 @@ impl Board {
                         CHARGE_END_ACK if self.charging.acknowledge(&frame) => {
                             self.checkpoint().await?;
                         }
+                        FAULT_ACK if self.health.faults.acknowledge(&frame) => {
+                            self.checkpoint().await?;
+                            self.send_fault_reports(&mut wire).await?;
+                            // 重发历史告警后再上报当前读数，使平台能看到已清除的故障。
+                            force_port_status = true;
+                            next_heartbeat.as_mut().reset(Instant::now());
+                        }
                         _ => {}
                     }
                 }
@@ -245,7 +263,7 @@ impl Board {
                     ensure!(unacknowledged < 3, "连续三次心跳未确认");
                     if port_status || force_port_status {
                         let (states, meters) = self.charging.telemetry(Instant::now());
-                        for heartbeat in port_heartbeats(&self.identity.wire(), &states, &meters)? {
+                        for heartbeat in port_heartbeats_with_telemetry(&self.identity.wire(), self.health.sensors.telemetry(), &states, &meters)? {
                             send(&mut wire, heartbeat).await?;
                         }
                         force_port_status = false;
@@ -258,9 +276,10 @@ impl Board {
                 _ = meter.tick(), if !once => {
                     let now = Instant::now();
                     let end_ack_timeout = self.charging.pending.values().any(|end| {
-                        end.sent_at.is_some_and(|sent| now.duration_since(sent) >= END_ACK_TIMEOUT)
+                        end.sent_at.is_some_and(|sent| now.duration_since(sent) >= REPORT_ACK_TIMEOUT)
                     });
                     ensure!(!end_ack_timeout, "结束上报等待 BC 超时");
+                    ensure!(!self.health.faults.timed_out(now, REPORT_ACK_TIMEOUT), "故障上报等待 C1 超时");
                     ports_changed = self.charging.complete_due(now)?;
                     if ports_changed || self.charging.is_charging() {
                         self.checkpoint().await?;
@@ -268,8 +287,10 @@ impl Board {
                 }
                 Some(request) = input.recv(), if !once => {
                     match self.control(request, true, period).await? {
-                        ControlEffect::PortChanged { finished } => {
+                        ControlEffect::Changed { finished } => {
+                            self.send_fault_reports(&mut wire).await?;
                             ports_changed = finished;
+                            force_port_status = true;
                             next_heartbeat.as_mut().reset(Instant::now());
                         }
                         ControlEffect::Heartbeat => {
@@ -314,22 +335,53 @@ impl Board {
             } => self
                 .charging
                 .update_port(port, now, |state| state.power_deciwatts = power_deciwatts)
-                .map(|finished| ControlEffect::PortChanged { finished }),
+                .map(|finished| ControlEffect::Changed { finished }),
             Event::Plug { port } | Event::Unplug { port } => {
                 let connected = matches!(request.event, Event::Plug { .. });
                 self.charging
                     .update_port(port, now, |state| state.connected = connected)
-                    .map(|finished| ControlEffect::PortChanged { finished })
+                    .map(|finished| ControlEffect::Changed { finished })
+            }
+            Event::Fault { port, code } if matches!(code, 0 | 3 | 4) => self
+                .charging
+                .update_port(port, now, |state| state.fault = code)
+                .and_then(|finished| {
+                    self.queue_fault(port, code)?;
+                    Ok(ControlEffect::Changed { finished })
+                }),
+            Event::Fault { .. } => Err("端口故障码必须为 0、3 或 4".to_owned()),
+            Event::Temperature { temperature_c } if (-50..=205).contains(&temperature_c) => {
+                self.health.sensors.temperature_c = temperature_c;
+                let code = if self.health.sensors.telemetry().status == 1 {
+                    0xaa
+                } else {
+                    0
+                };
+                self.queue_fault(0xff, code)
+                    .map(|()| ControlEffect::Changed { finished: false })
+            }
+            Event::Temperature { .. } => Err("温度必须为 -50 至 205 °C".to_owned()),
+            Event::Voltage { voltage_v } => {
+                self.health.sensors.voltage_v = voltage_v;
+                Ok(ControlEffect::Changed { finished: false })
+            }
+            Event::Smoke { code } => {
+                self.health.sensors.smoke = code != 0;
+                self.queue_fault(0xff, if code != 0 { 0xbb } else { 0 })
+                    .map(|()| ControlEffect::Changed { finished: false })
             }
         };
         Ok(match effect {
             Ok(effect) => {
-                if matches!(effect, ControlEffect::PortChanged { .. }) {
+                if matches!(effect, ControlEffect::Changed { .. }) {
                     self.checkpoint().await?;
                 }
-                let _ = request
-                    .reply
-                    .send(Ok(self.charging.snapshot(online, period, now)));
+                let _ = request.reply.send(Ok(self.charging.snapshot(
+                    online,
+                    period,
+                    now,
+                    self.health.sensors,
+                )));
                 effect
             }
             Err(error) => {
@@ -339,12 +391,27 @@ impl Board {
         })
     }
 
+    /// 将触发时刻的温度和电压冻结在 C0。清除故障只通过下一条 A4 通知。
+    fn queue_fault(&mut self, port: u8, code: u8) -> Result<(), String> {
+        if code != 0 {
+            let sensors = self.health.sensors;
+            let frame = fault_report(port, code, sensors.temperature_c, sensors.voltage_v)
+                .map_err(|error| error.to_string())?;
+            self.health
+                .faults
+                .push(frame)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
     /// 生成并写入当前状态。无状态文件配置时直接返回。
     async fn checkpoint(&self) -> Result<()> {
         if let Some(file) = &self.state_file {
             let snapshot = SavedBoard::capture(
                 &self.identity,
                 &self.charging,
+                &self.health,
                 Instant::now(),
                 time::OffsetDateTime::now_utc(),
             )?;
@@ -386,6 +453,19 @@ impl Board {
             if pending.sent_at.is_none() {
                 send(wire, pending.frame.clone()).await?;
                 pending.sent_at = Some(Instant::now());
+            }
+        }
+        Ok(())
+    }
+
+    /// 每个报告端口仅发送队首。后续 C1 确认落盘后才允许发送下一条。
+    async fn send_fault_reports(&mut self, wire: &mut Framed<TcpStream, Codec>) -> Result<()> {
+        for queue in self.health.faults.queues.values_mut() {
+            if queue.sent_at.is_none()
+                && let Some(frame) = queue.frames.front()
+            {
+                send(wire, frame.clone()).await?;
+                queue.sent_at = Some(Instant::now());
             }
         }
         Ok(())

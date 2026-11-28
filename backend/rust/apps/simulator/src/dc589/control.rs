@@ -15,6 +15,8 @@ use tokio::{
     time::timeout,
 };
 
+use super::health::Sensors;
+
 /// 从进入设备队列到收到处理结果的总超时。
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -44,6 +46,32 @@ pub(super) enum Event {
         /// 从 1 开始的端口号。
         port: u8,
     },
+    /// 调整整机当前温度，达到保护阈值时上报高温故障。
+    Temperature {
+        /// 当前温度，单位 °C。
+        #[serde(default)]
+        temperature_c: i16,
+    },
+    /// 调整整机电压，下次 A4 和 C0 携带新读数。
+    Voltage {
+        /// 输入电压，单位 V。
+        #[serde(default)]
+        voltage_v: u16,
+    },
+    /// 设置或清除烟感报警。
+    Smoke {
+        /// 零表示清除，非零表示报警。
+        #[serde(default)]
+        code: u8,
+    },
+    /// 设置或清除指定端口故障。
+    Fault {
+        /// 从 1 开始的端口号。
+        port: u8,
+        /// 0 为清除，3 为输出故障，4 为继电器粘连。
+        #[serde(default)]
+        code: u8,
+    },
 }
 
 /// 排入设备循环的一次操作和对应的一次性回复。
@@ -59,6 +87,9 @@ pub(super) struct Request {
 pub(super) struct Snapshot {
     /// 当前 TCP 会话是否已注册。
     pub(super) online: bool,
+    /// 模拟板的当前整机传感器读数和保护阈值。
+    #[serde(flatten)]
+    pub(super) sensors: Sensors,
     /// 以端口号为键的插接与配置功率。
     pub(super) ports: BTreeMap<u8, PortView>,
     /// 当前活动充电，依端口排列。
@@ -74,6 +105,9 @@ pub(super) struct PortView {
     pub(super) connected: bool,
     /// 端口配置功率，单位 0.1 W。拔出后保留配置，实际上报功率为零。
     pub(super) power_deciwatts: u16,
+    /// 当前端口故障，0 表示正常，3 为输出故障，4 为继电器粘连。
+    #[serde(default)]
+    pub(super) fault: u8,
 }
 
 /// 控制端返回的活动充电标识与已累计电量。
@@ -209,11 +243,13 @@ mod tests {
                     .reply
                     .send(Ok(Snapshot {
                         online: true,
+                        sensors: Sensors::default(),
                         ports: BTreeMap::from([(
                             1,
                             PortView {
                                 connected: true,
-                                power_deciwatts: 2500
+                                power_deciwatts: 2500,
+                                fault: 0,
                             }
                         )]),
                         charging: Vec::new(),
@@ -230,7 +266,7 @@ mod tests {
         assert_eq!(json["state"]["online"], true);
         assert_eq!(
             json["state"]["ports"]["1"],
-            json!({"connected":true,"power_deciwatts":2500})
+            json!({"connected":true,"power_deciwatts":2500,"fault":0})
         );
     }
 

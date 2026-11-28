@@ -1,6 +1,6 @@
 # WattHarbor Rust 后端重构方案
 
-**状态：实施中。Rust 模拟器已接通 Go Gateway，支持充电链路、本地功率及插拔控制、进程重启恢复。** 实施以三个 Rust 可执行应用 `gateway`、`central`、`simulator` 为终态。生产运行 Gateway 和 Central，Simulator 按需运行。首轮以现有业务行为和数据可回滚为准，先迁移运行程序，再评估存储布局和扩容策略。[架构决策](../../adr/0004-rust-gateway-central-deployment.md) · [技术选型](technology-stack.md)
+**状态：实施中。Rust 模拟器已接通 Go Gateway，支持充电、功率及插拔控制、传感器及故障上报、进程重启恢复。** 实施以三个 Rust 可执行应用 `gateway`、`central`、`simulator` 为终态。生产运行 Gateway 和 Central，Simulator 按需运行。首轮以现有业务行为和数据可回滚为准，先迁移运行程序，再评估存储布局和扩容策略。[架构决策](../../adr/0004-rust-gateway-central-deployment.md) · [技术选型](technology-stack.md)
 
 ## 当前实现与目标边界
 
@@ -123,11 +123,28 @@ cargo run --locked -p simulator -- --scenario stop-on-command \
   --import-go-state /path/to/go-dc589-state.json
 ```
 
-首批导入覆盖运行订单和待确认 BB，其他待发帧及有烟雾、端口故障或卡片贴合的快照会被拒绝。设备参数配置和卡片缓存仍保存在原 Go 文件。使用 Go 生成的快照校验了跨版本计量与 BB 字节。TCP 测试分别在 B8 应答后和 BB 确认前强制结束进程，验证活动订单恢复、逐字节重发 BB、确认后移除，以及写入失败时终止而不回复启动成功。[TCP 恢复测试](../../../backend/rust/apps/simulator/tests/tcp_charging.rs) · [Go 快照样本](../../../backend/rust/apps/simulator/tests/fixtures/go_dc589_snapshot.json)
+使用 Go 生成的快照校验了跨版本计量与 BB 字节。TCP 测试分别在 B8 应答后和 BB 确认前强制结束进程，验证活动订单恢复、逐字节重发 BB、确认后移除，以及保存失败时在发送 B8 前退出。[TCP 恢复测试](../../../backend/rust/apps/simulator/tests/tcp_charging.rs) · [Go 快照样本](../../../backend/rust/apps/simulator/tests/fixtures/go_dc589_snapshot.json)
 
 Go 开发栈联调使用模拟支付。充电时将功率调至 250 W，强制结束 Rust 模拟器进程并用同一状态文件启动。Go Gateway 继续为同一订单写入 250 W 采样，用户停止后生成一条结束回执，计费任务完成，端口占用释放，模拟器将已确认的 BB 从状态文件移除。
 
-待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及模拟器的 TUI 和剩余协议及控制事件。
+### 传感器和端口故障实施记录
+
+本地 `POST /events` 支持以下操作。状态接口返回当前温度、电压、烟感、高温阈值和各端口的故障码。
+
+| 操作 | 示例请求 | 设备行为 |
+| --- | --- | --- |
+| 温度 | `{"type":"temperature","temperature_c":80}` | 范围 −50 至 205 °C。达到默认 80 °C 阈值时上报高温 C0，低于阈值时通过 A4 上报恢复。 |
+| 电压 | `{"type":"voltage","voltage_v":231}` | 单位 V。更新 A4 及后续 C0 的读数。 |
+| 烟感 | `{"type":"smoke","code":1}` | 非零触发烟感 C0，零清除。烟感状态在 A4 中优先于高温。 |
+| 端口故障 | `{"type":"fault","port":1,"code":3}` | 3 表示输出故障，4 表示粘连，0 清除。故障端口的实时功率为零，B7 返回端口故障。B9 仍可结束活动订单并上报 BB。 |
+
+设置状态后发送扩展 A4。启用状态文件时，先保存待发的 C0，再发送报文。整机和每个端口各按顺序发送，收到匹配的 C1 后保存确认结果，再发送队列中的下一条。断线、确认超时或进程重启后重发原始帧。[本地控制](../../../backend/rust/apps/simulator/src/dc589/control.rs) · [故障报文](../../../backend/rust/crates/protocol-dc589/src/fault.rs)
+
+Go 快照可导入温度、电压、烟感、高温阈值、端口故障以及待确认的 BB 和 C0。导入遇到贴卡或其他待发帧时会报告错误，卡片缓存和其余设备参数仍保留在 Go 文件。旧版 Rust 快照中的新增字段使用默认值。与 Go 生成的样本比对了 A4、C0、C1 字节，TCP 测试强制结束进程，验证未确认的 C0 逐字节重发、同端口确认顺序及故障恢复后的输出功率。[报文测试](../../../backend/rust/crates/protocol-dc589/tests/go_wire.rs) · [TCP 恢复测试](../../../backend/rust/apps/simulator/tests/tcp_charging.rs)
+
+Go 开发栈实测将高温、烟感和端口输出故障三种事件写入 MySQL，C0 原始载荷均保留 80 °C 和 231 V 读数。模拟器收到 C1 后清空待确认队列，清除故障后 Go Gateway 收到整机及端口恢复的 A4。
+
+待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及模拟器的 TUI、卡片、设备参数和剩余控制事件。
 
 ## 实施顺序
 
@@ -154,4 +171,4 @@ Go 开发栈联调使用模拟支付。充电时将功率调至 250 W，强制�
 - **恢复**。在 Gateway 已持久化但未发 ACK、Central 已提交但响应丢失、Gateway 释放失败、Redis 已收但发布标记未提交等位置注入中断。重启后按既有幂等契约恢复，核对原命令、原支付/退款编号及原端口归属。跑接入断线重连和旧进行中订单跨版本接管。
 - **业务**。按现有联调场景逐表核对金额、快照、计量和流转。包含重复支付回调、钱包并发、同卡加时、零功率自动停、计量缺失进入复核、退款额度并发及双人审核。覆盖空库、历史备份恢复、Go → Rust → Go 回滚，以及适用的真实微信支付和实机验收。[现有全链路场景](../../operations.md#全链路场景验收) · [首发验收](../first-release/spec.md)
 
-现状依据 Go 源码、调用契约、初始化 SQL、Compose 和运行手册核对。技术选型依据项目约束和上游文档整理。已完成的验证见[首批实施记录](#首批实施记录)、[充电链路实施记录](#充电链路实施记录)、[本地控制与动态计量实施记录](#本地控制与动态计量实施记录)及[进程重启与旧状态导入实施记录](#进程重启与旧状态导入实施记录)。
+现状依据 Go 源码、调用契约、初始化 SQL、Compose 和运行手册核对。技术选型依据项目约束和上游文档整理。已完成的验证见[首批实施记录](#首批实施记录)、[充电链路实施记录](#充电链路实施记录)、[本地控制与动态计量实施记录](#本地控制与动态计量实施记录)、[进程重启与旧状态导入实施记录](#进程重启与旧状态导入实施记录)和[传感器和端口故障实施记录](#传感器和端口故障实施记录)。

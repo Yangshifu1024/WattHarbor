@@ -1,8 +1,9 @@
 use protocol_dc589::{
-    ChargeEndReport, DeviceIdentity, Frame, FrameError, PortMeter, charge_end, charge_end_ack,
-    decode, encode, heartbeat_ack, heartbeat_setting, heartbeat_setting_reply, idle_heartbeat,
-    port_heartbeats, register, register_reply, start_command, start_reply, stop_command,
-    stop_reply, time_reply, time_request,
+    ChargeEndReport, DeviceIdentity, DeviceTelemetry, Frame, FrameError, PortMeter, charge_end,
+    charge_end_ack, decode, encode, fault_ack, fault_report, heartbeat_ack, heartbeat_setting,
+    heartbeat_setting_reply, idle_heartbeat, port_heartbeats, port_heartbeats_with_telemetry,
+    register, register_reply, start_command, start_reply, stop_command, stop_reply, time_reply,
+    time_request,
 };
 use time::{Date, Duration, Month};
 
@@ -220,6 +221,39 @@ fn heartbeat_fragments_keep_total_count_and_separate_port_samples() {
     }
     assert_eq!(frames[0].data[34], 1);
     assert_eq!(frames[1].data[34], 11);
+}
+
+#[test]
+fn sensor_heartbeat_and_fault_follow_go_wire_format() {
+    let device = DeviceTelemetry {
+        status: 2,
+        voltage_v: 231,
+        temperature_c: 80,
+    };
+    let heartbeat = port_heartbeats_with_telemetry(&identity(), device, &[3, 0], &[]).unwrap();
+    assert_eq!(
+        encode(&heartbeat[0]).unwrap(),
+        wire("EE21A4000000000000534824051408265208631210774105871102E70082020300007D")
+    );
+    for (port, code, expected) in [
+        (0xff, 0xaa, "EE0DC0000000000000FFAA82E700FD"),
+        (0xff, 0xbb, "EE0DC0000000000000FFBB82E700EC"),
+        (1, 3, "EE0DC0000000000000010382E700AA"),
+    ] {
+        assert_eq!(
+            encode(&fault_report(port, code, 80, 231).unwrap()).unwrap(),
+            wire(expected)
+        );
+    }
+    assert_eq!(
+        fault_ack(&decode(&wire("EE0AC100000000000000FF34")).unwrap()),
+        Some(0xff)
+    );
+    assert_eq!(
+        fault_ack(&decode(&wire("EE0AC10000000000000001CA")).unwrap()),
+        Some(1)
+    );
+    assert!(fault_report(1, 3, 206, 231).is_err());
 }
 
 #[cfg(feature = "tcp")]

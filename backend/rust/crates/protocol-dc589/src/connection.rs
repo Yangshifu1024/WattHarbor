@@ -51,6 +51,27 @@ pub struct HeartbeatSetting {
     pub port_status: bool,
 }
 
+/// 扩展 A4 中的整机传感器读数。
+#[derive(Clone, Copy)]
+pub struct DeviceTelemetry {
+    /// 整机状态位，位 0 为高温、位 1 为烟雾、位 2 为输入电压异常。
+    pub status: u8,
+    /// 输入电压，单位 V。
+    pub voltage_v: u16,
+    /// 温度，范围 -50 至 205 °C，线路编码为摄氏度加 50。
+    pub temperature_c: i16,
+}
+
+impl Default for DeviceTelemetry {
+    fn default() -> Self {
+        Self {
+            status: 0,
+            voltage_v: 220,
+            temperature_c: 25,
+        }
+    }
+}
+
 /// 编码 A0 的 45 字节注册数据，字段宽度或标识字符错误时返回 `Payload`。
 pub fn register(identity: &DeviceIdentity<'_>) -> Result<Frame, FrameError> {
     if identity.hardware_version.len() != 8 || identity.software_id.len() != 8 {
@@ -110,18 +131,32 @@ pub fn idle_heartbeat(
 ) -> Result<Frame, FrameError> {
     let data = heartbeat_prefix(identity)?;
     match ports {
-        Some(count) if (1..=64).contains(&count) => {
-            extended_heartbeat(data, &[0; 64][..usize::from(count)], 0, &[])
-        }
+        Some(count) if (1..=64).contains(&count) => extended_heartbeat(
+            data,
+            DeviceTelemetry::default(),
+            &[0; 64][..usize::from(count)],
+            0,
+            &[],
+        ),
         Some(_) => Err(FrameError::Payload("心跳端口数必须为 1 至 64")),
         None => Ok(heartbeat_frame(data)),
     }
 }
 
-/// 构造 A4 扩展心跳。每帧附带完整端口状态和总充电端口数，至多编码十条计量。
-/// `states` 含 1 至 64 个端口状态。计量端口越界或重复时返回错误。
+/// 使用默认整机读数构造 A4 扩展心跳。
 pub fn port_heartbeats(
     identity: &DeviceIdentity<'_>,
+    states: &[u8],
+    meters: &[PortMeter],
+) -> Result<Vec<Frame>, FrameError> {
+    port_heartbeats_with_telemetry(identity, DeviceTelemetry::default(), states, meters)
+}
+
+/// 构造携带实际读数的 A4 扩展心跳。每帧附带全部端口状态，至多编码十条计量。
+/// `states` 含 1 至 64 个端口状态。计量端口越界或重复时返回错误。
+pub fn port_heartbeats_with_telemetry(
+    identity: &DeviceIdentity<'_>,
+    device: DeviceTelemetry,
     states: &[u8],
     meters: &[PortMeter],
 ) -> Result<Vec<Frame>, FrameError> {
@@ -138,11 +173,11 @@ pub fn port_heartbeats(
     }
     let prefix = heartbeat_prefix(identity)?;
     if meters.is_empty() {
-        return Ok(vec![extended_heartbeat(prefix, states, 0, &[])?]);
+        return Ok(vec![extended_heartbeat(prefix, device, states, 0, &[])?]);
     }
     meters
         .chunks(10)
-        .map(|chunk| extended_heartbeat(prefix.clone(), states, meters.len() as u8, chunk))
+        .map(|chunk| extended_heartbeat(prefix.clone(), device, states, meters.len() as u8, chunk))
         .collect()
 }
 
@@ -158,13 +193,20 @@ fn heartbeat_prefix(identity: &DeviceIdentity<'_>) -> Result<Vec<u8>, FrameError
 /// 附加整机信息、端口状态和本帧计量。`charged_total` 是所有分片的总充电端口数。
 fn extended_heartbeat(
     mut data: Vec<u8>,
+    device: DeviceTelemetry,
     states: &[u8],
     charged_total: u8,
     meters: &[PortMeter],
 ) -> Result<Frame, FrameError> {
-    let voltage = 220_u16.to_le_bytes();
-    // 正常状态、220 V、25 °C。温度字段以 +50 °C 偏置编码。
-    data.extend_from_slice(&[0, voltage[0], voltage[1], 25 + 50, states.len() as u8]);
+    let voltage = device.voltage_v.to_le_bytes();
+    let temperature = encode_temperature(device.temperature_c)?;
+    data.extend_from_slice(&[
+        device.status,
+        voltage[0],
+        voltage[1],
+        temperature,
+        states.len() as u8,
+    ]);
     data.extend_from_slice(states);
     data.push(charged_total);
     for meter in meters {
@@ -176,6 +218,11 @@ fn extended_heartbeat(
         data.extend_from_slice(&meter.power_deciwatts.to_le_bytes());
     }
     Ok(heartbeat_frame(data))
+}
+
+/// 将 -50 至 205 °C 转为 A4 和 C0 共用的单字节温度。
+pub(crate) fn encode_temperature(celsius: i16) -> Result<u8, FrameError> {
+    u8::try_from(i32::from(celsius) + 50).map_err(|_| FrameError::Payload("DC589 温度超出范围"))
 }
 
 /// 将给定载荷包装为设备主动上报的零会话 A4。

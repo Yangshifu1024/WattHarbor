@@ -6,7 +6,9 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use protocol_dc589::{Codec, Frame, decode, encode};
+use serde_json::{Value, json};
 use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     time::timeout,
 };
@@ -18,6 +20,16 @@ struct Simulator(Child);
 impl Simulator {
     /// 启动使用测试 TCP 端口的设备，按需启用独立状态文件。
     fn start(listener: &TcpListener, state: Option<&Path>, power: u16) -> Self {
+        Self::with_control(listener, state, power, "")
+    }
+
+    /// 启动指定环回控制地址的设备。
+    fn with_control(
+        listener: &TcpListener,
+        state: Option<&Path>,
+        power: u16,
+        control: &str,
+    ) -> Self {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_simulator"));
         cmd.args([
             "--gateway",
@@ -25,7 +37,7 @@ impl Simulator {
             "--scenario",
             "stop-on-command",
             "--control",
-            "",
+            control,
             "--power",
             &power.to_string(),
         ]);
@@ -39,6 +51,20 @@ impl Simulator {
                 .unwrap(),
         )
     }
+}
+
+/// 经实际 HTTP 控制接口递交一次模拟操作。
+async fn event(control: &str, body: Value) -> (u16, Value) {
+    timeout(Duration::from_secs(5), async {
+        let mut socket = TcpStream::connect(control).await.unwrap();
+        let body = body.to_string();
+        socket.write_all(format!("POST /events HTTP/1.1\r\nHost: {control}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).await.unwrap();
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        let status = head.split_ascii_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, serde_json::from_str(body).unwrap())
+    }).await.unwrap()
 }
 
 impl Drop for Simulator {
@@ -231,4 +257,130 @@ async fn checkpoint_failure_exits_without_acknowledging_start() {
     assert!(!simulator.0.wait().unwrap().success());
     let state: serde_json::Value = serde_json::from_slice(&std::fs::read(backup).unwrap()).unwrap();
     assert_eq!(state["active"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn fault_reports_replay_in_order_and_keep_port_power_consistent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("simulator.json");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let control = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = control.local_addr().unwrap().to_string();
+    drop(control);
+    let simulator = Simulator::with_control(&listener, Some(&path), 2500, &address);
+    let start = wire("EE1BB70102030405060100123456789012340002020000000000000014");
+    let mut stream = register(&listener).await;
+    stream.send(start.clone()).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xb8).await.data, [0, 1]);
+    assert_eq!(
+        event(&address, json!({"type":"fault","port":1,"code":5}))
+            .await
+            .0,
+        400
+    );
+    assert_eq!(
+        event(&address, json!({"type":"temperature","temperature_c":206}))
+            .await
+            .0,
+        400
+    );
+    assert_eq!(
+        event(&address, json!({"type":"voltage","voltage_v":231}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        event(&address, json!({"type":"temperature","temperature_c":80}))
+            .await
+            .0,
+        200
+    );
+    let hot = wire("EE0DC0000000000000FFAA82E700FD");
+    assert_eq!(receive(&mut stream, 0xc0).await, hot);
+    assert_eq!(
+        event(&address, json!({"type":"smoke","code":1})).await.0,
+        200
+    );
+    assert_eq!(
+        event(&address, json!({"type":"fault","port":1,"code":3}))
+            .await
+            .0,
+        200
+    );
+    let output_fault = wire("EE0DC0000000000000010382E700AA");
+    // 同一整机端口的烟感等待高温确认，1 号端口仍可独立发送。
+    assert_eq!(receive(&mut stream, 0xc0).await, output_fault);
+    let faulted = receive(&mut stream, 0xa4).await;
+    assert_eq!(&faulted.data[17..26], &[2, 231, 0, 130, 2, 3, 0, 1, 1]);
+    assert_eq!(&faulted.data[faulted.data.len() - 2..], &[0, 0]);
+    drop(simulator);
+    drop(stream);
+
+    let _simulator = Simulator::with_control(&listener, Some(&path), 1500, &address);
+    let mut stream = register(&listener).await;
+    assert_eq!(receive(&mut stream, 0xc0).await, output_fault);
+    assert_eq!(receive(&mut stream, 0xc0).await, hot);
+    let mut rejected = wire("EE0AC100000000000000FF34");
+    rejected.data[0] = 1;
+    stream.send(rejected).await.unwrap();
+    stream.send(start.clone()).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xb8).await.data, [1, 1]);
+    let saved = || serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved()["pending"].as_array().unwrap().len(), 3);
+    let device_ack = wire("EE0AC100000000000000FF34");
+    stream.send(device_ack.clone()).await.unwrap();
+    assert_eq!(
+        receive(&mut stream, 0xc0).await,
+        wire("EE0DC0000000000000FFBB82E700EC")
+    );
+    stream.send(device_ack).await.unwrap();
+    stream.send(wire("EE0AC10000000000000001CA")).await.unwrap();
+    stream.send(start.clone()).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xb8).await.data, [1, 1]);
+    assert_eq!(saved()["pending"], json!([]));
+
+    assert_eq!(
+        event(&address, json!({"type":"temperature","temperature_c":25}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        event(&address, json!({"type":"smoke","code":0})).await.0,
+        200
+    );
+    let (status, reply) = event(&address, json!({"type":"fault","port":1,"code":0})).await;
+    assert_eq!(status, 200);
+    assert_eq!(reply["state"]["ports"]["1"]["fault"], 0);
+    assert_eq!(reply["state"]["smoke"], false);
+    // A4 队列中可能还有操作之间发出的中间状态，只等待清除全部故障后的状态。
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let heartbeat = receive(&mut stream, 0xa4).await;
+            if heartbeat.data[17] == 0 && heartbeat.data[22] == 1 {
+                assert_eq!(
+                    &heartbeat.data[heartbeat.data.len() - 2..],
+                    &2500_u16.to_le_bytes()
+                );
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    stream.send(start).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xb8).await.data, [0, 1]);
+
+    assert_eq!(
+        event(&address, json!({"type":"fault","port":1,"code":4}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(&receive(&mut stream, 0xc0).await.data[..2], &[1, 4]);
+    stream.send(wire("EE09B901020304050601B6")).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xba).await.data, [4, 1]);
+    let end = receive(&mut stream, 0xbb).await;
+    assert_eq!(end.data[40], 7);
 }

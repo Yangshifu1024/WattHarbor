@@ -20,4 +20,5 @@ tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "sync",
 tokio-util = { workspace = true, features = ["codec"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["io-util"] }
 tower = { version = "0.5", features = ["util"] }

@@ -10,6 +10,7 @@ use time::OffsetDateTime;
 use tokio::time::{Duration, Instant};
 
 use super::control::{ChargeView, PortView, Snapshot};
+use super::health::Sensors;
 pub(super) mod state;
 
 /// 1 mWh 等于 36 个 0.1 W·s。使用纳秒累积保留调功率和插拔发生时的分秒余量。
@@ -106,7 +107,8 @@ impl Charging {
             ports: vec![
                 PortView {
                     connected: true,
-                    power_deciwatts: power
+                    power_deciwatts: power,
+                    fault: 0,
                 };
                 usize::from(ports)
             ],
@@ -133,9 +135,10 @@ impl Charging {
         let port = command.port;
         let authorization = Authorization::from(&command);
         // BC 无法区分同一端口的两笔订单，确认旧 BB 之前只能拒绝新的 B7。
-        let result = if self.port_index(port).is_none() {
-            3
-        } else if self.scenario == Scenario::RejectStart {
+        let Some(index) = self.port_index(port) else {
+            return (start_reply(frame.session, 3, port), false);
+        };
+        let result = if self.ports[index].fault != 0 || self.scenario == Scenario::RejectStart {
             1
         } else if !authorization.valid()
             || command.quantity == 0
@@ -177,18 +180,21 @@ impl Charging {
         now: Instant,
     ) -> Result<(Frame, bool), FrameError> {
         let port = stop_command(frame)?;
+        let Some(index) = self.port_index(port) else {
+            return Ok((stop_reply(frame.session, 0, port), false));
+        };
+        let faulty = self.ports[index].fault != 0;
         let Some(active) = self.active.get(&port) else {
             return Ok((
-                stop_reply(
-                    frame.session,
-                    u8::from(self.port_index(port).is_some()),
-                    port,
-                ),
+                stop_reply(frame.session, if faulty { 4 } else { 1 }, port),
                 false,
             ));
         };
         self.finish(port, active.elapsed(now), 7)?;
-        Ok((stop_reply(frame.session, 0x10, port), true))
+        Ok((
+            stop_reply(frame.session, if faulty { 4 } else { 0x10 }, port),
+            true,
+        ))
     }
 
     /// 按原授权推进自然结束。断线跨过截止点时仍以授权耗尽的秒数和计量生成 BB。
@@ -265,12 +271,15 @@ impl Charging {
         false
     }
 
-    /// 返回按端口号排列的状态与计量。空闲端口的状态为零，充电端口为一。
+    /// 返回按端口号排列的状态与计量。故障码优先，活动订单仍保留计量块。
     pub(super) fn telemetry(&self, now: Instant) -> (Vec<u8>, Vec<PortMeter>) {
-        let mut states = vec![0; self.ports.len()];
+        let mut states: Vec<_> = self.ports.iter().map(|port| port.fault).collect();
         let mut meters = Vec::with_capacity(self.active.len());
         for (&port, active) in &self.active {
-            states[usize::from(port - 1)] = 1;
+            let state = &mut states[usize::from(port - 1)];
+            if *state == 0 {
+                *state = 1;
+            }
             meters.push(active.meter(self.effective_power(port), active.elapsed(now)));
         }
         (states, meters)
@@ -308,9 +317,16 @@ impl Charging {
     }
 
     /// 返回控制端状态，活动订单按当下有效功率纳入尚未冻结的计量区间。
-    pub(super) fn snapshot(&self, online: bool, period: Duration, now: Instant) -> Snapshot {
+    pub(super) fn snapshot(
+        &self,
+        online: bool,
+        period: Duration,
+        now: Instant,
+        sensors: Sensors,
+    ) -> Snapshot {
         Snapshot {
             online,
+            sensors,
             ports: self
                 .ports
                 .iter()
@@ -341,10 +357,10 @@ impl Charging {
             .filter(|&index| index < self.ports.len())
     }
 
-    /// 返回合法端口的有效输出。拔出时明确使用零，配置值保持原样。
+    /// 返回合法端口的有效输出。拔出或故障时使用零，配置值保持原样。
     fn effective_power(&self, port: u8) -> u16 {
         let state = self.ports[usize::from(port - 1)];
-        if state.connected {
+        if state.connected && state.fault == 0 {
             state.power_deciwatts
         } else {
             0
@@ -541,6 +557,7 @@ mod tests {
             true,
             Duration::from_secs(15),
             start + Duration::from_secs(1),
+            Sensors::default(),
         );
         assert_eq!(state.charging[0].energy, 2250);
     }

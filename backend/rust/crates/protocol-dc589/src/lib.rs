@@ -2,6 +2,7 @@
 
 mod charge;
 mod connection;
+mod fault;
 mod frame;
 
 pub use charge::{
@@ -9,10 +10,12 @@ pub use charge::{
     charge_end, charge_end_ack, start_command, start_reply, stop_command, stop_reply,
 };
 pub use connection::{
-    DeviceIdentity, HEARTBEAT_ACK, HEARTBEAT_SETTING, HeartbeatSetting, RegisterReply, TIME_REPLY,
-    heartbeat_ack, heartbeat_setting, heartbeat_setting_reply, idle_heartbeat, port_heartbeats,
-    register, register_reply, time_reply, time_request,
+    DeviceIdentity, DeviceTelemetry, HEARTBEAT_ACK, HEARTBEAT_SETTING, HeartbeatSetting,
+    RegisterReply, TIME_REPLY, heartbeat_ack, heartbeat_setting, heartbeat_setting_reply,
+    idle_heartbeat, port_heartbeats, port_heartbeats_with_telemetry, register, register_reply,
+    time_reply, time_request,
 };
+pub use fault::{FAULT, FAULT_ACK, fault_ack, fault_port, fault_report};
 pub use frame::{Frame, FrameError, decode, encode};
 
 #[cfg(feature = "tcp")]
