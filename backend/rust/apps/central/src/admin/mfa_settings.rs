@@ -17,11 +17,11 @@ use serde_json::Value;
 use subtle::ConstantTimeEq;
 use time::OffsetDateTime;
 use tokio::time::{Instant, timeout, timeout_at};
-use totp_rs::Secret;
 
 use super::{
-    Error, Service, authenticate, bad_request, client_ip, credentials::totp_step, failure, repo,
-    sessions,
+    Error, Service, authenticate, bad_request, client_ip,
+    credentials::{new_totp_secret, otp_uri, totp_step},
+    failure, repo, sessions,
 };
 use crate::session;
 
@@ -198,9 +198,7 @@ async fn run_in_transaction(
             if account.mfa_enabled {
                 return Err(Error::SettingsState);
             }
-            let mut bytes = [0; 20];
-            getrandom::fill(&mut bytes).map_err(|_| Error::SettingsUnavailable)?;
-            let secret = Secret::Raw(bytes.to_vec()).to_encoded().to_string();
+            let secret = new_totp_secret()?;
             let enrollment_id = session::random::<32>()?;
             let uri = otp_uri(&account.username, &secret)?;
             let pending = Pending {
@@ -299,18 +297,6 @@ async fn check_password(
     } else {
         Err(Error::SettingsProof)
     }
-}
-
-fn otp_uri(username: &str, secret: &str) -> Result<String, Error> {
-    let mut uri = reqwest::Url::parse("otpauth://totp").map_err(|_| Error::SettingsUnavailable)?;
-    uri.set_path(&format!("/WattHarbor:{username}"));
-    uri.query_pairs_mut()
-        .append_pair("algorithm", "SHA1")
-        .append_pair("digits", "6")
-        .append_pair("issuer", "WattHarbor")
-        .append_pair("period", "30")
-        .append_pair("secret", secret);
-    Ok(uri.to_string())
 }
 
 fn settings_failure(id: &RequestId, error: Error) -> Response {

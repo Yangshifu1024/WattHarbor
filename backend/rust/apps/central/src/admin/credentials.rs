@@ -64,6 +64,31 @@ pub(super) fn totp_step(secret: &str, code: &str, now: OffsetDateTime) -> Option
     if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
+    let generator = totp_generator(secret)?;
+    let current = now.unix_timestamp() / 30;
+    let mut matched = None;
+    for candidate in (current - 1)..=(current + 1) {
+        let seconds = u64::try_from(candidate * 30).ok()?;
+        let expected = generator.generate(seconds);
+        if bool::from(expected.as_bytes().ct_eq(code.as_bytes())) {
+            matched = Some(candidate);
+        }
+    }
+    matched
+}
+
+pub(super) fn new_totp_secret() -> Result<String, Error> {
+    let mut bytes = [0; 20];
+    getrandom::fill(&mut bytes).map_err(|_| Error::SettingsUnavailable)?;
+    Ok(Secret::Raw(bytes.to_vec()).to_encoded().to_string())
+}
+
+pub(super) fn totp_code(secret: &str, now: OffsetDateTime) -> Option<String> {
+    let seconds = u64::try_from(now.unix_timestamp()).ok()?;
+    Some(totp_generator(secret)?.generate(seconds))
+}
+
+fn totp_generator(secret: &str) -> Option<TOTP> {
     let secret = secret.trim().replace(' ', "").to_ascii_uppercase();
     if !secret
         .bytes()
@@ -75,15 +100,17 @@ pub(super) fn totp_step(secret: &str, code: &str, now: OffsetDateTime) -> Option
         .to_bytes()
         .ok()
         .filter(|key| !key.is_empty())?;
-    let generator = TOTP::new_unchecked(Algorithm::SHA1, 6, 1, 30, key);
-    let current = now.unix_timestamp() / 30;
-    let mut matched = None;
-    for candidate in (current - 1)..=(current + 1) {
-        let seconds = u64::try_from(candidate * 30).ok()?;
-        let expected = generator.generate(seconds);
-        if bool::from(expected.as_bytes().ct_eq(code.as_bytes())) {
-            matched = Some(candidate);
-        }
-    }
-    matched
+    Some(TOTP::new_unchecked(Algorithm::SHA1, 6, 1, 30, key))
+}
+
+pub(super) fn otp_uri(username: &str, secret: &str) -> Result<String, Error> {
+    let mut uri = reqwest::Url::parse("otpauth://totp").map_err(|_| Error::SettingsUnavailable)?;
+    uri.set_path(&format!("/WattHarbor:{username}"));
+    uri.query_pairs_mut()
+        .append_pair("algorithm", "SHA1")
+        .append_pair("digits", "6")
+        .append_pair("issuer", "WattHarbor")
+        .append_pair("period", "30")
+        .append_pair("secret", secret);
+    Ok(uri.to_string())
 }
