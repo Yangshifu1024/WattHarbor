@@ -1,6 +1,7 @@
 //! 独立 Gateway 入口，装配设备监听、存储和内部健康接口。
 
 mod device;
+mod http_api;
 mod outbox;
 mod repo;
 
@@ -50,6 +51,9 @@ struct Config {
     /// 设备事件使用的 Redis Stream 地址。
     #[arg(long, env = "REDIS_STREAM_URL", hide = true, hide_env_values = true)]
     redis_url: String,
+    /// 受控内网的服务令牌，与 Go Central 的服务配置共用。
+    #[arg(long, env = "SERVICE_TOKEN", hide = true, hide_env_values = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    service_token: String,
 }
 
 /// 接受完整 SocketAddr 及现有部署格式 `:port`。
@@ -137,7 +141,8 @@ async fn main() -> Result<()> {
             redis: redis.clone(),
             stop: stop.clone(),
             connections: connections.clone(),
-        });
+        })
+        .merge(http_api::router(mysql.clone(), config.service_token));
     tracing::info!(http = %http.local_addr()?, dc589 = %dc589.local_addr()?, "Gateway 开始监听");
 
     let mut services = JoinSet::new();

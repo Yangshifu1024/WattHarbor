@@ -244,7 +244,13 @@ A4 的实际计量在设备事件事务内关联到设备及端口的当前订�
 
 真实 TCP 测试核对了采样的订单归属、功率、温度、时间和电量转换。MySQL 测试覆盖重复入库、尚未确认、确认时间较晚、端口归属变化和缺失计量。
 
-待办包括 Gateway 的充电过程查询、命令及业务同步接口，以及 Central 的业务迁移。
+### Gateway 充电过程查询实施记录
+
+`GET /api/v1/internal/charge-orders/{order_no}/process` 使用与 Go Central 相同的 `SERVICE_TOKEN`，按已有订单、设备、端口和采样 ID 筛选。保留原请求编号、错误信封、无数据分页语义、整数 ID 和可空传感器字段，返回现有 W 与 kWh 单位。[服务端鉴权](../../../backend/rust/apps/gateway/src/http_api.rs) · [接口](../../../backend/rust/apps/gateway/src/http_api/process.rs)
+
+用真实 TCP 心跳生成数据后，通过 HTTP 验证服务令牌、输入错误、旧响应格式、分页游标、数值单位及订单归属筛选。
+
+待办包括 Gateway 的充电曲线、计量证据、命令及业务同步接口，以及 Central 的业务迁移。
 
 ## 实施顺序
 

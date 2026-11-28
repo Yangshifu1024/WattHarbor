@@ -10,15 +10,18 @@ axum.workspace = true
 backend-infra.workspace = true
 base64 = "0.22"
 clap = { workspace = true, features = ["env"] }
+form_urlencoded = "1"
 futures-util.workspace = true
 getrandom = "0.4"
 hex = "0.4"
 protocol-dc589 = { workspace = true, features = ["tcp"] }
 redis.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 sqlx.workspace = true
-time = { workspace = true, features = ["formatting"] }
+subtle = "2"
+time = { workspace = true, features = ["formatting", "serde-well-known"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { workspace = true, features = ["codec", "rt"] }
 tracing = "0.1"
