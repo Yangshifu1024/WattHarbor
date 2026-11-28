@@ -1,6 +1,7 @@
 //! Central 应用入口。
 
 mod admin;
+mod announcements;
 mod audit;
 mod card;
 mod charging;

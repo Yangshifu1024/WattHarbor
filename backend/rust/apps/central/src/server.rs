@@ -26,7 +26,7 @@ use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
-    admin, card, charging,
+    admin, announcements, card, charging,
     charging::pricing::Catalogue,
     discovery::Discovery,
     jwt::Jwt,
@@ -250,6 +250,7 @@ pub async fn run(config: Config) -> Result<()> {
         .merge(payments.public_router())
         .merge(discovery.router())
         .merge(catalogue.router())
+        .merge(announcements::router(db.clone()))
         .merge(admin::router(
             db.clone(),
             cache,

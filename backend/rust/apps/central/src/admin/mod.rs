@@ -1,5 +1,6 @@
 //! 管理员登录、二次验证和实时认证。
 
+mod announcements;
 mod credentials;
 mod invoices;
 mod mfa_settings;
@@ -126,6 +127,7 @@ pub fn router(
         .route("/api/v1/admin/auth/change-password", post(change_password))
         .route("/api/v1/admin/auth/mfa-settings", post(mfa_settings::set))
         .merge(invoices::routes())
+        .merge(announcements::routes())
         .route("/api/v1/admin/online-cards", get(online_cards::list))
         .route("/api/v1/admin/online-cards/bind", post(online_cards::bind))
         .route(

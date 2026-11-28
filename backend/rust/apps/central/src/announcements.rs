@@ -1,0 +1,205 @@
+//! 公告查询及发布持久化，沿用当前数据和可见范围。
+
+use axum::{
+    Extension, Router,
+    extract::{RawQuery, State},
+    http::StatusCode,
+    response::Response,
+    routing::get,
+};
+use backend_infra::http::{RequestId, bad_request, respond};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{MySql, MySqlPool, Row, Transaction, mysql::MySqlRow, types::Json};
+use time::{OffsetDateTime, PrimitiveDateTime, UtcOffset};
+
+use crate::paging;
+
+#[derive(Serialize)]
+struct Public {
+    id: u64,
+    title: String,
+    content: String,
+    #[serde(with = "time::serde::rfc3339")]
+    start_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    end_at: Option<OffsetDateTime>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Admin {
+    #[serde(flatten)]
+    public: Public,
+    scope: String,
+    target_ids: Value,
+    status: String,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Publish {
+    title: String,
+    content: String,
+    scope: String,
+    target_ids: Option<Vec<String>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    start_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    end_at: Option<OffsetDateTime>,
+}
+
+pub(crate) fn router(db: MySqlPool) -> Router {
+    Router::new()
+        .route("/api/v1/user/announcement/list", get(public))
+        .with_state(db)
+}
+
+async fn public(
+    State(db): State<MySqlPool>,
+    Extension(id): Extension<RequestId>,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    let page = match paging::read(raw.as_deref().unwrap_or_default(), 20) {
+        Ok(page) => page,
+        Err(message) => return bad_request(&id, message, &[]),
+    };
+    let rows = sqlx::query(
+        "SELECT id, title, content, CAST(scope AS CHAR) AS scope, start_at, end_at FROM announcement
+         WHERE deleted_at IS NULL AND status = 'published' AND start_at <= UTC_TIMESTAMP(3)
+          AND (end_at IS NULL OR end_at >= UTC_TIMESTAMP(3))
+         ORDER BY start_at DESC, id DESC LIMIT ? OFFSET ?",
+    )
+    .bind(page.size * 3)
+    .bind(page.offset())
+    .try_map(|row: MySqlRow| {
+        Ok((row.try_get::<String, _>("scope")?, read_public(&row)?))
+    })
+    .fetch_all(&db)
+    .await;
+    match rows {
+        Ok(rows) => {
+            // 旧公开接口先分页取候选，再按可见范围筛选，没有位置时仅展示全局公告。
+            let items: Vec<_> = rows
+                .into_iter()
+                .filter(|(scope, _)| scope == "global")
+                .map(|(_, row)| row)
+                .collect();
+            respond(
+                &id,
+                StatusCode::OK,
+                0,
+                "ok",
+                json!({"items": items, "page": page.number, "page_size": page.size}),
+            )
+        }
+        Err(cause) => {
+            tracing::warn!(%cause, "公开公告查询未完成");
+            respond(
+                &id,
+                StatusCode::SERVICE_UNAVAILABLE,
+                5003,
+                "公告暂时无法读取",
+                Value::Null,
+            )
+        }
+    }
+}
+
+pub(crate) async fn list(db: &MySqlPool) -> Result<Vec<Admin>, sqlx::Error> {
+    sqlx::query(
+        "SELECT id, title, content, CAST(scope AS CHAR) AS scope, target_ids,
+         CAST(status AS CHAR) AS status, start_at, end_at FROM announcement
+         WHERE deleted_at IS NULL ORDER BY id DESC",
+    )
+    .try_map(|row: MySqlRow| {
+        Ok(Admin {
+            public: read_public(&row)?,
+            scope: row.try_get("scope")?,
+            status: row.try_get("status")?,
+            target_ids: row
+                .try_get::<Option<Json<Value>>, _>("target_ids")?
+                .map_or(Value::Null, |Json(value)| value),
+        })
+    })
+    .fetch_all(db)
+    .await
+}
+
+impl Publish {
+    pub(crate) fn validate(&self) -> Result<OffsetDateTime, &'static str> {
+        const REQUIRED: &str = "请填写标题、内容、有效时间和公告目标";
+        let start = self
+            .start_at
+            .filter(|start| start.unix_timestamp() != -62_135_596_800)
+            .ok_or(REQUIRED)?;
+        let targets = self.target_ids.as_deref().unwrap_or_default();
+        if !valid_text(&self.title, 128)
+            || !valid_text(&self.content, 20_000)
+            || !matches!(self.scope.as_str(), "global" | "station" | "city")
+            || self.end_at.is_some_and(|end| end <= start)
+            || (self.scope != "global" && targets.is_empty())
+        {
+            return Err(REQUIRED);
+        }
+        if targets.len() > 100 {
+            return Err("公告目标最多 100 项");
+        }
+        if targets.iter().any(|target| !valid_text(target, 64)) {
+            return Err("公告目标无效");
+        }
+        Ok(start)
+    }
+
+    pub(crate) async fn insert(
+        &self,
+        tx: &mut Transaction<'_, MySql>,
+        actor: u64,
+        start: OffsetDateTime,
+    ) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query(
+            "INSERT INTO announcement (title, content, scope, target_ids, start_at, end_at, status, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, 'published', ?)",
+        )
+        .bind(&self.title)
+        .bind(&self.content)
+        .bind(&self.scope)
+        .bind(Json(&self.target_ids))
+        .bind(utc(start))
+        .bind(self.end_at.map(utc))
+        .bind(actor)
+        .execute(&mut **tx)
+        .await?;
+        Ok(result.last_insert_id())
+    }
+
+    pub(crate) fn audit(&self, actor: u64) -> Result<Value, serde_json::Error> {
+        let mut after = serde_json::to_value(self)?;
+        after["target_ids"] = json!(serde_json::to_string(&self.target_ids)?);
+        after["status"] = json!("published");
+        after["created_by"] = json!(actor);
+        Ok(after)
+    }
+}
+
+fn valid_text(value: &str, max: usize) -> bool {
+    !value.trim().is_empty() && value.chars().count() <= max
+}
+
+fn read_public(row: &MySqlRow) -> Result<Public, sqlx::Error> {
+    Ok(Public {
+        id: row.try_get("id")?,
+        title: row.try_get("title")?,
+        content: row.try_get("content")?,
+        start_at: row
+            .try_get::<PrimitiveDateTime, _>("start_at")?
+            .assume_utc(),
+        end_at: row
+            .try_get::<Option<PrimitiveDateTime>, _>("end_at")?
+            .map(PrimitiveDateTime::assume_utc),
+    })
+}
+
+fn utc(at: OffsetDateTime) -> PrimitiveDateTime {
+    let at = at.to_offset(UtcOffset::UTC);
+    PrimitiveDateTime::new(at.date(), at.time())
+}

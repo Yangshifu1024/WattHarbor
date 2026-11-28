@@ -604,6 +604,12 @@ Central 从 Gateway 的持久队列处理 B6 刷卡和 D0 余额查询。首次�
 
 真实 MySQL 与 Redis 验证了百分比两位精度、已用和到期状态、停用及删除模板、跨用户隔离及分页。Go 与 Rust 对可用、持有、仅可用及已到期查询结果一致。
 
+### Central 公告发布与公开查询实施记录
+
+公告发布在管理账号和当前权限锁内保存内容及审计。后台保留历史公告、范围与空目标，公开列表按现有候选分页和生效时间展示全局公告。[发布入口](../../../backend/rust/apps/central/src/admin/announcements.rs) · [公告读取](../../../backend/rust/apps/central/src/announcements.rs)
+
+隔离 MySQL 和 Redis 验证了发布校验、带时区生效时间、审计故障回滚、权限在等待行锁期间撤销及公开范围。Go 与 Rust 的后台和公开公告结果逐字段一致。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |

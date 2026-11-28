@@ -363,6 +363,66 @@ fn retired(code: &str) -> bool {
         )
 }
 
+/// 管理写入沿用客户管理员角色、操作者、当前角色及权限的锁序。
+pub(super) async fn lock_management_profile(
+    tx: &mut Transaction<'_, MySql>,
+    original: &Profile,
+    permission: &str,
+) -> Result<Profile, Error> {
+    sqlx::query_scalar::<_, u64>(
+        "SELECT id FROM role WHERE active_code = 'customer_admin' FOR UPDATE",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    let account = sqlx::query(
+        "SELECT auth_version, username, display_name, role_id, mfa_enabled FROM admin_user
+         WHERE id = ? AND status = 'active' AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(original.id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(Error::Credentials)?;
+    let auth_version: u64 = account.try_get("auth_version")?;
+    if auth_version != original.auth_version {
+        return Err(Error::Credentials);
+    }
+    let role_id: u64 = account
+        .try_get::<Option<u64>, _>("role_id")?
+        .ok_or(Error::Credentials)?;
+    let (role, role_name): (String, String) = sqlx::query_as(
+        "SELECT code, name FROM role WHERE id = ? AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(role_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(Error::Credentials)?;
+    let mut permissions: Vec<String> = sqlx::query_scalar(
+        "SELECT p.code FROM permission p JOIN role_permission rp ON rp.permission_id = p.id
+         WHERE rp.role_id = ? ORDER BY p.code FOR SHARE",
+    )
+    .bind(role_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    permissions.retain(|code| !retired(code));
+    let profile = Profile {
+        id: original.id,
+        auth_version,
+        role_id,
+        role,
+        role_name,
+        permissions,
+        username: account.try_get("username")?,
+        display_name: account
+            .try_get::<Option<String>, _>("display_name")?
+            .unwrap_or_default(),
+        mfa_enabled: account.try_get("mfa_enabled")?,
+    };
+    if !profile.permits(permission) {
+        return Err(Error::Permission);
+    }
+    Ok(profile)
+}
+
 /// 修改口令、提升认证版本和写入审计同事务，写入时再次核对账号状态和版本。
 pub(super) async fn change_password(
     pool: &MySqlPool,
