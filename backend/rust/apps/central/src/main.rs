@@ -16,6 +16,7 @@ mod paging;
 mod payment_channel;
 mod payments;
 mod refunds;
+mod scope;
 mod server;
 mod session;
 mod snowflake;

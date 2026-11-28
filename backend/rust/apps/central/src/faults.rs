@@ -1,5 +1,7 @@
 //! 设备报修、提交事件与用户可见进度。
 
+pub(crate) mod management;
+
 use backend_infra::mysql::begin_read_committed;
 use serde::{Deserialize, Serialize};
 use sqlx::{MySql, MySqlPool, Row, Transaction, mysql::MySqlRow, types::Json};
@@ -151,21 +153,7 @@ pub(crate) async fn list(
     .bind(user)
     .bind(page.size)
     .bind(page.offset())
-    .try_map(|row: MySqlRow| {
-        Ok(Report {
-            id: row.try_get::<u64, _>("id")?.to_string(),
-            device_id: row.try_get("device_id")?,
-            fault_type: row.try_get("fault_type")?,
-            description: row.try_get("description")?,
-            status: row.try_get("status")?,
-            resolved_at: row
-                .try_get::<Option<PrimitiveDateTime>, _>("resolved_at")?
-                .map(PrimitiveDateTime::assume_utc),
-            created_at: row
-                .try_get::<PrimitiveDateTime, _>("created_at")?
-                .assume_utc(),
-        })
-    })
+    .try_map(|row: MySqlRow| Report::read(&row))
     .fetch_all(db)
     .await?;
     Ok((items, total))
@@ -187,13 +175,37 @@ pub(crate) async fn history(
         "SELECT CAST(e.event_type AS CHAR) AS event_type, e.from_status, e.to_status, e.note, e.created_at
          FROM device_fault_report_event e JOIN device_fault_report r ON r.id = e.report_id
          WHERE r.id = ? AND r.user_id = ? AND r.deleted_at IS NULL AND e.user_visible = TRUE ORDER BY e.id ASC",
-    ).bind(report).bind(user).try_map(|row: MySqlRow| {
-        Ok(Progress {
+    ).bind(report).bind(user).try_map(|row: MySqlRow| Progress::read(&row)).fetch_all(db).await
+}
+
+impl Report {
+    fn read(row: &MySqlRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get::<u64, _>("id")?.to_string(),
+            device_id: row.try_get("device_id")?,
+            fault_type: row.try_get("fault_type")?,
+            description: row.try_get("description")?,
+            status: row.try_get("status")?,
+            resolved_at: row
+                .try_get::<Option<PrimitiveDateTime>, _>("resolved_at")?
+                .map(PrimitiveDateTime::assume_utc),
+            created_at: row
+                .try_get::<PrimitiveDateTime, _>("created_at")?
+                .assume_utc(),
+        })
+    }
+}
+
+impl Progress {
+    fn read(row: &MySqlRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
             event_type: row.try_get("event_type")?,
             from_status: row.try_get("from_status")?,
             to_status: row.try_get("to_status")?,
             note: row.try_get("note")?,
-            created_at: row.try_get::<PrimitiveDateTime, _>("created_at")?.assume_utc(),
+            created_at: row
+                .try_get::<PrimitiveDateTime, _>("created_at")?
+                .assume_utc(),
         })
-    }).fetch_all(db).await
+    }
 }

@@ -2,6 +2,7 @@
 
 mod announcements;
 mod credentials;
+mod faults;
 mod feedback;
 mod invoices;
 mod mfa_settings;
@@ -130,6 +131,7 @@ pub fn router(
         .merge(invoices::routes())
         .merge(announcements::routes())
         .merge(feedback::routes())
+        .merge(faults::routes())
         .route("/api/v1/admin/online-cards", get(online_cards::list))
         .route("/api/v1/admin/online-cards/bind", post(online_cards::bind))
         .route(

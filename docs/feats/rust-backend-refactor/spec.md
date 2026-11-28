@@ -628,6 +628,12 @@ Central 从 Gateway 的持久队列处理 B6 刷卡和 D0 余额查询。首次�
 
 真实 MySQL 与 Redis 验证未知设备报修、首条事件写入失败回滚、内部处理备注隐藏、归属隔离和历史数据。Go 与 Rust 的报修详情和可见事件逐字段一致。
 
+### Central 后台报修处理实施记录
+
+后台列表按账号站点与厂商范围的交集读取。工单可指派或转派给具备当前权限且范围匹配的处理人，由该处理人依次修复、关闭。状态、事件和审计同事务保存，同状态重放保留原处理时间。[后台报修](../../../backend/rust/apps/central/src/admin/faults.rs) · [流转事务](../../../backend/rust/apps/central/src/faults/management.rs) · [数据范围](../../../backend/rust/apps/central/src/scope.rs)
+
+真实 MySQL 与 Redis 验证八路并发指派、等待工单锁期间撤销处理权限、转派、顺序流转、审计故障回滚及两类历史可见性。Go 和 Rust 的受限工单与完整处理历史逐字段一致。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |
