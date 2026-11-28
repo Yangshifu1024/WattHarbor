@@ -1,5 +1,6 @@
 //! 用户登录、刷新、注销与档案服务。
 
+mod bills;
 mod cards;
 mod nickname;
 mod order_curve;
@@ -128,6 +129,9 @@ pub fn router(
             "/api/v1/user/cards/{card_no}/status",
             post(cards::change).layer(DefaultBodyLimit::max(4 << 10)),
         )
+        .route("/api/v1/user/bills", get(bills::list))
+        .route("/api/v1/user/bills/{id}", get(bills::detail))
+        .route("/api/v1/user/bills/{id}/read", post(bills::mark))
         .route(
             "/api/v1/user/charge/stop",
             post(stop::submit).layer(DefaultBodyLimit::max(16 << 10)),
