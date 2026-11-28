@@ -28,6 +28,7 @@ use super::{
 };
 use crate::{
     audit::{self, Actor, Change},
+    charging::pricing::protocol_capabilities,
     device_summaries, paging,
     scope::DataScope,
 };
@@ -251,9 +252,9 @@ async fn enrich(service: &Service, devices: &mut [Device]) {
     let ids: Vec<_> = devices.iter().map(|row| row.device_id.as_str()).collect();
     let mut summaries = device_summaries::read(service.gateway.as_ref(), &ids).await;
     for row in devices {
-        let known = row.protocol_adapter == "dc589";
-        row.reports_energy = known;
-        row.reports_segmented_power = known;
+        let capabilities = protocol_capabilities(&row.protocol_adapter).unwrap_or_default();
+        row.reports_energy = capabilities.reports_energy;
+        row.reports_segmented_power = capabilities.reports_segmented_power;
         if let Some(summary) = summaries.remove(&row.device_id) {
             row.vendor_name = summary.vendor_name;
             row.last_heartbeat_at = summary.last_heartbeat_at;

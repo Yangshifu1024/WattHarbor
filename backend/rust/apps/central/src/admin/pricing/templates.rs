@@ -31,7 +31,7 @@ use crate::{
         resource::{path_id, resource_input},
     },
     audit::{self, Actor, Change},
-    charging::pricing::{Scheme, first_package_spec},
+    charging::pricing::{RuleSpec, Scheme, first_package_spec},
 };
 
 pub(super) fn routes() -> Router<Service> {
@@ -250,13 +250,13 @@ async fn save(
                 target = sqlx::query(
                     "INSERT INTO pricing_template(name,remark,spec_json,display_json,version) VALUES (?,?,?,?,?)",
                 )
-                .bind(&scheme.name).bind(&scheme.remark).bind(Json(spec)).bind(Json(&scheme.display))
+                .bind(&scheme.name).bind(&scheme.remark).bind(spec).bind(Json(&scheme.display))
                 .bind(version).execute(&mut **tx).await?.last_insert_id();
             } else {
                 sqlx::query(
                     "UPDATE pricing_template SET name=?,remark=?,spec_json=?,display_json=?,version=? WHERE id=?",
                 )
-                .bind(&scheme.name).bind(&scheme.remark).bind(Json(spec)).bind(Json(&scheme.display))
+                .bind(&scheme.name).bind(&scheme.remark).bind(spec).bind(Json(&scheme.display))
                 .bind(version).bind(target).execute(&mut **tx).await?;
             }
             (
@@ -314,4 +314,22 @@ async fn read_for_update(
         }),
         next,
     ))
+}
+
+/// 在发布事务中按共享锁读取当前模板版本及快照。
+pub(super) async fn active(
+    tx: &mut Transaction<'_, MySql>,
+    target: u64,
+) -> Result<(u32, Option<Scheme>), sqlx::Error> {
+    let (version, Json(spec)) = sqlx::query_as::<_, (u32, Json<Value>)>(
+        "SELECT version,spec_json FROM pricing_template
+         WHERE id=? AND status='active' AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(target)
+    .fetch_one(&mut **tx)
+    .await?;
+    let scheme = serde_json::from_value::<RuleSpec>(spec)
+        .ok()
+        .and_then(|spec| spec.scheme);
+    Ok((version, scheme))
 }

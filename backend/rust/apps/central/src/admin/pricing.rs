@@ -1,5 +1,6 @@
 //! 后台计费方案与发布接口。
 
+mod publication;
 mod templates;
 
 use axum::{Router, http::StatusCode, response::Response};
@@ -9,13 +10,16 @@ use serde_json::Value;
 use super::Service;
 
 pub(super) fn routes() -> Router<Service> {
-    templates::routes()
+    templates::routes().merge(publication::routes())
 }
 
 const CONFLICT: &str = "当前记录状态不允许此操作，请刷新后重试";
 
 enum Error {
     Conflict,
+    Rejected(String),
+    Scope(&'static str),
+    Unavailable,
     Storage(sqlx::Error),
     Auth(super::Error),
 }
@@ -38,6 +42,21 @@ impl From<super::Error> for Error {
 fn error_response(id: &RequestId, cause: Error) -> Response {
     let (status, code, message) = match cause {
         Error::Conflict => (StatusCode::CONFLICT, 2009, CONFLICT),
+        Error::Rejected(message) => {
+            return respond(
+                id,
+                StatusCode::CONFLICT,
+                2009,
+                &format!("{CONFLICT}: {message}"),
+                Value::Null,
+            );
+        }
+        Error::Scope(message) => (StatusCode::FORBIDDEN, 1003, message),
+        Error::Unavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            5003,
+            "数据暂时无法读取或保存，请稍后重试",
+        ),
         Error::Auth(cause) => return super::failure(id, cause),
         Error::Storage(sqlx::Error::RowNotFound) => {
             (StatusCode::NOT_FOUND, 1004, "记录不存在或已删除")
@@ -55,7 +74,8 @@ fn error_response(id: &RequestId, cause: Error) -> Response {
 }
 
 /// 后台按既有 JSON 契约拒绝未知方案字段，历史库表读取仍允许兼容扩展。
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
+#[serde(transparent)]
 struct SchemeInput(crate::charging::pricing::Scheme);
 
 impl<'de> serde::Deserialize<'de> for SchemeInput {

@@ -6,7 +6,8 @@ mod presentation;
 mod tariff;
 
 pub(crate) use catalogue::{
-    CardQuote, Catalogue, CheckoutError, CheckoutQuote, Estimate, first_package_spec,
+    ActiveRuleError, CardQuote, Catalogue, CheckoutError, CheckoutQuote, Estimate, active_rule,
+    first_package_spec,
 };
 pub(crate) use presentation::Presentation;
 
@@ -121,6 +122,42 @@ impl Mode {
             _ => None,
         }
     }
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct ProtocolCapabilities {
+    pub reports_energy: bool,
+    pub reports_segmented_power: bool,
+    stop_when_full: bool,
+    max_minutes: u16,
+    duration: bool,
+    energy: bool,
+    online_card: bool,
+}
+
+pub(crate) fn protocol_capabilities(adapter: &str) -> Result<ProtocolCapabilities, String> {
+    if adapter != "dc589" {
+        return Err(format!("不支持的设备协议：{adapter}"));
+    }
+    Ok(ProtocolCapabilities {
+        reports_energy: true,
+        reports_segmented_power: true,
+        stop_when_full: true,
+        max_minutes: 4320,
+        duration: true,
+        energy: true,
+        online_card: true,
+    })
+}
+
+/// 与 Go 的编码顺序及 HTML 转义兼容，用于审计及发布请求摘要。
+pub(crate) fn go_json(value: &impl Serialize) -> Result<String, serde_json::Error> {
+    Ok(serde_json::to_string(value)?
+        .replace('&', "\\u0026")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029"))
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]

@@ -11,10 +11,13 @@ use axum::{
 use backend_infra::http::{RequestId, bad_request, respond};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{MySqlPool, types::Json};
+use sqlx::{Executor, MySql, MySqlPool, types::Json};
 use time::OffsetDateTime;
 
-use super::{Display, Mode, Offer, Package, Scheme, TimeCharge, default_value};
+use super::{
+    Display, Mode, Offer, Package, Scheme, TimeCharge, default_value, go_json,
+    protocol_capabilities,
+};
 use crate::discovery::{self, Discovery, Port};
 
 #[derive(Clone)]
@@ -37,12 +40,12 @@ struct OffersReply {
     stop_when_full: bool,
 }
 
-struct Rule {
-    id: u64,
-    device: String,
+pub(crate) struct ActiveRule {
+    pub id: u64,
+    pub device: String,
     version: u32,
     channel: String,
-    scheme: Scheme,
+    pub scheme: Scheme,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -73,17 +76,17 @@ struct FrozenRule<'a> {
 
 #[derive(Serialize)]
 struct FrozenSpec<'a> {
-    mode: Mode,
     scheme: &'a Scheme,
-    display: &'a Display,
-    card_max_minutes: u16,
-    time_charge: TimeCharge,
+    mode: Mode,
     #[serde(skip_serializing_if = "Option::is_none")]
     electric: Option<Electric<'a>>,
     #[serde(skip_serializing_if = "default_value")]
     free_minutes: i32,
     #[serde(skip_serializing_if = "default_value")]
     min_electric_cents: i64,
+    time_charge: TimeCharge,
+    card_max_minutes: u16,
+    display: &'a Display,
 }
 
 #[derive(Serialize)]
@@ -132,9 +135,11 @@ pub(crate) enum CheckoutError {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum Error {
-    #[error("计费规则未找到或无效")]
-    Unavailable,
+pub(crate) enum ActiveRuleError {
+    #[error("计费规则未找到")]
+    Missing,
+    #[error("计费规则无效")]
+    Invalid,
     #[error("当前计费规则读取失败")]
     Storage(#[from] sqlx::Error),
 }
@@ -177,11 +182,11 @@ impl Catalogue {
                     && p.port_no > 0
             })
             .ok_or(CheckoutError::Port)?;
-        let rule = active(&self.pool, scan.station_id, &scan.device_id)
+        let rule = active_rule(&self.pool, scan.station_id, &scan.device_id)
             .await
             .map_err(|error| match error {
-                Error::Unavailable => CheckoutError::Pricing,
-                Error::Storage(error) => CheckoutError::Storage(error),
+                ActiveRuleError::Missing | ActiveRuleError::Invalid => CheckoutError::Pricing,
+                ActiveRuleError::Storage(error) => CheckoutError::Storage(error),
             })?;
         let offer = rule
             .scheme
@@ -219,12 +224,13 @@ impl Catalogue {
         station: u64,
         device: &str,
     ) -> Result<CardQuote, CheckoutError> {
-        let mut rule = active(&self.pool, station, device)
-            .await
-            .map_err(|error| match error {
-                Error::Unavailable => CheckoutError::Pricing,
-                Error::Storage(error) => CheckoutError::Storage(error),
-            })?;
+        let mut rule =
+            active_rule(&self.pool, station, device)
+                .await
+                .map_err(|error| match error {
+                    ActiveRuleError::Missing | ActiveRuleError::Invalid => CheckoutError::Pricing,
+                    ActiveRuleError::Storage(error) => CheckoutError::Storage(error),
+                })?;
         let package_id = rule.scheme.card.package_id;
         let mut offer = rule
             .scheme
@@ -296,13 +302,13 @@ impl<'a> FrozenSpec<'a> {
 }
 
 /// 模板和发布规则保存完整方案及首个套餐的计价视图。
-pub(crate) fn first_package_spec(scheme: &Scheme) -> Result<Value, CheckoutError> {
+pub(crate) fn first_package_spec(scheme: &Scheme) -> Result<String, CheckoutError> {
     let first = scheme.packages.first().ok_or(CheckoutError::Estimate)?;
     let spec = FrozenSpec::for_package(scheme, &first.mode)?;
-    serde_json::to_value(spec).map_err(|_| CheckoutError::Estimate)
+    go_json(&spec).map_err(|_| CheckoutError::Estimate)
 }
 
-impl Rule {
+impl ActiveRule {
     fn freeze(&self, offer: &Offer) -> Result<(FrozenRule<'_>, Estimate), CheckoutError> {
         if !offer.valid() {
             return Err(CheckoutError::Estimate);
@@ -379,7 +385,7 @@ async fn offers(
             "设备已暂停服务，请选择其他设备",
         );
     }
-    let rule = match active(&service.pool, scan.station_id, &scan.device_id).await {
+    let rule = match active_rule(&service.pool, scan.station_id, &scan.device_id).await {
         Ok(rule) => rule,
         Err(error) => {
             tracing::warn!(%error, "扫码端口计费方案暂不可读");
@@ -408,24 +414,28 @@ async fn offers(
 }
 
 /// 与经营端的生效范围一致，设备覆盖取最新有效版本，缺覆盖时才取站点默认。
-async fn active(pool: &MySqlPool, station: u64, device: &str) -> Result<Rule, Error> {
+pub(crate) async fn active_rule<'a>(
+    db: impl Executor<'a, Database = MySql>,
+    station: u64,
+    device: &str,
+) -> Result<ActiveRule, ActiveRuleError> {
     if station == 0 || station > i64::MAX as u64 {
-        return Err(Error::Unavailable);
+        return Err(ActiveRuleError::Missing);
     }
     let row = sqlx::query_as::<_, (u64, Option<String>, u32, String, Json<Value>)>(
         "SELECT r.id, r.device_id, r.version, CAST(r.channel AS CHAR), r.spec_json FROM pricing_rule r JOIN station s ON s.id = r.station_id \
          WHERE r.station_id = ? AND s.status = 'active' AND s.deleted_at IS NULL \
-         AND r.status = 'active' AND r.deleted_at IS NULL AND (r.device_id = ? OR r.device_id IS NULL) \
+         AND r.status = 'active' AND r.deleted_at IS NULL AND (r.device_id = NULLIF(?, '') OR r.device_id IS NULL) \
          AND (r.effective_from IS NULL OR r.effective_from <= UTC_TIMESTAMP(3)) \
          AND (r.effective_to IS NULL OR r.effective_to > UTC_TIMESTAMP(3)) \
          ORDER BY r.device_id IS NULL, r.version DESC, r.id DESC LIMIT 1",
-    ).bind(station).bind(device).fetch_optional(pool).await?;
-    let (id, device, version, channel, Json(mut spec)) = row.ok_or(Error::Unavailable)?;
+    ).bind(station).bind(device).fetch_optional(db).await?;
+    let (id, device, version, channel, Json(mut spec)) = row.ok_or(ActiveRuleError::Missing)?;
     let mut scheme: Scheme =
-        serde_json::from_value(spec["scheme"].take()).map_err(|_| Error::Unavailable)?;
-    scheme.validate().map_err(|_| Error::Unavailable)?;
+        serde_json::from_value(spec["scheme"].take()).map_err(|_| ActiveRuleError::Invalid)?;
+    scheme.validate().map_err(|_| ActiveRuleError::Invalid)?;
     scheme.normalize();
-    Ok(Rule {
+    Ok(ActiveRule {
         id,
         device: device.unwrap_or_default(),
         version,
@@ -442,10 +452,7 @@ async fn check_adapter(pool: &MySqlPool, station: u64, device: &str) -> Result<(
             sqlx::Error::RowNotFound => "record not found".to_owned(),
             _ => "设备协议暂不可读取".to_owned(),
         })?;
-    match protocol.as_str() {
-        "dc589" => Ok(()),
-        other => Err(format!("不支持的设备协议：{other}")),
-    }
+    protocol_capabilities(&protocol).map(|_| ())
 }
 
 async fn adapter(pool: &MySqlPool, station: u64, device: &str) -> Result<String, sqlx::Error> {

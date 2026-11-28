@@ -19,11 +19,11 @@ const BEIJING: UtcOffset = match UtcOffset::from_hms(8, 0, 0) {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Period {
+    #[serde(skip_serializing_if = "default_value")]
+    pub(super) service_cents: i64,
     pub(super) end_minute: u16,
     #[serde(skip_serializing_if = "default_value")]
     pub(super) electric_cents: i64,
-    #[serde(skip_serializing_if = "default_value")]
-    pub(super) service_cents: i64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) tiers: Vec<Tier>,
 }

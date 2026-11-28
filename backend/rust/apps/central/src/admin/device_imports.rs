@@ -36,7 +36,11 @@ use super::{
     resource::resource_input,
     vendors::{RemoteError, get_vendor},
 };
-use crate::{audit::Actor, charging::pricing::Mode, scope::DataScope};
+use crate::{
+    audit::Actor,
+    charging::pricing::{Mode, ProtocolCapabilities, protocol_capabilities},
+    scope::DataScope,
+};
 
 const PERMISSION: &str = "device.import";
 const GATEWAY_FAILURE: &str = "网关未确认导入，请核对厂商与设备参数后重试；dc589 最多 20 路";
@@ -220,9 +224,9 @@ async fn fill_protocols(
     devices: &mut [Device],
 ) -> Result<(), Error> {
     let gateway = gateway.ok_or(Error::Remote(RemoteError::Unavailable))?;
-    let mut vendors = HashMap::<u64, String>::new();
+    let mut vendors = HashMap::<u64, (String, ProtocolCapabilities)>::new();
     for device in devices {
-        let adapter = match vendors.entry(device.vendor_id) {
+        let (adapter, caps) = match vendors.entry(device.vendor_id) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let vendor = get_vendor(gateway, id, device.vendor_id)
@@ -231,18 +235,13 @@ async fn fill_protocols(
                 if vendor.status != "enabled" || vendor.protocol != "tcp" {
                     return Err(Error::Input("请选择已启用且支持的通信协议厂商".into()));
                 }
-                if vendor.adapter_class != "dc589" {
-                    return Err(Error::Input(format!(
-                        "不支持的设备协议：{}",
-                        vendor.adapter_class
-                    )));
-                }
-                entry.insert(vendor.adapter_class)
+                let caps = protocol_capabilities(&vendor.adapter_class).map_err(Error::Input)?;
+                entry.insert((vendor.adapter_class, caps))
             }
         };
         device.protocol_adapter.clone_from(adapter);
-        device.reports_energy = true;
-        device.reports_segmented_power = true;
+        device.reports_energy = caps.reports_energy;
+        device.reports_segmented_power = caps.reports_segmented_power;
     }
     Ok(())
 }
