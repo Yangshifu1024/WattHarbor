@@ -4,6 +4,8 @@ use protocol_dc589::{PortMeter, platform::HeartbeatTelemetry};
 use sqlx::{MySql, QueryBuilder, Transaction};
 use time::PrimitiveDateTime;
 
+use super::Snapshot;
+
 /// 在设备事件事务内按端口顺序锁定当前占用，再按启动确认时间关联计量。
 /// 不锁定启动命令行，避免与启动回执锁定命令后再锁定端口的顺序冲突。
 pub(super) async fn insert(
@@ -13,7 +15,7 @@ pub(super) async fn insert(
     signal: u8,
     at: PrimitiveDateTime,
     telemetry: &HeartbeatTelemetry,
-) -> Result<(), sqlx::Error> {
+) -> Result<Vec<Snapshot>, sqlx::Error> {
     let mut guard = QueryBuilder::new("SELECT id FROM device_port WHERE device_id = ");
     guard.push_bind(board).push(" AND port_no IN (");
     bind_ports(&mut guard, &telemetry.meters);
@@ -37,7 +39,7 @@ pub(super) async fn insert(
         .fetch_all(&mut **tx)
         .await?;
     if sessions.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     let mut samples = QueryBuilder::<MySql>::new(
@@ -45,32 +47,46 @@ pub(super) async fn insert(
          power_deciwatts, charged_seconds, remaining_seconds, charged_mwh, remaining_mwh, \
          signal_strength, port_status, voltage_v, temperature_c, device_status) ",
     );
-    samples.push_values(&sessions, |mut row, (order_id, order_no, port)| {
+    let mut latest = Vec::with_capacity(sessions.len());
+    samples.push_values(sessions, |mut row, (order_id, order_no, port)| {
         let meter = telemetry
             .meters
             .iter()
-            .find(|meter| meter.port == *port)
+            .find(|meter| meter.port == port)
             .expect("占用查询只读取实际携带计量的端口");
+        let power_deciwatts = u32::from(meter.power_deciwatts);
+        let charged_mwh = u32::from(meter.charged_wh) * 1000;
         row.push_bind(key)
-            .push_bind(*order_id)
-            .push_bind(order_no)
+            .push_bind(order_id)
+            .push_bind(&order_no)
             .push_bind(board)
-            .push_bind(*port)
+            .push_bind(port)
             .push_bind(at)
-            .push_bind(u32::from(meter.power_deciwatts))
+            .push_bind(power_deciwatts)
             .push_bind(meter.charged_seconds)
             .push_bind(meter.remaining_seconds)
-            .push_bind(u32::from(meter.charged_wh) * 1000)
+            .push_bind(charged_mwh)
             .push_bind(u32::from(meter.remaining_wh) * 1000)
             .push_bind(signal)
-            .push_bind(telemetry.port_states[usize::from(*port - 1)])
+            .push_bind(telemetry.port_states[usize::from(port - 1)])
             .push_bind(telemetry.device.voltage_v)
             .push_bind(telemetry.device.temperature_c)
             .push_bind(telemetry.device.status);
+        latest.push(Snapshot {
+            board: board.to_owned(),
+            port,
+            order_id,
+            order_no,
+            at: at.assume_utc(),
+            power_deciwatts,
+            charged_mwh,
+            voltage_v: telemetry.device.voltage_v,
+            temperature_c: telemetry.device.temperature_c,
+        });
     });
     samples.push(" ON DUPLICATE KEY UPDATE event_key = event_key");
     samples.build().execute(&mut **tx).await?;
-    Ok(())
+    Ok(latest)
 }
 
 /// 用绑定参数展开本帧真正携带计量的端口号。

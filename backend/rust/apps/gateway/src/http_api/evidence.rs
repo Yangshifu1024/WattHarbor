@@ -13,11 +13,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{MySqlPool, types::Json};
-use time::{
-    Duration, OffsetDateTime, PrimitiveDateTime, UtcOffset, format_description::well_known::Rfc3339,
-};
+use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
-use super::{Parameters, RequestId, respond, unsigned};
+use super::{Parameters, RequestId, respond, sql_time, unsigned};
 
 /// 一次证据请求的最大回溯期和单端口扫描上限。
 const WINDOW: Duration = Duration::days(7);
@@ -233,11 +231,6 @@ async fn collect<'a>(
 
 fn in_window(start: OffsetDateTime, now: OffsetDateTime) -> bool {
     start <= now && now - start <= WINDOW
-}
-
-fn sql_time(at: OffsetDateTime) -> PrimitiveDateTime {
-    let at = at.to_offset(UtcOffset::UTC);
-    PrimitiveDateTime::new(at.date(), at.time())
 }
 
 fn bad_request(id: &RequestId, message: &str) -> Response {

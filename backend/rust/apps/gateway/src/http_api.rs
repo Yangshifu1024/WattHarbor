@@ -1,9 +1,10 @@
 //! Gateway 内部 HTTP 契约、服务令牌与统一响应。
 
+mod curve;
 mod evidence;
 mod process;
 
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use axum::{
     Extension, Json, Router,
@@ -18,6 +19,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::MySqlPool;
 use subtle::ConstantTimeEq;
+use time::{OffsetDateTime, PrimitiveDateTime, UtcOffset};
+
+use crate::repo::LatestSamples;
 
 /// 可回传给调用方的请求编号，沿用 Go 的允许字符和长度。
 #[derive(Clone)]
@@ -34,12 +38,16 @@ struct Envelope<'a, T> {
 }
 
 /// 注册内部接口。服务令牌只作用于已匹配的业务路由，便于独立健康探测。
-pub fn router(pool: MySqlPool, token: String) -> Router {
+pub fn router(pool: MySqlPool, token: String, latest: Arc<LatestSamples>) -> Router {
     let expected: [u8; 32] = Sha256::digest(token.as_bytes()).into();
     Router::new()
         .route(
             "/api/v1/internal/charge-orders/{order_no}/process",
             get(process::get),
+        )
+        .route(
+            "/api/v1/internal/charge-orders/{order_no}/curve",
+            get(curve::get),
         )
         .route(
             "/api/v1/internal/devices/{device_id}/charging-samples",
@@ -48,6 +56,7 @@ pub fn router(pool: MySqlPool, token: String) -> Router {
         .route("/api/v1/internal/charging-evidence", post(evidence::batch))
         .route_layer(middleware::from_fn_with_state(expected, authenticate))
         .with_state(pool)
+        .layer(Extension(latest))
         .fallback(async |Extension(id): Extension<RequestId>| {
             respond(
                 &id,
@@ -166,4 +175,10 @@ fn unsigned(input: &str) -> Option<u64> {
     } else {
         None
     }
+}
+
+/// 将带时区的查询边界转换为数据库使用的 UTC 时间。
+fn sql_time(at: OffsetDateTime) -> PrimitiveDateTime {
+    let at = at.to_offset(UtcOffset::UTC);
+    PrimitiveDateTime::new(at.date(), at.time())
 }

@@ -118,6 +118,7 @@ async fn main() -> Result<()> {
         .await
         .context("绑定 DC589 TCP 失败")?;
     let stop = CancellationToken::new();
+    let latest = Arc::new(repo::LatestSamples::default());
     let connections = Arc::new(device::ConnectionLimit::new(
         config.device_max_connections as usize,
     ));
@@ -142,7 +143,11 @@ async fn main() -> Result<()> {
             stop: stop.clone(),
             connections: connections.clone(),
         })
-        .merge(http_api::router(mysql.clone(), config.service_token));
+        .merge(http_api::router(
+            mysql.clone(),
+            config.service_token,
+            latest.clone(),
+        ));
     tracing::info!(http = %http.local_addr()?, dc589 = %dc589.local_addr()?, "Gateway 开始监听");
 
     let mut services = JoinSet::new();
@@ -157,6 +162,7 @@ async fn main() -> Result<()> {
         dc589,
         mysql.clone(),
         connections,
+        latest,
         stop.clone(),
     ));
     services.spawn(outbox::run(mysql.clone(), redis, stop.clone()));

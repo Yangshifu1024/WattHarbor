@@ -1,6 +1,9 @@
 //! 设备接入使用现有 Gateway MySQL 表与事件信封。
 
 mod process;
+mod snapshots;
+
+pub use snapshots::{LatestSamples, Snapshot};
 
 use std::net::SocketAddr;
 
@@ -80,7 +83,7 @@ pub async fn record_event(
     frame: &Frame,
     event: Event<'_>,
     now: OffsetDateTime,
-) -> Result<()> {
+) -> Result<Vec<Snapshot>> {
     let event_type = match &event {
         Event::Heartbeat(_) => "heartbeat",
         Event::Clock => "time_sync",
@@ -103,6 +106,7 @@ pub async fn record_event(
     let data = event_json(device, frame, event_type, &received, &event);
     let envelope = json!({"event_id": key, "event_type": event_type, "source": "gateway", "occurred_at": received, "data": data});
     let mut tx = pool.begin().await?;
+    let mut snapshots = Vec::new();
     let inserted = sqlx::query(
         "INSERT INTO device_event (event_key, protocol_name, device_id, event_type, event_json, received_at) \
          VALUES (?, 'dc589', ?, ?, ?, ?) ON DUPLICATE KEY UPDATE event_key = event_key",
@@ -130,7 +134,7 @@ pub async fn record_event(
             && let Some(sample) = &heartbeat.telemetry
             && !sample.meters.is_empty()
         {
-            process::insert(
+            snapshots = process::insert(
                 &mut tx,
                 &key,
                 device,
@@ -143,7 +147,7 @@ pub async fn record_event(
         }
     }
     tx.commit().await?;
-    Ok(())
+    Ok(snapshots)
 }
 
 /// 沿用 Go 的事件 JSON 字段和字节数组编码，确保数据可由旧程序反序列化。

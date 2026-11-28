@@ -23,7 +23,7 @@ use tokio::{
 };
 use tokio_util::{codec::Framed, sync::CancellationToken};
 
-use crate::repo::{self, Event, SessionAudit};
+use crate::repo::{self, Event, LatestSamples, SessionAudit};
 
 /// 空闲与充电状态分别使用现有 Go 适配器的 60 秒和 15 秒心跳周期。
 const IDLE_HEARTBEAT: u16 = 60;
@@ -85,6 +85,7 @@ pub async fn serve(
     listener: TcpListener,
     db: MySqlPool,
     connections_limit: Arc<ConnectionLimit>,
+    latest: Arc<LatestSamples>,
     stop: CancellationToken,
 ) -> Result<()> {
     let registry = Registry::default();
@@ -110,9 +111,10 @@ pub async fn serve(
                 connections_limit.accepted.fetch_add(1, Ordering::Relaxed);
                 let db = db.clone();
                 let registry = registry.clone();
+                let latest = latest.clone();
                 let stop = stop.clone();
                 connections.spawn(async move {
-                    if let Err(error) = serve_device(socket, remote, db, registry, stop).await {
+                    if let Err(error) = serve_device(socket, remote, db, registry, latest, stop).await {
                         tracing::debug!(error = %format_args!("{error:#}"), "设备连接结束");
                     }
                     drop(permit);
@@ -136,6 +138,7 @@ async fn serve_device(
     remote: SocketAddr,
     db: MySqlPool,
     registry: Registry,
+    latest: Arc<LatestSamples>,
     stop: CancellationToken,
 ) -> Result<()> {
     socket.set_nodelay(true)?;
@@ -174,7 +177,7 @@ async fn serve_device(
         biased;
         _ = stop.cancelled() => ("context_ended", Ok(())),
         _ = superseded.cancelled() => ("replaced", Ok(())),
-        result = exchange(&mut channel, &db, &board, &mut audit, charging) => match result {
+        result = exchange(&mut channel, &db, &board, &mut audit, charging, &latest) => match result {
             Ok(reason) => (reason, Ok(())),
             Err(error) => ("protocol_error", Err(error)),
         },
@@ -222,6 +225,7 @@ async fn exchange(
     board: &str,
     audit: &mut SessionAudit,
     charging: bool,
+    latest: &LatestSamples,
 ) -> Result<&'static str> {
     let mut period = heartbeat_period(charging);
     send(
@@ -251,7 +255,10 @@ async fn exchange(
             platform::HEARTBEAT => {
                 let heartbeat = platform::parse_heartbeat(&frame)?;
                 ensure!(heartbeat.board_id == board, "A4 板号与注册会话不一致");
-                repo::record_event(db, board, &frame, Event::Heartbeat(&heartbeat), now).await?;
+                let samples =
+                    repo::record_event(db, board, &frame, Event::Heartbeat(&heartbeat), now)
+                        .await?;
+                latest.record(samples, OffsetDateTime::now_utc());
                 send(channel, audit, platform::heartbeat_reply(frame.session)).await?;
                 if let Some(telemetry) = heartbeat.telemetry {
                     let charging =
