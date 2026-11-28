@@ -7,6 +7,7 @@ mod announcements;
 mod audit_log;
 mod coupons;
 mod credentials;
+mod dashboard;
 mod device_imports;
 mod devices;
 mod diagnostics;
@@ -175,6 +176,7 @@ pub fn router(
         .merge(coupons::routes())
         .merge(activities::routes())
         .merge(alerts::routes())
+        .route("/api/v1/admin/dashboard", get(dashboard::read))
         .route("/api/v1/admin/audit-logs", get(audit_log::list))
         .route("/api/v1/admin/diagnostics", get(diagnostics::read))
         .route("/api/v1/admin/payment-orders", get(payment_orders::list))
