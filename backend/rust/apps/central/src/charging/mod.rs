@@ -2,6 +2,7 @@
 
 mod billing;
 mod end;
+mod evidence;
 pub(crate) mod funding;
 mod lifecycle;
 pub(crate) mod live;
@@ -10,6 +11,7 @@ mod start;
 mod stop;
 mod sync;
 pub(crate) use billing::run as run_billing;
+pub(crate) use stop::AutoStop;
 pub(crate) use stop::{RequestError as StopRequestError, request as request_stop};
 pub(crate) use sync::run as run_sync;
 

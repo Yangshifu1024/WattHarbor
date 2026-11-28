@@ -2,17 +2,15 @@
 
 use std::time::Duration as Timeout;
 
-use anyhow::ensure;
 use backend_infra::service_client::Client;
-use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use sqlx::{MySqlPool, types::Json};
-use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
+use time::{Duration, OffsetDateTime};
 use tokio::time::{Instant, timeout_at};
 
 use super::{
-    end::segments::{Event, MAX_SAMPLES, observe},
+    end::segments::observe,
+    evidence::{self, Target},
     pricing::{self, Offer, RuleSpec},
 };
 
@@ -36,20 +34,6 @@ struct Fee {
     electric_cents: i64,
     service_cents: i64,
     total_cents: i64,
-}
-
-#[derive(Deserialize)]
-struct Envelope {
-    evidence: Vec<Evidence>,
-}
-
-#[derive(Deserialize)]
-struct Evidence {
-    device_id: String,
-    port_no: u8,
-    samples: Vec<Event>,
-    complete: bool,
-    next_after_id: u64,
 }
 
 #[derive(Deserialize)]
@@ -77,8 +61,14 @@ pub(crate) async fn read(
     };
     let now = OffsetDateTime::now_utc();
     let deadline = Instant::now() + Timeout::from_secs(4);
-    let page = match timeout_at(deadline, evidence(gateway, device, port, start)).await {
-        Ok(Ok(page)) => page,
+    let targets = [Target {
+        device_id: device,
+        port_no: port,
+        started_at: start,
+        after_id: 0,
+    }];
+    let page = match timeout_at(deadline, evidence::read(gateway, &targets)).await {
+        Ok(Ok(mut pages)) => pages.pop().expect("已校验证据页数量"),
         Ok(Err(cause)) => {
             tracing::warn!(%cause, "读取充电中计量证据失败");
             return (None, UNAVAILABLE);
@@ -148,30 +138,6 @@ pub(crate) async fn read(
         None => live.fee_unavailable = "计量不足以计算当前费用",
     }
     (Some(live), "")
-}
-
-async fn evidence(
-    gateway: &Client,
-    device: &str,
-    port: u8,
-    start: OffsetDateTime,
-) -> anyhow::Result<Evidence> {
-    let request = gateway.request(Method::POST, &["api", "v1", "internal", "charging-evidence"])
-        .json(&json!({"requests": [{
-            "device_id": device, "port_no": port, "started_at": start.format(&Rfc3339)?, "after_id": 0,
-        }]}));
-    let response = Client::send(request).await?;
-    let mut reply: Envelope = Client::bounded_json(response, StatusCode::OK, 4 << 20).await?;
-    ensure!(reply.evidence.len() == 1, "计量证据批次长度不符");
-    let page = reply.evidence.pop().expect("已校验证据数量");
-    ensure!(
-        page.device_id == device
-            && page.port_no == port
-            && page.samples.len() <= MAX_SAMPLES
-            && (page.complete || page.next_after_id > 0),
-        "计量证据端口或分页无效",
-    );
-    Ok(page)
 }
 
 type CardPurchase = (i64, u16);

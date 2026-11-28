@@ -1,0 +1,70 @@
+//! Central 的有界 Gateway 心跳证据请求及响应校验。
+
+use std::time::Duration as Timeout;
+
+use anyhow::ensure;
+use backend_infra::service_client::Client;
+use reqwest::{Method, StatusCode};
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+use super::end::segments::{Event, MAX_SAMPLES};
+
+pub(super) const MAX_BATCH: usize = 20;
+
+#[derive(Clone, Copy, Serialize)]
+pub(super) struct Target<'a> {
+    pub device_id: &'a str,
+    pub port_no: u8,
+    #[serde(with = "time::serde::rfc3339")]
+    pub started_at: OffsetDateTime,
+    pub after_id: u64,
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    evidence: Vec<Page>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Page {
+    device_id: String,
+    port_no: u8,
+    pub samples: Vec<Event>,
+    pub complete: bool,
+    pub next_after_id: u64,
+}
+
+pub(super) async fn read(gateway: &Client, targets: &[Target<'_>]) -> anyhow::Result<Vec<Page>> {
+    ensure!(
+        (1..=MAX_BATCH).contains(&targets.len()),
+        "计量证据目标数无效"
+    );
+    #[derive(Serialize)]
+    struct Request<'a> {
+        requests: &'a [Target<'a>],
+    }
+    let request = gateway
+        .request(
+            Method::POST,
+            &["api", "v1", "internal", "charging-evidence"],
+        )
+        .json(&Request { requests: targets })
+        .timeout(Timeout::from_secs(5));
+    let response = Client::send(request).await?;
+    let reply: Reply = Client::bounded_json(response, StatusCode::OK, 4 << 20).await?;
+    ensure!(
+        reply.evidence.len() == targets.len(),
+        "计量证据批次长度不符"
+    );
+    for (page, target) in reply.evidence.iter().zip(targets) {
+        ensure!(
+            page.device_id == target.device_id
+                && page.port_no == target.port_no
+                && page.samples.len() <= MAX_SAMPLES
+                && (page.complete || page.next_after_id > target.after_id),
+            "计量证据端口或分页无效"
+        );
+    }
+    Ok(reply.evidence)
+}

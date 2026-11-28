@@ -50,6 +50,20 @@ struct Reading {
     power_deci_watts: u32,
 }
 
+impl Event {
+    pub(in crate::charging) fn heartbeat_at(&self) -> Option<OffsetDateTime> {
+        (self.kind == "heartbeat").then_some(self.received_at)
+    }
+
+    pub(in crate::charging) fn has_power(&self, port: u8) -> Option<bool> {
+        self.charging_ports
+            .as_deref()?
+            .iter()
+            .find(|reading| reading.port == port)
+            .map(|reading| reading.power_deci_watts > 0)
+    }
+}
+
 impl Reading {
     fn watts(&self) -> u32 {
         let value = self.power_deci_watts;

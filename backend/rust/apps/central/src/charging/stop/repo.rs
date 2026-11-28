@@ -1,7 +1,9 @@
 //! 根据成功启动回执冻结首次停机截止点。
 
+use backend_infra::mysql::begin_read_committed;
 use serde::Serialize;
-use sqlx::{MySqlPool, Row};
+use sqlx::{MySql, MySqlPool, Row, Transaction};
+use time::{Duration, OffsetDateTime, PrimitiveDateTime};
 
 pub(super) enum Error {
     NotCharging,
@@ -47,10 +49,97 @@ pub(super) async fn freeze_for_user(
     if reply.port_id > i64::MAX as u64 {
         return Err(Error::Lookup);
     }
-    sqlx::query(
-        "INSERT INTO charge_billing_cutoff (charge_order_id, cutoff_at, reason) \
-         VALUES (?, UTC_TIMESTAMP(3), 'stop_request') ON DUPLICATE KEY UPDATE charge_order_id = charge_order_id",
-    ).bind(reply.charge_order_id).execute(&mut *tx).await.map_err(|_| Error::Cutoff)?;
+    insert_cutoff(&mut tx, reply.charge_order_id, None, "stop_request")
+        .await
+        .map_err(|_| Error::Cutoff)?;
     tx.commit().await.map_err(|_| Error::Cutoff)?;
     Ok(reply)
+}
+
+/// 仍在充电才可首写截止点，使用和用户停机相同的订单行锁。
+pub(super) async fn freeze_auto(
+    pool: &MySqlPool,
+    id: u64,
+    at: OffsetDateTime,
+    reason: &str,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = begin_read_committed(pool).await?;
+    if charging_start(&mut tx, id).await?.is_none() {
+        return Ok(false);
+    }
+    insert_cutoff(&mut tx, id, Some(at), reason).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// 锁定最新刷卡购买时长后再锁订单，防止续购与截止点同时生效。
+pub(super) async fn freeze_card_deadline(
+    pool: &MySqlPool,
+    id: u64,
+    now: OffsetDateTime,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = begin_read_committed(pool).await?;
+    let current: u16 = sqlx::query_scalar(
+        "SELECT purchased_minutes FROM card_charge WHERE charge_order_id = ? FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let Some(start) = charging_start(&mut tx, id).await? else {
+        return Ok(false);
+    };
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM charge_billing_cutoff WHERE charge_order_id = ?)",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if exists {
+        tx.commit().await?;
+        return Ok(true);
+    }
+    let deadline = start + Duration::minutes(i64::from(current));
+    if current == 0 || now < deadline {
+        return Ok(false);
+    }
+    insert_cutoff(&mut tx, id, Some(deadline), "card_duration_exhausted").await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+async fn charging_start(
+    tx: &mut Transaction<'_, MySql>,
+    id: u64,
+) -> Result<Option<OffsetDateTime>, sqlx::Error> {
+    let started: Option<PrimitiveDateTime> = sqlx::query_scalar(
+        "SELECT started_at FROM charge_order WHERE id = ? AND status = 'charging'
+         AND started_at IS NOT NULL AND deleted_at IS NULL LIMIT 1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(started.map(PrimitiveDateTime::assume_utc))
+}
+
+async fn insert_cutoff(
+    tx: &mut Transaction<'_, MySql>,
+    id: u64,
+    at: Option<OffsetDateTime>,
+    reason: &str,
+) -> Result<(), sqlx::Error> {
+    let at = at.map(|at| {
+        let at = crate::charging::utc_millis(at);
+        PrimitiveDateTime::new(at.date(), at.time())
+    });
+    sqlx::query(
+        "INSERT INTO charge_billing_cutoff (charge_order_id, cutoff_at, reason)
+         VALUES (?, COALESCE(?, UTC_TIMESTAMP(3)), ?)
+         ON DUPLICATE KEY UPDATE charge_order_id = charge_order_id",
+    )
+    .bind(id)
+    .bind(at)
+    .bind(reason)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }

@@ -208,6 +208,7 @@ pub async fn run(config: Config) -> Result<()> {
         .provider(config.wechat_app_id.as_deref(), config.wechat_payment)
         .await?;
     let refunds = Refunds::new(db.clone(), channel.clone());
+    let auto_stop = charging::AutoStop::new(db.clone(), gateway.clone());
     let discovery = Discovery::new(db.clone(), gateway.clone());
     let catalogue = Catalogue::new(db.clone(), discovery.clone());
     let payments = Payments::new(
@@ -259,6 +260,7 @@ pub async fn run(config: Config) -> Result<()> {
         .layer(middleware::from_fn(trace));
     let internal_routes = checks
         .merge(charging::internal_router(db.clone(), &config.service_token))
+        .merge(auto_stop.router(&config.service_token))
         .merge(refunds.router(&config.service_token))
         .merge(payments.internal_router(&config.service_token))
         .layer(middleware::from_fn(trace));
@@ -298,6 +300,7 @@ pub async fn run(config: Config) -> Result<()> {
         services.spawn(outbox::run(db.clone(), Queue::Admin, stream, stop.clone()));
     }
     if let Some((gateway, ready)) = gateway.zip(sync_ready) {
+        services.spawn(auto_stop.run(stop.clone()));
         services.spawn(charging::run_billing(db.clone(), stop.clone()));
         services.spawn(charging::run_sync(db.clone(), gateway, ready, stop.clone()));
         if refunds.enabled() {
