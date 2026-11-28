@@ -2,6 +2,7 @@
 
 mod accounts;
 mod activities;
+mod alerts;
 mod announcements;
 mod audit_log;
 mod coupons;
@@ -173,6 +174,7 @@ pub fn router(
         .merge(pricing::routes())
         .merge(coupons::routes())
         .merge(activities::routes())
+        .merge(alerts::routes())
         .route("/api/v1/admin/audit-logs", get(audit_log::list))
         .route("/api/v1/admin/diagnostics", get(diagnostics::read))
         .route("/api/v1/admin/payment-orders", get(payment_orders::list))
