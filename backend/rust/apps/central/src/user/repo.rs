@@ -135,6 +135,24 @@ pub(super) async fn active(pool: &MySqlPool, id: u64) -> Result<bool, sqlx::Erro
     Ok(status.as_deref() == Some("active"))
 }
 
+/// 锁住仍启用的用户再更新昵称，与冻结或删除串行。同值更新仍视为成功。
+pub(super) async fn set_nickname(pool: &MySqlPool, id: u64, nickname: &str) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
+    let active: Option<u64> = sqlx::query_scalar(
+        "SELECT id FROM `user` WHERE id = ? AND status = 'active' AND deleted_at IS NULL FOR UPDATE",
+    ).bind(id).fetch_optional(&mut *tx).await?;
+    if active.is_none() {
+        return Err(Error::Frozen);
+    }
+    sqlx::query("UPDATE `user` SET nickname = ? WHERE id = ?")
+        .bind(nickname)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 #[derive(Serialize)]
 pub(super) struct Profile {
     user_id: String,

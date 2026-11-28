@@ -1,6 +1,7 @@
 //! 用户登录、刷新、注销与档案服务。
 
 mod jwt;
+mod nickname;
 mod repo;
 mod session;
 
@@ -136,6 +137,10 @@ pub fn router(db: MySqlPool, cache: ConnectionManager, jwt: Jwt, login: Login) -
         .route("/api/v1/user/auth/refresh", post(refresh))
         .route("/api/v1/user/auth/logout", post(logout))
         .route("/api/v1/user/profile", get(profile))
+        .route(
+            "/api/v1/user/profile/nickname",
+            post(nickname::set).layer(DefaultBodyLimit::max(4 << 10)),
+        )
         .with_state(Service {
             db,
             cache,
@@ -358,6 +363,21 @@ enum AuthError {
 }
 
 impl AuthError {
+    fn authenticated_response(self, id: &RequestId) -> Response {
+        match self {
+            Self::InvalidToken | Self::Expired => {
+                error(id, StatusCode::UNAUTHORIZED, 1001, "登录已失效，请重新登录")
+            }
+            Self::Frozen => error(id, StatusCode::FORBIDDEN, 1003, "账号已冻结"),
+            Self::SessionUnavailable | Self::UserUnavailable => error(
+                id,
+                StatusCode::SERVICE_UNAVAILABLE,
+                5001,
+                "认证服务暂时不可用，请稍后重试",
+            ),
+        }
+    }
+
     fn profile_response(self, id: &RequestId) -> Response {
         match self {
             Self::InvalidToken => error(id, StatusCode::UNAUTHORIZED, 1001, "access token invalid"),
