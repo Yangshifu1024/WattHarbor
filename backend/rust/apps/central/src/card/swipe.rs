@@ -4,6 +4,8 @@ mod delivery;
 mod repo;
 mod start;
 
+use std::sync::Arc;
+
 use axum::{
     Extension, Router,
     body::Bytes,
@@ -14,6 +16,7 @@ use axum::{
     routing::post,
 };
 use backend_infra::{
+    diagnostics::Scanners,
     http::{RequestId, authenticate, bad_request, respond, token_digest},
     service_client::Client,
 };
@@ -100,6 +103,7 @@ pub(crate) async fn run(
     discovery: Discovery,
     catalogue: Catalogue,
     gateway: Client,
+    scanners: Arc<Scanners>,
     stop: CancellationToken,
 ) -> anyhow::Result<()> {
     delivery::run(
@@ -109,6 +113,7 @@ pub(crate) async fn run(
             catalogue,
         },
         gateway,
+        scanners,
         stop,
     )
     .await

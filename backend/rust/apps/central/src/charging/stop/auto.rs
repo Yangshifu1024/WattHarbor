@@ -1,6 +1,6 @@
 //! 扫描已购时长、金额预算及连续零功率，首写计费截止点后交给 Gateway 停机。
 
-use std::{collections::HashMap, time::Duration as Timeout};
+use std::{collections::HashMap, sync::Arc, time::Duration as Timeout};
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -8,6 +8,7 @@ use axum::{
     routing::post,
 };
 use backend_infra::{
+    diagnostics::Scanners,
     http::{RequestId, authenticate, respond, token_digest},
     service_client::Client,
 };
@@ -75,7 +76,7 @@ impl AutoStop {
             .with_state(self.clone())
     }
 
-    pub(crate) async fn run(self, stop: CancellationToken) -> Result<()> {
+    pub(crate) async fn run(self, scanners: Arc<Scanners>, stop: CancellationToken) -> Result<()> {
         let mut timer = interval_at(Instant::now() + STOP_INTERVAL, STOP_INTERVAL);
         timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
@@ -87,7 +88,7 @@ impl AutoStop {
             tokio::select! {
                 biased;
                 _ = stop.cancelled() => return Ok(()),
-                (_, result) = self.sweep() => {
+                result = scanners.run("charge auto stop", async { self.sweep().await.1 }) => {
                     if let Err(cause) = result {
                         tracing::warn!(%cause, "自动停机扫描等待重试");
                     }

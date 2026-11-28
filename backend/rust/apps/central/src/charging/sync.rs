@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::Result;
-use backend_infra::service_client::Client;
+use backend_infra::{diagnostics::Scanners, service_client::Client};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::json;
@@ -24,6 +24,7 @@ pub(crate) async fn run(
     pool: MySqlPool,
     gateway: Client,
     ready: Arc<AtomicBool>,
+    scanners: Arc<Scanners>,
     stop: CancellationToken,
 ) -> Result<()> {
     let mut cursor = 0;
@@ -39,7 +40,7 @@ pub(crate) async fn run(
         let healthy = tokio::select! {
             biased;
             _ = stop.cancelled() => break,
-            healthy = round(&pool, &gateway, &mut cursor) => healthy,
+            healthy = round(&pool, &gateway, &mut cursor, &scanners) => healthy,
         };
         ready.store(healthy, Ordering::Release);
     }
@@ -47,16 +48,31 @@ pub(crate) async fn run(
     Ok(())
 }
 
-async fn round(pool: &MySqlPool, gateway: &Client, cursor: &mut u64) -> bool {
-    let dispatched = automation::dispatch(pool, gateway, cursor).await;
+async fn round(pool: &MySqlPool, gateway: &Client, cursor: &mut u64, scanners: &Scanners) -> bool {
+    let dispatched = scanners
+        .run(
+            "paid charge starts",
+            automation::dispatch(pool, gateway, cursor),
+        )
+        .await;
     if let Err(error) = &dispatched {
         tracing::warn!(%error, "待启动订单派发未完成");
     }
-    let synchronized = automation::synchronize(pool, gateway).await;
+    let synchronized = scanners
+        .run(
+            "charge start results",
+            automation::synchronize(pool, gateway),
+        )
+        .await;
     if let Err(error) = &synchronized {
         tracing::warn!(%error, "启动回执同步未完成");
     }
-    let ended = end::delivery::synchronize(pool, gateway).await;
+    let ended = scanners
+        .run(
+            "charge end results",
+            end::delivery::synchronize(pool, gateway),
+        )
+        .await;
     if let Err(error) = &ended {
         tracing::warn!(%error, "结束回执同步未完成");
     }

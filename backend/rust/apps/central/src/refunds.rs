@@ -5,13 +5,14 @@ pub(crate) mod view;
 
 pub(crate) use repo::{Error, management};
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use axum::{
     Extension, Router, extract::State, http::StatusCode, middleware, response::Response,
     routing::post,
 };
+use backend_infra::diagnostics::Scanners;
 use backend_infra::http::{RequestId, authenticate, respond, token_digest};
 use serde_json::json;
 use sqlx::MySqlPool;
@@ -46,7 +47,7 @@ impl Refunds {
     }
 
     /// 渠道执行独立于 Gateway，取消后未确认的退款按已持久化的退避恢复。
-    pub async fn run(self, stop: CancellationToken) -> Result<()> {
+    pub async fn run(self, scanners: Arc<Scanners>, stop: CancellationToken) -> Result<()> {
         let mut timer = interval(Duration::from_secs(1));
         timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
@@ -58,7 +59,7 @@ impl Refunds {
             tokio::select! {
                 biased;
                 _ = stop.cancelled() => return Ok(()),
-                (_, result) = self.batch() => {
+                result = scanners.run("refund dispatch", async { self.batch().await.1 }) => {
                     if let Err(error) = result {
                         tracing::warn!(%error, "退款批次等待重试");
                     }

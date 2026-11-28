@@ -1,6 +1,6 @@
 //! 在原表上领取到期事件并按 Go Stream 契约发布。
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use redis::aio::ConnectionManager;
@@ -8,7 +8,7 @@ use sqlx::{AssertSqlSafe, MySqlPool};
 use tokio::time::{MissedTickBehavior, interval, timeout};
 use tokio_util::sync::CancellationToken;
 
-use crate::mysql::begin_read_committed;
+use crate::{diagnostics::Scanners, mysql::begin_read_committed};
 
 /// 保留 Go 发布器的最大批量和单条 Redis 响应上限。
 const BATCH_SIZE: u32 = 100;
@@ -40,6 +40,14 @@ impl Queue {
         }
     }
 
+    fn scanner(self) -> &'static str {
+        match self {
+            Self::Gateway | Self::GatewayUnified => "outbox gateway",
+            Self::User => "outbox user",
+            Self::Admin => "outbox admin",
+        }
+    }
+
     /// 确认已应用对应队列的迁移，启动时无须领取或写入事件。
     pub async fn validate(self, pool: &MySqlPool) -> Result<()> {
         let table = self.table();
@@ -58,6 +66,7 @@ pub async fn run(
     pool: MySqlPool,
     queue: Queue,
     mut stream: ConnectionManager,
+    scanners: Arc<Scanners>,
     stop: CancellationToken,
 ) -> Result<()> {
     let mut clock = interval(Duration::from_secs(1));
@@ -66,7 +75,7 @@ pub async fn run(
         tokio::select! {
             biased;
             _ = stop.cancelled() => return Ok(()),
-            _ = clock.tick() => if let Err(error) = publish_batch(&pool, queue, &mut stream, &stop).await {
+            _ = clock.tick() => if let Err(error) = scanners.run(queue.scanner(),publish_batch(&pool, queue, &mut stream, &stop)).await {
                 tracing::warn!(%error, source = queue.source(), "Outbox 发布事务失败");
             },
         }

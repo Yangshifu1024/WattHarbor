@@ -13,6 +13,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use axum::{Router, extract::State, http::StatusCode, middleware, routing::get};
 use backend_infra::{
+    diagnostics::Scanners,
     http::trace,
     mysql,
     outbox::{self, Queue},
@@ -239,6 +240,7 @@ pub async fn run(config: Config) -> Result<()> {
             stop: stop.clone(),
             sync_ready: sync_ready.clone(),
         });
+    let scanners = Arc::new(Scanners::default());
     let public = checks
         .clone()
         .merge(user::router(
@@ -260,6 +262,7 @@ pub async fn run(config: Config) -> Result<()> {
             trusted,
             operations.clone(),
             gateway.clone(),
+            scanners.clone(),
         ))
         .layer(middleware::from_fn(trace));
     let internal_routes = checks
@@ -305,24 +308,42 @@ pub async fn run(config: Config) -> Result<()> {
             db.clone(),
             Queue::User,
             stream.clone(),
+            scanners.clone(),
             stop.clone(),
         ));
-        services.spawn(outbox::run(db.clone(), Queue::Admin, stream, stop.clone()));
+        services.spawn(outbox::run(
+            db.clone(),
+            Queue::Admin,
+            stream,
+            scanners.clone(),
+            stop.clone(),
+        ));
     }
     if let Some((gateway, ready)) = gateway.zip(sync_ready) {
-        services.spawn(auto_stop.run(stop.clone()));
+        services.spawn(auto_stop.run(scanners.clone(), stop.clone()));
         services.spawn(card::run(
             db.clone(),
             discovery,
             catalogue,
             gateway.clone(),
+            scanners.clone(),
             stop.clone(),
         ));
-        services.spawn(charging::run_sync(db.clone(), gateway, ready, stop.clone()));
+        services.spawn(charging::run_sync(
+            db.clone(),
+            gateway,
+            ready,
+            scanners.clone(),
+            stop.clone(),
+        ));
     }
-    services.spawn(charging::run_billing(db.clone(), stop.clone()));
+    services.spawn(charging::run_billing(
+        db.clone(),
+        scanners.clone(),
+        stop.clone(),
+    ));
     if refunds.enabled() {
-        services.spawn(refunds.run(stop.clone()));
+        services.spawn(refunds.run(scanners, stop.clone()));
     }
     let mut result = tokio::select! {
         result = shutdown_signal() => result,

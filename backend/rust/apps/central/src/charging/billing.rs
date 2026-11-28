@@ -5,10 +5,11 @@ mod delivery;
 pub(crate) mod management;
 mod source;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use axum::{Extension, extract::State, http::StatusCode, response::Response};
+use backend_infra::diagnostics::Scanners;
 use backend_infra::http::{RequestId, respond};
 use backend_infra::mysql::begin_read_committed;
 use serde::Serialize;
@@ -54,7 +55,11 @@ struct ResultPayload<'a> {
 }
 
 /// 费用计算独立调度，Gateway 暂不可用时仍处理已经提交的计费任务。
-pub(crate) async fn run(pool: MySqlPool, stop: CancellationToken) -> Result<()> {
+pub(crate) async fn run(
+    pool: MySqlPool,
+    scanners: Arc<Scanners>,
+    stop: CancellationToken,
+) -> Result<()> {
     let mut timer = interval(Duration::from_secs(1));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
@@ -66,7 +71,7 @@ pub(crate) async fn run(pool: MySqlPool, stop: CancellationToken) -> Result<()> 
         tokio::select! {
             biased;
             _ = stop.cancelled() => return Ok(()),
-            (_, result) = run_batch(&pool) => {
+            result = scanners.run("billing dispatch", async { run_batch(&pool).await.1 }) => {
                 if let Err(error) = result {
                     tracing::warn!(%error, "计费任务扫描未完成");
                 }

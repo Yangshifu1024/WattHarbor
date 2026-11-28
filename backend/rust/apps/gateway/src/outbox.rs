@@ -1,7 +1,12 @@
 //! 依照现有发布契约将设备 Outbox 交付到 Redis Stream。
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result};
-use backend_infra::outbox::{self, Queue};
+use backend_infra::{
+    diagnostics::Scanners,
+    outbox::{self, Queue},
+};
 use redis::aio::ConnectionManager;
 use sqlx::{AssertSqlSafe, MySqlPool};
 use tokio_util::sync::CancellationToken;
@@ -49,7 +54,8 @@ pub async fn run(
     pool: MySqlPool,
     table: Table,
     stream: ConnectionManager,
+    scanners: Arc<Scanners>,
     stop: CancellationToken,
 ) -> Result<()> {
-    outbox::run(pool, table.queue(), stream, stop).await
+    outbox::run(pool, table.queue(), stream, scanners, stop).await
 }

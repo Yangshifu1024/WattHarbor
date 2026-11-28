@@ -688,6 +688,12 @@ Go 与 Rust 的真实 DC589 已结算订单、历史快照与闭区间筛选逐�
 
 真实 MySQL 和 Redis 验证权限、上下界、反向时间返回空页、同一时刻的排序及大整数精度。Go 与 Rust 对历史空字段、实际业务审计和快照文本的查询结果逐字段一致。
 
+### Central 运行诊断实施记录
+
+受 `audit.read` 保护的诊断入口先记录读取审计，再汇总 Central 队列、本地后台任务和 Gateway 的内部诊断。两应用复用任务状态和积压结构，Central 中的后台任务沿用 `worker.` 前缀。两秒公共预算内独立记录各依赖的可用性。[诊断入口](../../../backend/rust/apps/central/src/admin/diagnostics.rs) · [共用诊断结构](../../../backend/rust/crates/backend-infra/src/diagnostics.rs)
+
+通过实际 Central、Gateway、MySQL 和 Redis 验证任务运行记录、审计回滚、内部令牌、缺失配置、部分上游积压和慢响应降级。两应用的七项积压统计与 Go 逐字段一致。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |

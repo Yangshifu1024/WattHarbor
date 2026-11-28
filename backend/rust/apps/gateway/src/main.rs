@@ -208,6 +208,7 @@ async fn main() -> Result<()> {
         mysql.clone(),
         outbox_table,
         redis,
+        scanners.clone(),
         stop.clone(),
     ));
     services.spawn(commands::retry_stops(

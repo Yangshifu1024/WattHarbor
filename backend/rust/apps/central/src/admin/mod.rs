@@ -4,6 +4,7 @@ mod accounts;
 mod announcements;
 mod audit_log;
 mod credentials;
+mod diagnostics;
 mod faults;
 mod feedback;
 mod invoices;
@@ -36,6 +37,7 @@ use axum::{
     routing::{get, post},
 };
 use backend_infra::{
+    diagnostics::Scanners,
     http::{RequestId, respond},
     service_client::Client,
 };
@@ -106,6 +108,7 @@ struct Service {
     trusted: Arc<[IpNet]>,
     tasks: TaskTracker,
     gateway: Option<Client>,
+    scanners: Arc<Scanners>,
 }
 
 /// 沿用现有启动配置，账号表含有效记录时保留原有凭据。
@@ -135,6 +138,7 @@ pub fn router(
     trusted: Vec<IpNet>,
     tasks: TaskTracker,
     gateway: Option<Client>,
+    scanners: Arc<Scanners>,
 ) -> Router {
     Router::new()
         .route("/api/v1/admin/auth/login", post(login))
@@ -156,6 +160,7 @@ pub fn router(
         .merge(refunds::routes())
         .merge(meter_reviews::routes())
         .route("/api/v1/admin/audit-logs", get(audit_log::list))
+        .route("/api/v1/admin/diagnostics", get(diagnostics::read))
         .route("/api/v1/admin/payment-orders", get(payment_orders::list))
         .route("/api/v1/admin/online-cards", get(online_cards::list))
         .route("/api/v1/admin/online-cards/bind", post(online_cards::bind))
@@ -181,6 +186,7 @@ pub fn router(
             trusted: trusted.into(),
             tasks,
             gateway,
+            scanners,
         })
 }
 

@@ -1,7 +1,9 @@
 //! 从 Gateway 恢复待处理卡事件，先冻结回复，再通过所在连接回包。
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result, ensure};
-use backend_infra::service_client::Client;
+use backend_infra::{diagnostics::Scanners, service_client::Client};
 use protocol_dc589::platform::card_balance_units;
 use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -88,7 +90,12 @@ struct DeliveryResult {
     accepted: bool,
 }
 
-pub(super) async fn run(service: Service, gateway: Client, stop: CancellationToken) -> Result<()> {
+pub(super) async fn run(
+    service: Service,
+    gateway: Client,
+    scanners: Arc<Scanners>,
+    stop: CancellationToken,
+) -> Result<()> {
     let mut tick = interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
@@ -100,7 +107,7 @@ pub(super) async fn run(service: Service, gateway: Client, stop: CancellationTok
         tokio::select! {
             biased;
             _ = stop.cancelled() => return Ok(()),
-            result = round(&service, &gateway) => {
+            result = scanners.run("card events",round(&service, &gateway)) => {
                 if let Err(error) = result {
                     tracing::warn!(%error, "刷卡事件扫描未完成");
                 }
