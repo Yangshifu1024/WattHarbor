@@ -45,6 +45,9 @@ struct Config {
         hide_env_values = true
     )]
     database_url: String,
+    /// 单库部署将设备事件写入 gateway_event_outbox。
+    #[arg(long, env = "APP_UNIFIED_DATABASE", default_value_t = false, action = clap::ArgAction::Set, value_parser = clap::builder::BoolishValueParser::new())]
+    unified_database: bool,
     /// MySQL 服务端证书的受信 CA 文件。
     #[arg(long, env = "MYSQL_CA_PATH")]
     mysql_ca: PathBuf,
@@ -122,6 +125,12 @@ async fn main() -> Result<()> {
         ),
         redis_stream::connect(&config.redis_url),
     )?;
+    let outbox_table = if config.unified_database {
+        outbox::Table::Unified
+    } else {
+        outbox::Table::Dedicated
+    };
+    outbox_table.validate(&mysql).await?;
     let http = TcpListener::bind(config.http_addr)
         .await
         .context("绑定 Gateway 内网 HTTP 失败")?;
@@ -185,14 +194,22 @@ async fn main() -> Result<()> {
     });
     services.spawn(device::serve(
         dc589,
-        mysql.clone(),
-        connections,
-        latest,
-        registry.clone(),
+        device::Runtime {
+            db: mysql.clone(),
+            outbox: outbox_table,
+            connections,
+            latest,
+            registry: registry.clone(),
+        },
         stop.clone(),
         stop_devices,
     ));
-    services.spawn(outbox::run(mysql.clone(), redis, stop.clone()));
+    services.spawn(outbox::run(
+        mysql.clone(),
+        outbox_table,
+        redis,
+        stop.clone(),
+    ));
     services.spawn(commands::retry_stops(
         mysql.clone(),
         registry,

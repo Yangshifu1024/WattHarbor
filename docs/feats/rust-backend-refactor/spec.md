@@ -358,6 +358,12 @@ Gateway 启动时及每小时清理 30 天以前已完成或缺源的同步退�
 
 隔离 MySQL 8.4 验证了空库三库与单库、新旧双向接管、现有 Goose 备份恢复、并发互斥、证书错误、错库、无账本非空库和未知版本拒绝。Go 与 Rust 创建的单库对比列、注释及索引一致。用重复发票数据触发 DDL 失败后，两边均拒绝再次迁移，原数据保留。Central 的业务服务待迁移。
 
+### Gateway 单库运行实施记录
+
+独立 Gateway 沿用 `DATABASE_URL_GATEWAY`。启用 `APP_UNIFIED_DATABASE` 后，设备事件事务和 Redis 发布器共用 `gateway_event_outbox`。启动时核对数据库表布局，错误模式在绑定设备端口前退出。[Outbox 实现](../../../backend/rust/apps/gateway/src/outbox.rs)
+
+在从 Go 备份恢复的 MySQL 单库上，使用无 DDL 权限的运行账号和 Rust Simulator 验证了注册、校时、心跳、设备事件发布及 Redis 临时拒绝后的重试。中央 Outbox 的待发布记录始终保持原状。三库开发模式的 MySQL 测试也通过。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |

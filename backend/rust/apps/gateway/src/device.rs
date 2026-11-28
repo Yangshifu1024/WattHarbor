@@ -26,7 +26,10 @@ use tokio::{
 };
 use tokio_util::{codec::Framed, sync::CancellationToken};
 
-use crate::repo::{self, Event, LatestSamples, SessionAudit};
+use crate::{
+    outbox,
+    repo::{self, Event, LatestSamples, SessionAudit},
+};
 
 /// 空闲与充电状态分别使用现有 Go 适配器的 60 秒和 15 秒心跳周期。
 const IDLE_HEARTBEAT: u16 = 60;
@@ -73,13 +76,20 @@ impl ConnectionLimit {
     }
 }
 
+/// 设备监听和会话共享依赖，连接各自持有独立的收发状态。
+#[derive(Clone)]
+pub struct Runtime {
+    pub db: MySqlPool,
+    pub outbox: outbox::Table,
+    pub connections: Arc<ConnectionLimit>,
+    pub latest: Arc<LatestSamples>,
+    pub registry: Arc<Registry>,
+}
+
 /// 为每个接入连接持有一个许可。到达上限就关闭新连接，避免等待队列增长。
 pub async fn serve(
     listener: TcpListener,
-    db: MySqlPool,
-    connections_limit: Arc<ConnectionLimit>,
-    latest: Arc<LatestSamples>,
-    registry: Arc<Registry>,
+    runtime: Runtime,
     stop: CancellationToken,
     stop_connections: CancellationToken,
 ) -> Result<()> {
@@ -98,17 +108,15 @@ pub async fn serve(
                     Ok(connection) => connection,
                     Err(error) => break Err(error).context("接受设备 TCP 连接"),
                 };
-                let Ok(permit) = connections_limit.permits.clone().try_acquire_owned() else {
-                    connections_limit.rejected.fetch_add(1, Ordering::Relaxed);
+                let Ok(permit) = runtime.connections.permits.clone().try_acquire_owned() else {
+                    runtime.connections.rejected.fetch_add(1, Ordering::Relaxed);
                     continue;
                 };
-                connections_limit.accepted.fetch_add(1, Ordering::Relaxed);
-                let db = db.clone();
-                let registry = registry.clone();
-                let latest = latest.clone();
+                runtime.connections.accepted.fetch_add(1, Ordering::Relaxed);
+                let runtime = runtime.clone();
                 let stop = stop_connections.clone();
                 connections.spawn(async move {
-                    if let Err(error) = serve_device(socket, remote, db, registry, latest, stop).await {
+                    if let Err(error) = serve_device(socket, remote, &runtime, stop).await {
                         tracing::debug!(error = %format_args!("{error:#}"), "设备连接结束");
                     }
                     drop(permit);
@@ -130,9 +138,7 @@ pub async fn serve(
 async fn serve_device(
     socket: TcpStream,
     remote: SocketAddr,
-    db: MySqlPool,
-    registry: Arc<Registry>,
-    latest: Arc<LatestSamples>,
+    runtime: &Runtime,
     stop: CancellationToken,
 ) -> Result<()> {
     socket.set_nodelay(true)?;
@@ -140,12 +146,12 @@ async fn serve_device(
     let (board, charging) = tokio::select! {
         biased;
         _ = stop.cancelled() => return Ok(()),
-        result = authorize(&mut channel, &db) => result?,
+        result = authorize(&mut channel, &runtime.db) => result?,
     };
     let mut id = [0; 6];
     getrandom::fill(&mut id).map_err(|error| anyhow::anyhow!("生成设备会话号失败：{error}"))?;
     let superseded = CancellationToken::new();
-    let mut sends = registry.attach(&board, id, superseded.clone());
+    let mut sends = runtime.registry.attach(&board, id, superseded.clone());
     let now = OffsetDateTime::now_utc();
     let mut audit = SessionAudit {
         id,
@@ -161,17 +167,17 @@ async fn serve_device(
         biased;
         _ = stop.cancelled() => ("context_ended", Ok(())),
         _ = superseded.cancelled() => ("replaced", Ok(())),
-        result = exchange(&mut channel, &db, &board, &mut audit, charging, &latest, &mut sends) => match result {
+        result = exchange(&mut channel, runtime, &board, &mut audit, charging, &mut sends) => match result {
             Ok(reason) => (reason, Ok(())),
             Err(error) => ("protocol_error", Err(error)),
         },
     };
     drop(channel);
     drop(sends);
-    registry.detach(&board, id);
+    runtime.registry.detach(&board, id);
     match timeout(
         AUDIT_TIMEOUT,
-        repo::record_session(&db, &board, &audit, reason),
+        repo::record_session(&runtime.db, &board, &audit, reason),
     )
     .await
     {
@@ -200,13 +206,14 @@ async fn authorize(
 /// 每个会话顺序读帧、提交事件及回复。读截止时间为当前心跳周期的三倍。
 async fn exchange(
     channel: &mut Framed<TcpStream, Codec>,
-    db: &MySqlPool,
+    runtime: &Runtime,
     board: &str,
     audit: &mut SessionAudit,
     charging: bool,
-    latest: &LatestSamples,
     writes: &mut mpsc::Receiver<registry::Transmission>,
 ) -> Result<&'static str> {
+    let db = &runtime.db;
+    let outbox = runtime.outbox;
     let mut period = heartbeat_period(charging);
     send(
         channel,
@@ -245,10 +252,16 @@ async fn exchange(
             platform::HEARTBEAT => {
                 let heartbeat = platform::parse_heartbeat(&frame)?;
                 ensure!(heartbeat.board_id == board, "A4 板号与注册会话不一致");
-                let samples =
-                    repo::record_event(db, board, &frame, Event::Heartbeat(&heartbeat), now)
-                        .await?;
-                latest.record(samples, OffsetDateTime::now_utc());
+                let samples = repo::record_event(
+                    db,
+                    outbox,
+                    board,
+                    &frame,
+                    Event::Heartbeat(&heartbeat),
+                    now,
+                )
+                .await?;
+                runtime.latest.record(samples, OffsetDateTime::now_utc());
                 send(channel, audit, platform::heartbeat_reply(frame.session)).await?;
                 if let Some(telemetry) = heartbeat.telemetry {
                     let charging =
@@ -267,7 +280,7 @@ async fn exchange(
             }
             platform::TIME_REQUEST => {
                 ensure!(frame.data.len() == 6, "A8 校时载荷必须为六字节");
-                repo::record_event(db, board, &frame, Event::Clock, now).await?;
+                repo::record_event(db, outbox, board, &frame, Event::Clock, now).await?;
                 send(
                     channel,
                     audit,
@@ -279,6 +292,7 @@ async fn exchange(
                 let report = platform::parse_fault(&frame)?;
                 repo::record_event(
                     db,
+                    outbox,
                     board,
                     &frame,
                     Event::Fault {
@@ -308,11 +322,11 @@ async fn exchange(
                         code: report.code,
                     }
                 };
-                repo::record_event(db, board, &frame, event, now).await?;
+                repo::record_event(db, outbox, board, &frame, event, now).await?;
             }
             platform::CHARGE_ENDED => {
                 let report = platform::parse_end_report(&frame)?;
-                repo::record_event(db, board, &frame, Event::End(&report), now).await?;
+                repo::record_event(db, outbox, board, &frame, Event::End(&report), now).await?;
                 send(
                     channel,
                     audit,
@@ -329,6 +343,7 @@ async fn exchange(
                 };
                 repo::record_event(
                     db,
+                    outbox,
                     board,
                     &frame,
                     Event::Card {
@@ -342,7 +357,7 @@ async fn exchange(
             }
             platform::REMOTE_CONTROL_RESULT => {
                 let code = platform::remote_result(&frame)?;
-                repo::record_event(db, board, &frame, Event::Remote { code }, now).await?;
+                repo::record_event(db, outbox, board, &frame, Event::Remote { code }, now).await?;
             }
             platform::BAND_REPORT => {
                 let meter = platform::band_meter(&frame)?;
@@ -350,12 +365,19 @@ async fn exchange(
                     id: uuid::Uuid::new_v4(),
                     meter: &meter,
                 };
-                repo::record_event(db, board, &frame, event, now).await?;
+                repo::record_event(db, outbox, board, &frame, event, now).await?;
             }
             command => {
                 if let Some(code) = platform::config_result(&frame) {
-                    repo::record_event(db, board, &frame, Event::Configuration { code }, now)
-                        .await?;
+                    repo::record_event(
+                        db,
+                        outbox,
+                        board,
+                        &frame,
+                        Event::Configuration { code },
+                        now,
+                    )
+                    .await?;
                 } else {
                     tracing::debug!(%command, "设备指令暂未接入");
                 }

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use redis::aio::ConnectionManager;
-use sqlx::MySqlPool;
+use sqlx::{AssertSqlSafe, MySqlPool};
 use tokio::time::{MissedTickBehavior, interval, timeout};
 use tokio_util::sync::CancellationToken;
 
@@ -12,9 +12,44 @@ use tokio_util::sync::CancellationToken;
 const BATCH_SIZE: u32 = 100;
 const SEND_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// 单库中中央事件与设备事件各有独立 Outbox。
+#[derive(Clone, Copy)]
+pub enum Table {
+    Dedicated,
+    Unified,
+}
+
+impl Table {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dedicated => "event_outbox",
+            Self::Unified => "gateway_event_outbox",
+        }
+    }
+
+    /// 绑定 TCP 前核对设备表和实际 Outbox 分布，避免误向单库的中央 Outbox 写入。
+    pub async fn validate(self, pool: &MySqlPool) -> Result<()> {
+        let separate: i64 = sqlx::query_scalar(
+            "SELECT CAST(EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() \
+             AND table_name = 'gateway_event_outbox') AS SIGNED)",
+        ).fetch_one(pool).await?;
+        anyhow::ensure!(
+            (separate != 0) == matches!(self, Self::Unified),
+            "APP_UNIFIED_DATABASE 与设备 Outbox 布局不符"
+        );
+        let table = self.name();
+        sqlx::query(AssertSqlSafe(format!("SELECT o.event_id, e.event_key FROM {table} o JOIN device_event e ON e.event_key = o.event_id LIMIT 0")))
+            .execute(pool)
+            .await
+            .context("核对设备 Outbox 表")?;
+        Ok(())
+    }
+}
+
 /// 每秒领取到期事件。退出时停止领取，已取得 Redis 应答的写入由当前事务结清。
 pub async fn run(
     pool: MySqlPool,
+    table: Table,
     mut stream: ConnectionManager,
     stop: CancellationToken,
 ) -> Result<()> {
@@ -24,7 +59,7 @@ pub async fn run(
         tokio::select! {
             biased;
             _ = stop.cancelled() => return Ok(()),
-            _ = clock.tick() => if let Err(error) = publish_batch(&pool, &mut stream, &stop).await {
+            _ = clock.tick() => if let Err(error) = publish_batch(&pool, table, &mut stream, &stop).await {
                 tracing::warn!(%error, "设备 Outbox 发布事务失败");
             },
         }
@@ -35,15 +70,17 @@ pub async fn run(
 /// Redis 收到但 MySQL 未提交时重试沿用原 event_id，下游按该 ID 去重。
 async fn publish_batch(
     pool: &MySqlPool,
+    table: Table,
     stream: &mut ConnectionManager,
     stop: &CancellationToken,
 ) -> Result<()> {
     let mut tx = pool.begin().await.context("启动设备 Outbox 发布事务")?;
-    let rows: Vec<(u64, String, String, String, u32)> = sqlx::query_as(
-        "SELECT id, event_id, stream, CAST(envelope_json AS CHAR), retry_count FROM event_outbox \
+    let table = table.name();
+    let rows: Vec<(u64, String, String, String, u32)> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT id, event_id, stream, CAST(envelope_json AS CHAR), retry_count FROM {table} \
          WHERE status IN ('pending', 'failed') AND scheduled_at <= UTC_TIMESTAMP(3) \
-         ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED",
-    )
+         ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED"
+    )))
     .bind(BATCH_SIZE)
     .fetch_all(&mut *tx)
     .await
@@ -64,7 +101,7 @@ async fn publish_batch(
             .arg(payload);
         match timeout(SEND_TIMEOUT, command.query_async::<String>(stream)).await {
             Ok(Ok(_)) => {
-                sqlx::query("UPDATE event_outbox SET status = 'published', published_at = UTC_TIMESTAMP(3), last_error = NULL WHERE id = ?")
+                sqlx::query(AssertSqlSafe(format!("UPDATE {table} SET status = 'published', published_at = UTC_TIMESTAMP(3), last_error = NULL WHERE id = ?")))
                     .bind(id).execute(&mut *tx).await.context("标记设备 Outbox 已发布")?;
             }
             response => {
@@ -75,10 +112,10 @@ async fn publish_batch(
                     _ => "Redis Stream 写入超时或连接中断",
                 };
                 let backoff = 1_u32 << retries.min(8);
-                sqlx::query(
-                    "UPDATE event_outbox SET status = 'failed', retry_count = retry_count + 1, last_error = ?, \
-                     scheduled_at = TIMESTAMPADD(SECOND, ?, UTC_TIMESTAMP(3)) WHERE id = ?",
-                ).bind(last_error).bind(backoff).bind(id).execute(&mut *tx).await.context("记录设备 Outbox 发布退避")?;
+                sqlx::query(AssertSqlSafe(format!(
+                    "UPDATE {table} SET status = 'failed', retry_count = retry_count + 1, last_error = ?, \
+                     scheduled_at = TIMESTAMPADD(SECOND, ?, UTC_TIMESTAMP(3)) WHERE id = ?"
+                ))).bind(last_error).bind(backoff).bind(id).execute(&mut *tx).await.context("记录设备 Outbox 发布退避")?;
             }
         }
     }

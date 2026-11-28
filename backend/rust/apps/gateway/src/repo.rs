@@ -17,9 +17,11 @@ use protocol_dc589::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{MySql, MySqlPool, QueryBuilder, Transaction, types::Json};
+use sqlx::{AssertSqlSafe, MySql, MySqlPool, QueryBuilder, Transaction, types::Json};
 use time::{Date, OffsetDateTime, PrimitiveDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
+
+use crate::outbox;
 
 /// 验证板号归属、设备启用状态和厂商适配器，并提交注册信息。
 /// 返回 `None` 表示设备不可接入，返回布尔值表示是否已有占用中的充电端口。
@@ -100,6 +102,7 @@ pub enum Event<'a> {
 /// 按现有事件键与 JSON 格式写入事件及 Outbox，提交后调用方才能确认帧。
 pub async fn record_event(
     pool: &MySqlPool,
+    outbox: outbox::Table,
     device: &str,
     frame: &Frame,
     event: Event<'_>,
@@ -160,10 +163,11 @@ pub async fn record_event(
         sqlx::query("INSERT INTO card_event_delivery (event_key) VALUES (?) ON DUPLICATE KEY UPDATE event_key = event_key")
             .bind(&key).execute(&mut *tx).await.context("登记刷卡投递")?;
     }
-    sqlx::query(
-        "INSERT INTO event_outbox (event_id, stream, envelope_json) \
-         VALUES (?, 'device_event_stream', ?) ON DUPLICATE KEY UPDATE event_id = event_id",
-    )
+    let table = outbox.name();
+    sqlx::query(AssertSqlSafe(format!(
+        "INSERT INTO {table} (event_id, stream, envelope_json) \
+         VALUES (?, 'device_event_stream', ?) ON DUPLICATE KEY UPDATE event_id = event_id"
+    )))
     .bind(&key)
     .bind(Json(envelope))
     .execute(&mut *tx)
@@ -499,7 +503,15 @@ mod tests {
         let old_at = now - time::Duration::seconds(1);
         for (frame, received) in [(&current, now), (&current, now), (&old, old_at)] {
             let heartbeat = platform::parse_heartbeat(frame)?;
-            record_event(pool, device, frame, Event::Heartbeat(&heartbeat), received).await?;
+            record_event(
+                pool,
+                outbox::Table::Dedicated,
+                device,
+                frame,
+                Event::Heartbeat(&heartbeat),
+                received,
+            )
+            .await?;
         }
         let (stored_state, stored_time, business_state): (u8, PrimitiveDateTime, String) = sqlx::query_as(
             "SELECT reported_status, reported_status_at, CAST(status AS CHAR) FROM device_port WHERE device_id = ? AND port_no = 1",
@@ -515,6 +527,7 @@ mod tests {
         let heartbeat = platform::parse_heartbeat(&current)?;
         let rejected = record_event(
             pool,
+            outbox::Table::Dedicated,
             device,
             &current,
             Event::Heartbeat(&heartbeat),
