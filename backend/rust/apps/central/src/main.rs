@@ -1,0 +1,36 @@
+//! Central 应用入口。
+
+mod migrations;
+
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+
+/// WattHarbor 中央业务应用。
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// 用现有 Goose 版本记录执行 MySQL 迁移。
+    Migrate {
+        /// 默认迁移开发环境的三个数据库，单库部署指定 unified。
+        #[arg(long, value_enum, default_value = "all")]
+        schema: migrations::Selection,
+        /// 用于验证 MySQL 服务证书的 CA 文件。
+        #[arg(long, env = "MYSQL_CA_PATH")]
+        mysql_ca: PathBuf,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    match Cli::parse().command {
+        Command::Migrate { schema, mysql_ca } => migrations::run(schema, &mysql_ca).await,
+    }
+}

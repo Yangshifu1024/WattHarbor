@@ -1,0 +1,12 @@
+[package]
+name = "central"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+backend-infra.workspace = true
+clap = { workspace = true, features = ["env"] }
+sqlx.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

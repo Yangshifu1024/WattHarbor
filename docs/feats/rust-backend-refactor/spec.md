@@ -352,6 +352,12 @@ Gateway 启动时及每小时清理 30 天以前已完成或缺源的同步退�
 
 开发 Compose 的 Go Central、Rust Gateway 和 Rust Simulator 通过 S2、S5、S8。S2 预付 100 分、实收 2 分、退 98 分，七段计量均有功率。S5 零功率持续一分钟触发自动停机，实收零分并全额退款。S8 充电期间反复断线重连，订单持续充电直至用户主动停机并完成结算。上述场景使用模拟支付。
 
+### Central 迁移命令实施记录
+
+`central migrate --schema all` 默认处理开发环境的三个库，也支持指定一个库。`--schema unified` 保持旧入口的单库顺序，只在装配 Gateway SQL 时映射设备 Outbox 表名。迁移复用仓库的 Goose SQL、数据库环境变量和版本记录，要求使用 `MYSQL_CA_PATH` 验证 MySQL。新旧入口共享 MySQL 会话锁，Rust 在执行 DDL 前登记负版本，执行成功后才确认该版本。若中断，两个入口都会停止。先核对实际结构和备份，再决定恢复方式。[Rust 迁移命令](../../../backend/rust/apps/central/src/migrations.rs) · [Go 迁移入口](../../../backend/cmd/migrate/main.go)
+
+隔离 MySQL 8.4 验证了空库三库与单库、新旧双向接管、现有 Goose 备份恢复、并发互斥、证书错误、错库、无账本非空库和未知版本拒绝。Go 与 Rust 创建的单库对比列、注释及索引一致。用重复发票数据触发 DDL 失败后，两边均拒绝再次迁移，原数据保留。Central 的业务服务待迁移。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |
