@@ -326,6 +326,16 @@ async fn exchange(
                 };
                 repo::record_event(db, board, &frame, event, now).await?;
             }
+            platform::CHARGE_ENDED => {
+                let report = platform::parse_end_report(&frame)?;
+                repo::record_event(db, board, &frame, Event::End(&report), now).await?;
+                send(
+                    channel,
+                    audit,
+                    platform::end_report_reply(frame.session, report.port),
+                )
+                .await?;
+            }
             command => tracing::debug!(%command, "设备指令暂未接入"),
         }
     }

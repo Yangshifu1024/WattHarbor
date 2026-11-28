@@ -2,8 +2,11 @@
 
 use time::OffsetDateTime;
 
-use crate::{DeviceTelemetry, Frame, FrameError, PortMeter, connection::encode_time};
-use crate::{FAULT, FAULT_ACK, HEARTBEAT_ACK, HEARTBEAT_SETTING, TIME_REPLY};
+use crate::{CHARGE_END_ACK, FAULT, FAULT_ACK, HEARTBEAT_ACK, HEARTBEAT_SETTING, TIME_REPLY};
+use crate::{
+    DeviceTelemetry, Frame, FrameError, PortMeter,
+    connection::{encode_time, parse_time},
+};
 
 /// 设备发起注册的 A0。
 pub const REGISTER: u8 = 0xa0;
@@ -17,6 +20,8 @@ pub const TIME_REQUEST: u8 = 0xa8;
 pub const START_RECEIPT: u8 = 0xb8;
 /// 设备返回远程停止结果的 BA。
 pub const STOP_RECEIPT: u8 = 0xba;
+/// 设备主动上报充电结束的 BB。
+pub const CHARGE_ENDED: u8 = 0xbb;
 
 /// 注册报文中的设备身份与固件字段。
 #[derive(Debug, Eq, PartialEq)]
@@ -278,5 +283,70 @@ pub fn parse_command_receipt(frame: &Frame) -> Result<CommandReceipt, FrameError
             })
         }
         _ => Err(FrameError::Payload("B8/BA 指令回执")),
+    }
+}
+
+/// BB 结束报告中业务读取的身份、时间和最终计量。
+#[derive(Debug, Eq, PartialEq)]
+pub struct EndReport {
+    /// 端口号，从 1 开始。
+    pub port: u8,
+    /// 十六位十进制订单号，保留前导零。
+    pub order: String,
+    /// 设备报告的北京时间，精确到秒。
+    pub started_at: OffsetDateTime,
+    /// 设备报告的结束时间，必须不早于开始时间。
+    pub ended_at: OffsetDateTime,
+    /// 设备累计充电时长，单位秒。
+    pub charged_seconds: u32,
+    /// 设备累计用电量，单位 Wh。
+    pub charged_wh: u16,
+    /// 设备报告的功率，单位 0.1 W。
+    pub power_deciwatts: u16,
+    /// 设备停机原因码。
+    pub stop_reason: u8,
+    /// 消费类型，2 为扫码，3 为在线卡。
+    pub consumer: u8,
+}
+
+/// 解码现有 44 字节 BB。金额等设备诊断数据由调用方保留原始载荷。
+pub fn parse_end_report(frame: &Frame) -> Result<EndReport, FrameError> {
+    let Ok(data) = <&[u8; 44]>::try_from(frame.data.as_slice()) else {
+        return Err(FrameError::Payload("BB 结束上报"));
+    };
+    if frame.command != CHARGE_ENDED
+        || data[1] == 0
+        || data[24] > 59
+        || data[28] > 59
+        || data[41] > 5
+    {
+        return Err(FrameError::Payload("BB 结束上报"));
+    }
+    let order = decimal_identifier(&data[2..10])?;
+    let started_at = parse_time(&data[10..16])?;
+    let ended_at = parse_time(&data[16..22])?;
+    if ended_at < started_at {
+        return Err(FrameError::Payload("BB 结束时间早于开始时间"));
+    }
+    Ok(EndReport {
+        port: data[1],
+        order,
+        started_at,
+        ended_at,
+        charged_seconds: u32::from(u16::from_le_bytes([data[26], data[27]])) * 60
+            + u32::from(data[28]),
+        charged_wh: u16::from_le_bytes([data[32], data[33]]),
+        power_deciwatts: u16::from_le_bytes([data[42], data[43]]),
+        stop_reason: data[40],
+        consumer: data[29],
+    })
+}
+
+/// 构造 BC 成功确认，回显结束报告的会话及端口。
+pub fn end_report_reply(session: [u8; 6], port: u8) -> Frame {
+    Frame {
+        command: CHARGE_END_ACK,
+        session,
+        data: vec![0, port],
     }
 }

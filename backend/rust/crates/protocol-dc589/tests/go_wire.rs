@@ -209,6 +209,29 @@ fn platform_fault_acknowledges_go_and_preserves_extension_codes() {
 }
 
 #[test]
+fn platform_charge_end_decodes_go_overlap_at_midnight() {
+    let mut end = decode(&wire("EE34BB0000000000000101001234567890123426112823595026112900012000001E0001001E02000003000000000000000702DC05E7")).unwrap();
+    let report = platform::parse_end_report(&end).unwrap();
+    assert_eq!(report.order, "0012345678901234");
+    assert_eq!(
+        (
+            report.charged_seconds,
+            report.charged_wh,
+            report.power_deciwatts
+        ),
+        (90, 3, 1500)
+    );
+    assert_eq!(report.ended_at - report.started_at, Duration::seconds(90));
+    assert_eq!(report.started_at.offset().whole_hours(), 8);
+    assert_eq!(
+        encode(&platform::end_report_reply(end.session, report.port)).unwrap(),
+        wire("EE0ABC0000000000000001B7")
+    );
+    end.data[2] = 0xf0;
+    assert!(platform::parse_end_report(&end).is_err());
+}
+
+#[test]
 fn five_tier_config_round_trips_go_wire_bytes() {
     let read = decode(&wire("EE09C501020304050600CB")).unwrap();
     assert_eq!(

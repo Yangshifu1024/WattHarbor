@@ -351,7 +351,7 @@ fn pack_identifier<const N: usize>(
 }
 
 /// 解析 YYMMDDhhmmss 的 BCD 北京时间，协议年份落在 2000 至 2099 年。
-fn parse_time(data: &[u8]) -> Result<OffsetDateTime, FrameError> {
+pub(crate) fn parse_time(data: &[u8]) -> Result<OffsetDateTime, FrameError> {
     let fields = <[u8; 6]>::try_from(data).map_err(|_| FrameError::Payload("时间长度"))?;
     let mut decoded = [0; 6];
     for (value, byte) in decoded.iter_mut().zip(fields) {

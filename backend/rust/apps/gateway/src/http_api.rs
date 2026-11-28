@@ -1,6 +1,7 @@
 //! Gateway 内部 HTTP 契约、服务令牌与统一响应。
 
 mod curve;
+mod end_events;
 mod evidence;
 mod faults;
 mod process;
@@ -57,6 +58,11 @@ pub fn router(pool: MySqlPool, token: String, latest: Arc<LatestSamples>) -> Rou
             get(evidence::single),
         )
         .route("/api/v1/internal/charging-evidence", post(evidence::batch))
+        .route("/api/v1/internal/end-events", get(end_events::list))
+        .route(
+            "/api/v1/internal/devices/{device_id}/meter-samples",
+            get(end_events::meter),
+        )
         .route("/api/v1/internal/scan/resolve", get(status::scan))
         .route("/api/v1/internal/device-summaries", get(status::summaries))
         .route("/api/v1/internal/device-sessions", get(sessions::list))

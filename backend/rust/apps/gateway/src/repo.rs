@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use protocol_dc589::{
     Frame,
-    platform::{Heartbeat, Registration},
+    platform::{EndReport, Heartbeat, Registration},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -81,6 +81,8 @@ pub enum Event<'a> {
     Start { port: u8, code: u8 },
     /// BA 停止执行结果。
     Stop { port: u8, code: u8 },
+    /// BB 结束报告，平台结算通过持久设备事件取回。
+    End(&'a EndReport),
 }
 
 /// 按现有事件键与 JSON 格式写入事件及 Outbox，提交后调用方才能确认帧。
@@ -98,6 +100,7 @@ pub async fn record_event(
         Event::Fault { .. } => "fault",
         Event::Start { .. } => "start_result",
         Event::Stop { .. } => "stop_result",
+        Event::End(_) => "charge_end",
     };
     let received = now.format(&Rfc3339)?;
     let mut hash = Sha256::new();
@@ -125,7 +128,11 @@ pub async fn record_event(
         "INSERT INTO device_event (event_key, protocol_name, device_id, event_type, port_no, event_json, received_at) \
          VALUES (?, 'dc589', ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE event_key = event_key",
     ).bind(&key).bind(device).bind(event_type)
-        .bind(match event { Event::Fault { port, .. } | Event::Start { port, .. } | Event::Stop { port, .. } => port, _ => 0 })
+        .bind(match event {
+            Event::Fault { port, .. } | Event::Start { port, .. } | Event::Stop { port, .. } => port,
+            Event::End(report) => report.port,
+            _ => 0,
+        })
         .bind(Json(data)).bind(mysql_time(now))
         .execute(&mut *tx).await.context("持久化设备事件")?;
     sqlx::query(
@@ -148,6 +155,16 @@ pub async fn record_event(
                 receipts::stop(&mut tx, device, port, &frame.session, code, mysql_time(now))
                     .await
                     .context("应用停止回执")?
+            }
+            Event::End(_) => {
+                // 与软删除设备串行。结束上报确认只确认收件，不释放端口。
+                sqlx::query_scalar::<_, u64>(
+                    "SELECT id FROM device WHERE live_device_id = ? FOR UPDATE",
+                )
+                .bind(device)
+                .fetch_one(&mut *tx)
+                .await
+                .context("核验结束报告的设备")?;
             }
             _ => {}
         }
@@ -231,6 +248,28 @@ fn event_json(
         Event::Start { port, code } | Event::Stop { port, code } => {
             data["Port"] = json!(port);
             data["ResultCode"] = json!(code);
+        }
+        Event::End(report) => {
+            data["Port"] = json!(report.port);
+            data["OrderNumber"] = json!(report.order);
+            // 旧字段名实际承载 Wh，供 Go 的结算同步继续读取。
+            data["EnergyMilliKWh"] = json!(report.charged_wh);
+            data["ChargedSeconds"] = json!(report.charged_seconds);
+            data["StartedAt"] = json!(
+                report
+                    .started_at
+                    .format(&Rfc3339)
+                    .expect("协议时间可编码为 RFC3339")
+            );
+            data["EndedAt"] = json!(
+                report
+                    .ended_at
+                    .format(&Rfc3339)
+                    .expect("协议时间可编码为 RFC3339")
+            );
+            data["PowerDeciWatts"] = json!(report.power_deciwatts);
+            data["StopReason"] = json!(report.stop_reason);
+            data["ConsumerType"] = json!(report.consumer);
         }
         Event::Clock => {}
     }
