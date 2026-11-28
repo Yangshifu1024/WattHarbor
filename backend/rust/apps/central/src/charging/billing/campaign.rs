@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use sha2::{Digest, Sha256};
 use sqlx::{MySql, QueryBuilder, Row, Transaction, mysql::MySqlRow};
-use time::{Duration, OffsetDateTime, PrimitiveDateTime};
+use time::{Duration, PrimitiveDateTime};
 
 use super::Error;
 
@@ -209,9 +209,4 @@ async fn grant(
         "INSERT INTO coupon_grant_request (request_id, coupon_id, user_id, coupon_grant_id) VALUES (?, ?, ?, ?)",
     ).bind(event).bind(coupon.id).bind(user).bind(grant.last_insert_id()).execute(&mut **tx).await?;
     Ok(())
-}
-
-pub(super) fn now() -> PrimitiveDateTime {
-    let utc = OffsetDateTime::now_utc();
-    PrimitiveDateTime::new(utc.date(), utc.time())
 }

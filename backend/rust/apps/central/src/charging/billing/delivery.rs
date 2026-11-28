@@ -6,9 +6,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{MySql, MySqlPool, Row, Transaction, types::Json};
 use time::PrimitiveDateTime;
-use uuid::Uuid;
 
-use super::{Error, calculation_number, campaign, pricing::Fee, source};
+use super::{Error, calculation_number, campaign, event_id_for, pricing::Fee, source, utc_now};
 use crate::{
     charging::{
         funding::{self, Refund},
@@ -124,7 +123,7 @@ async fn apply(pool: &MySqlPool, id: u64) -> Result<bool, Error> {
         {
             return Err(Error::Conflict);
         }
-        let now = campaign::now();
+        let now = utc_now();
         sqlx::query(
             "INSERT INTO charge_fee_receipt (charge_order_id, calculation_no, result_json, shortfall_cents) \
              VALUES (?, ?, ?, 0)",
@@ -249,7 +248,7 @@ async fn refund_surplus(
         .bind(id)
         .execute(&mut **tx)
         .await?;
-        let event = id_for("billing-refund", &frozen.calculation_no);
+        let event = event_id_for("billing-refund", &frozen.calculation_no);
         outbox::append(
             tx,
             &event,
@@ -288,7 +287,7 @@ async fn settled(
     now: PrimitiveDateTime,
 ) -> Result<(), Error> {
     let fee = &frozen.fee;
-    let event = id_for("billing-complete", &frozen.calculation_no);
+    let event = event_id_for("billing-complete", &frozen.calculation_no);
     let detail = format!(
         "electric={} service={} total={} shortfall=0",
         fee.electric_cents, fee.service_cents, fee.total_cents
@@ -312,12 +311,4 @@ async fn settled(
     }
     outbox::append(tx, &event, "charge_settled_stream", data).await?;
     Ok(())
-}
-
-fn id_for(kind: &str, calculation: &str) -> String {
-    Uuid::new_v5(
-        &Uuid::NAMESPACE_URL,
-        format!("{kind}:{calculation}").as_bytes(),
-    )
-    .to_string()
 }

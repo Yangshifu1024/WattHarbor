@@ -1,5 +1,6 @@
 //! 按持久任务计算费用，冻结计费输入和待入账结果。
 
+mod bill;
 mod campaign;
 mod delivery;
 mod pricing;
@@ -14,9 +15,10 @@ use backend_infra::mysql::begin_read_committed;
 use serde::Serialize;
 use serde_json::json;
 use sqlx::{MySql, MySqlPool, Transaction, types::Json};
-use time::{Date, Month, Time};
+use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
 use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use self::{pricing::Fee, source::Source};
 
@@ -95,7 +97,8 @@ async fn run_batch(pool: &MySqlPool) -> (usize, Result<()>) {
     let (saved, first) = delivery::run(pool).await;
     let calculation = prepare(pool).await;
     let (created, last) = delivery::run(pool).await;
-    (saved + created, first.and(calculation).and(last))
+    let bills = bill::recover(pool).await;
+    (saved + created, first.and(calculation).and(last).and(bills))
 }
 
 /// 每批至多计算 50 笔。已冻结的结果由入账扫描继续消费。
@@ -283,6 +286,19 @@ fn is_charge_number(order: &str) -> bool {
         .and_then(|month| Date::from_calendar_date(year, month, field(6, 8)).ok())
         .is_some()
         && Time::from_hms(field(8, 10), field(10, 12), field(12, 14)).is_ok()
+}
+
+fn event_id_for(kind: &str, identity: &str) -> String {
+    Uuid::new_v5(
+        &Uuid::NAMESPACE_URL,
+        format!("{kind}:{identity}").as_bytes(),
+    )
+    .to_string()
+}
+
+fn utc_now() -> PrimitiveDateTime {
+    let utc = OffsetDateTime::now_utc();
+    PrimitiveDateTime::new(utc.date(), utc.time())
 }
 
 #[cfg(test)]
