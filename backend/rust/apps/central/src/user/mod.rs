@@ -3,6 +3,7 @@
 mod bills;
 mod cards;
 mod coupons;
+mod faults;
 mod feedback;
 mod invoice;
 mod nickname;
@@ -137,6 +138,15 @@ pub fn router(
         .route("/api/v1/user/bills/{id}/read", post(bills::mark))
         .route("/api/v1/user/coupons", get(coupons::available))
         .route("/api/v1/user/coupon/my", get(coupons::owned))
+        .route(
+            "/api/v1/user/device/report-fault",
+            post(faults::report).layer(DefaultBodyLimit::max(64 << 10)),
+        )
+        .route("/api/v1/user/device/fault-reports", get(faults::list))
+        .route(
+            "/api/v1/user/device/fault-reports/{id}/history",
+            get(faults::history),
+        )
         .route("/api/v1/user/invoice/my", get(invoice::list))
         .route(
             "/api/v1/user/invoice/apply",

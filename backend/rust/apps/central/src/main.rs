@@ -6,6 +6,7 @@ mod audit;
 mod card;
 mod charging;
 mod discovery;
+mod faults;
 mod feedback;
 mod jwt;
 mod marketing;
