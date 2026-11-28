@@ -201,7 +201,7 @@ pub(super) async fn advance(
     };
     let result = match input.outcome {
         Outcome::Retry => sqlx::query("UPDATE card_event_delivery SET attempts = attempts + 1, \
-            next_attempt_at = TIMESTAMPADD(SECOND, 5, UTC_TIMESTAMP(3)), last_error = ? WHERE event_key = ?")
+            next_attempt_at = TIMESTAMPADD(SECOND, 5, UTC_TIMESTAMP(3)), last_error = ? WHERE event_key = ? AND status = 'pending'")
             .bind(input.error).bind(input.event_key).execute(&pool).await,
         Outcome::Done => sqlx::query("UPDATE card_event_delivery SET status = 'done', last_error = NULL WHERE event_key = ?")
             .bind(input.event_key).execute(&pool).await,

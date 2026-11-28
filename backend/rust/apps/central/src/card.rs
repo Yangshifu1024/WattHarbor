@@ -2,6 +2,7 @@
 
 pub(crate) mod management;
 mod swipe;
+pub(crate) use swipe::run;
 
 use axum::{
     Extension, Router,

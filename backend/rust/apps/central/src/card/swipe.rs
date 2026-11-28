@@ -1,5 +1,6 @@
 //! 在线刷卡请求校验、设备条件及扣款结果重放。
 
+mod delivery;
 mod repo;
 mod start;
 
@@ -12,11 +13,15 @@ use axum::{
     response::Response,
     routing::post,
 };
-use backend_infra::http::{RequestId, authenticate, bad_request, respond, token_digest};
+use backend_infra::{
+    http::{RequestId, authenticate, bad_request, respond, token_digest},
+    service_client::Client,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::MySqlPool;
 use time::{Duration, OffsetDateTime};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     charging::pricing::{Catalogue, CheckoutError},
@@ -74,6 +79,39 @@ enum Error {
     Wallet(#[from] wallet::Error),
     #[error(transparent)]
     Number(#[from] snowflake::Error),
+}
+
+impl Error {
+    fn declined(&self) -> Option<bool> {
+        match self {
+            Self::Declined(insufficient) => Some(*insufficient),
+            Self::Expired
+            | Self::Offline
+            | Self::Paused
+            | Self::NoPricing
+            | Self::Storage(sqlx::Error::RowNotFound) => Some(false),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) async fn run(
+    db: MySqlPool,
+    discovery: Discovery,
+    catalogue: Catalogue,
+    gateway: Client,
+    stop: CancellationToken,
+) -> anyhow::Result<()> {
+    delivery::run(
+        Service {
+            db,
+            discovery,
+            catalogue,
+        },
+        gateway,
+        stop,
+    )
+    .await
 }
 
 pub(super) fn router(

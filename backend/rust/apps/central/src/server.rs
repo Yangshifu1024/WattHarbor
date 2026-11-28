@@ -26,7 +26,7 @@ use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
-    admin, charging,
+    admin, card, charging,
     charging::pricing::Catalogue,
     discovery::Discovery,
     jwt::Jwt,
@@ -259,10 +259,10 @@ pub async fn run(config: Config) -> Result<()> {
         ))
         .layer(middleware::from_fn(trace));
     let internal_routes = checks
-        .merge(crate::card::internal_router(
+        .merge(card::internal_router(
             db.clone(),
-            discovery,
-            catalogue,
+            discovery.clone(),
+            catalogue.clone(),
             &config.service_token,
         ))
         .merge(charging::internal_router(db.clone(), &config.service_token))
@@ -308,6 +308,13 @@ pub async fn run(config: Config) -> Result<()> {
     if let Some((gateway, ready)) = gateway.zip(sync_ready) {
         services.spawn(auto_stop.run(stop.clone()));
         services.spawn(charging::run_billing(db.clone(), stop.clone()));
+        services.spawn(card::run(
+            db.clone(),
+            discovery,
+            catalogue,
+            gateway.clone(),
+            stop.clone(),
+        ));
         services.spawn(charging::run_sync(db.clone(), gateway, ready, stop.clone()));
         if refunds.enabled() {
             services.spawn(refunds.run(stop.clone()));
