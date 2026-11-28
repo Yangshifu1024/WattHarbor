@@ -8,10 +8,9 @@ use axum::{
 };
 use backend_infra::http::{RequestId, respond};
 use serde_json::{Value, json};
-use time::{OffsetDateTime, UtcDateTime, format_description::well_known::Rfc3339};
 
 use super::{Service, bad_request, failure, require_permission};
-use crate::{paging, payments::view};
+use crate::{database_time::parse, paging, payments::view};
 
 pub(super) async fn list(
     State(service): State<Service>,
@@ -45,13 +44,17 @@ pub(super) async fn list(
     {
         return bad_request(&id, "支付单号、用途、支付方式或支付状态无效");
     }
-    let bounds = (
-        parse_date(&query("created_from")),
-        parse_date(&query("created_to")),
-    );
+    let bounds = (parse(&query("created_from")), parse(&query("created_to")));
     let (Ok(from), Ok(to)) = bounds else {
         return bad_request(&id, "时间格式须为 ISO 8601，且在有效日期范围内");
     };
+    if [from, to]
+        .into_iter()
+        .flatten()
+        .any(|value| !(1000..=9999).contains(&value.year()))
+    {
+        return bad_request(&id, "时间格式须为 ISO 8601，且在有效日期范围内");
+    }
     if let (Some(from), Some(to)) = (from, to)
         && from > to
     {
@@ -87,18 +90,4 @@ pub(super) async fn list(
             )
         }
     }
-}
-
-fn parse_date(value: &str) -> Result<Option<UtcDateTime>, ()> {
-    if value.is_empty() {
-        return Ok(None);
-    }
-    let utc = OffsetDateTime::parse(value, &Rfc3339)
-        .map_err(|_| ())?
-        .checked_to_utc()
-        .ok_or(())?;
-    (1000..=9999)
-        .contains(&utc.year())
-        .then_some(Some(utc))
-        .ok_or(())
 }

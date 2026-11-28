@@ -1,17 +1,17 @@
 //! 在线计量只用于展示，沿用冻结套餐和确定的报价规则预估费用。
 
-use std::time::Duration as Timeout;
+use std::{collections::HashMap, time::Duration as Timeout};
 
 use backend_infra::service_client::Client;
 use serde::{Deserialize, Serialize};
-use sqlx::{MySqlPool, types::Json};
+use sqlx::{MySql, MySqlPool, QueryBuilder, types::Json};
 use time::{Duration, OffsetDateTime};
 use tokio::time::{Instant, timeout_at};
 
 use super::{
-    end::segments::observe,
-    evidence::{self, Target},
-    pricing::{self, Offer, RuleSpec},
+    end::segments::{Observation, observe},
+    evidence::{self, MAX_BATCH, Target},
+    pricing::{self, Meter, Offer, RuleSpec},
 };
 
 const UNAVAILABLE: &str = "设备计量暂不可读取";
@@ -47,7 +47,16 @@ struct Rule {
     spec: RuleSpec,
 }
 
-/// 查询一笔已授权订单的心跳。依赖失败保留之前已读取的展示数据。
+pub(crate) struct TargetOrder<'a> {
+    pub id: u64,
+    pub device: &'a str,
+    pub port: u8,
+    pub started_at: OffsetDateTime,
+}
+
+type ResultView = (Option<Live>, &'static str);
+
+/// 查询一笔已授权订单的心跳。
 pub(crate) async fn read(
     pool: &MySqlPool,
     gateway: Option<&Client>,
@@ -55,59 +64,122 @@ pub(crate) async fn read(
     device: &str,
     port: u8,
     start: OffsetDateTime,
-) -> (Option<Live>, &'static str) {
+) -> ResultView {
+    read_batch(
+        pool,
+        gateway,
+        &[TargetOrder {
+            id,
+            device,
+            port,
+            started_at: start,
+        }],
+    )
+    .await
+    .pop()
+    .expect("单笔查询保留一个结果")
+}
+
+/// 每批最多取 20 笔订单的心跳，再按已取得计量的订单一次读取冻结方案和卡购买信息。
+pub(crate) async fn read_batch(
+    pool: &MySqlPool,
+    gateway: Option<&Client>,
+    orders: &[TargetOrder<'_>],
+) -> Vec<ResultView> {
+    let mut results: Vec<ResultView> = orders.iter().map(|_| (None, UNAVAILABLE)).collect();
     let Some(gateway) = gateway else {
-        return (None, UNAVAILABLE);
+        return results;
     };
     let now = OffsetDateTime::now_utc();
     let deadline = Instant::now() + Timeout::from_secs(4);
-    let targets = [Target {
-        device_id: device,
-        port_no: port,
-        started_at: start,
-        after_id: 0,
-    }];
-    let page = match timeout_at(deadline, evidence::read(gateway, &targets)).await {
-        Ok(Ok(mut pages)) => pages.pop().expect("已校验证据页数量"),
-        Ok(Err(cause)) => {
-            tracing::warn!(%cause, "读取充电中计量证据失败");
-            return (None, UNAVAILABLE);
+    let mut priced = Vec::new();
+    for (batch, orders) in orders.chunks(MAX_BATCH).enumerate() {
+        let targets: Vec<_> = orders
+            .iter()
+            .map(|order| Target {
+                device_id: order.device,
+                port_no: order.port,
+                started_at: order.started_at,
+                after_id: 0,
+            })
+            .collect();
+        let pages = match timeout_at(deadline, evidence::read(gateway, &targets)).await {
+            Ok(Ok(pages)) => pages,
+            Ok(Err(cause)) => {
+                tracing::warn!(%cause, "读取充电中计量证据失败");
+                continue;
+            }
+            Err(_) => break,
+        };
+        for (index, (order, page)) in orders.iter().zip(pages).enumerate() {
+            let Some(Observation { meter, charged_mwh }) = observe(
+                order.started_at,
+                now,
+                order.device,
+                order.port,
+                &page.samples,
+            ) else {
+                continue;
+            };
+            let index = batch * MAX_BATCH + index;
+            results[index] = (
+                Some(Live {
+                    at: meter.ended_at,
+                    stale: now - meter.ended_at > Duration::seconds(30),
+                    kwh: f64::from(charged_mwh) / 1_000_000.0,
+                    seconds: meter.charged_seconds,
+                    fee: None,
+                    fee_unavailable: if page.complete {
+                        ""
+                    } else {
+                        "计量证据超过范围，费用待结算"
+                    },
+                }),
+                "",
+            );
+            if page.complete {
+                priced.push((index, order.id, meter));
+            }
         }
-        Err(_) => return (None, UNAVAILABLE),
-    };
-    let Some(input) = observe(start, now, device, port, &page.samples) else {
-        return (None, UNAVAILABLE);
-    };
-    let meter = input.meter;
-    let mut live = Live {
-        at: meter.ended_at,
-        stale: now - meter.ended_at > Duration::seconds(30),
-        kwh: f64::from(input.charged_mwh) / 1_000_000.0,
-        seconds: meter.charged_seconds,
-        fee: None,
-        fee_unavailable: "",
-    };
-    if !page.complete {
-        live.fee_unavailable = "计量证据超过范围，费用待结算";
-        return (Some(live), "");
     }
-    let inputs = timeout_at(deadline, price_inputs(pool, id)).await;
-    let (frozen, card) = match inputs {
-        Ok(Ok(values)) => values,
-        Ok(Err(cause)) => {
-            tracing::warn!(%cause, "读取实时估算的冻结价格失败");
-            return (Some(live), UNAVAILABLE);
+    if priced.is_empty() {
+        return results;
+    }
+    let ids: Vec<_> = priced.iter().map(|(_, id, _)| *id).collect();
+    match timeout_at(deadline, price_inputs(pool, &ids)).await {
+        Ok(Ok((snapshots, cards))) => {
+            for (index, id, meter) in priced {
+                let view = results[index].0.as_mut().expect("只对已读取计量的订单估费");
+                apply_price(view, &meter, snapshots.get(&id), cards.get(&id).copied());
+            }
         }
-        Err(_) => return (Some(live), UNAVAILABLE),
-    };
+        failed => {
+            if let Ok(Err(cause)) = failed {
+                tracing::warn!(%cause, "读取实时估算的冻结价格失败");
+            }
+            for (index, _, _) in priced {
+                results[index].1 = UNAVAILABLE;
+            }
+        }
+    }
+    results
+}
+
+fn apply_price(
+    live: &mut Live,
+    meter: &Meter,
+    frozen: Option<&Frozen>,
+    card: Option<CardPurchase>,
+) {
     let Some(Frozen {
         rule,
-        offer: Some(mut offer),
+        offer: Some(original_offer),
     }) = frozen
     else {
         live.fee_unavailable = "缺少订单计费快照";
-        return (Some(live), "");
+        return;
     };
+    let mut offer = original_offer.clone();
     if let Some((paid, minutes)) = card {
         let original = offer.price_cents;
         if original <= 0
@@ -116,7 +188,7 @@ pub(crate) async fn read(
             || paid / original > i64::from(u16::MAX)
         {
             live.fee_unavailable = "刷卡购买记录待确认";
-            return (Some(live), "");
+            return;
         }
         offer.purchase_count = (paid / original) as u16;
         offer.price_cents = paid;
@@ -126,7 +198,7 @@ pub(crate) async fn read(
         .spec
         .scheme
         .as_ref()
-        .and_then(|scheme| pricing::price(scheme, &offer, &meter).ok())
+        .and_then(|scheme| pricing::price(scheme, &offer, meter).ok())
     {
         Some(fee) => {
             live.fee = Some(Fee {
@@ -137,29 +209,38 @@ pub(crate) async fn read(
         }
         None => live.fee_unavailable = "计量不足以计算当前费用",
     }
-    (Some(live), "")
 }
 
 type CardPurchase = (i64, u16);
 
 async fn price_inputs(
     pool: &MySqlPool,
-    id: u64,
-) -> Result<(Option<Frozen>, Option<CardPurchase>), sqlx::Error> {
-    let raw: Option<Json<serde_json::Value>> = sqlx::query_scalar(
-        "SELECT pricing_snapshot FROM charge_order_pricing WHERE charge_order_id = ?",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await?;
-    let card: Option<CardPurchase> = sqlx::query_as(
-        "SELECT paid_cents, purchased_minutes FROM card_charge WHERE charge_order_id = ?",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await?;
+    ids: &[u64],
+) -> Result<(HashMap<u64, Frozen>, HashMap<u64, CardPurchase>), sqlx::Error> {
+    let mut snapshots = QueryBuilder::<MySql>::new(
+        "SELECT charge_order_id,pricing_snapshot FROM charge_order_pricing WHERE charge_order_id IN (",
+    );
+    let mut cards = QueryBuilder::<MySql>::new(
+        "SELECT charge_order_id,paid_cents,purchased_minutes FROM card_charge WHERE charge_order_id IN (",
+    );
+    for query in [&mut snapshots, &mut cards] {
+        let mut list = query.separated(",");
+        for &id in ids {
+            list.push_bind(id);
+        }
+        query.push(")");
+    }
+    let snapshots: Vec<(u64, Json<serde_json::Value>)> =
+        snapshots.build_query_as().fetch_all(pool).await?;
+    let cards: Vec<(u64, i64, u16)> = cards.build_query_as().fetch_all(pool).await?;
     Ok((
-        raw.and_then(|Json(value)| serde_json::from_value(value).ok()),
-        card,
+        snapshots
+            .into_iter()
+            .filter_map(|(id, Json(raw))| serde_json::from_value(raw).ok().map(|value| (id, value)))
+            .collect(),
+        cards
+            .into_iter()
+            .map(|(id, paid, minutes)| (id, (paid, minutes)))
+            .collect(),
     ))
 }

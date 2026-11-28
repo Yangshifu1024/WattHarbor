@@ -4,7 +4,7 @@ use serde::Serialize;
 use sqlx::{MySql, MySqlPool, QueryBuilder, Row};
 use time::{OffsetDateTime, PrimitiveDateTime, UtcDateTime};
 
-use crate::paging::Page;
+use crate::{database_time::mysql_date, paging::Page};
 
 // 内部流程状态保留关闭与失败，展示状态以实际到账、退款金额优先派生。
 const STATUS: &str = "CASE WHEN p.paid_cents>0 AND p.refunded_cents>=p.paid_cents THEN 'refunded'
@@ -128,13 +128,4 @@ pub(crate) async fn list(
         .fetch_all(db)
         .await?;
     Ok((items, total))
-}
-
-// 与 Go 驱动相同，向 MySQL 绑定含完整小数位的 UTC 时间字符串。
-fn mysql_date(value: UtcDateTime) -> String {
-    let (hour, minute, second, nanos) = value.as_hms_nano();
-    format!(
-        "{} {hour:02}:{minute:02}:{second:02}.{nanos:09}",
-        value.date()
-    )
 }

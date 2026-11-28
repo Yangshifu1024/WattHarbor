@@ -5,6 +5,7 @@ mod announcements;
 mod audit;
 mod card;
 mod charging;
+mod database_time;
 mod discovery;
 mod faults;
 mod feedback;
