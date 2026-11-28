@@ -10,6 +10,7 @@ mod phone;
 mod repo;
 mod session;
 mod stop;
+mod wallet_view;
 mod wechat;
 
 use std::sync::Arc;
@@ -136,6 +137,10 @@ pub fn router(
             get(order_curve::historical),
         )
         .route("/api/v1/user/charge/{order_no}", get(order_detail::detail))
+        .route("/api/v1/user/wallet/balance", get(wallet_view::balance))
+        .route("/api/v1/user/wallet/txns", get(wallet_view::transactions))
+        .route("/api/v1/user/wallet/recharges", get(wallet_view::recharges))
+        .route("/api/v1/user/wallet/refunds", get(wallet_view::refunds))
         .with_state(Service {
             db,
             cache,
