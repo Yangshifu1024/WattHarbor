@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Duration};
+use std::{collections::VecDeque, future::pending, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use clap::value_parser;
@@ -26,10 +26,11 @@ mod charging;
 mod control;
 mod health;
 mod settings;
+mod terminal;
 use cards::Cards;
 use charging::state::{Identity, SaveError, SavedBoard, StateFile};
 use charging::{Charging, LocalStart, Scenario};
-use control::{Event, Request};
+use control::{Event, Request, TerminalStatus};
 use health::Health;
 use settings::Settings;
 
@@ -87,6 +88,9 @@ pub struct Args {
     /// 本地控制的环回地址，空字符串关闭，`--once` 模式无需监听。
     #[arg(long, default_value = "127.0.0.1:9190")]
     control: String,
+    /// 在终端显示设备状态及操作菜单。
+    #[arg(long, conflicts_with = "once")]
+    tui: bool,
     /// Rust 状态文件，用于恢复设备、活动订单和待确认的结束及故障帧。
     #[arg(long)]
     state_file: Option<PathBuf>,
@@ -125,6 +129,10 @@ struct Board {
     heartbeat: Frame,
     /// 收到 A6 前的初始心跳间隔。
     heartbeat_period: Duration,
+    /// 终端接管标准输出时停止会话日志。
+    tui: bool,
+    /// 仅在 TUI 模式保存的最近会话事件。
+    log: VecDeque<String>,
     /// 最近一次平台校时和配对的单调时钟。
     clock: Option<(OffsetDateTime, Instant)>,
     /// 退避及主动断开的等待时间。
@@ -182,6 +190,8 @@ impl Board {
             heartbeat: idle_heartbeat(&identity.wire(), None)?,
             identity,
             heartbeat_period: Duration::from_secs(u64::from(args.heartbeat_seconds)),
+            tui: args.tui,
+            log: VecDeque::new(),
             clock: None,
             reconnect_after: Duration::from_secs(u64::from(args.reconnect_after_seconds)),
             fault_after: Duration::from_secs(u64::from(args.fault_after_seconds)),
@@ -212,7 +222,11 @@ impl Board {
         let reply = register_reply(&response)?;
         ensure!(reply.status == 0, "网关拒绝注册，状态码 {}", reply.status);
         self.clock = Some((reply.server_time, Instant::now()));
-        println!("DC589 已注册，平台时间 {}", reply.server_time);
+        if !self.tui {
+            println!("DC589 已注册，平台时间 {}", reply.server_time);
+        } else {
+            self.log_event(format!("已注册 · 平台时间 {}", reply.server_time));
+        }
         send(&mut wire, time_request()).await?;
         if !once && self.charging.scenario == Scenario::Silent {
             while let Some(request) = input.recv().await {
@@ -267,6 +281,7 @@ impl Board {
                     let frame = frame?;
                     match frame.command {
                         _ if !once && reboot_requested(&frame) => {
+                            self.log_event("收到平台复位指令".to_owned());
                             self.charging.restart(Instant::now())?;
                             self.checkpoint().await?;
                             self.send_end_reports(&mut wire).await?;
@@ -305,6 +320,7 @@ impl Board {
                             ensure!(frame.session == [0; 6], "A9 会话号不匹配");
                             self.clock = Some((time_reply(&frame)?, Instant::now()));
                             synchronized_time = true;
+                            self.log_event("已采用平台校时".to_owned());
                         }
                         START_CHARGE if !once => {
                             let now = Instant::now();
@@ -313,6 +329,7 @@ impl Board {
                             if changed {
                                 // 断电后重发 B7 时必须能找到这次授权，再回复 B8。
                                 self.checkpoint().await?;
+                                self.log_event(format!("端口 {} 已启动", reply.data[1]));
                             }
                             send(&mut wire, reply).await?;
                             ports_changed = changed;
@@ -322,6 +339,7 @@ impl Board {
                             if changed {
                                 // 把结束状态及原始 BB 一并保存，再发送 BA 和 BB。
                                 self.checkpoint().await?;
+                                self.log_event(format!("端口 {} 已停机", reply.data[1]));
                             }
                             send(&mut wire, reply).await?;
                             ports_changed = changed;
@@ -598,14 +616,30 @@ impl Board {
                     }
                     effect => effect,
                 };
-                let _ = request.reply.send(Ok(self.charging.snapshot(
+                let mut snapshot = self.charging.snapshot(
                     online && !matches!(effect, ControlEffect::Disconnect | ControlEffect::Restart),
                     period,
                     now,
                     self.health.sensors,
                     &self.cards,
                     &self.settings,
-                )));
+                );
+                if self.tui {
+                    snapshot.terminal = TerminalStatus {
+                        board_id: self.identity.board_id.clone(),
+                        starts: self.charging.pending_start.len(),
+                        ends: self.charging.pending.len(),
+                        faults: self
+                            .health
+                            .faults
+                            .queues
+                            .values()
+                            .map(|queue| queue.frames.len())
+                            .sum(),
+                        log: self.log.iter().cloned().collect(),
+                    };
+                }
+                let _ = request.reply.send(Ok(snapshot));
                 effect
             }
             Err(error) => {
@@ -613,6 +647,16 @@ impl Board {
                 ControlEffect::None
             }
         })
+    }
+
+    /// 终端只保留最近 200 条会话事件。
+    fn log_event(&mut self, message: String) {
+        if self.tui {
+            if self.log.len() == 200 {
+                self.log.pop_front();
+            }
+            self.log.push_back(message);
+        }
     }
 
     /// 将当前读数转换为秒精度的设备时钟。首次联网前使用系统时间。
@@ -705,10 +749,17 @@ impl Board {
             if error.is::<SaveError>() {
                 return Err(error);
             }
-            eprintln!(
-                "DC589 连接结束，{} 秒后重连：{error:#}",
-                self.reconnect_after.as_secs()
-            );
+            if !self.tui {
+                eprintln!(
+                    "DC589 连接结束，{} 秒后重连：{error:#}",
+                    self.reconnect_after.as_secs()
+                );
+            } else {
+                self.log_event(format!(
+                    "{} 秒后重连 · {error:#}",
+                    self.reconnect_after.as_secs()
+                ));
+            }
             let delay = sleep(self.reconnect_after);
             tokio::pin!(delay);
             let mut meter = interval(Duration::from_secs(1));
@@ -781,16 +832,28 @@ pub async fn run(gateway: &str, once: bool, args: &Args) -> Result<()> {
             .await
             .context("等待注册、校时和心跳确认超时")?;
     }
-    if args.control.is_empty() {
-        board.checkpoint().await?;
-        return board.recover(gateway, &mut rx).await;
-    }
-    let listener = control::bind(&args.control).await?;
+    let listener = if args.control.is_empty() {
+        None
+    } else {
+        Some(control::bind(&args.control).await?)
+    };
     board.checkpoint().await?;
-    println!("DC589 控制接口监听 {}", listener.local_addr()?);
+    if !args.tui
+        && let Some(listener) = &listener
+    {
+        println!("DC589 控制接口监听 {}", listener.local_addr()?);
+    }
     tokio::select! {
         result = board.recover(gateway, &mut rx) => result,
-        result = control::serve(listener, tx) => result,
+        result = async {
+            match listener {
+                Some(listener) => control::serve(listener, tx.clone()).await,
+                None => pending().await,
+            }
+        } => result,
+        result = async {
+            if args.tui { terminal::run(tx.clone()).await } else { pending().await }
+        } => result,
     }
 }
 

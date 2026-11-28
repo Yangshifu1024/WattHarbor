@@ -200,7 +200,15 @@ B0 接收完整和精简两种查询。B1 与 A4 共用状态和计量编码，�
 
 启用状态文件时，发送前持久化活动订单和原始 B4。重连会重发相同字节，匹配端口的 B5 成功确认后才移除。旧 Go 快照支持导入本地活动订单和单端口待确认 B4。当前 Go Gateway 仍跳过 B4，兼容报文、强制重启重发及错误确认使用真实 TCP 测试夹具验证。[TCP 测试](../../../backend/rust/apps/simulator/tests/tcp_charging.rs)
 
-待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及模拟器的 TUI 和开发脚本接入。
+### 终端与开发脚本实施记录
+
+Rust Simulator 的 `--tui` 提供端口、卡片、参数、待确认报告与日志视图。使用 `Tab` 切页，`m` 打开操作菜单，方向键选择，`Enter` 打开事件草稿并再次提交，`Esc` 返回，`q` 退出。事件草稿沿用本地 HTTP 的 JSON 字段，支持粘贴和 `Ctrl+U` 清空。终端与 HTTP 控制并行使用同一设备队列，退出或信号取消时恢复终端。[终端实现](../../../backend/rust/apps/simulator/src/dc589/terminal.rs)
+
+现有脚本增加 `node scripts/dev/simulator.mjs --rust --number 1`。它根据终端是否可用选择交互模式，按实例使用原有控制端口及独立 Rust 状态文件，首次运行可导入对应 Go 状态。[启动脚本](../../../scripts/dev/simulator.mjs)
+
+Linux 伪终端测试验证切页、打开菜单、粘贴并提交调功率事件，通过 HTTP 核对结果并确认退出后终端模式已恢复。以无界面方式启动 2 号实例，验证控制端口及独立状态文件。Windows GNU 目标通过编译检查。
+
+待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及 Gateway 和 Central 的业务迁移。
 
 ## 实施顺序
 

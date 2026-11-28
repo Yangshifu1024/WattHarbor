@@ -26,11 +26,11 @@ impl Default for Cards {
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct CardStatus {
     /// 平台报告卡是否有效。
-    valid: bool,
+    pub(super) valid: bool,
     /// 卡余额，单位 0.1 元。
-    balance_tenths: u16,
+    pub(super) balance_tenths: u16,
     /// 最近状态是否源于 BD 刷卡拒绝。
-    denied: bool,
+    pub(super) denied: bool,
 }
 
 impl Cards {

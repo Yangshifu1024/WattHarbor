@@ -1,8 +1,8 @@
 // 前台启动 DC589 模拟器实例。模拟器是交互进程，不在后台重复拉起；
 // 编译产物统一落 bin/（已在 .gitignore），.tmp 只留运行期状态文件。
-// 用法：node scripts/dev/simulator.mjs [--number 1|2] [--ports 1-20] [--device-id 16位十进制]
+// 用法：node scripts/dev/simulator.mjs [--rust] [--number 1|2] [--ports 1-20] [--device-id 16位十进制]
 import { spawnSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { join } from 'node:path';
@@ -15,6 +15,7 @@ const { values } = parseArgs({
     number: { type: 'string', default: '1' },
     ports: { type: 'string', default: '2' },
     'device-id': { type: 'string', default: '' },
+    rust: { type: 'boolean', default: false },
   },
 });
 const number = Number(values.number);
@@ -39,6 +40,31 @@ if (!/^\d{16}$/.test(deviceId)) {
 }
 
 mkdirSync(join(ROOT, '.tmp'), { recursive: true });
+
+// 控制口按实例错开，Go 与 Rust 各自使用独立状态文件。
+const control = `127.0.0.1:${9189 + number}`;
+const state = join(ROOT, '.tmp', `simulator-${number}-${deviceId}.json`);
+if (values.rust) {
+  const rustState = join(ROOT, '.tmp', `simulator-rust-${number}-${deviceId}.json`);
+  const flags = [
+    '--board-id', deviceId, '--ports', String(ports), '--control', control, '--state-file', rustState,
+  ];
+  if (!existsSync(rustState) && existsSync(state)) {
+    flags.push('--import-go-state', state);
+  }
+  if (process.stdin.isTTY && process.stdout.isTTY) {
+    flags.push('--tui');
+  }
+  const run = spawnSync('cargo', ['run', '--release', '--locked', '-p', 'simulator', '--', ...flags], {
+    cwd: join(ROOT, 'backend', 'rust'),
+    stdio: 'inherit',
+  });
+  if (run.error) {
+    console.error(run.error.message);
+  }
+  process.exit(run.status ?? 1);
+}
+
 mkdirSync(join(ROOT, 'bin'), { recursive: true });
 const binary = join(ROOT, 'bin', `simulator-dc589-${number}${IS_WINDOWS ? '.exe' : ''}`);
 
@@ -49,10 +75,6 @@ if (build.status !== 0) {
   process.exit(1);
 }
 
-// 控制口按实例错开：1 号 9190、2 号 9191；状态文件按实例与设备区分，
-// 保存进行中的充电与待确认报告，支持进程重启恢复。
-const control = `127.0.0.1:${9189 + number}`;
-const state = join(ROOT, '.tmp', `simulator-${number}-${deviceId}.json`);
 const run = spawnSync(binary, ['-board-id', deviceId, '-ports', String(ports), '-control', control, '-state-file', state], { stdio: 'inherit' });
 if (run.status !== 0) {
   console.error('Simulator stopped with an error. Check the displayed message.');

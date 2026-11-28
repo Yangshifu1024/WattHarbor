@@ -591,6 +591,7 @@ impl Charging {
                 })
                 .collect(),
             heartbeat_seconds: period.as_secs() as u16,
+            terminal: Default::default(),
         }
     }
 

@@ -147,6 +147,24 @@ pub(super) struct Snapshot {
     pub(super) charging: Vec<ChargeView>,
     /// 当前空闲/充电心跳间隔，单位秒。
     pub(super) heartbeat_seconds: u16,
+    /// 终端专用信息，HTTP 响应继续沿用现有 JSON。
+    #[serde(skip)]
+    pub(super) terminal: TerminalStatus,
+}
+
+/// 终端显示的板号、待确认报告和最近会话事件。
+#[derive(Default)]
+pub(super) struct TerminalStatus {
+    /// 当前模拟板号。
+    pub(super) board_id: String,
+    /// 待确认 B4 数量。
+    pub(super) starts: usize,
+    /// 待确认 BB 数量。
+    pub(super) ends: usize,
+    /// 待确认 C0 数量。
+    pub(super) faults: usize,
+    /// 最新的会话日志，不含报文字节和卡号。
+    pub(super) log: Vec<String>,
 }
 
 /// 本地控制的端口状态，保留 Go 的功率字段语义。
@@ -245,22 +263,30 @@ async fn event(
 
 /// 将操作交给设备循环，并按 Go 接口返回输入错误或设备不可用。
 async fn dispatch(input: &mpsc::Sender<Request>, event: Event) -> (StatusCode, Json<Envelope>) {
-    let exchange = async {
-        let (reply, rx) = oneshot::channel();
-        input.send(Request { event, reply }).await.ok()?;
-        rx.await.ok()
-    };
-    match timeout(REQUEST_TIMEOUT, exchange).await {
-        Ok(Some(Ok(state))) => (
+    match execute(input, event).await {
+        Some(Ok(state)) => (
             StatusCode::OK,
             Json(Envelope {
                 state: Some(state),
                 error: None,
             }),
         ),
-        Ok(Some(Err(err))) => failure(StatusCode::BAD_REQUEST, err),
-        _ => failure(StatusCode::SERVICE_UNAVAILABLE, "设备暂不可用".to_owned()),
+        Some(Err(err)) => failure(StatusCode::BAD_REQUEST, err),
+        None => failure(StatusCode::SERVICE_UNAVAILABLE, "设备暂不可用".to_owned()),
     }
+}
+
+/// 将本地操作排入统一队列。设备结束或超时返回 None。
+pub(super) async fn execute(
+    input: &mpsc::Sender<Request>,
+    event: Event,
+) -> Option<Result<Snapshot, String>> {
+    let exchange = async {
+        let (reply, rx) = oneshot::channel();
+        input.send(Request { event, reply }).await.ok()?;
+        rx.await.ok()
+    };
+    timeout(REQUEST_TIMEOUT, exchange).await.ok().flatten()
 }
 
 /// 生成统一的本地控制错误回复。
@@ -323,6 +349,7 @@ mod tests {
                         )]),
                         charging: Vec::new(),
                         heartbeat_seconds: 60,
+                        terminal: TerminalStatus::default(),
                     }))
                     .is_ok()
             );
