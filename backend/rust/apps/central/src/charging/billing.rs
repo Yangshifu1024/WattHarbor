@@ -1,13 +1,18 @@
 //! 按持久任务计算费用，冻结计费输入和待入账结果。
 
+mod campaign;
+mod delivery;
 mod pricing;
 mod source;
 
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use axum::{Extension, extract::State, http::StatusCode, response::Response};
+use backend_infra::http::{RequestId, respond};
 use backend_infra::mysql::begin_read_committed;
 use serde::Serialize;
+use serde_json::json;
 use sqlx::{MySql, MySqlPool, Transaction, types::Json};
 use time::{Date, Month, Time};
 use tokio::time::{MissedTickBehavior, interval};
@@ -30,6 +35,8 @@ enum Error {
     Storage(#[from] sqlx::Error),
     #[error("计费数据格式不兼容")]
     Json(#[from] serde_json::Error),
+    #[error("结算余额退款失败")]
+    Wallet(#[from] crate::wallet::Error),
 }
 
 #[derive(Serialize)]
@@ -53,13 +60,42 @@ pub(crate) async fn run(pool: MySqlPool, stop: CancellationToken) -> Result<()> 
         tokio::select! {
             biased;
             _ = stop.cancelled() => return Ok(()),
-            result = prepare(&pool) => {
+            (_, result) = run_batch(&pool) => {
                 if let Err(error) = result {
                     tracing::warn!(%error, "计费任务扫描未完成");
                 }
             }
         }
     }
+}
+
+/// 过渡期保留原内部调度入口，与进程任务使用同一加锁及重放逻辑。
+pub(super) async fn dispatch(
+    State(pool): State<MySqlPool>,
+    Extension(id): Extension<RequestId>,
+) -> Response {
+    let (completed, result) = run_batch(&pool).await;
+    let data = json!({"completed":completed});
+    match result {
+        Ok(()) => respond(&id, StatusCode::OK, 0, "ok", data),
+        Err(error) => {
+            tracing::warn!(%error, "计费任务扫描未完成");
+            respond(
+                &id,
+                StatusCode::SERVICE_UNAVAILABLE,
+                5003,
+                "计费任务稍后重试",
+                data,
+            )
+        }
+    }
+}
+
+async fn run_batch(pool: &MySqlPool) -> (usize, Result<()>) {
+    let (saved, first) = delivery::run(pool).await;
+    let calculation = prepare(pool).await;
+    let (created, last) = delivery::run(pool).await;
+    (saved + created, first.and(calculation).and(last))
 }
 
 /// 每批至多计算 50 笔。已冻结的结果由入账扫描继续消费。

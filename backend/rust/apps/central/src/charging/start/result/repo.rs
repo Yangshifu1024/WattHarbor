@@ -8,7 +8,10 @@ use time::PrimitiveDateTime;
 
 use super::StartResult;
 use crate::{
-    charging::lifecycle::{self, Order},
+    charging::{
+        funding,
+        lifecycle::{self, Order},
+    },
     outbox, wallet,
 };
 
@@ -192,27 +195,29 @@ async fn reject(
         if remaining > 0 {
             let refund = format!("CSF{}", result.command_id);
             wallet.refund(tx, remaining, &refund, &reason).await?;
-            let refunded_payment = sqlx::query(
-                "UPDATE payment_order SET refunded_cents = ?, status = 'refunded' \
-                 WHERE id = ? AND biz_type = 'charge' AND biz_id = ? AND user_id = ? AND pay_method = 'balance' AND deleted_at IS NULL",
-            )
-            .bind(paid)
-            .bind(payment.id)
-            .bind(result.charge_order_id)
-            .bind(payment.user)
-            .execute(&mut **tx)
-            .await?;
-            exact_transition(refunded_payment)?;
-            sqlx::query("UPDATE charge_order SET payment_status = 'refunded' WHERE payment_order_id = ? AND user_id = ?")
-                .bind(payment.id).bind(payment.user).execute(&mut **tx).await?;
-            add_refund(
+            if !funding::confirm_balance_refund(
                 tx,
-                payment,
+                payment.id,
+                payment.user,
                 result.charge_order_id,
-                &refund,
-                remaining,
-                &reason,
-                "success",
+                paid,
+                paid,
+            )
+            .await?
+            {
+                return Err(Error::Conflict);
+            }
+            funding::record(
+                tx,
+                funding::Refund {
+                    number: &refund,
+                    payment: payment.id,
+                    user: payment.user,
+                    order: result.charge_order_id,
+                    cents: remaining,
+                    reason: &reason,
+                    status: "success",
+                },
             )
             .await?;
         }
@@ -247,14 +252,17 @@ async fn reject(
         let suffix = hex::encode(&hash.finalize()[..16]);
         let refund = format!("RF{suffix}");
         let event = format!("R{suffix}");
-        add_refund(
+        funding::record(
             tx,
-            payment,
-            result.charge_order_id,
-            &refund,
-            remaining,
-            &reason,
-            "pending",
+            funding::Refund {
+                number: &refund,
+                payment: payment.id,
+                user: payment.user,
+                order: result.charge_order_id,
+                cents: remaining,
+                reason: &reason,
+                status: "pending",
+            },
         )
         .await?;
         outbox::append(tx, &event, "refund_required_stream", json!({
@@ -262,23 +270,6 @@ async fn reject(
             "charge_order_id": result.charge_order_id, "order_no": result.order_no, "amount_cents": remaining,
         })).await?;
     }
-    Ok(())
-}
-
-async fn add_refund(
-    tx: &mut Transaction<'_, MySql>,
-    payment: &Payment,
-    order: u64,
-    refund: &str,
-    cents: i64,
-    reason: &str,
-    status: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO refund_record (refund_no, payment_order_id, user_id, biz_type, biz_id, refund_cents, reason, status, execution_policy, created_month) \
-         VALUES (?, ?, ?, 'charge', ?, ?, ?, ?, 'automatic', UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)",
-    ).bind(refund).bind(payment.id).bind(payment.user).bind(order).bind(cents).bind(reason).bind(status)
-        .execute(&mut **tx).await?;
     Ok(())
 }
 

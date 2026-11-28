@@ -31,6 +31,15 @@ impl Source {
         Ok(serde_json::from_value(self.rule.clone())?)
     }
 
+    pub(super) fn display(&self) -> Result<Display, Error> {
+        if self.rule["spec"]["display"].is_null() {
+            return Ok(Display::default());
+        }
+        Ok(serde_json::from_value(
+            self.rule["spec"]["display"].clone(),
+        )?)
+    }
+
     pub(super) fn fee(&self) -> Result<Fee, Error> {
         let offer: Offer = serde_json::from_value(self.offer.clone())?;
         if let Some(fee) = &self.final_fee {
@@ -47,6 +56,20 @@ impl Source {
         )
         .map_err(Error::Pricing)
     }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(super) struct Display {
+    show_energy: bool,
+    show_power: bool,
+    show_tariff: bool,
+    pub show_fee_split: bool,
+    fee_split_inline: bool,
+    pub show_fee_on_end: bool,
+    show_method: bool,
+    show_rule: bool,
+    hide_unit: bool,
 }
 
 struct Order {

@@ -2,6 +2,7 @@
 
 mod billing;
 mod end;
+mod funding;
 mod lifecycle;
 mod start;
 mod stop;
@@ -45,6 +46,7 @@ pub fn internal_router(db: MySqlPool, token: &str) -> Router {
             "/api/v1/internal/charge-orders/{order_no}/end-result",
             post(end::receive),
         )
+        .route("/api/v1/internal/billing/dispatch", post(billing::dispatch))
         .route_layer(middleware::from_fn_with_state(
             token_digest(token),
             authenticate,
