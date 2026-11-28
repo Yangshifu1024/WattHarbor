@@ -83,8 +83,31 @@ impl Client {
             .await
             .map_err(reqwest::Error::without_url)
             .context("内部服务响应无法解码")?;
-        ensure!(envelope.code == 0, "内部服务返回业务错误 {}", envelope.code);
-        envelope.data.context("内部服务响应缺少 data")
+        envelope.into_data()
+    }
+
+    /// 支持需要单独映射 HTTP 状态的接口，并保留其原有响应体上限。
+    pub async fn bounded_json<T: DeserializeOwned>(
+        mut response: Response,
+        max: usize,
+    ) -> Result<T> {
+        ensure!(
+            response.status() == StatusCode::OK,
+            "内部服务返回 HTTP {}",
+            response.status()
+        );
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(reqwest::Error::without_url)?
+        {
+            ensure!(chunk.len() <= max - body.len(), "内部服务响应超长");
+            body.extend_from_slice(&chunk);
+        }
+        let envelope: Envelope<T> =
+            serde_json::from_slice(&body).context("内部服务响应无法解码")?;
+        envelope.into_data()
     }
 
     /// 检查受控内部服务的就绪接口。
@@ -94,5 +117,12 @@ impl Client {
             .status();
         ensure!(status == StatusCode::OK, "内部服务未就绪，HTTP {status}");
         Ok(())
+    }
+}
+
+impl<T> Envelope<T> {
+    fn into_data(self) -> Result<T> {
+        ensure!(self.code == 0, "内部服务返回业务错误 {}", self.code);
+        self.data.context("内部服务响应缺少 data")
     }
 }

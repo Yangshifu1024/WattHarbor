@@ -2,6 +2,7 @@
 
 mod admin;
 mod charging;
+mod discovery;
 mod jwt;
 mod marketing;
 mod migrations;
