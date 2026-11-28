@@ -6,6 +6,7 @@ mod config;
 mod connection;
 mod fault;
 mod frame;
+mod port;
 
 pub use cards::{
     CARD_BALANCE_REPLY, CARD_DENIED, CardStatusReply, card_balance_query, card_status_reply,
@@ -20,6 +21,7 @@ pub use config::{
     ConfigRejected, ConfigTable, POWER_CONTROL, POWER_CONTROL_FAILURE, Parameters, READ_CONFIG,
     SET_CONFIG, config_ack, config_report, config_request, power_control_reply,
 };
+pub use connection::{ALL_PORTS_QUERY, all_ports_reply};
 pub use connection::{
     DeviceIdentity, DeviceTelemetry, HEARTBEAT_ACK, HEARTBEAT_SETTING, HeartbeatSetting,
     RegisterReply, TIME_REPLY, heartbeat_ack, heartbeat_setting, heartbeat_setting_reply,
@@ -29,6 +31,7 @@ pub use connection::{
 pub use connection::{REMOTE_CONTROL, reboot_requested};
 pub use fault::{FAULT, FAULT_ACK, fault_ack, fault_port, fault_report};
 pub use frame::{Frame, FrameError, decode, encode};
+pub use port::{PortChargeReport, SINGLE_PORT_QUERY, single_port_reply};
 
 #[cfg(feature = "tcp")]
 mod codec;

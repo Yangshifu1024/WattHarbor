@@ -188,7 +188,13 @@ Rust 模拟器补齐 `fault`、`silent` 和 `reconnect` 场景。故障场景默
 
 Go 开发栈 S8 通过。模拟器在 5 秒连接和 5 秒退避的设置下反复重新注册，平台保留同一订单，最终由用户停机并完成计费，没有触发零功率误停。[S8 验收脚本](../../../scripts/dev/e2e/scenarios.mjs)
 
-待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及模拟器的 TUI、端口查询与本地启动。
+### 端口查询实施记录
+
+B0 接收完整和精简两种查询。B1 与 A4 共用状态和计量编码，完整回复每帧最多携带十条活动计量，并保留全板活动端口总数。B2 返回 36 字节 B3，活动端口附带原订单、计量、消费类型与档位，未开通端口返回状态码 `0xff`。两类回复都回显请求会话号。[板级编码](../../../backend/rust/crates/protocol-dc589/src/connection.rs) · [单端口编码](../../../backend/rust/crates/protocol-dc589/src/port.rs)
+
+协议测试比对 B3 规范样本并校验 B1 分片，TCP 测试覆盖活动、空闲与不存在的端口，以及精简回复的字段边界。[TCP 测试](../../../backend/rust/apps/simulator/tests/tcp_charging.rs)
+
+待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及模拟器的 TUI 与本地启动。
 
 ## 实施顺序
 

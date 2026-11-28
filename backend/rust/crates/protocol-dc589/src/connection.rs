@@ -16,6 +16,8 @@ pub const HEARTBEAT_SETTING: u8 = 0xa6;
 pub const TIME_REPLY: u8 = 0xa9;
 /// 平台下发复位或升级的 A2。
 pub const REMOTE_CONTROL: u8 = 0xa2;
+/// 平台查询整机各端口状态的 B0。
+pub const ALL_PORTS_QUERY: u8 = 0xb0;
 
 /// 判断 A2 是否为 Go 模拟板接受的复位请求。
 pub fn reboot_requested(frame: &Frame) -> bool {
@@ -139,13 +141,13 @@ pub fn idle_heartbeat(
 ) -> Result<Frame, FrameError> {
     let data = heartbeat_prefix(identity)?;
     match ports {
-        Some(count) if (1..=64).contains(&count) => extended_heartbeat(
+        Some(count) if (1..=64).contains(&count) => Ok(heartbeat_frame(encode_port_telemetry(
             data,
             DeviceTelemetry::default(),
             &[0; 64][..usize::from(count)],
             0,
             &[],
-        ),
+        )?)),
         Some(_) => Err(FrameError::Payload("心跳端口数必须为 1 至 64")),
         None => Ok(heartbeat_frame(data)),
     }
@@ -168,24 +170,69 @@ pub fn port_heartbeats_with_telemetry(
     states: &[u8],
     meters: &[PortMeter],
 ) -> Result<Vec<Frame>, FrameError> {
+    Ok(
+        port_telemetry_packets(heartbeat_prefix(identity)?, device, states, meters)?
+            .into_iter()
+            .map(heartbeat_frame)
+            .collect(),
+    )
+}
+
+/// 生成 B0 对应的 B1。0xFE 请求只返回整机读数及端口状态。
+pub fn all_ports_reply(
+    request: &Frame,
+    device: DeviceTelemetry,
+    states: &[u8],
+    meters: &[PortMeter],
+) -> Result<Vec<Frame>, FrameError> {
+    if request.command != ALL_PORTS_QUERY {
+        return Ok(Vec::new());
+    }
+    let packets = match request.data.as_slice() {
+        [0] => port_telemetry_packets(Vec::new(), device, states, meters)?,
+        [0xfe] => {
+            let mut packets = port_telemetry_packets(Vec::new(), device, states, &[])?;
+            packets[0].pop(); // 精简状态没有充电端口总数。
+            packets
+        }
+        _ => return Ok(Vec::new()),
+    };
+    Ok(packets
+        .into_iter()
+        .map(|data| Frame {
+            command: 0xb1,
+            session: request.session,
+            data,
+        })
+        .collect())
+}
+
+/// A4 与 B1 共用的整机状态及充电端口分片。
+fn port_telemetry_packets(
+    prefix: Vec<u8>,
+    device: DeviceTelemetry,
+    states: &[u8],
+    meters: &[PortMeter],
+) -> Result<Vec<Vec<u8>>, FrameError> {
     let ports = states.len();
     if !(1..=64).contains(&ports) || meters.len() > ports {
-        return Err(FrameError::Payload("A4 端口数"));
+        return Err(FrameError::Payload("A4/B1 端口数"));
     }
     let mut seen = [false; 64];
     for meter in meters {
         let port = usize::from(meter.port);
         if !(1..=ports).contains(&port) || std::mem::replace(&mut seen[port - 1], true) {
-            return Err(FrameError::Payload("A4 充电端口编号"));
+            return Err(FrameError::Payload("A4/B1 充电端口编号"));
         }
     }
-    let prefix = heartbeat_prefix(identity)?;
     if meters.is_empty() {
-        return Ok(vec![extended_heartbeat(prefix, device, states, 0, &[])?]);
+        return Ok(vec![encode_port_telemetry(prefix, device, states, 0, &[])?]);
     }
     meters
         .chunks(10)
-        .map(|chunk| extended_heartbeat(prefix.clone(), device, states, meters.len() as u8, chunk))
+        .map(|chunk| {
+            encode_port_telemetry(prefix.clone(), device, states, meters.len() as u8, chunk)
+        })
         .collect()
 }
 
@@ -199,13 +246,13 @@ fn heartbeat_prefix(identity: &DeviceIdentity<'_>) -> Result<Vec<u8>, FrameError
 }
 
 /// 附加整机信息、端口状态和本帧计量。`charged_total` 是所有分片的总充电端口数。
-fn extended_heartbeat(
+fn encode_port_telemetry(
     mut data: Vec<u8>,
     device: DeviceTelemetry,
     states: &[u8],
     charged_total: u8,
     meters: &[PortMeter],
-) -> Result<Frame, FrameError> {
+) -> Result<Vec<u8>, FrameError> {
     let voltage = device.voltage_v.to_le_bytes();
     let temperature = encode_temperature(device.temperature_c)?;
     data.extend_from_slice(&[
@@ -225,7 +272,7 @@ fn extended_heartbeat(
         data.extend_from_slice(&meter.charged_wh.to_le_bytes());
         data.extend_from_slice(&meter.power_deciwatts.to_le_bytes());
     }
-    Ok(heartbeat_frame(data))
+    Ok(data)
 }
 
 /// 将 -50 至 205 °C 转为 A4 和 C0 共用的单字节温度。

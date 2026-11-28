@@ -748,3 +748,56 @@ async fn configured_band_and_removal_take_effect_on_active_order() {
     let end = receive(&mut stream, 0xbb).await;
     assert_eq!(&end.data[40..44], &[1, 2, 100, 0]);
 }
+
+#[tokio::test]
+async fn all_port_and_single_port_queries_report_the_current_order() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _simulator = Simulator::start(&listener, None, 1500);
+    let mut stream = register(&listener).await;
+    receive(&mut stream, 0xa8).await;
+    let start = wire("EE1BB70102030405060100123456789012340002020000000000000014");
+    stream.send(start.clone()).await.unwrap();
+    receive(&mut stream, 0xb8).await;
+
+    let session = [6, 5, 4, 3, 2, 1];
+    for request in [0xfe, 0] {
+        stream
+            .send(Frame {
+                command: 0xb0,
+                session,
+                data: vec![request],
+            })
+            .await
+            .unwrap();
+        let report = receive(&mut stream, 0xb1).await;
+        assert_eq!(report.session, session);
+        assert_eq!(&report.data[..7], &[0, 220, 0, 75, 2, 1, 0]);
+        if request == 0xfe {
+            assert_eq!(report.data.len(), 7);
+        } else {
+            assert_eq!(&report.data[7..9], &[1, 1]);
+            assert_eq!(&report.data[19..21], &1500_u16.to_le_bytes());
+        }
+    }
+    for (port, status) in [(1, 1), (2, 0), (3, 0xff)] {
+        stream
+            .send(Frame {
+                command: 0xb2,
+                session,
+                data: vec![port],
+            })
+            .await
+            .unwrap();
+        let report = receive(&mut stream, 0xb3).await;
+        assert_eq!(report.session, session);
+        assert_eq!(&report.data[..2], &[port, status]);
+        assert_eq!(report.data.len(), 36);
+        if port == 1 {
+            assert_eq!(&report.data[2..10], &start.data[1..9]);
+            assert_eq!(report.data[23], 2);
+            assert_eq!(&report.data[28..30], &1500_u16.to_le_bytes());
+        } else {
+            assert!(report.data[2..].iter().all(|&byte| byte == 0));
+        }
+    }
+}

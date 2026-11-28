@@ -3,6 +3,7 @@ use std::{path::PathBuf, time::Duration};
 use anyhow::{Context, Result, ensure};
 use clap::value_parser;
 use futures_util::{SinkExt, StreamExt};
+use protocol_dc589::{ALL_PORTS_QUERY, SINGLE_PORT_QUERY, all_ports_reply};
 use protocol_dc589::{
     CARD_BALANCE_REPLY, CARD_DENIED, CHARGE_END_ACK, Codec, FAULT_ACK, Frame, HEARTBEAT_ACK,
     HEARTBEAT_SETTING, POWER_CONTROL, Parameters, READ_CONFIG, SET_CONFIG, START_CHARGE,
@@ -259,6 +260,18 @@ impl Board {
                             self.checkpoint().await?;
                             self.send_end_reports(&mut wire).await?;
                             anyhow::bail!("收到 A2 复位，关闭当前连接");
+                        }
+                        ALL_PORTS_QUERY if !once => {
+                            let (states, meters) = self.charging.telemetry(Instant::now());
+                            for reply in all_ports_reply(&frame, self.health.sensors.telemetry(), &states, &meters)? {
+                                send(&mut wire, reply).await?;
+                            }
+                        }
+                        SINGLE_PORT_QUERY if !once => {
+                            if let [port] = frame.data.as_slice() {
+                                let reply = self.charging.port_report(frame.session, *port, Instant::now(), self.cards.debit_tenths)?;
+                                send(&mut wire, reply).await?;
+                            }
                         }
                         HEARTBEAT_SETTING => {
                             let setting = heartbeat_setting(&frame)?;

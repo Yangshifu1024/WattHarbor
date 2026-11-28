@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use clap::ValueEnum;
 use protocol_dc589::{
-    ChargeEndReport, Frame, FrameError, PortMeter, StartCommand, charge_end, charge_end_ack,
-    start_command, start_reply, stop_command, stop_reply,
+    ChargeEndReport, Frame, FrameError, PortChargeReport, PortMeter, StartCommand, charge_end,
+    charge_end_ack, single_port_reply, start_command, start_reply, stop_command, stop_reply,
 };
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -385,6 +385,37 @@ impl Charging {
             meters.push(active.meter(self.effective_power(port), active.elapsed(now)));
         }
         (states, meters)
+    }
+
+    /// 回应指定端口查询，空闲端口与不存在的端口返回对应状态。
+    pub(super) fn port_report(
+        &self,
+        session: [u8; 6],
+        port: u8,
+        now: Instant,
+        debit_tenths: u8,
+    ) -> Result<Frame, FrameError> {
+        let Some(index) = self.port_index(port) else {
+            return single_port_reply(session, port, 0xff, None);
+        };
+        let active = self.active.get(&port);
+        let fault = self.ports[index].fault;
+        let status = if fault != 0 {
+            fault
+        } else {
+            u8::from(active.is_some())
+        };
+        let report = active.map(|charge| PortChargeReport {
+            meter: charge.meter(self.effective_power(port), charge.elapsed(now)),
+            order: charge.authorization.number,
+            started_at: charge.started_at,
+            mode: charge.authorization.mode,
+            consumer: charge.authorization.consumer,
+            band: charge.band,
+            debit_tenths,
+            card: charge.authorization.card,
+        });
+        single_port_reply(session, port, status, report.as_ref())
     }
 
     /// 判断是否仍有端口充电，供会话选择 15 秒或 60 秒心跳。

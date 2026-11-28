@@ -9,6 +9,7 @@ use protocol_dc589::{ChargingBandReport, charging_band};
 use protocol_dc589::{
     ConfigTable, Parameters, config_ack, config_report, config_request, power_control_reply,
 };
+use protocol_dc589::{PortChargeReport, all_ports_reply, single_port_reply};
 use time::{Date, Duration, Month};
 
 // 由现有 Go DC589 Build* 和 Encode 生成，注册帧同时来自协议规范。
@@ -154,6 +155,62 @@ fn band_report_matches_go_encoder() {
     );
     report.band_after = 6;
     assert!(charging_band(&report).is_err());
+}
+
+#[test]
+fn diagnostic_port_reports_preserve_go_payload_layout() {
+    let query = Frame {
+        command: 0xb0,
+        session: [1; 6],
+        data: vec![0],
+    };
+    let meters: Vec<_> = (1..=11)
+        .map(|port| PortMeter {
+            port,
+            remaining_seconds: 6000,
+            charged_seconds: 600,
+            remaining_wh: 0,
+            charged_wh: 10,
+            power_deciwatts: 1000,
+        })
+        .collect();
+    let reports = all_ports_reply(&query, DeviceTelemetry::default(), &[1; 11], &meters).unwrap();
+    assert_eq!(reports.len(), 2);
+    for report in &reports {
+        assert_eq!(report.command, 0xb1);
+        assert_eq!(report.session, query.session);
+        assert_eq!(&report.data[..5], &[0, 220, 0, 75, 11]);
+        assert_eq!(report.data[16], 11);
+    }
+    assert_eq!(reports[1].data[17], 11);
+
+    let started_at = Date::from_calendar_date(2024, Month::August, 28)
+        .unwrap()
+        .with_hms(2, 0, 0)
+        .unwrap()
+        .assume_utc();
+    let single = single_port_reply(
+        [0; 6],
+        1,
+        1,
+        Some(&PortChargeReport {
+            meter: meters[0].clone(),
+            order: [0; 8],
+            started_at,
+            mode: 0,
+            consumer: 2,
+            band: 1,
+            debit_tenths: 0,
+            card: 0,
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        encode(&single).unwrap(),
+        wire(
+            "EE2CB300000000000001010000000000000000240828100000640000000A00000200000A00E80300000000000006"
+        )
+    );
 }
 
 /// 构造标准注册样本的设备参数，SIM 包含厂商允许的十六进制字符。
