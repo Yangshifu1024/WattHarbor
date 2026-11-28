@@ -1,6 +1,6 @@
 //! 查询边界保留 UTC 时刻与既有 MySQL 参数的小数精度。
 
-use time::{OffsetDateTime, UtcDateTime, format_description::well_known::Rfc3339};
+use time::{OffsetDateTime, UtcDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 pub(crate) fn parse(value: &str) -> Result<Option<UtcDateTime>, ()> {
     if value.is_empty() {
@@ -20,4 +20,11 @@ pub(crate) fn mysql_date(value: UtcDateTime) -> String {
         "{} {hour:02}:{minute:02}:{second:02}.{nanos:09}",
         value.date()
     )
+}
+
+/// 将写入和比较使用的时刻统一为 UTC 毫秒。
+pub(crate) fn utc_millis(instant: OffsetDateTime) -> OffsetDateTime {
+    let utc = instant.to_offset(UtcOffset::UTC);
+    utc.replace_nanosecond(u32::from(utc.millisecond()) * 1_000_000)
+        .expect("毫秒可转换为纳秒")
 }

@@ -25,7 +25,7 @@ use axum::{
 };
 use backend_infra::http::{authenticate, token_digest};
 use sqlx::MySqlPool;
-use time::{OffsetDateTime, UtcOffset};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// 授权只在内部监听端提供，所有已匹配的业务端点统一检查服务令牌。
@@ -80,10 +80,4 @@ fn canonical_uuid(value: &str) -> bool {
 
 fn go_zero_time() -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(-62_135_596_800).expect("Go 零时刻在有效时间范围内")
-}
-
-fn utc_millis(instant: OffsetDateTime) -> OffsetDateTime {
-    let utc = instant.to_offset(UtcOffset::UTC);
-    utc.replace_nanosecond(u32::from(utc.millisecond()) * 1_000_000)
-        .expect("毫秒可转换为纳秒")
 }

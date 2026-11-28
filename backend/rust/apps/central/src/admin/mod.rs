@@ -4,6 +4,7 @@ mod accounts;
 mod announcements;
 mod audit_log;
 mod credentials;
+mod devices;
 mod diagnostics;
 mod faults;
 mod feedback;
@@ -163,6 +164,7 @@ pub fn router(
         .merge(meter_reviews::routes())
         .merge(vendors::routes())
         .merge(stations::routes())
+        .merge(devices::routes())
         .route("/api/v1/admin/audit-logs", get(audit_log::list))
         .route("/api/v1/admin/diagnostics", get(diagnostics::read))
         .route("/api/v1/admin/payment-orders", get(payment_orders::list))

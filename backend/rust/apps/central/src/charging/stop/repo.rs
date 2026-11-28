@@ -130,7 +130,7 @@ async fn insert_cutoff(
     fee: Option<(i64, i64)>,
 ) -> Result<(), sqlx::Error> {
     let at = at.map(|at| {
-        let at = crate::charging::utc_millis(at);
+        let at = crate::database_time::utc_millis(at);
         PrimitiveDateTime::new(at.date(), at.time())
     });
     sqlx::query(

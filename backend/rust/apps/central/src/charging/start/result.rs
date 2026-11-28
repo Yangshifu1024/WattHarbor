@@ -19,7 +19,10 @@ use serde_json::{Value, json};
 use sqlx::MySqlPool;
 use time::OffsetDateTime;
 
-use crate::charging::{canonical_uuid, go_zero_time, utc_millis};
+use crate::{
+    charging::{canonical_uuid, go_zero_time},
+    database_time::utc_millis,
+};
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct StartResult {

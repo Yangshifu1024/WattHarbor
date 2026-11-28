@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 use sqlx::MySqlPool;
 use time::OffsetDateTime;
 
-use super::{go_zero_time, utc_millis};
+use super::go_zero_time;
+use crate::database_time::utc_millis;
 
 #[derive(Deserialize, Serialize)]
 struct EndResult {

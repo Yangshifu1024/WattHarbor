@@ -61,6 +61,13 @@ impl DataScope {
         self.vendors.is_empty() || self.vendors.contains(&id)
     }
 
+    pub(crate) fn allows_device(&self, station: Option<u64>, vendor: Option<u64>) -> bool {
+        (self.stations.is_empty()
+            || station.is_some_and(|station| self.stations.contains(&station)))
+            && (self.vendors.is_empty()
+                || vendor.is_some_and(|vendor| self.vendors.contains(&vendor)))
+    }
+
     pub(crate) fn vendors(&self, query: &mut QueryBuilder<MySql>, column: &'static str) {
         restrict(query, column, &self.vendors);
     }

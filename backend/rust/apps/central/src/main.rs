@@ -6,6 +6,7 @@ mod audit;
 mod card;
 mod charging;
 mod database_time;
+mod device_summaries;
 mod discovery;
 mod faults;
 mod feedback;

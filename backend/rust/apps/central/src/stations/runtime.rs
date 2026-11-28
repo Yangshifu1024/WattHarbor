@@ -1,13 +1,10 @@
 //! 合并 Central 运营状态和 Gateway 的物理状态，保留未知字段。
 
-use std::collections::{HashMap, HashSet};
-
+use crate::device_summaries;
 use backend_infra::service_client::Client;
-use reqwest::{Method, StatusCode};
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde::Serialize;
 use sqlx::{MySql, MySqlPool, QueryBuilder};
 use time::{Duration, OffsetDateTime};
-use tokio::time::{Instant, timeout_at};
 
 pub(super) struct Device {
     pub station: u64,
@@ -31,20 +28,6 @@ pub(super) struct Runtime {
     last_heartbeat_at: Option<OffsetDateTime>,
     online: bool,
     runtime_available: bool,
-}
-
-#[derive(Deserialize)]
-struct Reply {
-    items: Option<Vec<Summary>>,
-}
-
-#[derive(Deserialize)]
-struct Summary {
-    device_id: String,
-    #[serde(default, with = "time::serde::rfc3339::option")]
-    last_heartbeat_at: Option<OffsetDateTime>,
-    available_port_count: Option<u32>,
-    ports: Option<Vec<IgnoredAny>>,
 }
 
 impl Counts {
@@ -92,21 +75,8 @@ pub(super) async fn devices(db: &MySqlPool, ids: &[u64]) -> Result<Vec<Device>, 
 }
 
 pub(super) async fn views(gateway: Option<&Client>, devices: &[Device]) -> Vec<Runtime> {
-    let mut known = HashMap::new();
-    if let Some(gateway) = gateway {
-        let until = Instant::now() + std::time::Duration::from_secs(5);
-        for chunk in devices.chunks(100) {
-            match timeout_at(until, batch(gateway, chunk)).await {
-                Ok(Ok(summaries)) => {
-                    for item in summaries {
-                        known.insert(item.device_id.clone(), item);
-                    }
-                }
-                Ok(Err(cause)) => tracing::debug!(%cause, "站点设备摘要批次不可读"),
-                Err(_) => break,
-            }
-        }
-    }
+    let ids: Vec<_> = devices.iter().map(|device| device.id.as_str()).collect();
+    let known = device_summaries::read(gateway, &ids).await;
     let now = OffsetDateTime::now_utc();
     devices
         .iter()
@@ -138,25 +108,4 @@ pub(super) async fn views(gateway: Option<&Client>, devices: &[Device]) -> Vec<R
             }
         })
         .collect()
-}
-
-async fn batch(gateway: &Client, devices: &[Device]) -> anyhow::Result<Vec<Summary>> {
-    let mut expected: HashSet<_> = devices.iter().map(|device| device.id.as_str()).collect();
-    let query: Vec<_> = devices
-        .iter()
-        .map(|device| ("device_id", device.id.as_str()))
-        .collect();
-    let request = gateway
-        .request(Method::GET, &["api", "v1", "internal", "device-summaries"])
-        .query(&query);
-    let response = Client::send(request).await?;
-    let reply: Reply = Client::bounded_json(response, StatusCode::OK, 2 << 20).await?;
-    let items = reply.items.unwrap_or_default();
-    anyhow::ensure!(
-        items
-            .iter()
-            .all(|item| expected.remove(item.device_id.as_str())),
-        "Gateway 摘要包含重复或未请求的设备",
-    );
-    Ok(items)
 }
