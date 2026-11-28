@@ -283,7 +283,7 @@ impl Board {
                         SET_CONFIG if !once => {
                             let code = match Parameters::decode(&frame.data) {
                                 Ok(parameters) => {
-                                    self.apply_parameters(parameters);
+                                    ports_changed = self.apply_settings(Settings { parameters, ..self.settings }, Instant::now())?;
                                     self.checkpoint().await?;
                                     0
                                 }
@@ -299,7 +299,7 @@ impl Board {
                         POWER_CONTROL if !once => {
                             let (reply, setting) = power_control_reply(&frame, self.settings.remove_power_deciwatts)?;
                             if let Some(value) = setting {
-                                self.settings.remove_power_deciwatts = value;
+                                ports_changed = self.apply_settings(Settings { remove_power_deciwatts: value, ..self.settings }, Instant::now())?;
                                 self.checkpoint().await?;
                             }
                             send(&mut wire, reply).await?;
@@ -329,8 +329,12 @@ impl Board {
                     ensure!(!end_ack_timeout, "结束上报等待 BC 超时");
                     ensure!(!self.health.faults.timed_out(now, REPORT_ACK_TIMEOUT), "故障上报等待 C1 超时");
                     ports_changed = self.charging.complete_due(now)?;
+                    let bands = self.charging.update_bands(now)?;
                     if ports_changed || self.charging.is_charging() {
                         self.checkpoint().await?;
+                    }
+                    for frame in bands {
+                        send(&mut wire, frame).await?;
                     }
                 }
                 Some(request) = input.recv(), if !once => {
@@ -435,12 +439,23 @@ impl Board {
                 })
                 .map_err(|error| error.to_string()),
             Event::Balance { .. } => Err("设备尚未连接".to_owned()),
-            Event::Config { config } => Parameters::from_table(config)
-                .map(|parameters| {
-                    self.apply_parameters(parameters);
-                    ControlEffect::Persist
-                })
-                .map_err(|error| error.to_string()),
+            Event::Config { config } => match Parameters::from_table(config) {
+                Ok(parameters) => {
+                    let finished = self.apply_settings(
+                        Settings {
+                            parameters,
+                            ..self.settings
+                        },
+                        now,
+                    )?;
+                    Ok(if finished {
+                        ControlEffect::Changed { finished }
+                    } else {
+                        ControlEffect::Persist
+                    })
+                }
+                Err(error) => Err(error.to_string()),
+            },
             Event::RequestConfig if online => Ok(ControlEffect::SendFrame {
                 frame: config_request(),
                 persist: false,
@@ -487,11 +502,13 @@ impl Board {
         })
     }
 
-    /// 应用新参数表及其派生的温度阈值和本地刷卡金额。
-    fn apply_parameters(&mut self, parameters: Parameters) {
-        self.settings.parameters = parameters;
+    /// 更新板参数，保留旧参数下已到期的停机结果。
+    fn apply_settings(&mut self, settings: Settings, now: Instant) -> Result<bool> {
+        let finished = self.charging.configure(&settings, now)?;
+        self.settings = settings;
         self.settings
             .apply(&mut self.health.sensors, &mut self.cards);
+        Ok(finished)
     }
 
     /// 同一卡持续贴住只触发一次。B6 可能触发扣款，记录贴卡后只尝试发送一次。

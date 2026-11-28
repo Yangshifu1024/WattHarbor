@@ -14,6 +14,8 @@ use super::control::{ChargeView, PortView, Snapshot};
 use super::health::Sensors;
 use super::settings::Settings;
 pub(super) mod state;
+mod tuning;
+use tuning::{ChargingRules, Detection};
 
 /// 1 mWh 等于 36 个 0.1 W·s。使用纳秒累积保留调功率和插拔发生时的分秒余量。
 const DECIWATT_NANOS_PER_MWH: u128 = 36 * NANOS_PER_SECOND;
@@ -29,7 +31,7 @@ pub(super) enum Scenario {
     ByTime,
     /// 以 B7 授权时间或电量为准，自然结束。
     ByEnergy,
-    /// 到达授权额度后仍等待平台发来 B9。
+    /// 授权额度用尽后继续运行，保留设备侧停机检测。
     StopOnCommand,
     /// 用 B8 明确拒绝启动。
     RejectStart,
@@ -41,6 +43,8 @@ pub(super) struct Charging {
     ports: Vec<PortView>,
     /// 设备行为场景。
     scenario: Scenario,
+    /// 当前影响额度与停机的主板参数。
+    rules: ChargingRules,
     /// 以端口号索引的充电记录。
     active: BTreeMap<u8, ActiveCharge>,
     /// 同一端口已结束的原始设备订单号用于拒绝迟到 START。
@@ -75,6 +79,10 @@ struct ActiveCharge {
     energy: u128,
     /// 充电期间见到的最高功率，单位 0.1 W，用于结束档位。
     peak: u16,
+    /// 当前档位，只有普通时长、电量模式可以升档。
+    band: u8,
+    /// 连续低功率及移除检测的时钟。
+    detection: Detection,
 }
 
 /// 用于匹配设备订单的 B7 授权字段。重复下发只保留首次额度。
@@ -116,6 +124,7 @@ impl Charging {
                 usize::from(ports)
             ],
             scenario,
+            rules: ChargingRules::from(&Settings::default()),
             active: BTreeMap::new(),
             completed: HashSet::new(),
             pending: BTreeMap::new(),
@@ -158,6 +167,14 @@ impl Charging {
             } else {
                 Quota::Duration(Duration::from_secs(u64::from(command.quantity) * 60))
             };
+            let power = self.effective_power(port);
+            let mut detection = Detection::default();
+            detection.update(
+                Duration::ZERO,
+                power,
+                self.ports[index].connected,
+                &self.rules,
+            );
             self.active.insert(
                 port,
                 ActiveCharge {
@@ -168,7 +185,9 @@ impl Charging {
                     elapsed_at_anchor: Duration::ZERO,
                     measured_until: Duration::ZERO,
                     energy: 0,
-                    peak: self.effective_power(port),
+                    peak: power,
+                    band: 1,
+                    detection,
                 },
             );
             return (start_reply(frame.session, 0, port), true);
@@ -200,25 +219,38 @@ impl Charging {
         ))
     }
 
-    /// 按原授权推进自然结束。断线跨过截止点时仍以授权耗尽的秒数和计量生成 BB。
+    /// 冻结最早到期的设备停机条件；同一时刻优先使用设备检测原因。
     pub(super) fn complete_due(&mut self, now: Instant) -> Result<bool, FrameError> {
-        if self.scenario == Scenario::StopOnCommand {
-            return Ok(false);
-        }
         let due: Vec<_> = self
             .active
             .iter()
             .filter_map(|(&port, active)| {
-                let limit = active.limit_elapsed(self.effective_power(port))?;
-                (active.elapsed(now) >= limit).then_some((
-                    port,
-                    limit,
-                    if active.authorization.by_energy() {
-                        10
-                    } else {
-                        0
-                    },
-                ))
+                let detected = if active.authorization.mode < 10 {
+                    active.detection.deadline(&self.rules)
+                } else {
+                    None
+                };
+                let quota = if self.scenario == Scenario::StopOnCommand {
+                    None
+                } else {
+                    active
+                        .limit_elapsed(self.effective_power(port))
+                        .map(|limit| {
+                            (
+                                limit,
+                                if active.authorization.by_energy() {
+                                    10
+                                } else {
+                                    0
+                                },
+                            )
+                        })
+                };
+                let (limit, reason) = detected
+                    .into_iter()
+                    .chain(quota)
+                    .min_by_key(|&(elapsed, _)| elapsed)?;
+                (active.elapsed(now) >= limit).then_some((port, limit, reason))
             })
             .collect();
         for &(port, limit, reason) in &due {
@@ -227,15 +259,49 @@ impl Charging {
         Ok(!due.is_empty())
     }
 
+    /// 结清旧规则下已到期的订单，再切换设置。变化的检测规则从当前读数重新计时。
+    pub(super) fn configure(
+        &mut self,
+        settings: &Settings,
+        now: Instant,
+    ) -> Result<bool, FrameError> {
+        let finished = self.complete_due(now)?;
+        let rules = ChargingRules::from(settings);
+        for (&port, active) in &mut self.active {
+            if self.rules.removal != rules.removal {
+                active.detection.removed_since = None;
+            }
+            if self.rules.full != rules.full {
+                active.detection.floating_since = None;
+            }
+            let physical = self.ports[usize::from(port - 1)];
+            active.detection.update(
+                active.elapsed(now),
+                physical.effective_power(),
+                physical.connected,
+                &rules,
+            );
+        }
+        self.rules = rules;
+        Ok(finished)
+    }
+
+    /// 推进活动订单的升档，并生成本次连接上报的 C2。
+    pub(super) fn update_bands(&mut self, now: Instant) -> Result<Vec<Frame>, FrameError> {
+        let mut reports = Vec::new();
+        for (&port, active) in &mut self.active {
+            let power = self.ports[usize::from(port - 1)].effective_power();
+            if let Some(report) = active.update_band(power, active.elapsed(now), &self.rules)? {
+                reports.push(report);
+            }
+        }
+        Ok(reports)
+    }
+
     /// 冻结一个结束帧后才移除活动记录。编码失败时仍保留原充电以便诊断。
     fn finish(&mut self, port: u8, elapsed: Duration, reason: u8) -> Result<(), FrameError> {
         let active = &self.active[&port];
         let meter = active.meter(self.effective_power(port), elapsed);
-        let band = if matches!(active.authorization.mode, 0 | 1) && meter.charged_seconds > 0 {
-            active.peak.div_ceil(1000).clamp(1, 5) as u8
-        } else {
-            1
-        };
         let authorization = &active.authorization;
         let frame = charge_end(&ChargeEndReport {
             ended_at: active.started_at + time::Duration::seconds(i64::from(meter.charged_seconds)),
@@ -246,7 +312,7 @@ impl Charging {
             consumer: authorization.consumer,
             card: authorization.card,
             reason,
-            band,
+            band: active.band,
         })?;
         self.completed.insert((port, authorization.number));
         self.active.remove(&port);
@@ -308,13 +374,16 @@ impl Charging {
         let previous = self.effective_power(port);
         update(&mut self.ports[index]);
         let current = self.effective_power(port);
-        if let Some(active) = self.active.get_mut(&port)
-            && previous != current
-        {
+        if let Some(active) = self.active.get_mut(&port) {
             let elapsed = active.elapsed(now);
-            active.energy = active.energy_at(previous, elapsed);
-            active.measured_until = elapsed;
-            active.peak = active.peak.max(current);
+            if previous != current {
+                active.energy = active.energy_at(previous, elapsed);
+                active.measured_until = elapsed;
+                active.peak = active.peak.max(current);
+            }
+            active
+                .detection
+                .update(elapsed, current, self.ports[index].connected, &self.rules);
         }
         Ok(finished)
     }
@@ -375,12 +444,7 @@ impl Charging {
 
     /// 返回合法端口的有效输出。拔出或故障时使用零，配置值保持原样。
     fn effective_power(&self, port: u8) -> u16 {
-        let state = self.ports[usize::from(port - 1)];
-        if state.connected && state.fault == 0 {
-            state.power_deciwatts
-        } else {
-            0
-        }
+        self.ports[usize::from(port - 1)].effective_power()
     }
 }
 
@@ -481,6 +545,8 @@ impl ActiveCharge {
 mod tests {
     use std::time::Duration;
 
+    use protocol_dc589::{ConfigTable, Parameters};
+
     use super::*;
 
     /// 构造 1 号端口的扫码启动样本，额度由模式决定单位。
@@ -578,5 +644,111 @@ mod tests {
             &Settings::default(),
         );
         assert_eq!(state.charging[0].energy, 2250);
+    }
+
+    #[test]
+    fn band_increase_scales_remaining_time_and_energy_only_once() {
+        let at = OffsetDateTime::from_unix_timestamp(1_795_874_400).unwrap();
+        let now = Instant::now();
+        let settings = Settings {
+            parameters: Parameters::from_table(ConfigTable {
+                tier_ratio_percent: [100, 90, 80, 70, 60],
+                ..ConfigTable::default()
+            })
+            .unwrap(),
+            ..Settings::default()
+        };
+        let after = |seconds| now + Duration::from_secs(seconds);
+        let mut time_charge = Charging::new(1, 1500, Scenario::ByTime);
+        time_charge.configure(&settings, now).unwrap();
+        assert!(time_charge.start(&command(0, 100), now, at).1);
+        let reports = time_charge.update_bands(after(60)).unwrap();
+        assert_eq!(reports[0].data, [1, 1, 99, 0, 89, 0, 2, 0xdc, 5]);
+        time_charge
+            .update_port(1, after(60), |port| port.power_deciwatts = 2500)
+            .unwrap();
+        let reports = time_charge.update_bands(after(60)).unwrap();
+        assert_eq!(reports[0].data, [1, 2, 89, 0, 79, 0, 3, 0xc4, 9]);
+        time_charge
+            .update_port(1, after(61), |port| port.power_deciwatts = 900)
+            .unwrap();
+        assert!(time_charge.update_bands(after(62)).unwrap().is_empty());
+        assert_eq!(time_charge.active[&1].band, 3);
+
+        let mut energy_charge = Charging::new(1, 1500, Scenario::ByEnergy);
+        energy_charge.configure(&settings, now).unwrap();
+        assert!(energy_charge.start(&command(1, 2), now, at).1);
+        assert_eq!(energy_charge.update_bands(after(5)).unwrap().len(), 1);
+        assert!(matches!(
+            energy_charge.active[&1].quota,
+            Quota::EnergyMwh(1820)
+        ));
+        assert!(energy_charge.update_bands(after(6)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn removal_window_resets_after_replug_and_skips_long_modes() {
+        let at = OffsetDateTime::from_unix_timestamp(1_795_874_400).unwrap();
+        let now = Instant::now();
+        let after = |seconds| now + Duration::from_secs(seconds);
+        let settings = Settings {
+            parameters: Parameters::from_table(ConfigTable {
+                remove_seconds: 5,
+                ..ConfigTable::default()
+            })
+            .unwrap(),
+            remove_power_deciwatts: 100,
+        };
+        for mode in [0, 4, 10, 11, 12] {
+            let mut charging = Charging::new(1, 1500, Scenario::StopOnCommand);
+            charging.configure(&settings, now).unwrap();
+            assert!(charging.start(&command(mode, 5), now, at).1);
+            charging
+                .update_port(1, after(1), |port| port.connected = false)
+                .unwrap();
+            assert!(!charging.complete_due(after(5)).unwrap());
+            charging
+                .update_port(1, after(5), |port| port.connected = true)
+                .unwrap();
+            charging
+                .update_port(1, after(6), |port| port.power_deciwatts = 100)
+                .unwrap();
+            assert!(!charging.complete_due(after(10)).unwrap());
+            assert_eq!(charging.complete_due(after(11)).unwrap(), mode < 10);
+            if mode < 10 {
+                assert_eq!(charging.pending[&1].frame.data[40], 1);
+            } else {
+                assert!(charging.update_bands(after(12)).unwrap().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn floating_stop_requires_continuous_positive_low_power() {
+        let at = OffsetDateTime::from_unix_timestamp(1_795_874_400).unwrap();
+        let now = Instant::now();
+        let after = |seconds| now + Duration::from_secs(seconds);
+        let settings = Settings {
+            parameters: Parameters::from_table(ConfigTable {
+                stop_when_full: 1,
+                float_deci_watts: 50,
+                float_seconds: 120,
+                ..ConfigTable::default()
+            })
+            .unwrap(),
+            ..Settings::default()
+        };
+        let mut charging = Charging::new(1, 50, Scenario::StopOnCommand);
+        charging.configure(&settings, now).unwrap();
+        assert!(charging.start(&command(0, 5), now, at).1);
+        charging
+            .update_port(1, after(100), |port| port.power_deciwatts = 0)
+            .unwrap();
+        charging
+            .update_port(1, after(101), |port| port.power_deciwatts = 50)
+            .unwrap();
+        assert!(!charging.complete_due(after(220)).unwrap());
+        assert!(charging.complete_due(after(221)).unwrap());
+        assert_eq!(charging.pending[&1].frame.data[40], 2);
     }
 }

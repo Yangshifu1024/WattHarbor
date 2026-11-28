@@ -23,8 +23,8 @@ use crate::dc589::{
 
 use super::Quota;
 use super::{
-    ActiveCharge, Authorization, Charging, Duration, Instant, NANOS_PER_SECOND, OffsetDateTime,
-    PendingEnd, PortView,
+    ActiveCharge, Authorization, Charging, ChargingRules, Detection, Duration, Instant,
+    NANOS_PER_SECOND, OffsetDateTime, PendingEnd, PortView,
 };
 
 /// 板号与固件身份。字段拼写沿用 Go，导入后仍能注册同一设备身份。
@@ -116,6 +116,20 @@ struct SavedCharge {
     energy: u128,
     /// 已上报的最高有效功率，单位 0.1 W。
     peak: u16,
+    /// 已应用的档位，之前的 Rust 快照按第一档恢复。
+    #[serde(default = "first_band")]
+    band: u8,
+    /// 检查点前的连续移除时间，None 表示条件未成立。
+    #[serde(default)]
+    removed_for: Option<Duration>,
+    /// 检查点前的连续浮充时间。
+    #[serde(default)]
+    floating_for: Option<Duration>,
+}
+
+/// 没有档位字段的旧 Rust 活动订单从第一档恢复。
+fn first_band() -> u8 {
+    1
 }
 
 /// 状态文件路径与独占锁。锁文件位于目标的同目录，以便原子替换后继续持锁。
@@ -225,6 +239,15 @@ impl SavedBoard {
                     elapsed,
                     energy: active.energy_at(charging.effective_power(port), elapsed),
                     peak: active.peak,
+                    band: active.band,
+                    removed_for: active
+                        .detection
+                        .removed_since
+                        .map(|since| elapsed.saturating_sub(since)),
+                    floating_for: active
+                        .detection
+                        .floating_since
+                        .map(|since| elapsed.saturating_sub(since)),
                 }
             })
             .collect();
@@ -304,6 +327,7 @@ impl SavedBoard {
         settings.apply(&mut health.sensors, &mut cards);
         ensure!(health.sensors.valid(), "状态文件传感器读数或配置无效");
         let downtime = nonnegative_duration(wall - self.saved_at);
+        let rules = ChargingRules::from(&settings);
         let mut active = std::collections::BTreeMap::new();
         let mut pending = std::collections::BTreeMap::new();
         let mut completed = std::collections::HashSet::new();
@@ -320,6 +344,7 @@ impl SavedBoard {
                 charging.port_index(port).is_some() && saved.authorization.valid(),
                 "活动订单授权非法"
             );
+            ensure!((1..=5).contains(&saved.band), "活动订单档位非法");
             ensure!(
                 saved.authorization.by_energy() == matches!(saved.quota, Quota::EnergyMwh(_)),
                 "活动订单额度模式不一致"
@@ -333,6 +358,22 @@ impl SavedBoard {
                 "同一订单同时标记为活动和已完成"
             );
             let elapsed = saved.elapsed.saturating_add(downtime);
+            // 已累积的检测时长从恢复点往回定位，停机期间不继续检测。
+            let mut detection = Detection {
+                removed_since: saved
+                    .removed_for
+                    .map(|duration| elapsed.saturating_sub(duration.min(saved.elapsed))),
+                floating_since: saved
+                    .floating_for
+                    .map(|duration| elapsed.saturating_sub(duration.min(saved.elapsed))),
+            };
+            let physical = self.ports[usize::from(port - 1)];
+            detection.update(
+                elapsed,
+                physical.effective_power(),
+                physical.connected,
+                &rules,
+            );
             ensure!(
                 active
                     .insert(
@@ -346,6 +387,8 @@ impl SavedBoard {
                             measured_until: elapsed,
                             energy: saved.energy,
                             peak: saved.peak,
+                            band: saved.band,
+                            detection,
                         }
                     )
                     .is_none(),
@@ -383,6 +426,7 @@ impl SavedBoard {
             completed.insert((port, number));
         }
         charging.ports = self.ports;
+        charging.rules = rules;
         charging.active = active;
         charging.completed = completed;
         charging.pending = pending;
@@ -538,6 +582,15 @@ struct LegacyCharge {
     card: u32,
     /// 峰值功率，单位 0.1 W。
     peak: u16,
+    /// 当前已应用档位，旧设备零值按第一档解释。
+    #[serde(default)]
+    band: u8,
+    /// 连续浮充的整秒数。
+    #[serde(default)]
+    float_seconds: u32,
+    /// 连续移除的整秒数。
+    #[serde(default)]
+    removed_seconds: u32,
     /// Go 定时充电允许自然结束的最早墙钟时间。
     #[serde(default, with = "time::serde::rfc3339::option")]
     not_before_end: Option<OffsetDateTime>,
@@ -571,6 +624,11 @@ impl LegacyCharge {
             elapsed,
             energy: u128::from(self.energy) * NANOS_PER_SECOND,
             peak: self.peak,
+            band: self.band.max(1),
+            removed_for: (self.removed_seconds > 0)
+                .then(|| Duration::from_secs(u64::from(self.removed_seconds))),
+            floating_for: (self.float_seconds > 0)
+                .then(|| Duration::from_secs(u64::from(self.float_seconds))),
         }
     }
 }
@@ -777,6 +835,62 @@ mod tests {
         assert_eq!(settings.parameters.table().temperature_guard, 87);
         assert_eq!(settings.parameters.table().card_amount_cents, 230);
         assert_eq!(settings.remove_power_deciwatts, 0);
+    }
+
+    #[test]
+    fn restored_order_keeps_band_and_does_not_detect_removal_during_downtime() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("go.json");
+        fs::write(&source, GO_SNAPSHOT).unwrap();
+        let saved = SavedBoard::import_go(&source).unwrap();
+        let wall = saved.saved_at;
+        let now = Instant::now();
+        let mut charging = Charging::new(2, 1500, Scenario::StopOnCommand);
+        let (identity, health, cards, mut settings) = saved
+            .restore("5348240514082652", &mut charging, now, wall)
+            .unwrap();
+        settings.parameters = Parameters::from_table(ConfigTable {
+            remove_seconds: 5,
+            ..settings.parameters.table()
+        })
+        .unwrap();
+        charging.configure(&settings, now).unwrap();
+        charging
+            .update_port(1, now, |port| port.connected = false)
+            .unwrap();
+        let saved = SavedBoard::capture(
+            &identity,
+            &charging,
+            &health,
+            &cards,
+            &settings,
+            now + Duration::from_secs(2),
+            wall + time::Duration::seconds(2),
+        )
+        .unwrap();
+        let reboot = now + Duration::from_secs(62);
+        let mut restored = Charging::new(2, 1500, Scenario::StopOnCommand);
+        saved
+            .restore(
+                "5348240514082652",
+                &mut restored,
+                reboot,
+                wall + time::Duration::seconds(62),
+            )
+            .unwrap();
+        assert_eq!(restored.active[&1].band, 2);
+        assert!(restored.update_bands(reboot).unwrap().is_empty());
+        assert!(
+            !restored
+                .complete_due(reboot + Duration::from_secs(2))
+                .unwrap()
+        );
+        assert!(
+            restored
+                .complete_due(reboot + Duration::from_secs(3))
+                .unwrap()
+        );
+        assert_eq!(&restored.pending[&1].frame.data[40..42], &[1, 2]);
     }
 
     #[test]

@@ -144,6 +144,17 @@ pub(super) struct PortView {
     pub(super) present_card: u32,
 }
 
+impl PortView {
+    /// 返回有效输出，拔出或故障时为零，单位 0.1 W。
+    pub(super) fn effective_power(self) -> u16 {
+        if self.connected && self.fault == 0 {
+            self.power_deciwatts
+        } else {
+            0
+        }
+    }
+}
+
 /// 控制端返回的活动充电标识与已累计电量。
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]

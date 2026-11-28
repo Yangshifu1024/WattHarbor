@@ -5,6 +5,7 @@ use protocol_dc589::{
     idle_heartbeat, port_heartbeats, port_heartbeats_with_telemetry, register, register_reply,
     start_command, start_reply, stop_command, stop_reply, time_reply, time_request,
 };
+use protocol_dc589::{ChargingBandReport, charging_band};
 use protocol_dc589::{
     ConfigTable, Parameters, config_ack, config_report, config_request, power_control_reply,
 };
@@ -135,6 +136,24 @@ fn removal_power_control_matches_go_wire_replies() {
     assert_eq!(reply.data, [2, 0, 0xf1, 0xff, 0, 0]);
     set.data.pop();
     assert!(power_control_reply(&set, 125).is_err());
+}
+
+#[test]
+fn band_report_matches_go_encoder() {
+    let mut report = ChargingBandReport {
+        port: 1,
+        band_before: 1,
+        band_after: 2,
+        minutes_before: 100,
+        minutes_after: 90,
+        power_deciwatts: 2000,
+    };
+    assert_eq!(
+        encode(&charging_band(&report).unwrap()).unwrap(),
+        wire("EE11C2000000000000010164005A0002D00738")
+    );
+    report.band_after = 6;
+    assert!(charging_band(&report).is_err());
 }
 
 /// 构造标准注册样本的设备参数，SIM 包含厂商允许的十六进制字符。

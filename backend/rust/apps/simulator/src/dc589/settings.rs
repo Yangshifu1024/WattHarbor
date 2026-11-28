@@ -3,7 +3,7 @@ use protocol_dc589::Parameters;
 use super::{cards::Cards, health::Sensors};
 
 /// 主板参数及 E0 可调的移除检测功率。
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Settings {
     /// 已通过固件校验的原始五档字节。
     pub(super) parameters: Parameters,

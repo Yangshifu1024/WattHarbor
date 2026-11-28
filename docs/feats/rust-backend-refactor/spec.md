@@ -1,6 +1,6 @@
 # WattHarbor Rust 后端重构方案
 
-**状态：实施中。Rust 模拟器已接通 Go Gateway，支持充电、功率及插拔控制、传感器及故障上报、在线卡、设备参数读写和进程重启恢复。** 实施以三个 Rust 可执行应用 `gateway`、`central`、`simulator` 为终态。生产运行 Gateway 和 Central，Simulator 按需运行。首轮以现有业务行为和数据可回滚为准，先迁移运行程序，再评估存储布局和扩容策略。[架构决策](../../adr/0004-rust-gateway-central-deployment.md) · [技术选型](technology-stack.md)
+**状态：实施中。Rust 模拟器已接通 Go Gateway，支持充电、在线卡、动态计量、设备参数读写、分档和低功率停机检测，并可恢复运行状态。** 实施以三个 Rust 可执行应用 `gateway`、`central`、`simulator` 为终态。生产运行 Gateway 和 Central，Simulator 按需运行。首轮以现有业务行为和数据可回滚为准，先迁移运行程序，再评估存储布局和扩容策略。[架构决策](../../adr/0004-rust-gateway-central-deployment.md) · [技术选型](technology-stack.md)
 
 ## 当前实现与目标边界
 
@@ -164,13 +164,23 @@ Go 开发栈使用未登记的测试卡。持续贴卡和强制重启后只记�
 
 Rust 模拟器沿用 Go 的 33 字节五档参数表。C3 按固件校验顺序返回 C4 错误码。启用状态文件时，先保存参数再回送成功。C5 兼容标准零值载荷及空载荷，C6 回显最后接受的原始字节，包括音量、面板密码和 0.1 W 精度。E0 查询或设置移除检测功率，单位为 0.1 W。E1 回显请求会话，非法设置返回 `0xFFF1`。[报文实现](../../../backend/rust/crates/protocol-dc589/src/config.rs)
 
-本地 `GET /state` 返回 Go 兼容的 `config` 视图及 `remove_power_deciwatts`。将编辑后的完整 `config` 随 `{"type":"config","config":…}` 发送到 `POST /events` 可应用模拟板参数。B6 和温度上报使用当前本地扣费金额和高温阈值。移除检测阈值目前支持读写和恢复，按阈值自动停机及浮充、分档行为仍待迁移。旧固件联调可用 `{"type":"request-config"}` 手动发送 C7，当前 Go Gateway 跳过这条请求。[本地控制](../../../backend/rust/apps/simulator/src/dc589/control.rs)
+本地 `GET /state` 返回 Go 兼容的 `config` 视图及 `remove_power_deciwatts`。将编辑后的完整 `config` 随 `{"type":"config","config":…}` 发送到 `POST /events` 可应用模拟板参数。B6 和温度上报使用当前本地扣费金额和高温阈值。旧固件联调可用 `{"type":"request-config"}` 手动发送 C7，当前 Go Gateway 跳过这条请求。[本地控制](../../../backend/rust/apps/simulator/src/dc589/control.rs)
 
 启用状态文件后，参数表和移除检测阈值随其他设备状态一起保存。导入 Go 快照时优先读取原始参数字节，旧 Rust 快照沿用保存的高温阈值和卡金额补齐表。测试比对 Go 生成的帧，覆盖接受与拒绝、参数逐字节读回，以及强制结束模拟器后的恢复。[状态文件](../../../backend/rust/apps/simulator/src/dc589/charging/state.rs) · [TCP 测试](../../../backend/rust/apps/simulator/tests/tcp_charging.rs)
 
 Go 开发栈联调通过本地 TCP 转发注入测试命令，Go Gateway 将 C4 成功、C4 高温阈值越界、C6 参数及 E1 功率应答写入 MySQL。强制重启模拟器后仍可逐字节读回同一参数表，E0 查询返回已保存的 12.5 W 阈值。
 
-待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及模拟器的 TUI、其他控制事件及剩余参数生效逻辑。
+### 分档与停机检测实施记录
+
+普通时长和电量订单按峰值功率及当前参数表升档，并用新旧档位比例折算剩余时长或电量。C2 报告升档前后档位、剩余整分钟和当前功率，使用 Go Gateway 能解析的报文顺序。BB 携带实际已应用的档位。平台计费和长充模式保持原档位。[分档实现](../../../backend/rust/apps/simulator/src/dc589/charging/tuning.rs) · [Go 字节兼容测试](../../../backend/rust/crates/protocol-dc589/tests/go_wire.rs)
+
+普通订单和平台计费订单遇到拔出，或有效功率持续不高于 E0 移除阈值，达到 `RemoveSeconds` 后主动上报结束，原因码为 1。启用 `StopWhenFull` 时，持续高于零且不高于 `FloatDeciWatts` 达到 `FloatSeconds` 会以原因码 2 结束。长充模式跳过这两项检测。`stop-on-command` 场景继续执行设备检测，授权额度用尽时等待平台命令。功率或插接恢复时结束相应连续检测区间，变更检测规则时从变更时刻重新计时。[停机检测实现](../../../backend/rust/apps/simulator/src/dc589/charging.rs)
+
+状态文件保存已应用档位及连续检测时长，Go 快照的档位和秒数也可导入。进程停机期间暂停检测计时，重启后继续累计。测试覆盖时长和电量折算、长充豁免、低功率与拔出、浮充条件中断，以及快照恢复后继续计时。[状态文件](../../../backend/rust/apps/simulator/src/dc589/charging/state.rs) · [TCP 测试](../../../backend/rust/apps/simulator/tests/tcp_charging.rs)
+
+Go 开发栈使用模拟支付创建订单，并将模拟板的拔出检测设为 5 秒。拔出后设备主动发送原因码 1 的 BB，平台保存一条结束回执，完成计费并释放端口占用。
+
+待办包括 Go 远端 Gateway 模式、SQLx/MySQL 与 Redis 连接验证，以及模拟器的 TUI、剩余场景和其他控制事件。
 
 ## 实施顺序
 
@@ -197,4 +207,4 @@ Go 开发栈联调通过本地 TCP 转发注入测试命令，Go Gateway 将 C4 
 - **恢复**。在 Gateway 已持久化但未发 ACK、Central 已提交但响应丢失、Gateway 释放失败、Redis 已收但发布标记未提交等位置注入中断。重启后按既有幂等契约恢复，核对原命令、原支付/退款编号及原端口归属。跑接入断线重连和旧进行中订单跨版本接管。
 - **业务**。按现有联调场景逐表核对金额、快照、计量和流转。包含重复支付回调、钱包并发、同卡加时、零功率自动停、计量缺失进入复核、退款额度并发及双人审核。覆盖空库、历史备份恢复、Go → Rust → Go 回滚，以及适用的真实微信支付和实机验收。[现有全链路场景](../../operations.md#全链路场景验收) · [首发验收](../first-release/spec.md)
 
-现状依据 Go 源码、调用契约、初始化 SQL、Compose 和运行手册核对。技术选型依据项目约束和上游文档整理。已完成的验证见[首批实施记录](#首批实施记录)、[充电链路实施记录](#充电链路实施记录)、[本地控制与动态计量实施记录](#本地控制与动态计量实施记录)、[进程重启与旧状态导入实施记录](#进程重启与旧状态导入实施记录)、[传感器和端口故障实施记录](#传感器和端口故障实施记录)、[在线卡实施记录](#在线卡实施记录)和[设备参数读写实施记录](#设备参数读写实施记录)。
+现状依据 Go 源码、调用契约、初始化 SQL、Compose 和运行手册核对。技术选型依据项目约束和上游文档整理。已完成的验证见[首批实施记录](#首批实施记录)、[充电链路实施记录](#充电链路实施记录)、[本地控制与动态计量实施记录](#本地控制与动态计量实施记录)、[进程重启与旧状态导入实施记录](#进程重启与旧状态导入实施记录)、[传感器和端口故障实施记录](#传感器和端口故障实施记录)、[在线卡实施记录](#在线卡实施记录)、[设备参数读写实施记录](#设备参数读写实施记录)和[分档与停机检测实施记录](#分档与停机检测实施记录)。

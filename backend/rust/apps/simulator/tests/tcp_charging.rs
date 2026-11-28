@@ -592,3 +592,43 @@ async fn board_config_and_removal_power_survive_restart() {
     assert_eq!(report.data[24..26], [60, 0]);
     assert_eq!(report.data[32], 85);
 }
+
+#[tokio::test]
+async fn configured_band_and_removal_take_effect_on_active_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("simulator.json");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = control_address();
+    let _simulator = Simulator::with_control(&listener, Some(&path), 1500, &address);
+    let mut stream = register(&listener).await;
+
+    let mut config = wire(
+        "EE29C301020304050600023C003C000F00E903D007B80BA00F8813646464646400320008079001D2045F1B",
+    );
+    config.data[19] = 80;
+    config.data[28..30].copy_from_slice(&5_u16.to_le_bytes());
+    stream.send(config).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xc4).await.data, [0]);
+    let mut power = wire("EE0EE001020304050601007D00000095");
+    power.data[2..4].copy_from_slice(&100_u16.to_le_bytes());
+    stream.send(power).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xe1).await.data, [1, 0, 100, 0, 0, 0]);
+
+    let mut start = wire("EE1BB70102030405060100123456789012340002020000000000000014");
+    start.data[11] = 5;
+    stream.send(start).await.unwrap();
+    assert_eq!(receive(&mut stream, 0xb8).await.data, [0, 1]);
+    let band = receive(&mut stream, 0xc2).await;
+    assert_eq!(band.data, [1, 1, 4, 0, 3, 0, 2, 0xdc, 5]);
+    assert_eq!(
+        event(
+            &address,
+            json!({"type":"power","port":1,"power_deciwatts":100})
+        )
+        .await
+        .0,
+        200
+    );
+    let end = receive(&mut stream, 0xbb).await;
+    assert_eq!(&end.data[40..44], &[1, 2, 100, 0]);
+}

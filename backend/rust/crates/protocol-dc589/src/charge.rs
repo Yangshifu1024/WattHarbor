@@ -148,6 +148,42 @@ pub fn charge_end(report: &ChargeEndReport) -> Result<Frame, FrameError> {
     })
 }
 
+/// 充电升档时的 C2 计量。
+pub struct ChargingBandReport {
+    /// 从 1 开始的端口号。
+    pub port: u8,
+    /// 调整前的档位，范围 1 至 5。
+    pub band_before: u8,
+    /// 调整后的档位，范围 1 至 5。
+    pub band_after: u8,
+    /// 调整前剩余整分钟。
+    pub minutes_before: u16,
+    /// 调整后剩余整分钟。
+    pub minutes_after: u16,
+    /// 这次上报的有效功率，单位 0.1 W。
+    pub power_deciwatts: u16,
+}
+
+/// 构造零会话 C2。字段顺序沿用 Go Gateway 使用的布局。
+pub fn charging_band(report: &ChargingBandReport) -> Result<Frame, FrameError> {
+    if report.port == 0
+        || !(1..=5).contains(&report.band_before)
+        || !(1..=5).contains(&report.band_after)
+    {
+        return Err(FrameError::Payload("C2 端口或档位"));
+    }
+    let mut data = vec![report.port, report.band_before];
+    data.extend_from_slice(&report.minutes_before.to_le_bytes());
+    data.extend_from_slice(&report.minutes_after.to_le_bytes());
+    data.push(report.band_after);
+    data.extend_from_slice(&report.power_deciwatts.to_le_bytes());
+    Ok(Frame {
+        command: 0xc2,
+        session: [0; 6],
+        data,
+    })
+}
+
 /// 读取对零会话 BB 的成功确认端口。无效、拒绝或不匹配的应答返回空。
 pub fn charge_end_ack(frame: &Frame) -> Option<u8> {
     match frame.data.as_slice() {

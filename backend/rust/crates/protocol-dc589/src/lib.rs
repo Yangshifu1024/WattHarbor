@@ -12,8 +12,9 @@ pub use cards::{
     card_swipe,
 };
 pub use charge::{
-    CHARGE_END_ACK, ChargeEndReport, PortMeter, START_CHARGE, STOP_CHARGE, StartCommand,
-    charge_end, charge_end_ack, start_command, start_reply, stop_command, stop_reply,
+    CHARGE_END_ACK, ChargeEndReport, ChargingBandReport, PortMeter, START_CHARGE, STOP_CHARGE,
+    StartCommand, charge_end, charge_end_ack, charging_band, start_command, start_reply,
+    stop_command, stop_reply,
 };
 pub use config::{
     ConfigRejected, ConfigTable, POWER_CONTROL, POWER_CONTROL_FAILURE, Parameters, READ_CONFIG,
