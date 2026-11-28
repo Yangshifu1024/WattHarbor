@@ -1,0 +1,64 @@
+//! 钱包余额和流水共用调用方持有的用户钱包行锁。
+
+use sqlx::{MySql, Transaction};
+
+pub struct LockedWallet {
+    id: u64,
+    user: u64,
+    balance: i64,
+    frozen: i64,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("钱包金额超出账本范围")]
+    InvalidBalance,
+    #[error("钱包持久化失败")]
+    Storage(#[from] sqlx::Error),
+}
+
+/// 先锁钱包，再锁卡记录、订单或支付单，确保同一用户的资金变更串行。
+pub async fn lock(tx: &mut Transaction<'_, MySql>, user: u64) -> Result<LockedWallet, sqlx::Error> {
+    let (id, balance, frozen) = sqlx::query_as(
+        "SELECT id, balance_cents, frozen_cents FROM wallet_account WHERE user_id = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE",
+    ).bind(user).fetch_one(&mut **tx).await?;
+    Ok(LockedWallet {
+        id,
+        user,
+        balance,
+        frozen,
+    })
+}
+
+impl LockedWallet {
+    /// 退回已支付的余额，以稳定退款号记流水。冻结钱包同样可接收退款，冻结金额保持原值。
+    pub async fn refund(
+        &mut self,
+        tx: &mut Transaction<'_, MySql>,
+        cents: i64,
+        reference: &str,
+        reason: &str,
+    ) -> Result<(), Error> {
+        if self.balance < 0 || self.frozen < 0 || self.frozen > self.balance || cents <= 0 {
+            return Err(Error::InvalidBalance);
+        }
+        let next = self
+            .balance
+            .checked_add(cents)
+            .ok_or(Error::InvalidBalance)?;
+        sqlx::query(
+            "UPDATE wallet_account SET balance_cents = ?, version = version + 1 WHERE id = ?",
+        )
+        .bind(next)
+        .bind(self.id)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO wallet_txn (txn_no, user_id, wallet_account_id, direction, amount_cents, balance_after_cents, biz_type, biz_ref, note, created_month) \
+             VALUES (?, ?, ?, 'in', ?, ?, 'refund', ?, ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)",
+        ).bind(reference).bind(self.user).bind(self.id).bind(cents).bind(next).bind(reference).bind(reason)
+            .execute(&mut **tx).await?;
+        self.balance = next;
+        Ok(())
+    }
+}

@@ -5,7 +5,12 @@ mod stop;
 
 use std::borrow::Cow;
 
-use axum::{Router, middleware, routing::get};
+use axum::{
+    Router,
+    extract::DefaultBodyLimit,
+    middleware,
+    routing::{get, post},
+};
 use backend_infra::http::{authenticate, token_digest};
 use sqlx::MySqlPool;
 
@@ -23,6 +28,10 @@ pub fn internal_router(db: MySqlPool, token: &str) -> Router {
         .route(
             "/api/v1/internal/charge-orders/paid-starts",
             get(start::pending),
+        )
+        .route(
+            "/api/v1/internal/charge-orders/{order_no}/start-result",
+            post(start::result::receive).layer(DefaultBodyLimit::max(16 << 10)),
         )
         .route_layer(middleware::from_fn_with_state(
             token_digest(token),

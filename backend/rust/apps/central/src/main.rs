@@ -4,9 +4,11 @@ mod admin;
 mod charging;
 mod jwt;
 mod migrations;
+mod outbox;
 mod server;
 mod session;
 mod user;
+mod wallet;
 
 use std::path::PathBuf;
 

@@ -384,6 +384,7 @@ dependencies = [
  "totp-rs",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

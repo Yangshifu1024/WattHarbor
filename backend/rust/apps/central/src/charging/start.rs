@@ -1,6 +1,7 @@
 //! 设备启动使用已付清订单和不可变的在线卡首购信息。
 
 mod repo;
+pub(crate) mod result;
 
 use axum::{
     Extension,
