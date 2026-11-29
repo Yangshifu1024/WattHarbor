@@ -19,7 +19,7 @@ getrandom = "0.4"
 hex = "0.4"
 httpdate = "1"
 ipnet = "2"
-jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 protocol-dc589.workspace = true
 redis.workspace = true
 reqwest = { workspace = true, features = ["query"] }
