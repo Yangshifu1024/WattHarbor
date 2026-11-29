@@ -163,7 +163,10 @@ async fn ready(State(health): State<Health>) -> (StatusCode, &'static str) {
     }
 }
 
-pub async fn run(config: Config) -> Result<()> {
+pub async fn run(
+    config: Config,
+    auto_stop_clock: impl Fn() -> time::OffsetDateTime + Send + Sync + 'static,
+) -> Result<()> {
     let web = web::router(config.web_root)?;
     let gateway = config
         .gateway_remote_url
@@ -255,7 +258,7 @@ pub async fn run(config: Config) -> Result<()> {
         .provider(config.wechat_app_id.as_deref(), config.wechat_payment)
         .await?;
     let refunds = Refunds::new(db.clone(), channel.clone());
-    let auto_stop = charging::AutoStop::new(db.clone(), gateway.clone());
+    let auto_stop = charging::AutoStop::new(db.clone(), gateway.clone(), auto_stop_clock);
     let discovery = Discovery::new(db.clone(), gateway.clone());
     let catalogue = Catalogue::new(db.clone(), discovery.clone());
     let payments = Payments::new(

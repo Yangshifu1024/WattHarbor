@@ -43,7 +43,7 @@ async fn evidence_failure_does_not_block_deadlines_or_later_pages() -> Result<()
 
     let (gateway, server) = fixture_gateway().await?;
     let mut cursor = 0;
-    let (accepted, result) = AutoStop::new(pool.clone(), Some(gateway))
+    let (accepted, result) = AutoStop::new(pool.clone(), Some(gateway), OffsetDateTime::now_utc)
         .sweep(&mut cursor)
         .await;
     server.abort();

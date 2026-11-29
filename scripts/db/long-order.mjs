@@ -46,11 +46,14 @@ async function call(url, body, token) {
 }
 
 export async function testLongOrder(root, env, sql) {
-  const build = execFileSync('cargo', ['build', '--locked', '-p', 'central', '-p', 'gateway', '--message-format=json'], {
+  const build = execFileSync('cargo', ['build', '--locked', '-p', 'central', '-p', 'gateway', '--bins', '--tests', '--message-format=json'], {
     cwd: join(root, 'backend/rust'), encoding: 'utf8', env, maxBuffer: 32 << 20,
   });
-  const bins = new Map(build.trim().split('\n').map(line => JSON.parse(line))
-    .filter(record => record.executable).map(record => [record.target.name, record.executable]));
+  const binaries = build.trim().split('\n').map(line => JSON.parse(line)).filter(record => record.executable);
+  const gatewayBin = binaries.find(record => record.target.name === 'gateway' && !record.profile.test).executable;
+  const centralTestBin = binaries.find(record => record.target.name === 'central' && record.profile.test).executable;
+  // 模拟装载耗时超过 30 秒的情形；Central 的预算时钟与心跳共用同一个锚点。
+  const scanUnix = Math.floor(Date.now() / 1000) - 60;
   const [gateway, central, publicAddr] = await addresses();
   const token = 'private-loopback-test';
   const serviceEnv = {
@@ -62,16 +65,20 @@ export async function testLongOrder(root, env, sql) {
   };
   const processes = [];
   try {
-    for (const [name, args] of [['gateway', []], ['central', ['serve']]]) {
-      processes.push(spawn(bins.get(name), args, {env: serviceEnv, stdio: 'inherit'}));
-    }
+    processes.push(spawn(gatewayBin, [], {env: serviceEnv, stdio: 'inherit'}));
+    processes.push(spawn(centralTestBin, ['--ignored', '--exact', 'tests::serve_long_order_fixture', '--nocapture'], {
+      env: {...serviceEnv, TEST_LONG_ORDER_SCAN_UNIX: String(scanUnix)}, stdio: 'inherit',
+    }));
     for (const addr of [gateway, publicAddr]) {
       await waitFor('等待服务就绪', async () => {
         try { return (await fetch('http://' + addr + '/health/ready', {signal: AbortSignal.timeout(2000)})).ok; }
         catch { return false; }
       }, processes);
     }
-    sql(readFileSync(new URL('./fixtures/long-order.sql', import.meta.url), 'utf8'));
+    sql(`SET @scan_unix = ${scanUnix};\n` + readFileSync(new URL('./fixtures/long-order.sql', import.meta.url), 'utf8'));
+    const latest = sql("SELECT TIMESTAMPDIFF(SECOND,'1970-01-01 00:00:00',MAX(received_at)) FROM gateway_db.device_event WHERE device_id='long-order-fixture'");
+    assert.equal(Number(latest), scanUnix - 4);
+    assert.ok(Date.now() / 1000 - Number(latest) > 30);
     await call('http://' + central + '/api/v1/internal/charge-orders/auto-stop', {}, token);
     assert.equal(sql(`SELECT CONCAT_WS(',',b.reason,b.electric_cents,b.service_cents,TIMESTAMPDIFF(SECOND,c.started_at,b.cutoff_at))
       FROM central_db.charge_billing_cutoff b JOIN central_db.charge_order c ON c.id=b.charge_order_id

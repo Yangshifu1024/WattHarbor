@@ -1,7 +1,8 @@
 -- 隔离三库测试从已付款、已收到 START 的在充订单开始。两库写入在同一个事务可见。
 SET time_zone = '+00:00';
 SET SESSION cte_max_recursion_depth = 11000;
-SET @start = UTC_TIMESTAMP(0) - INTERVAL 2601 MINUTE - INTERVAL 4 SECOND;
+-- 脚本传入 Central 扫描时钟的 Unix 秒，四秒前的最终心跳在整个装载期间保持同一业务时刻。
+SET @start = FROM_UNIXTIME(@scan_unix) - INTERVAL 2601 MINUTE - INTERVAL 4 SECOND;
 SET @month = UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY;
 SET @periods = JSON_ARRAY(JSON_OBJECT('end_minute',1440,'tiers',JSON_ARRAY(
     JSON_OBJECT('max_watts',100,'electric_cents',60),JSON_OBJECT('max_watts',9990,'electric_cents',180))));

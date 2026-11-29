@@ -42,7 +42,7 @@ pub(in crate::charging) struct Event {
     charging_ports: Option<Vec<Reading>>,
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "PascalCase")]
 struct Reading {
     port: u8,
@@ -83,11 +83,24 @@ struct Span<'a> {
     charged_seconds: u32,
 }
 
-/// 跨页只保存目标端口的有效读数；事件 ID 用于分页，设备累计秒数决定实测分段的顺序。
+/// 目标端口的一次心跳，保留网关接收时刻以区分设备同一累计秒内的观测。
+struct TimedReading {
+    received_at: OffsetDateTime,
+    reading: Reading,
+}
+
+impl TimedReading {
+    /// 设备累计秒数决定分段边界，同秒按网关接收先后取功率。
+    fn time_key(&self) -> (u32, OffsetDateTime) {
+        (self.reading.charged_seconds, self.received_at)
+    }
+}
+
+/// 跨页只保存目标端口的有效读数，事件 ID 仅用于分页。
 pub(super) struct Measurements<'a> {
     span: Span<'a>,
     start: OffsetDateTime,
-    readings: Vec<Reading>,
+    readings: Vec<TimedReading>,
 }
 
 impl<'a> Measurements<'a> {
@@ -144,19 +157,27 @@ impl<'a> Measurements<'a> {
             {
                 return None;
             }
-            self.readings.push(*reading);
+            self.readings.push(TimedReading {
+                received_at: sample.received_at,
+                reading: *reading,
+            });
         }
         Some(())
     }
 
     pub(super) fn finish(&mut self) -> Option<Vec<MeterSegment>> {
-        self.readings.sort_by_key(|r| r.charged_seconds);
+        self.readings.sort_unstable_by_key(TimedReading::time_key);
         let end = &self.span;
         let mut cursor = self.start;
         let mut previous = 0;
         let mut previous_power = None;
         let mut segments = Vec::with_capacity(self.readings.len());
-        for reading in &self.readings {
+        for group in self.readings.chunk_by(|a, b| a.time_key() == b.time_key()) {
+            let reading = &group[0].reading;
+            // 两个时钟均相同，只能接受相同读数的重传；冲突时无法确定实际功率顺序。
+            if group[1..].iter().any(|sample| sample.reading != *reading) {
+                return None;
+            }
             let at = end.started_at + Duration::seconds(i64::from(reading.charged_seconds));
             let wh = reading.charged_mwh / 1000;
             let power = reading.watts();
@@ -319,7 +340,7 @@ pub(in crate::charging) fn observe(
 fn supplement_live_power(
     start: OffsetDateTime,
     span: &Span<'_>,
-    readings: &[Reading],
+    readings: &[TimedReading],
     segments: &mut [MeterSegment],
 ) {
     let Some((first, rest)) = segments.split_first_mut() else {
@@ -327,9 +348,9 @@ fn supplement_live_power(
     };
     if first.power_w.is_none()
         && first.ended_at - start <= Duration::seconds(30)
-        && let Some(reading) = readings.first()
+        && let Some(sample) = readings.first()
     {
-        let power = reading.watts();
+        let power = sample.reading.watts();
         first.power_w = Some(power);
         first.peak_w = power;
     }
@@ -341,15 +362,17 @@ fn supplement_live_power(
         {
             let start_secs = (segment.started_at - span.started_at).whole_seconds();
             let end_secs = (segment.ended_at - span.started_at).whole_seconds();
-            let left = readings.partition_point(|r| i64::from(r.charged_seconds) <= start_secs);
-            let right = readings.partition_point(|r| i64::from(r.charged_seconds) <= end_secs);
+            let left =
+                readings.partition_point(|r| i64::from(r.reading.charged_seconds) <= start_secs);
+            let right =
+                readings.partition_point(|r| i64::from(r.reading.charged_seconds) <= end_secs);
             let power = readings[..left]
                 .last()
-                .map_or(previous_watts, |r| r.watts());
+                .map_or(previous_watts, |r| r.reading.watts());
             segment.power_w = Some(power);
             segment.peak_w = readings[left..right]
                 .iter()
-                .fold(power, |peak, r| peak.max(r.watts()));
+                .fold(power, |peak, r| peak.max(r.reading.watts()));
         }
         previous = segment.power_w;
     }
@@ -377,6 +400,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::charging::pricing;
 
     fn measured(
         start: OffsetDateTime,
@@ -404,6 +428,99 @@ mod tests {
                 {"Port": 2, "ChargedSeconds": 0, "ChargedMWh": 12345}
             ]
         })).unwrap()
+    }
+
+    // 同一设备秒的两次观测相差 700 毫秒，第二次升至高功率档，累计电量尚未变化。
+    fn same_second_session() -> (Event, [Event; 4]) {
+        let end = Event {
+            device_id: "D-SKEW".into(),
+            port: 1,
+            started_at: instant(0),
+            ended_at: instant(120),
+            energy_wh: 4,
+            charged_seconds: 120,
+            ..serde_json::from_value(json!({})).unwrap()
+        };
+        let mut samples = [
+            reading(0, 0, 1000),
+            reading(60, 2000, 1000),
+            reading(60, 2000, 2000),
+            reading(120, 4000, 1000),
+        ];
+        samples[1].received_at = instant(60) + Duration::milliseconds(100);
+        samples[2].received_at = instant(60) + Duration::milliseconds(800);
+        samples[3].received_at = instant(120);
+        (end, samples)
+    }
+
+    #[test]
+    fn same_second_power_and_price_follow_receipt_time_across_insert_orders() {
+        let (end, mut samples) = same_second_session();
+        let mut scheme: pricing::Scheme = serde_json::from_value(json!({
+            "name":"实时功率", "amount":{"algorithm":"server_realtime_power","periods":[{
+                "end_minute":1440, "tiers":[{"max_watts":100,"electric_cents":60},
+                {"max_watts":9990,"electric_cents":180}]}]},
+            "packages":[{"id":1,"name":"预付","mode":"amount","price_cents":100}]
+        }))
+        .unwrap();
+        scheme.normalize();
+        scheme.validate_input().unwrap();
+        let offer = scheme.offers(1, 1, &end.device_id).unwrap().remove(0);
+        for _ in 0..2 {
+            let segments = measured(end.started_at, &end, &samples).unwrap();
+            assert_eq!(
+                segments
+                    .iter()
+                    .map(|s| (s.started_at, s.ended_at, s.energy_wh, s.power_w, s.peak_w))
+                    .collect::<Vec<_>>(),
+                [
+                    (instant(0), instant(60), 2, Some(100), 100),
+                    (instant(60), instant(120), 2, Some(200), 200)
+                ]
+            );
+            let meter = Meter {
+                review_required: false,
+                started_at: end.started_at,
+                ended_at: end.ended_at,
+                charged_wh: end.energy_wh,
+                charged_seconds: end.charged_seconds,
+                segments,
+            };
+            // 各一分钟按每小时 60 分和 180 分分别计 1 分和 3 分。
+            assert_eq!(
+                pricing::price(&scheme, &offer, &meter).unwrap(),
+                pricing::Fee::split(4, 0).unwrap()
+            );
+            let budget = budget_meter(
+                end.started_at,
+                end.ended_at,
+                &end.device_id,
+                1,
+                &samples,
+                Duration::seconds(30),
+            )
+            .unwrap();
+            assert!(budget == meter);
+            let live = observe(end.started_at, end.ended_at, &end.device_id, 1, &samples).unwrap();
+            assert!(live.meter == meter);
+            samples.swap(1, 2);
+        }
+    }
+
+    #[test]
+    fn conflicting_power_at_identical_receipt_time_has_no_measured_segments() {
+        let (end, mut samples) = same_second_session();
+        samples[2].received_at = samples[1].received_at;
+        for _ in 0..2 {
+            assert!(measured(end.started_at, &end, &samples).is_none());
+            let live = observe(end.started_at, end.ended_at, &end.device_id, 1, &samples).unwrap();
+            assert!(live.meter.segments.is_empty());
+            samples.swap(1, 2);
+        }
+        // 同时同值的重传保留原分段。
+        samples[2] = reading(60, 2000, 1000);
+        samples[2].received_at = samples[1].received_at;
+        assert_eq!(measured(end.started_at, &end, &samples).unwrap().len(), 2);
     }
 
     #[test]

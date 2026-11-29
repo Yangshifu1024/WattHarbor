@@ -39,6 +39,7 @@ const MAX_PAGES: usize = MAX_SESSION_SAMPLES / PAGE_SIZE;
 pub(crate) struct AutoStop {
     pool: MySqlPool,
     gateway: Option<Client>,
+    clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>,
 }
 
 struct Order {
@@ -65,8 +66,16 @@ struct Cutoff {
 }
 
 impl AutoStop {
-    pub(crate) fn new(pool: MySqlPool, gateway: Option<Client>) -> Self {
-        Self { pool, gateway }
+    pub(crate) fn new(
+        pool: MySqlPool,
+        gateway: Option<Client>,
+        clock: impl Fn() -> OffsetDateTime + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            pool,
+            gateway,
+            clock: Arc::new(clock),
+        }
     }
 
     pub(crate) fn router(&self, token: &str) -> Router {
@@ -126,7 +135,7 @@ impl AutoStop {
                 let result = if order.has_cutoff {
                     send_if_eligible(gateway, &order, true).await
                 } else {
-                    stop_order(&self.pool, gateway, order, OffsetDateTime::now_utc()).await
+                    stop_order(&self.pool, gateway, order, self.clock.as_ref()).await
                 };
                 match result {
                     Ok(did_accept) => *accepted += usize::from(did_accept),
@@ -220,8 +229,9 @@ async fn stop_order(
     pool: &MySqlPool,
     gateway: &Client,
     mut order: Order,
-    now: OffsetDateTime,
+    clock: impl Fn() -> OffsetDateTime,
 ) -> Result<bool> {
+    let now = clock();
     let Some(Json(raw)) = order.snapshot.take() else {
         return Ok(false);
     };
@@ -272,7 +282,7 @@ async fn stop_order(
         cutoff
     } else {
         let samples = complete_evidence(gateway, &order).await?;
-        let now = OffsetDateTime::now_utc();
+        let now = clock();
         if no_power(&samples, &order.device, order.port, now) {
             Cutoff {
                 at: now,

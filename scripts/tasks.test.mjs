@@ -91,7 +91,9 @@ test('integration runs each package with its own data and certificate settings',
   const f = fixture(t, { env });
   assert.equal(main(['test-integration'], f.options), 0);
   for (const [index, name] of ['backend-infra', 'gateway', 'central'].entries()) {
-    assert.deepEqual(f.calls[index].args, ['test', '--locked', '-p', name, '--', '--ignored']);
+    const args = ['test', '--locked', '-p', name, '--', '--ignored'];
+    if (name === 'central') args.push('--skip', 'tests::serve_long_order_fixture');
+    assert.deepEqual(f.calls[index].args, args);
   }
   assert.equal(f.calls[0].options.env, env);
   assert.equal(f.calls[1].options.env.TEST_MYSQL_URL, env.TEST_GATEWAY_MYSQL_URL);

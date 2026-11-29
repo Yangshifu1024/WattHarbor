@@ -65,7 +65,7 @@ export function main(argv, {
     'test-integration': [
       [executable, ignored('backend-infra'), backend],
       [executable, ignored('gateway'), backend, { ...env, TEST_MYSQL_URL: env.TEST_GATEWAY_MYSQL_URL }],
-      [executable, ignored('central'), backend, { ...env, MYSQL_CA_PATH: env.TEST_MYSQL_CA }],
+      [executable, [...ignored('central'), '--skip', 'tests::serve_long_order_fixture'], backend, { ...env, MYSQL_CA_PATH: env.TEST_MYSQL_CA }],
     ],
     'check-rules': [[process.execPath, [join(root, 'scripts/rules/check-rules.mjs')], root]],
     build: [[executable, [...buildArgs, '-p', selected], backend]],
