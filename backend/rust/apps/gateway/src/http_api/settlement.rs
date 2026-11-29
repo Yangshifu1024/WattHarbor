@@ -221,12 +221,12 @@ async fn release_port(
     let transferred = if let (Some(event), Some(owner)) = (input.device_event_id, order.as_deref())
         && owner != input.order_no
     {
-        // 旧版可能在释放后中断。只认可结束事件之后在同一物理端口创建的新订单命令。
+        // 旧版可能在释放后中断。用数据库时钟比较 A 冻结与 B 建单，避免网关主机时钟偏移。
         sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM charge_command c
-             JOIN device_event e ON e.id = ?
+             JOIN charge_end_delivery d ON d.device_event_id = ?
              WHERE c.port_id = ? AND c.device_id = ? AND c.order_no = ? AND c.order_no <> ?
-               AND c.created_at >= e.received_at)",
+               AND c.created_at >= d.created_at)",
         )
         .bind(event)
         .bind(input.port_id)
@@ -362,11 +362,11 @@ mod tests {
             "CREATE TEMPORARY TABLE device_port (id BIGINT UNSIGNED PRIMARY KEY, device_id VARCHAR(32), status VARCHAR(16), current_order_id VARCHAR(32))",
             "CREATE TEMPORARY TABLE device_event (id BIGINT UNSIGNED PRIMARY KEY, event_type VARCHAR(16), processed_at DATETIME(3), received_at DATETIME(3))",
             "CREATE TEMPORARY TABLE charge_command (port_id BIGINT UNSIGNED, device_id VARCHAR(32), order_no VARCHAR(32), created_at DATETIME(3))",
-            "CREATE TEMPORARY TABLE charge_end_delivery (device_event_id BIGINT UNSIGNED PRIMARY KEY, payload_json JSON)",
+            "CREATE TEMPORARY TABLE charge_end_delivery (device_event_id BIGINT UNSIGNED PRIMARY KEY, payload_json JSON, created_at DATETIME(3))",
             "CREATE TEMPORARY TABLE sync_delivery_retry (kind VARCHAR(16))",
             "INSERT INTO device_port VALUES (1, 'fixture', 'charging', 'A')",
-            "INSERT INTO device_event VALUES (9, 'charge_end', NULL, '2026-10-01')",
-            "INSERT INTO charge_end_delivery VALUES (9, JSON_OBJECT('port_id', 1, 'order_no', 'A'))",
+            "INSERT INTO device_event VALUES (9, 'charge_end', NULL, '2026-10-01 00:00:30')",
+            "INSERT INTO charge_end_delivery VALUES (9, JSON_OBJECT('port_id', 1, 'order_no', 'A'), '2026-10-01 00:00:00')",
         ] {
             sqlx::query(setup).execute(&db).await?;
         }
@@ -422,7 +422,19 @@ mod tests {
             .await?;
         sqlx::query("INSERT INTO charge_command VALUES (1,'fixture','B','2026-09-30'),(2,'fixture','B','2026-10-02')").execute(&db).await?;
         assert_eq!(release_port(&db, &registry, release("A")).await?, None);
-        sqlx::query("INSERT INTO charge_command VALUES (1,'fixture','B','2026-10-02')")
+        // 网关慢 30 秒时，实际在冻结之前创建的 B 命令同样不能授权确认。
+        sqlx::query("UPDATE device_event SET received_at = '2026-09-30 23:59:30'")
+            .execute(&db)
+            .await?;
+        sqlx::query("INSERT INTO charge_command VALUES (1,'fixture','B','2026-09-30 23:59:50')")
+            .execute(&db)
+            .await?;
+        assert_eq!(release_port(&db, &registry, release("A")).await?, None);
+        sqlx::query("UPDATE device_event SET received_at = '2026-10-01 00:00:30'")
+            .execute(&db)
+            .await?;
+        // A 的主机快 30 秒。B 在实际冻结十秒后建单，仍应完成 A 并保留 B。
+        sqlx::query("INSERT INTO charge_command VALUES (1,'fixture','B','2026-10-01 00:00:10')")
             .execute(&db)
             .await?;
         assert_eq!(

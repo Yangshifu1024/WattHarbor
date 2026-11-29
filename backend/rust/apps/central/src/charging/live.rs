@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, time::Duration as Timeout};
 
-use backend_infra::service_client::Client;
+use backend_infra::service_client::{Client, ResponseTooLarge};
 use serde::{Deserialize, Serialize};
 use sqlx::{MySql, MySqlPool, QueryBuilder, types::Json};
 use time::{Duration, OffsetDateTime};
@@ -93,7 +93,13 @@ pub(crate) async fn read_batch(
     let now = OffsetDateTime::now_utc();
     let deadline = Instant::now() + Timeout::from_secs(4);
     let mut priced = Vec::new();
-    for (batch, orders) in orders.chunks(MAX_BATCH).enumerate() {
+    let mut batches: Vec<_> = orders
+        .chunks(MAX_BATCH)
+        .enumerate()
+        .map(|(batch, orders)| (batch * MAX_BATCH, orders))
+        .rev()
+        .collect();
+    while let Some((offset, orders)) = batches.pop() {
         let targets: Vec<_> = orders
             .iter()
             .map(|order| Target {
@@ -105,6 +111,13 @@ pub(crate) async fn read_batch(
             .collect();
         let pages = match timeout_at(deadline, evidence::read(gateway, &targets, now)).await {
             Ok(Ok(pages)) => pages,
+            Ok(Err(cause)) if cause.is::<ResponseTooLarge>() && orders.len() > 1 => {
+                // 旧网关按端口限制行数。超长时拆批，保留原列表下标及整体截止时间。
+                let (left, right) = orders.split_at(orders.len() / 2);
+                batches.push((offset + left.len(), right));
+                batches.push((offset, left));
+                continue;
+            }
             Ok(Err(cause)) => {
                 tracing::warn!(%cause, "读取充电中计量证据失败");
                 continue;
@@ -129,7 +142,7 @@ pub(crate) async fn read_batch(
             ) else {
                 continue;
             };
-            let index = batch * MAX_BATCH + index;
+            let index = offset + index;
             results[index] = (
                 Some(Live {
                     at: meter.ended_at,
@@ -180,14 +193,22 @@ async fn legacy_latest(
     mut page: evidence::Page,
     now: OffsetDateTime,
 ) -> anyhow::Result<evidence::Page> {
-    let mut latest = None;
+    let mut latest: Option<super::end::segments::Event> = None;
     loop {
-        if let Some(sample) = page.samples.drain(..).rev().find(|e| {
-            e.device_id == target.device_id
-                && e.heartbeat_at()
-                    .is_some_and(|at| (target.started_at..=now).contains(&at))
-                && e.has_power(target.port_no).is_some()
-        }) {
+        if let Some(sample) = page
+            .samples
+            .drain(..)
+            .filter(|e| {
+                e.device_id == target.device_id
+                    && e.heartbeat_at()
+                        .is_some_and(|at| (target.started_at..=now).contains(&at))
+                    && e.has_power(target.port_no).is_some()
+            })
+            .max_by_key(|e| e.received_at)
+            && latest
+                .as_ref()
+                .is_none_or(|previous| sample.received_at >= previous.received_at)
+        {
             latest = Some(sample);
         }
         if page.complete {
@@ -298,18 +319,21 @@ mod tests {
         for legacy in [false, true] {
             let evidence = move |HttpJson(body): HttpJson<Value>| async move {
                 let first = body["requests"][0]["after_id"] == 0;
-                let old = legacy && first;
-                let at = if old {
-                    start + Duration::hours(42)
-                } else {
-                    now
+                let sample = |at: OffsetDateTime, wh: u32| {
+                    json!({
+                        "Type":"heartbeat","DeviceID":"board","ReceivedAt":at.format(&Rfc3339).unwrap(),
+                        "ChargingPorts":[{"Port":1,"ChargedSeconds":(at-start).whole_seconds(),"ChargedMWh":wh*1000}]
+                    })
                 };
-                let wh = if old { 1 } else { 15 };
-                let sample = json!({"Type":"heartbeat","DeviceID":"board","ReceivedAt":at.format(&Rfc3339).unwrap(),
-                    "ChargingPorts":[{"Port":1,"ChargedSeconds":(at-start).whole_seconds(),"ChargedMWh":wh*1000}]});
+                // 最新时间在第一页中间；随后入库的同端口心跳在页内和跨页都早于它。
+                let samples = match (legacy, first) {
+                    (true, true) => vec![sample(now, 15), sample(now - Duration::minutes(3), 9)],
+                    (true, false) => vec![sample(now - Duration::minutes(2), 10)],
+                    _ => vec![sample(now, 15)],
+                };
                 HttpJson(
-                    json!({"code":0,"data":{"evidence":[{"device_id":"board","port_no":1,"samples":[sample],
-                    "complete":legacy && !first,"next_after_id":if old {10080} else {0},"latest_only":!legacy}]}}),
+                    json!({"code":0,"data":{"evidence":[{"device_id":"board","port_no":1,"samples":samples,
+                    "complete":legacy && !first,"next_after_id":if legacy && first {10080} else {0},"latest_only":!legacy}]}}),
                 )
             };
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -333,6 +357,58 @@ mod tests {
             assert!(view.fee.is_none() && !view.fee_unavailable.is_empty());
             server.abort();
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn oversized_legacy_batch_recovers_each_port_in_request_order() -> anyhow::Result<()> {
+        let now = OffsetDateTime::now_utc() - Duration::seconds(1);
+        let start = now - Duration::hours(33);
+        let handler = move |HttpJson(body): HttpJson<Value>| async move {
+            let targets = body["requests"].as_array().unwrap();
+            let pages: Vec<_> = targets.iter().map(|target| {
+                let port = target["port_no"].as_u64().unwrap();
+                let sample = json!({"Type":"heartbeat","DeviceID":"board","ReceivedAt":now.format(&Rfc3339).unwrap(),
+                    "ChargingPorts":[{"Port":port,"ChargedSeconds":118800,"ChargedMWh":port*1000}]});
+                // 旧响应使用游标；单端口最后一页无需重复返回已经读过的样本。
+                let first = target["after_id"] == 0;
+                json!({"device_id":"board","port_no":port,"complete":!first,
+                    "next_after_id":if first {8000} else {0}, "samples":if first {vec![sample]} else {vec![]}})
+            }).collect();
+            let padding = if targets.len() > 1 {
+                "x".repeat(4 << 20)
+            } else {
+                String::new()
+            };
+            HttpJson(json!({"code":0,"data":{"evidence":pages,"padding":padding}}))
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let gateway = Client::new(&format!("http://{}", listener.local_addr()?), "fixture")?;
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().route("/api/v1/internal/charging-evidence", post(handler)),
+            )
+            .await
+        });
+        let pool = sqlx::mysql::MySqlPoolOptions::new().connect_lazy("mysql://localhost/unused")?;
+        let orders: Vec<_> = [3, 1, 2]
+            .into_iter()
+            .map(|port| TargetOrder {
+                id: u64::from(port),
+                device: "board",
+                port,
+                started_at: start,
+            })
+            .collect();
+        let views = read_batch(&pool, Some(&gateway), &orders).await;
+        for ((view, reason), order) in views.into_iter().zip(orders) {
+            assert_eq!(reason, "");
+            let view = view.unwrap();
+            assert_eq!((view.at, view.seconds), (now, 118800));
+            assert_eq!(view.kwh, f64::from(order.port) / 1000.);
+        }
+        server.abort();
         Ok(())
     }
 }

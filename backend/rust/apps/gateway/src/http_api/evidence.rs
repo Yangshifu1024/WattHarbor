@@ -103,6 +103,26 @@ struct EvidenceBatch<'a> {
     evidence: Vec<EvidenceEntry<'a>>,
 }
 
+impl Evidence<'_> {
+    /// 完整历史按实际 JSON 字节数扣减总预算；放不下时只展示本端口最新读数。
+    fn fit_live_history(&mut self, remaining: &mut usize) -> serde_json::Result<()> {
+        let bytes = serde_json::to_vec(&self.samples)?.len();
+        if let Some(left) = remaining.checked_sub(bytes) {
+            *remaining = left;
+        } else {
+            let latest = self
+                .samples
+                .drain(..)
+                .filter(|s| !s.charging_ports.is_empty())
+                .max_by_key(|s| s.received_at);
+            self.samples.extend(latest);
+            self.complete = false;
+            self.latest_only = true;
+        }
+        Ok(())
+    }
+}
+
 /// 保留单端口接口和已有参数错误顺序。
 pub(super) async fn single(
     State(pool): State<MySqlPool>,
@@ -187,6 +207,8 @@ pub(super) async fn batch(
         };
         inputs.push((device, port, start, target.after_id.unwrap_or(0)));
     }
+    // Central 对整个响应限 4 MiB。预留信封、端口标识及最多 20 条最新读数的空间。
+    let mut history_bytes = (4 << 20) - (64 << 10);
     let mut evidence = Vec::with_capacity(inputs.len());
     for (device, port, start, after) in inputs {
         let page = if let Some(until) = live_until {
@@ -195,11 +217,19 @@ pub(super) async fn batch(
             collect(&pool, device, port, start, after, now, limit).await
         };
         match page {
-            Ok(page) => evidence.push(EvidenceEntry {
-                device_id: device,
-                port_no: port,
-                page,
-            }),
+            Ok(mut page) => {
+                if live_until.is_some()
+                    && page.complete
+                    && let Err(error) = page.fit_live_history(&mut history_bytes)
+                {
+                    return failure(&id, sqlx::Error::Encode(Box::new(error)));
+                }
+                evidence.push(EvidenceEntry {
+                    device_id: device,
+                    port_no: port,
+                    page,
+                });
+            }
             Err(error) => return failure(&id, error),
         }
     }
@@ -361,7 +391,8 @@ mod tests {
         .await?;
         sqlx::query("CREATE TEMPORARY TABLE device_event (id BIGINT UNSIGNED PRIMARY KEY, device_id VARCHAR(32), event_type VARCHAR(32), received_at DATETIME(3), event_json JSON)").execute(&pool).await?;
         sqlx::query("CREATE TEMPORARY TABLE charge_end_delivery (device_event_id BIGINT UNSIGNED PRIMARY KEY, charge_order_id BIGINT UNSIGNED, payload_json JSON)").execute(&pool).await?;
-        let start = OffsetDateTime::now_utc() - Duration::days(2);
+        // 夹具与 DATETIME(3) 对齐，使结束时刻精确命中最后一行。
+        let start = OffsetDateTime::now_utc().replace_nanosecond(0)? - Duration::days(2);
         let until = start + Duration::hours(44);
         let mut insert = sqlx::QueryBuilder::new("INSERT INTO device_event ");
         insert.push_values(1..=258, |mut row, id: u32| {

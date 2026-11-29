@@ -1,4 +1,5 @@
 // 在独立开发项目中初始化三库、TLS 与 Redis，再运行 Rust 真库测试。
+import { testLongOrder } from './long-order.mjs';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -86,6 +87,13 @@ try {
   if (tested.error || tested.status !== 0) {
     throw new Error('Rust 真库测试失败');
   }
+  await testLongOrder(root, env, input => {
+    const result = spawnSync('docker', [...compose, 'exec', '-T', 'mysql', 'sh', '-ec',
+      'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql --protocol=TCP --default-character-set=utf8mb4 -uwattharbor -N -B -r'],
+      {cwd: root, input, encoding: 'utf8', stdio: ['pipe','pipe','inherit']});
+    if (result.error || result.status !== 0) throw new Error('执行长订单测试 SQL 失败');
+    return result.stdout.trim();
+  });
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

@@ -268,25 +268,24 @@ pub(in crate::charging) fn observe(
     port: u8,
     samples: &[Event],
 ) -> Option<Observation> {
-    let (index, sample, reading) =
-        samples
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(index, sample)| {
-                if sample.kind != "heartbeat"
-                    || sample.device_id != device
-                    || !(start..=now).contains(&sample.received_at)
-                {
-                    return None;
-                }
-                sample
-                    .charging_ports
-                    .as_deref()?
-                    .iter()
-                    .find(|reading| reading.port == port)
-                    .map(|reading| (index, sample, reading))
-            })?;
+    let (index, sample, reading) = samples
+        .iter()
+        .enumerate()
+        .filter_map(|(index, sample)| {
+            if sample.kind != "heartbeat"
+                || sample.device_id != device
+                || !(start..=now).contains(&sample.received_at)
+            {
+                return None;
+            }
+            sample
+                .charging_ports
+                .as_deref()?
+                .iter()
+                .find(|reading| reading.port == port)
+                .map(|reading| (index, sample, reading))
+        })
+        .max_by_key(|(_, sample, _)| sample.received_at)?;
     let span = Span {
         device_id: device,
         port,

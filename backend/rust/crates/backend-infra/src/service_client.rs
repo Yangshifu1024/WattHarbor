@@ -20,6 +20,17 @@ struct Envelope<T> {
 }
 
 #[derive(Debug)]
+pub struct ResponseTooLarge;
+
+impl std::fmt::Display for ResponseTooLarge {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("内部服务响应超长")
+    }
+}
+
+impl std::error::Error for ResponseTooLarge {}
+
+#[derive(Debug)]
 pub struct BusinessError(i64);
 
 impl std::fmt::Display for BusinessError {
@@ -118,13 +129,21 @@ impl Client {
         mut response: Response,
         max: usize,
     ) -> Result<T> {
+        if response
+            .content_length()
+            .is_some_and(|bytes| bytes > max as u64)
+        {
+            return Err(ResponseTooLarge.into());
+        }
         let mut body = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
             .map_err(reqwest::Error::without_url)?
         {
-            ensure!(chunk.len() <= max - body.len(), "内部服务响应超长");
+            if chunk.len() > max - body.len() {
+                return Err(ResponseTooLarge.into());
+            }
             body.extend_from_slice(&chunk);
         }
         serde_json::from_slice(&body).context("内部服务响应无法解码")
