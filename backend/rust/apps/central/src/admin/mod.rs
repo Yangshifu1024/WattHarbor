@@ -58,6 +58,7 @@ use serde_json::{Value, json};
 use sqlx::MySqlPool;
 use tokio_util::task::TaskTracker;
 
+pub(crate) use self::diagnostics::local as local_diagnostics;
 pub(crate) use self::exports::{Directory as ExportDirectory, run_cleanup as run_export_cleanup};
 pub(crate) use self::repo::has_finance_permission;
 

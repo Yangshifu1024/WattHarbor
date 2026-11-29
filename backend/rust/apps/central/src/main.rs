@@ -15,6 +15,7 @@ mod feedback;
 mod jwt;
 mod marketing;
 mod migrations;
+mod operations;
 mod outbox;
 mod paging;
 mod payment_channel;
@@ -28,6 +29,7 @@ mod snowflake;
 mod stations;
 mod user;
 mod wallet;
+mod web;
 mod web_url;
 
 use std::path::PathBuf;

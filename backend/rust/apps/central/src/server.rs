@@ -31,12 +31,14 @@ use crate::{
     charging::pricing::Catalogue,
     discovery::Discovery,
     jwt::Jwt,
+    operations as internal_ops,
     payment_channel::{Mode as PaymentMode, WechatConfig},
     payments::Payments,
     refunds::Refunds,
     schedule::Scheduler,
     stations,
     user::{self, LoginMode},
+    web,
 };
 
 #[derive(Args)]
@@ -88,6 +90,9 @@ pub struct Config {
     /// 导出文件目录，默认使用系统临时目录。
     #[arg(long, env = "EXPORT_DIR")]
     export_dir: Option<PathBuf>,
+    /// 生产镜像的前端目录，包含 admin 与 h5 两个子目录。
+    #[arg(long, env = "WEB_ROOT")]
+    web_root: Option<PathBuf>,
     /// 逗号分隔的受信代理 IP 或网段，默认忽略所有转发头。
     #[arg(long, env = "ADMIN_TRUSTED_PROXIES", value_delimiter = ',')]
     admin_trusted_proxies: Vec<String>,
@@ -158,6 +163,7 @@ async fn ready(State(health): State<Health>) -> (StatusCode, &'static str) {
 }
 
 pub async fn run(config: Config) -> Result<()> {
+    let web = web::router(config.web_root)?;
     let gateway = config
         .gateway_remote_url
         .as_deref()
@@ -279,6 +285,7 @@ pub async fn run(config: Config) -> Result<()> {
     let export_directory = admin::ExportDirectory::new(config.export_dir);
     let public = checks
         .clone()
+        .merge(web)
         .merge(user::router(
             db.clone(),
             cache.clone(),
@@ -318,6 +325,12 @@ pub async fn run(config: Config) -> Result<()> {
         .merge(refunds.router(&config.service_token))
         .merge(payments.internal_router(&config.service_token))
         .merge(scheduler.router(&config.service_token))
+        .merge(internal_ops::router(
+            db.clone(),
+            stream.clone(),
+            scanners.clone(),
+            &config.service_token,
+        ))
         .layer(middleware::from_fn(trace));
     let (http, internal) = tokio::try_join!(
         async {

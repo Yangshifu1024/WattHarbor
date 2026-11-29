@@ -796,6 +796,12 @@ Central 连接原 Worker 库，复用定时任务定义、执行历史和令牌�
 
 在固定时刻逐字段核对 Go 与 Rust 的用户、余额、四笔报障、20 笔订单及冻结方案、18 笔费用回执，关联编号按对应实体对齐。双进程并发重建、回执写入故障回滚、重复清理及相近前缀用户保留均通过。
 
+### Central 前端和内网运维入口实施记录
+
+Central 可从同一部署目录提供后台与 H5，保留入口跳转、前端深路由和原后台 OpenAPI 文档。内网监听器合并原 Central 与 Worker 的诊断，并按原键查询五条 Redis Stream 长度。[前端入口](../../../backend/rust/apps/central/src/web.rs) · [内网运维](../../../backend/rust/apps/central/src/operations.rs)
+
+实际前端构建产物通过首页、深路由、脚本 MIME 和字节范围验证。MySQL 和 Redis 验证了诊断队列、内部令牌、公开端口隔离、实时流长度和 Redis 类型错误时的公共错误映射。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |

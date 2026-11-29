@@ -9,13 +9,14 @@ use axum::{
     response::Response,
 };
 use backend_infra::{
-    diagnostics::{Snapshot, queue},
+    diagnostics::{Scanners, Snapshot, queue},
     http::{RequestId, respond},
     mysql::begin_read_committed,
     service_client::Client,
 };
 use reqwest::Method;
 use serde_json::Value;
+use sqlx::MySqlPool;
 use tokio::time::{Instant, timeout_at};
 
 use super::{Service, client_ip, failure, require_permission};
@@ -63,8 +64,31 @@ pub(super) async fn read(
         }
         Err(_) => return audit_unavailable(&id),
     }
-    let pool = &service.db;
-    let (pending, failed, billing, charging, exports, gateway) = tokio::join!(
+    let (mut current, gateway) = tokio::join!(
+        local(&service.db, &service.scanners, deadline),
+        fetch_gateway(service.gateway.as_ref(), deadline),
+    );
+    current.scanners = std::mem::take(&mut current.scanners)
+        .into_iter()
+        .map(|(name, value)| (format!("worker.{name}"), value))
+        .collect();
+    if let Some(remote) = gateway {
+        current.scanners.extend(
+            remote
+                .scanners
+                .into_iter()
+                .map(|(name, entry)| (format!("gateway.{name}"), entry)),
+        );
+        current.queues.extend(remote.queues);
+        current.unavailable.extend(remote.unavailable);
+    } else {
+        current.unavailable.push("gateway".into());
+    }
+    respond(&id, StatusCode::OK, 0, "ok", current)
+}
+
+pub(crate) async fn local(pool: &MySqlPool, scanners: &Scanners, deadline: Instant) -> Snapshot {
+    let (pending, failed, billing, charging, exports) = tokio::join!(
         queue(
             pool,
             "SELECT COUNT(*), MIN(created_at) FROM event_outbox WHERE status='pending'",
@@ -91,15 +115,9 @@ pub(super) async fn read(
             "SELECT COUNT(*), MIN(created_at) FROM export_task WHERE status='running'",
             deadline
         ),
-        fetch_gateway(service.gateway.as_ref(), deadline),
     );
     let mut current = Snapshot {
-        scanners: service
-            .scanners
-            .snapshot()
-            .into_iter()
-            .map(|(name, entry)| (format!("worker.{name}"), entry))
-            .collect(),
+        scanners: scanners.snapshot(),
         ..Default::default()
     };
     for (name, depth) in [
@@ -111,19 +129,7 @@ pub(super) async fn read(
     ] {
         current.record_queue(name, depth);
     }
-    if let Some(remote) = gateway {
-        current.scanners.extend(
-            remote
-                .scanners
-                .into_iter()
-                .map(|(name, entry)| (format!("gateway.{name}"), entry)),
-        );
-        current.queues.extend(remote.queues);
-        current.unavailable.extend(remote.unavailable);
-    } else {
-        current.unavailable.push("gateway".into());
-    }
-    respond(&id, StatusCode::OK, 0, "ok", current)
+    current
 }
 
 async fn fetch_gateway(gateway: Option<&Client>, deadline: Instant) -> Option<Snapshot> {
