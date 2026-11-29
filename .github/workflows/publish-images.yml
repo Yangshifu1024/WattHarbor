@@ -67,7 +67,7 @@ jobs:
         run: docker buildx bake -f deploy/docker-bake.hcl --load
       - name: 隔离环境验证五个镜像
         run: bash scripts/ops/smoke-images.sh
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
