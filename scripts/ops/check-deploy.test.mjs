@@ -34,8 +34,8 @@ function configuration() {
         }],
       },
       migrate: {
-        image: 'fixture-rust',
-        command: ['central', 'migrate', '--schema', 'unified'],
+        image: 'fixture-central',
+        command: ['migrate', '--schema', 'unified'],
         volumes: [ca()],
         environment: {
           DATABASE_URL: 'mysql://wattharbor:fixture-migrate-password@mysql:3306/wattharbor',
@@ -51,8 +51,7 @@ function configuration() {
         depends_on: { migrate: completed },
       },
       gateway: {
-        image: 'fixture-rust',
-        command: ['gateway'],
+        image: 'fixture-gateway',
         volumes: [ca()],
         environment: {
           ...runtimeEnv,
@@ -66,8 +65,7 @@ function configuration() {
         ports: [fixturePort(9100)],
       },
       central: {
-        image: 'fixture-rust',
-        command: ['central', 'serve'],
+        image: 'fixture-central',
         volumes: [ca()],
         environment: {
           ...runtimeEnv,
@@ -97,16 +95,18 @@ function configuration() {
         healthcheck: { test: ['CMD', 'redis-cli', 'ping'] },
         volumes: [{ type: 'volume', source: 'monolith-stream', target: '/data' }],
       },
+      'admin-web': { image: 'fixture-admin-web', networks: { frontend: null } },
+      'user-h5': { image: 'fixture-user-h5', networks: { frontend: null } },
       caddy: {
-        environment: { PUBLIC_DOMAIN: 'fixture.example', NO_PROXY: 'central', no_proxy: 'central' },
+        environment: { PUBLIC_DOMAIN: 'fixture.example', NO_PROXY: 'central,admin-web,user-h5', no_proxy: 'central,admin-web,user-h5' },
         ports: [fixturePort(80), fixturePort(443)],
-        networks: { edge: { ipv4_address: '172.30.82.2' }, public: {} },
-        depends_on: { central: healthy },
+        networks: { edge: { ipv4_address: '172.30.82.2' }, public: {}, frontend: {} },
+        depends_on: { central: healthy, 'admin-web': healthy, 'user-h5': healthy },
       },
     },
     networks: { edge: { internal: true, ipam: { config: [
       { subnet: '172.30.82.0/24', ip_range: '172.30.82.128/25' },
-    ] } }, public: {} },
+    ] } }, public: {}, frontend: { internal: true } },
   };
 }
 
@@ -120,7 +120,8 @@ test('canonical Rust topology passes', () => {
 
 for (const [label, change, message] of [
   ['missing Central', value => { delete value.services.central; }, 'Missing service: central.'],
-  ['extra legacy process', value => { value.services['wattharbor-worker'] = {}; }, 'Production may only include the Gateway and Central deployment services.'],
+  ['extra legacy process', value => { value.services['wattharbor-worker'] = {}; }, 'Production contains an unexpected service.'],
+  ['frontend joins data network', value => { value.services['admin-web'].networks.default = {}; }, 'admin-web must join only the frontend network.'],
   ['Central HTTP exposure', value => { value.services.central.ports.push({ target: 8080, published: '8080' }); }, 'Unexpected published ports on central.'],
   ['storage exposed', value => { value.services.mysql.ports = [{ target: 3306, published: '3306' }]; }, 'Unexpected published ports on mysql.'],
   ['Gateway on three schemas', value => { value.services.gateway.environment.APP_UNIFIED_DATABASE = 'false'; }, 'Gateway must use the unified database.'],
@@ -133,7 +134,7 @@ for (const [label, change, message] of [
   ['migration credentials in app', value => { value.services.central.environment.DATABASE_URL_CENTRAL = value.services.migrate.environment.DATABASE_URL; }, 'central must use the runtime account for mysql/wattharbor.'],
   ['one role with a different schema', value => { value.services.gateway.environment.DATABASE_URL_GATEWAY += '_other'; }, 'DATABASE_URL_GATEWAY must match the Central database URL.'],
   ['cache redirected to stream', value => { value.services.central.environment.REDIS_CACHE_URL = value.services.central.environment.REDIS_STREAM_URL; }, 'REDIS_CACHE_URL must use the cache service.'],
-  ['Caddy upstream with proxy enabled', value => { delete value.services.caddy.environment.NO_PROXY; }, 'Caddy must connect directly to Central.'],
+  ['Caddy upstream with proxy enabled', value => { delete value.services.caddy.environment.NO_PROXY; }, 'Caddy must connect directly to its upstreams.'],
   ['evictable event stream', value => { value.services.stream.command[6] = 'allkeys-lru'; }, 'stream must use noeviction and appendonly=yes.'],
   ['ephemeral event stream', value => { delete value.services.stream.volumes; }, 'stream must fsync every second and store its AOF on a named volume.'],
   ['public proxy network', value => { value.networks.edge.internal = false; }, 'Caddy requires the internal edge network and a fixed IPv4 address.'],
@@ -143,7 +144,7 @@ for (const [label, change, message] of [
   ['missing shared CA', value => { value.services.gateway.volumes = []; }, 'gateway must mount the same MySQL CA read-only.'],
   ['mismatched stream', value => { value.services.gateway.environment.REDIS_STREAM_URL = 'redis://other:6379'; }, 'Gateway and Central must use the same Redis stream.'],
   ['unexpected edge member', value => { value.services.stream.networks = { edge: {} }; }, 'Only Central and Caddy may join the edge network.'],
-  ['Caddy connected to data network', value => { value.services.caddy.networks.default = {}; }, 'Caddy needs separate edge and public networks; Central must join edge.'],
+  ['Caddy connected to data network', value => { value.services.caddy.networks.default = {}; }, 'Caddy needs separate edge, frontend and public networks; Central must join edge.'],
 ]) {
   test(`deployment rejects ${label}`, () => {
     const value = configuration();
@@ -195,7 +196,7 @@ test('real WeChat payment requires credentials and the API key byte count', () =
 test('Caddy refuses internal APIs and metrics', () => {
   for (const suffix of ['/api/v1/internal/*', '/metrics*']) {
     const unsafe = caddyText.replace('/api/v1/public/*', `/api/v1/public/* ${suffix}`);
-    assert.throws(() => validate(configuration(), { caddyText: unsafe }), { message: 'Caddy must expose only frontends and public API paths.' });
+    assert.throws(() => validate(configuration(), { caddyText: unsafe }), { message: 'Caddy must expose only the public API paths.' });
   }
   const missingFallback = caddyText.replace('respond 404', 'respond 200');
   assert.throws(() => validate(configuration(), { caddyText: missingFallback }), { message: 'Caddy must reject internal APIs, metrics and other paths.' });
@@ -203,7 +204,7 @@ test('Caddy refuses internal APIs and metrics', () => {
 
 test('Caddy proxies the allowlist only to Central', () => {
   const changed = caddyText.replace('central:8080', 'wattharbor-user:8080');
-  assert.throws(() => validate(configuration(), { caddyText: changed }), { message: 'Caddy must proxy only the public handler to central:8080.' });
+  assert.throws(() => validate(configuration(), { caddyText: changed }), { message: 'Caddy must route the two frontends and public API to their own upstreams.' });
 });
 
 test('unknown CLI argument returns usage without executing Docker', () => {

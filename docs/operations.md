@@ -4,7 +4,7 @@
 
 ## 配置
 
-应用参数以 [Gateway](../backend/rust/apps/gateway/src/main.rs)、[Central](../backend/rust/apps/central/src/server.rs)、Compose 和前端构建配置为准。开发 Compose 提供本地值；生产从 `.env` 和显式环境传入。密钥、私钥和真实配置不提交。
+应用参数以 [Gateway](../backend/apps/gateway/src/main.rs)、[Central](../backend/apps/central/src/server.rs)、Compose 和前端构建配置为准。开发 Compose 提供本地值；生产从 `.env` 和显式环境传入。密钥、私钥和真实配置不提交。
 
 | 变量 | 使用方及规则 |
 | --- | --- |
@@ -31,7 +31,8 @@
 | `WECHAT_PRIVATE_KEY_PATH`、`WECHAT_NOTIFY_URL` | 应用容器内私钥路径及对外支付回调地址；路径变量不代替私钥挂载 |
 | `REGULATORY_MODE` | 预留模板／Compose 变量；当前 config 与 worker 不读取，修改值不会启用监管任务 |
 | `REGULATORY_ENDPOINT`、`REGULATORY_SIGNING_SECRET` | 预留对接参数；当前 worker 未装配发送适配器，尚无已接线的平台字段、签名或响应契约 |
-| `EXPORT_DIR`、`WEB_ROOT` | Central 的导出目录与部署前端目录，生产导出使用原持久卷 |
+| `EXPORT_DIR` | Central 导出目录，生产使用原持久卷 |
+| `WATTHARBOR_CENTRAL_IMAGE`、`WATTHARBOR_GATEWAY_IMAGE`、`WATTHARBOR_ADMIN_WEB_IMAGE`、`WATTHARBOR_USER_H5_IMAGE` | 同一次发布的四个镜像引用。生产建议使用 Actions 摘要里的 `name@sha256:...` |
 | `VITE_API_BASE` | 后台 API 地址，构建时使用 |
 | `TARO_APP_API_BASE` | 用户 API 前缀，默认 `/api/v1`；微信发布需绝对 HTTPS 地址 |
 | `TARO_APP_LOGIN_MODE` | 用户构建登录模式，默认 wechat |
@@ -41,9 +42,9 @@
 
 ## Gateway 与 Central 部署
 
-[生产 Compose](../deploy/compose.prod.yaml) 启动 Central 与 Gateway。Central 提供公开 API、后台与 H5、业务任务和内网接口。Gateway 监听 DC589 TCP 并提供内网接口。Simulator 供开发和验收单独运行。
+生产 Compose 启动 Central、Gateway、运营后台和用户 H5。Central 提供公开 API、业务任务和内网接口。Gateway 监听 DC589 TCP 并提供内网接口。Caddy 从两个独立静态服务读取前端。Simulator 供开发和验收单独运行。[生产 Compose](../deploy/compose.prod.yaml)
 
-复制 `.env.example` 为 `.env`，配置凭据、域名与 `MYSQL_TLS_DIR`。在该目录放置 `ca.pem`、`server-cert.pem`、`server-key.pem`。证书须包含 DNS 名 `mysql` 并由指定 CA 签发。MySQL 镜像内的 `mysql` 用户须能访问该目录并读取私钥。Central、Gateway 和迁移容器只读挂载 CA，各自验证证书与主机名。
+复制 `.env.example` 为 `.env`，配置镜像引用、凭据、域名与 `MYSQL_TLS_DIR`。在该目录放置 `ca.pem`、`server-cert.pem`、`server-key.pem`。证书须包含 DNS 名 `mysql` 并由指定 CA 签发。MySQL 镜像内的 `mysql` 用户须能访问该目录并读取私钥。Central、Gateway 和迁移容器只读挂载 CA，各自验证证书与主机名。
 
 ```sh
 node scripts/ops/check-deploy.mjs
@@ -54,13 +55,20 @@ docker compose --env-file .env -f deploy/compose.prod.yaml exec gateway wget -qO
 
 MySQL 就绪后由 `central migrate` 初始化或更新 `wattharbor`，继续写原 Goose 版本表。运行账号通过本地 MySQL socket 配置。Central 首次成功完成同步且依赖可用后进入就绪状态，Caddy 随后开始代理。收到 SIGTERM 时，各应用停止接收新连接，等待已受理操作与业务任务结清，再关闭资源。Compose 停止宽限期为 20 秒。
 
-Caddy 代理后台、H5、用户 API 和公开通知。固定代理地址默认 `172.30.82.2`，调整时同步修改网段、动态分配区间与固定地址。动态区间排除 Caddy 固定地址。Caddy 的入口白名单排除内部接口与指标。边界配置检查可用示例环境运行。
+Caddy 将后台和 H5 转发至各自的静态服务，将公开 API 和通知转发至 Central。两套前端静态服务通过专用的内部网络连接 Caddy。固定代理地址默认 `172.30.82.2`，调整时同步修改网段、动态分配区间与固定地址。动态区间排除 Caddy 固定地址。Caddy 的入口白名单排除内部接口与指标。边界配置检查可用示例环境运行。
 
 ```sh
 COMPOSE_ENV_FILES=.env.example node scripts/ops/check-deploy.mjs --config-only
 ```
 
-镜像用 Cargo 锁定后端依赖和 npm 锁文件构建前端。需要组织 CA 的构建机可使用 BuildKit secret `registry_ca` 注入 CA 文件，再通过 Compose 启动已构建的镜像。
+推送到 `main` 后，GitHub Actions 以完整提交 SHA 为标签发布五个 `linux/amd64` 镜像。使用 Actions 摘要中的固定引用部署，迁移与运行共用同一 Central 镜像。若镜像包限制访问，部署机先用具有读取权限的凭据执行 `docker login ghcr.io`。[发布工作流](../.github/workflows/publish-images.yml)
+
+本地可构建和验证同一批镜像。组织 CA 通过 Bake 的 `secret` 设置向 BuildKit 传入 `registry_ca`。
+
+```sh
+docker buildx bake -f deploy/docker-bake.hcl --load
+bash scripts/ops/smoke-images.sh
+```
 
 开发保留 `wattharbor-dev`、原三库与持久卷，首次启动由 `mysql-tls` 创建开发证书。生产保留项目名 `wattharbor-monolith`、原 MySQL、Redis Stream、导出及 Caddy 数据卷。
 
@@ -128,7 +136,7 @@ services:
 | 付款通知 | `WECHAT_NOTIFY_URL` 填公网 HTTPS 全路径，例如 `https://charge.example.com/api/v1/public/payments/wechat/callback`。确认反代可接收微信的 `POST`，回调处理不需要用户登录，按渠道签名验签及解密。当前退款通过原退款号查询确认，`WECHAT_REFUND_NOTIFY_URL` 为预留配置。 |
 | 小程序构建 | 从 `frontend/miniprogram` 执行 `npm ci`，设置 `TARO_APP_LOGIN_MODE=wechat` 和 `TARO_APP_API_BASE=https://charge.example.com/api/v1` 后执行 `npm run build:weapp`。在微信开发者工具用正式 AppID 导入 `dist/weapp`。公众平台的 `request` 合法域名登记 `https://charge.example.com`。真机体验关闭跳过域名和证书校验的调试选项。 |
 
-新申请商户默认使用微信支付公钥。[Central 微信支付实现](../backend/rust/apps/central/src/payment_channel/wechat.rs) 从微信支付下载平台证书，用于验签 API 响应和回调。接入前让商户管理员核对「API 安全」中的实际模式。沿用现有代码时，按微信指引确认同一商户号下的其他系统已停用公钥模式，再切换到平台证书。商户须跟踪证书到期日并安排轮换。如需保留公钥模式，须先改造并验证响应及通知验签。商户证书序列号与微信支付公钥 ID 分属不同凭据。[官方切换指引](https://pay.wechatpay.cn/doc/v3/merchant/4015419357) · [小程序下单](https://pay.wechatpay.cn/doc/v3/merchant/4012791897)
+新申请商户默认使用微信支付公钥。[Central 微信支付实现](../backend/apps/central/src/payment_channel/wechat.rs) 从微信支付下载平台证书，用于验签 API 响应和回调。接入前让商户管理员核对「API 安全」中的实际模式。沿用现有代码时，按微信指引确认同一商户号下的其他系统已停用公钥模式，再切换到平台证书。商户须跟踪证书到期日并安排轮换。如需保留公钥模式，须先改造并验证响应及通知验签。商户证书序列号与微信支付公钥 ID 分属不同凭据。[官方切换指引](https://pay.wechatpay.cn/doc/v3/merchant/4015419357) · [小程序下单](https://pay.wechatpay.cn/doc/v3/merchant/4012791897)
 
 用体验版和真实商户做小额闭环。核对微信登录、扫码选端口、付款取消、付款后服务端确认、设备启动、结束计费、预付款差额原路退回、商户账单和实际到账。付款界面返回成功后仍需等待服务端确认。复核重复通知不重复入账，退款处理中按原退款号核实。钱包若纳入已确认的发布范围，另验充值到账及按原充值单退回。
 
@@ -270,7 +278,7 @@ Invoke-RestMethod http://127.0.0.1:9190/state
 Invoke-RestMethod http://127.0.0.1:9190/events -Method Post -ContentType application/json -Body '{"type":"power","port":1,"power_deciwatts":2500}'
 ```
 
-控制接口只允许 loopback 监听。`power_deciwatts=2500` 表示 250 W；刷卡使用 `{"type":"card","port":1,"card":100001}`，移卡使用 `{"type":"remove-card","port":1}`。完整事件字段见 [Rust 模拟器](../backend/rust/apps/simulator/src/dc589/)，场景和参数见 `./bin/simulator --help`。
+控制接口只允许 loopback 监听。`power_deciwatts=2500` 表示 250 W；刷卡使用 `{"type":"card","port":1,"card":100001}`，移卡使用 `{"type":"remove-card","port":1}`。完整事件字段见 [Rust 模拟器](../backend/apps/simulator/src/dc589/)，场景和参数见 `./bin/simulator --help`。
 
 充电心跳 15 秒，空闲心跳 60 秒，网关读超时为相应周期的三倍。模拟器每秒更新计量。当前使用通用五档参数，不支持特殊双口八档扩展、心跳分片合并和 OTA；完整协议规范仍保留这些内容。
 

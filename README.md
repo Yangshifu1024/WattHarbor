@@ -20,7 +20,7 @@ WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，�
 
 ## 仓库结构
 
-- `backend/rust/`：由 Cargo 工作区交付 Gateway、Central 与 Simulator。迁移 SQL 在 `backend/migrations/`，发布镜像定义见 [Dockerfile.rust](deploy/Dockerfile.rust)。
+- `backend/`：由 Cargo 工作区交付 Gateway、Central 与 Simulator。迁移 SQL 在 `backend/migrations/`，发布镜像定义见 [Dockerfile.rust](deploy/Dockerfile.rust)。
 - `frontend/admin-web/`、`frontend/miniprogram/`：运营后台与用户端前端。
 - `deploy/`：Compose 编排（`compose.dev.yaml`、`compose.prod.yaml`）、生产 Caddyfile 与 MySQL 初始化 SQL。
 - 仓库根：`scripts/`（跨平台 Node 脚本）、`docs/` 与根 `tasks.mjs`。
@@ -73,16 +73,18 @@ node scripts/dev/simulator.mjs --number 2
 
 | 应用 | 职责 |
 | --- | --- |
-| [Gateway](backend/rust/apps/gateway/) | DC589/TCP 设备接入、会话、控制指令、计量、设备回执与设备事件发布 |
-| [Central](backend/rust/apps/central/) | 用户和后台 API、设备授权、方案、充电业务、资金、审计、导出及后台任务 |
-| [Simulator](backend/rust/apps/simulator/) | 通过真实 TCP 帧模拟 DC589，提供 TUI、HTTP 控制和状态恢复 |
+| [Gateway](backend/apps/gateway/) | DC589/TCP 设备接入、会话、控制指令、计量、设备回执与设备事件发布 |
+| [Central](backend/apps/central/) | 用户和后台 API、设备授权、方案、充电业务、资金、审计、导出及后台任务 |
+| [Simulator](backend/apps/simulator/) | 通过真实 TCP 帧模拟 DC589，提供 TUI、HTTP 控制和状态恢复 |
 
 Central 与 Gateway 通过内网 HTTP 交换命令及事件。两个应用均有健康检查和 Prometheus 指标。生产使用 `wattharbor` 单库，开发沿用三库。
 
 ```mermaid
 flowchart LR
     HTTP["管理后台 / H5 / 小程序 / 支付通知"] --> Caddy["Caddy · HTTPS"]
-    Caddy -->|"HTTP 8080"| Central["Central"]
+    Caddy -->|"公开 API"| Central["Central"]
+    Caddy -->|"/admin/"| AdminWeb["运营后台"]
+    Caddy -->|"/h5/"| UserH5["用户 H5"]
     Device["DC589 设备／Simulator"] <-->|"TCP 9100"| Gateway["Gateway"]
     Central <-->|"内网 HTTP"| Gateway
     Central --> Database[("MySQL")]
@@ -92,7 +94,7 @@ flowchart LR
     Gateway --> Stream
 ```
 
-应用装配、业务用例和 HTTP 接口在各应用目录。共享 DC589 编解码位于 `backend/rust/crates/protocol-dc589/`，连接、事件投递及诊断基础设施位于 `backend/rust/crates/backend-infra/`。维护规则见 [AGENTS.md](AGENTS.md)。
+应用装配、业务用例和 HTTP 接口在各应用目录。共享 DC589 编解码位于 `backend/crates/protocol-dc589/`，连接、事件投递及诊断基础设施位于 `backend/crates/backend-infra/`。维护规则见 [AGENTS.md](AGENTS.md)。
 
 ## 核心业务流程
 
@@ -119,7 +121,7 @@ flowchart TD
     Snapshot --> History["订单结算使用原快照"]
 ```
 
-实现入口：[方案发布](backend/rust/apps/central/src/admin/pricing/publication.rs)、[扫码支付准备](backend/rust/apps/central/src/payments/checkout.rs)。发布方案不下发充电指令；设备禁用阻止新购买和加时，已有订单仍可停止、结算及退款。
+实现入口：[方案发布](backend/apps/central/src/admin/pricing/publication.rs)、[扫码支付准备](backend/apps/central/src/payments/checkout.rs)。发布方案不下发充电指令；设备禁用阻止新购买和加时，已有订单仍可停止、结算及退款。
 
 ### 2. 用户扫码到完成
 
@@ -195,7 +197,7 @@ sequenceDiagram
     end
 ```
 
-实现入口：[付款回调](backend/rust/apps/central/src/payments.rs)、[付款后启动派发](backend/rust/apps/central/src/charging/start/automation.rs)、[网关启动](backend/rust/apps/gateway/src/http_api/start.rs)、[启动结果](backend/rust/apps/central/src/charging/start/repo.rs)。启动受理及 TCP 写入成功均不代表设备已开始充电。
+实现入口：[付款回调](backend/apps/central/src/payments.rs)、[付款后启动派发](backend/apps/central/src/charging/start/automation.rs)、[网关启动](backend/apps/gateway/src/http_api/start.rs)、[启动结果](backend/apps/central/src/charging/start/repo.rs)。启动受理及 TCP 写入成功均不代表设备已开始充电。
 
 ### 4. 停止、结束同步与计费
 
@@ -241,7 +243,7 @@ sequenceDiagram
     Note over U,C: 用户查询订单，分别展示确认费用与退款进度
 ```
 
-实现入口：[自动停止](backend/rust/apps/central/src/charging/stop/auto.rs)、[结束同步](backend/rust/apps/central/src/charging/end/delivery.rs)、[计费调度](backend/rust/apps/central/src/charging/billing.rs)。持续零功率须至少 1 分钟且最新观测在 30 秒内，离线和缺失读数不作为停止证据。结束同步失败保留事件与占用；账单生成失败由补发任务恢复，已确认费用不重复入账。
+实现入口：[自动停止](backend/apps/central/src/charging/stop/auto.rs)、[结束同步](backend/apps/central/src/charging/end/delivery.rs)、[计费调度](backend/apps/central/src/charging/billing.rs)。持续零功率须至少 1 分钟且最新观测在 30 秒内，离线和缺失读数不作为停止证据。结束同步失败保留事件与占用；账单生成失败由补发任务恢复，已确认费用不重复入账。
 
 ### 5. 差额退款与人工退款
 
@@ -271,7 +273,7 @@ flowchart TD
     Balance --> Done
 ```
 
-实现入口：[结算资金入账](backend/rust/apps/central/src/charging/billing/delivery.rs)、[余额退款](backend/rust/apps/central/src/refunds.rs)、[人工审核](backend/rust/apps/central/src/admin/refunds.rs)、[渠道退款执行](backend/rust/apps/central/src/refunds.rs)。在途预留和已成功退款共同占用可退额度；请求受理、审核通过、`processing` 均不表示款项已退。渠道创建请求超时也进入未知结果恢复，继续查询同一退款号。
+实现入口：[结算资金入账](backend/apps/central/src/charging/billing/delivery.rs)、[余额退款](backend/apps/central/src/refunds.rs)、[人工审核](backend/apps/central/src/admin/refunds.rs)、[渠道退款执行](backend/apps/central/src/refunds.rs)。在途预留和已成功退款共同占用可退额度；请求受理、审核通过、`processing` 均不表示款项已退。渠道创建请求超时也进入未知结果恢复，继续查询同一退款号。
 
 ### 6. 在线卡刷卡与加时泳道
 
@@ -307,7 +309,7 @@ flowchart TB
     Session -->|"不满足"| Refuse --> Denied
 ```
 
-实现入口：[刷卡投递](backend/rust/apps/central/src/card/swipe/delivery.rs)、[刷卡用例](backend/rust/apps/central/src/card/swipe.rs)、[加时判断](backend/rust/apps/central/src/card/swipe/repo.rs)。新事件超过 30 秒不再扣款，已处理事件可重放原结果。加时不下发新的 B7；原生报文无事件序号，实机须保证一次放卡只上报一次，移开重刷才产生新事件。
+实现入口：[刷卡投递](backend/apps/central/src/card/swipe/delivery.rs)、[刷卡用例](backend/apps/central/src/card/swipe.rs)、[加时判断](backend/apps/central/src/card/swipe/repo.rs)。新事件超过 30 秒不再扣款，已处理事件可重放原结果。加时不下发新的 B7；原生报文无事件序号，实机须保证一次放卡只上报一次，移开重刷才产生新事件。
 
 ### 7. 钱包充值与原路退款
 
@@ -338,7 +340,7 @@ flowchart TD
     Keep --> Execute
 ```
 
-实现入口：[充值回调入账](backend/rust/apps/central/src/payments.rs)、[钱包退款](backend/rust/apps/central/src/wallet/refund.rs)、[风控审核与解冻](backend/rust/apps/central/src/admin/wallet_risk.rs)。可用余额为 `balance_cents - frozen_cents`；风控审核批准不自动解除钱包冻结，解除一项冻结不自动解除其他冻结。
+实现入口：[充值回调入账](backend/apps/central/src/payments.rs)、[钱包退款](backend/apps/central/src/wallet/refund.rs)、[风控审核与解冻](backend/apps/central/src/admin/wallet_risk.rs)。可用余额为 `balance_cents - frozen_cents`；风控审核批准不自动解除钱包冻结，解除一项冻结不自动解除其他冻结。
 
 ### 8. 持久任务、Outbox 与故障恢复
 
@@ -362,11 +364,11 @@ flowchart TD
     Mark -->|"提交成功"| Done["发布完成"]
 ```
 
-Central 按业务用例处理刷卡、待启动、启动与结束回执、自动停机、计费和退款。Central 与 Gateway 分别发布各自的 Outbox，按稳定事件 ID 重放与去重。调度器登记表为空，Webhook、通用 DLQ 和监管投递为预留能力。[Central 装配](backend/rust/apps/central/src/server.rs) · [Gateway 装配](backend/rust/apps/gateway/src/main.rs) · [Outbox 发布](backend/rust/crates/backend-infra/src/outbox.rs) · [异步任务](docs/business-contracts.md#异步任务)
+Central 按业务用例处理刷卡、待启动、启动与结束回执、自动停机、计费和退款。Central 与 Gateway 分别发布各自的 Outbox，按稳定事件 ID 重放与去重。调度器登记表为空，Webhook、通用 DLQ 和监管投递为预留能力。[Central 装配](backend/apps/central/src/server.rs) · [Gateway 装配](backend/apps/gateway/src/main.rs) · [Outbox 发布](backend/crates/backend-infra/src/outbox.rs) · [异步任务](docs/business-contracts.md#异步任务)
 
 ## 接口与业务约定
 
-- 接口以 Central 的实际注册和契约测试为准。[用户路由](backend/rust/apps/central/src/user/mod.rs) · [后台路由](backend/rust/apps/central/src/admin/mod.rs) · [Central 装配](backend/rust/apps/central/src/server.rs)
+- 接口以 Central 的实际注册和契约测试为准。[用户路由](backend/apps/central/src/user/mod.rs) · [后台路由](backend/apps/central/src/admin/mod.rs) · [Central 装配](backend/apps/central/src/server.rs)
 - 普通 JSON 响应成功时返回 `code=0`。微信通知、文件和指标使用各自格式。用户与后台会话分开，内部接口使用 `X-Service-Token`。[业务与接口契约](docs/business-contracts.md#接口与权限)
 - 金额使用整数分；用户 Snowflake ID 为十进制字符串，前端须保留精度。数据库时间按 UTC，计费日界及 DC589 本地时间按北京时间。
 - 下单冻结方案与价格；启动受理、设备启动、充电结束、结算及退款到账分别确认。未知设备结果保留占用，渠道结果未知复用原退款号查询。
@@ -398,11 +400,11 @@ node scripts/db/test-integration.mjs
 | `frontend/admin-web` | `npm ci`、`npm run dev` | `npm test`、`npm run lint`、`npm run build` |
 | `frontend/miniprogram` | `npm ci`、`npm run dev:h5` 或 `npm run dev:weapp` | `npm run typecheck`、`npm test`、`npm run build:h5`、`npm run build:weapp` |
 
-产物为 `frontend/admin-web/dist`、`frontend/miniprogram/dist/h5` 和 `frontend/miniprogram/dist/weapp`。微信开发工具导入 `dist/weapp` 并配置真实 AppID。CI workflow 已于 2026-10-06 移除：提交前在本地执行 `node tasks.mjs check`（启用的 pre-commit 钩子会执行同一入口）与 `node scripts/db/test-integration.mjs`，用户端检查需单独执行。用户端后续计划见[小程序后续工作](docs/feats/miniprogram-follow-up/spec.md)。
+产物为 `frontend/admin-web/dist`、`frontend/miniprogram/dist/h5` 和 `frontend/miniprogram/dist/weapp`。微信开发工具导入 `dist/weapp` 并配置真实 AppID。提交前在本地执行 `node tasks.mjs check`（启用的 pre-commit 钩子会执行同一入口）与 `node scripts/db/test-integration.mjs`。`main` 的发布工作流验证并发布三个后端镜像、运营后台和用户 H5。用户端后续计划见[小程序后续工作](docs/feats/miniprogram-follow-up/spec.md)。
 
 ## 生产部署与维护
 
-[compose.prod.yaml](deploy/compose.prod.yaml) 启动 Gateway 与 Central。Central 提供后台 `/admin/` 和用户 H5 `/h5/`。复制 [.env.example](.env.example) 为 `.env`，配置凭据、域名与 MySQL TLS 证书目录：
+生产 Compose 启动 Gateway、Central、运营后台和用户 H5。Caddy 在同一域名下提供 `/admin/`、`/h5/` 和公开 API。复制 `.env.example` 为 `.env`，填写同一次 Actions 发布的四个部署镜像引用，以及凭据、域名与 MySQL TLS 证书目录。[生产 Compose](deploy/compose.prod.yaml) · [环境变量](.env.example) · [镜像发布](.github/workflows/publish-images.yml)
 
 ```sh
 node scripts/ops/check-deploy.mjs

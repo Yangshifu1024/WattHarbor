@@ -12,8 +12,31 @@
     header X-Content-Type-Options "nosniff"
     header X-Frame-Options "DENY"
 
-    @public path / /admin /admin/* /h5 /h5/* /api/v1/admin/* /api/v1/user/* /api/v1/public/*
-    handle @public {
+    @home path /
+    handle @home {
+        redir /admin/ 307
+    }
+    @frontendRootQuery {
+        path /admin /h5
+        expression `{http.request.uri.query} != ''`
+    }
+    handle @frontendRootQuery {
+        redir {path}/?{query} 301
+    }
+    @frontendRoot path /admin /h5
+    handle @frontendRoot {
+        redir {path}/ 301
+    }
+    @admin path /admin/*
+    handle @admin {
+        reverse_proxy admin-web:8080
+    }
+    @h5 path /h5/*
+    handle @h5 {
+        reverse_proxy user-h5:8080
+    }
+    @api path /api/v1/admin/* /api/v1/user/* /api/v1/public/*
+    handle @api {
         reverse_proxy central:8080
     }
     handle {

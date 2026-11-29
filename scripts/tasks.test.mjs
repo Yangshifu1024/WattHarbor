@@ -34,7 +34,7 @@ test('check 以规则检查开头，再顺序执行格式化、静态检查与�
   assert.equal(f.calls[0].command, process.execPath);
   assert.equal(f.calls[0].options.cwd, f.root);
   for (const c of f.calls.slice(1)) {
-    assert.equal(c.options.cwd, join(f.root, 'backend', 'rust'));
+    assert.equal(c.options.cwd, join(f.root, 'backend'));
     assert.equal(c.options.shell, false);
   }
 });
@@ -102,7 +102,7 @@ test('integration runs each package with its own data and certificate settings',
 
 test('Windows build puts the Rust executable in bin with the .exe suffix', t => {
   const f = fixture(t, { platform: 'win32' });
-  const target = join(f.root, 'backend', 'rust', 'target');
+  const target = join(f.root, 'backend', 'target');
   assert.equal(main(['build', 'gateway'], f.options), 0);
   assert.equal(existsSync(join(f.root, 'bin')), true);
   assert.equal(f.calls[0].command, 'cargo.exe');
@@ -120,7 +120,7 @@ test('build accepts SERVICE and positional service takes priority', t => {
 
 test('build-all copies only three release binaries to bin', t => {
   const f = fixture(t);
-  const target = join(f.root, 'backend', 'rust', 'target');
+  const target = join(f.root, 'backend', 'target');
   assert.equal(main(['build-all'], f.options), 0);
   assert.deepEqual(f.calls[0].args, ['build', '--release', '--locked', '--bins', '--target-dir', target, '--workspace']);
   assert.deepEqual(f.files.map(file => file.dest),

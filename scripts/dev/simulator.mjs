@@ -54,7 +54,7 @@ if (process.stdin.isTTY && process.stdout.isTTY) {
   flags.push('--tui');
 }
 const run = spawnSync('cargo', ['run', '--release', '--locked', '-p', 'simulator', '--', ...flags], {
-  cwd: join(ROOT, 'backend', 'rust'),
+  cwd: join(ROOT, 'backend'),
   stdio: 'inherit',
 });
 if (run.error) {

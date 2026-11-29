@@ -1,4 +1,4 @@
-// 检查生产 Gateway 和 Central 编排，不启动应用。--config-only 仅跳过凭据值检查。
+// 检查生产应用编排，不启动应用。--config-only 仅跳过凭据值检查。
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,8 @@ import { isIP } from 'node:net';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const caPath = '/run/wattharbor/mysql-ca.pem';
 const serverTls = '/run/wattharbor/mysql-tls';
-const publicPaths = ['/', '/admin', '/admin/*', '/h5', '/h5/*', '/api/v1/admin/*', '/api/v1/user/*', '/api/v1/public/*'];
+const publicApiPaths = ['/api/v1/admin/*', '/api/v1/user/*', '/api/v1/public/*'];
+const frontendServices = ['admin-web', 'user-h5'];
 
 function requireValue(condition, message) {
   if (!condition) throw new Error(message);
@@ -43,17 +44,18 @@ function validatePorts(services) {
   }
 }
 
-function validateStartup({ central, gateway, cache, caddy, migrate, mysql, 'provision-runtime': provision, stream }) {
+function validateStartup(services) {
+  const { central, gateway, cache, caddy, migrate, mysql, 'provision-runtime': provision, stream } = services;
   const gatewayEnv = gateway.environment ?? {};
   const centralEnv = central.environment ?? {};
   requireValue(String(gatewayEnv.APP_UNIFIED_DATABASE) === 'true', 'Gateway must use the unified database.');
-  requireValue(JSON.stringify(migrate.command) === JSON.stringify(['central', 'migrate', '--schema', 'unified']),
+  requireValue(JSON.stringify(migrate.command) === JSON.stringify(['migrate', '--schema', 'unified']),
     'migrate must initialize the unified database.');
-  requireValue(JSON.stringify(gateway.command) === JSON.stringify(['gateway']) &&
-    JSON.stringify(central.command) === JSON.stringify(['central', 'serve']),
-  'Gateway and Central must use their Rust entrypoints.');
-  requireValue(central.image && central.image === gateway.image && central.image === migrate.image,
-    'Gateway, Central and migrate must use the same application image.');
+  requireValue(!central.command && !gateway.command && !centralEnv.WEB_ROOT,
+    'Gateway and Central must use their image entrypoints; the frontend images serve static files.');
+  const appImages = ['central', 'gateway', ...frontendServices].map(name => services[name].image);
+  requireValue(appImages.every(Boolean) && new Set(appImages).size === appImages.length && central.image === migrate.image,
+    'Production apps must use distinct images and migrate must share the Central image.');
   requireValue(migrate.depends_on?.mysql?.condition === 'service_healthy', 'migrate must wait for MySQL.');
   requireValue(provision.depends_on?.migrate?.condition === 'service_completed_successfully' &&
     [central, gateway].every(service => service.depends_on?.['provision-runtime']?.condition === 'service_completed_successfully'),
@@ -72,6 +74,9 @@ function validateStartup({ central, gateway, cache, caddy, migrate, mysql, 'prov
   requireValue(central.depends_on?.gateway?.condition === 'service_started' &&
     [central, gateway].every((service, i) => service.healthcheck?.test?.includes(`http://127.0.0.1:${i ? 8082 : 8080}/health/ready`)) &&
     caddy.depends_on?.central?.condition === 'service_healthy', 'Caddy must wait for Central readiness.');
+  for (const name of frontendServices) {
+    requireValue(caddy.depends_on?.[name]?.condition === 'service_healthy', `Caddy must wait for ${name} readiness.`);
+  }
   requireValue(centralEnv.GATEWAY_REMOTE_URL === 'http://gateway:8082' && centralEnv.CENTRAL_INTERNAL_ADDR === '0.0.0.0:8081' &&
     gatewayEnv.CENTRAL_INTERNAL_URL === 'http://central:8081' && gatewayEnv.GATEWAY_INTERNAL_ADDR === '0.0.0.0:8082' &&
     centralEnv.SERVICE_TOKEN && centralEnv.SERVICE_TOKEN === gatewayEnv.SERVICE_TOKEN,
@@ -209,8 +214,9 @@ function ipv4Range(cidr) {
 
 function validateProxy({ networks, services }, caddyText) {
   const proxyIP = services.caddy.networks?.edge?.ipv4_address;
-  requireValue(services.caddy.environment?.NO_PROXY === 'central' && services.caddy.environment?.no_proxy === 'central',
-    'Caddy must connect directly to Central.');
+  const noProxy = ['central', ...frontendServices].join(',');
+  requireValue(services.caddy.environment?.NO_PROXY === noProxy && services.caddy.environment?.no_proxy === noProxy,
+    'Caddy must connect directly to its upstreams.');
   requireValue(networks?.edge?.internal === true && isIP(proxyIP ?? '') === 4,
     'Caddy requires the internal edge network and a fixed IPv4 address.');
   const allocations = networks.edge.ipam?.config ?? [];
@@ -223,23 +229,32 @@ function validateProxy({ networks, services }, caddyText) {
   requireValue(services.central.environment?.ADMIN_TRUSTED_PROXIES === proxyIP,
     'Central must trust only the fixed Caddy proxy address.');
   requireValue(Object.hasOwn(services.central.networks ?? {}, 'edge') && Object.hasOwn(services.caddy.networks, 'public') &&
-    Object.keys(services.caddy.networks).length === 2 && networks?.public && networks.public.internal !== true,
-  'Caddy needs separate edge and public networks; Central must join edge.');
+    Object.hasOwn(services.caddy.networks, 'frontend') && Object.keys(services.caddy.networks).length === 3 &&
+    networks?.frontend?.internal === true && networks?.public && networks.public.internal !== true,
+  'Caddy needs separate edge, frontend and public networks; Central must join edge.');
+  for (const name of frontendServices) {
+    const frontendNetworks = Object.keys(services[name].networks ?? {});
+    requireValue(frontendNetworks.length === 1 && frontendNetworks[0] === 'frontend', `${name} must join only the frontend network.`);
+  }
   for (const [name, service] of Object.entries(services)) {
     requireValue(!Object.hasOwn(service.networks ?? {}, 'edge') || name === 'central' || name === 'caddy',
       'Only Central and Caddy may join the edge network.');
     requireValue(!Object.hasOwn(service.networks ?? {}, 'public') || name === 'caddy',
       'Only Caddy may join the public network.');
+    requireValue(!Object.hasOwn(service.networks ?? {}, 'frontend') || name === 'caddy' || frontendServices.includes(name),
+      'Only Caddy and the static servers may join the frontend network.');
   }
 
   requireValue(typeof caddyText === 'string', 'Caddy configuration text is missing.');
   const source = caddyText.replace(/#.*$/gm, '');
-  const fields = source.match(/^[ \t]*@public path ([^\r\n]+)$/m)?.[1]?.trim().split(/\s+/) ?? [];
-  requireValue(fields.length === publicPaths.length && publicPaths.every(path => fields.includes(path)),
-    'Caddy must expose only frontends and public API paths.');
-  requireValue(/^\s*handle @public \{\s*reverse_proxy central:8080\s*\}/m.test(source) &&
-    (source.match(/\breverse_proxy\b/g)?.length ?? 0) === 1,
-  'Caddy must proxy only the public handler to central:8080.');
+  const fields = source.match(/^[ \t]*@api path ([^\r\n]+)$/m)?.[1]?.trim().split(/\s+/) ?? [];
+  requireValue(fields.length === publicApiPaths.length && publicApiPaths.every(path => fields.includes(path)),
+    'Caddy must expose only the public API paths.');
+  requireValue(/^\s*handle @api \{\s*reverse_proxy central:8080\s*\}/m.test(source) &&
+    /^\s*@admin path \/admin\/\*\s*handle @admin \{\s*reverse_proxy admin-web:8080\s*\}/m.test(source) &&
+    /^\s*@h5 path \/h5\/\*\s*handle @h5 \{\s*reverse_proxy user-h5:8080\s*\}/m.test(source) &&
+    (source.match(/\breverse_proxy\b/g)?.length ?? 0) === 3,
+  'Caddy must route the two frontends and public API to their own upstreams.');
   requireValue(/^\s*handle \{\s*respond 404\s*\}/m.test(source),
     'Caddy must reject internal APIs, metrics and other paths.');
 }
@@ -248,9 +263,9 @@ function validateProxy({ networks, services }, caddyText) {
 export function validateDeployment(config, { configOnly = false, caddyText } = {}) {
   const services = config?.services;
   requireValue(services && typeof services === 'object', 'Compose services are missing.');
-  const expected = ['central', 'gateway', 'cache', 'caddy', 'migrate', 'mysql', 'provision-runtime', 'stream'];
+  const expected = ['central', 'gateway', 'cache', 'caddy', 'migrate', 'mysql', 'provision-runtime', 'stream', ...frontendServices];
   for (const name of expected) requireValue(services[name], `Missing service: ${name}.`);
-  requireValue(Object.keys(services).length === expected.length, 'Production may only include the Gateway and Central deployment services.');
+  requireValue(Object.keys(services).length === expected.length, 'Production contains an unexpected service.');
   validatePorts(services);
   validateStartup(services);
   validateDatabase(services, configOnly);

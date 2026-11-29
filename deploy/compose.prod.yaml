@@ -1,13 +1,14 @@
-# 生产 Gateway 与 Central。保留现有项目名和数据卷。
+# 生产应用和入口路由。保留现有项目名和数据卷。
 name: wattharbor-monolith
 
-x-rust: &rust
-  image: wattharbor:rust
-  build:
-    context: ..
-    dockerfile: deploy/Dockerfile.rust
-    target: production
+x-central: &central
+  image: ${WATTHARBOR_CENTRAL_IMAGE:?required}
   init: true
+
+x-frontend: &frontend
+  networks: [frontend]
+  expose: ["8080"]
+  restart: unless-stopped
 
 x-mysql-ca: &mysql-ca
   type: bind
@@ -73,8 +74,8 @@ services:
     restart: unless-stopped
 
   migrate:
-    <<: *rust
-    command: ["central", "migrate", "--schema", "unified"]
+    <<: *central
+    command: ["migrate", "--schema", "unified"]
     volumes: [*mysql-ca]
     environment:
       DATABASE_URL: mysql://wattharbor:${DB_PASSWORD:?required}@mysql:3306/wattharbor
@@ -99,8 +100,8 @@ services:
       migrate: { condition: service_completed_successfully }
 
   gateway:
-    <<: *rust
-    command: ["gateway"]
+    image: ${WATTHARBOR_GATEWAY_IMAGE:?required}
+    init: true
     volumes: [*mysql-ca]
     environment:
       <<: *runtime-env
@@ -122,8 +123,7 @@ services:
     restart: unless-stopped
 
   central:
-    <<: *rust
-    command: ["central", "serve"]
+    <<: *central
     environment:
       <<: *runtime-env
       DATABASE_URL_CENTRAL: *dsn
@@ -144,7 +144,6 @@ services:
       ADMIN_BOOTSTRAP_USER: ${ADMIN_BOOTSTRAP_USER:-}
       ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
       ADMIN_TRUSTED_PROXIES: ${CADDY_ADMIN_PROXY_IP:-172.30.82.2}
-      WEB_ROOT: /opt/wattharbor/web
       EXPORT_DIR: /var/lib/wattharbor/exports
     networks: [default, edge]
     expose: ["8080"]
@@ -165,26 +164,39 @@ services:
     stop_grace_period: 20s
     restart: unless-stopped
 
+  admin-web:
+    <<: *frontend
+    image: ${WATTHARBOR_ADMIN_WEB_IMAGE:?required}
+
+  user-h5:
+    <<: *frontend
+    image: ${WATTHARBOR_USER_H5_IMAGE:?required}
+
   caddy:
     image: caddy:2
     environment:
       PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:?required}
-      NO_PROXY: central
-      no_proxy: central
+      NO_PROXY: central,admin-web,user-h5
+      no_proxy: central,admin-web,user-h5
     ports: ["80:80", "443:443"]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - monolith-caddy:/data
     networks:
       public: {}
+      frontend: {}
       edge:
         ipv4_address: ${CADDY_ADMIN_PROXY_IP:-172.30.82.2}
     depends_on:
       central: { condition: service_healthy }
+      admin-web: { condition: service_healthy }
+      user-h5: { condition: service_healthy }
     restart: unless-stopped
 
 networks:
   public:
+  frontend:
+    internal: true
   edge:
     internal: true
     ipam:

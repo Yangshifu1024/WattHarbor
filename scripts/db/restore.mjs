@@ -109,7 +109,7 @@ const hasURLs = unified ? !!process.env.DATABASE_URL
 if (hasCargo && hasURLs && process.env.MYSQL_CA_PATH) {
   console.error('re-applying migrations after restore');
   const migrated = spawnSync('cargo', ['run', '--locked', '-p', 'central', '--', 'migrate', '--schema', unified ? 'unified' : 'all'], {
-    cwd: join(ROOT, 'backend', 'rust'), stdio: 'inherit',
+    cwd: join(ROOT, 'backend'), stdio: 'inherit',
   });
   if (migrated.status !== 0) fail('migration replay failed after restore');
 } else {

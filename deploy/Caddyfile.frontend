@@ -1,0 +1,17 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	root * /srv
+	@assets path_regexp \.[^/]+$
+	handle @assets {
+		file_server
+	}
+	handle {
+		try_files {path} {$FRONTEND_PREFIX}/index.html
+		file_server
+	}
+}

@@ -3,7 +3,7 @@ name: Windows 模拟器验收
 on:
   pull_request:
     paths:
-      - "backend/rust/**"
+      - "backend/**"
       - "scripts/dev/simulator.mjs"
       - "scripts/dev/test-simulator-windows.py"
       - "tasks.mjs"
@@ -26,7 +26,7 @@ jobs:
           python-version: "3.12"
       - name: 测试 DC589 命令、TCP 和状态恢复
         run: cargo test --locked -p simulator
-        working-directory: backend/rust
+        working-directory: backend
       - name: 验证构建入口并生成 Windows 程序
         run: |
           node --test scripts/tasks.test.mjs
