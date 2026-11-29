@@ -57,7 +57,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: 设置镜像名和联调引用
         run: |
           echo "IMAGE_PREFIX=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
