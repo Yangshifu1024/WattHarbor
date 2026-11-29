@@ -17,9 +17,8 @@ type AdminAuth struct {
 	MFA      ops.MFAService     // 当前账号安全设置
 }
 
-// Register 在 r 挂载认证和文档路径；除登录、挑战、刷新外均要求实时登录。
+// Register 在 r 挂载认证路径；除登录、挑战、刷新外均要求实时登录。
 func (a AdminAuth) Register(r *gin.Engine) {
-	r.GET("/api/docs/admin.openapi.json", func(c *gin.Context) { c.Data(200, "application/json; charset=utf-8", OpenAPIDocument) })
 	r.POST("/api/v1/admin/auth/login", a.login)
 	r.POST("/api/v1/admin/auth/mfa", a.verifyMFA)
 	r.POST("/api/v1/admin/auth/refresh", a.refresh)

@@ -1,11 +1,8 @@
 package admin
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -49,41 +46,15 @@ func TestAdminTrustedProxyBoundary(t *testing.T) {
 	}
 }
 
-// TestAdminAssemblyRegistersDocumentedRoutes 对照 OpenAPI 检查后台路由，并确认未注册其他业务族的路由；不发送业务请求。
-func TestAdminAssemblyRegistersDocumentedRoutes(t *testing.T) {
+// TestAdminAssemblyAPINamespace 确认后台只注册本业务族的 API 路由。
+func TestAdminAssemblyAPINamespace(t *testing.T) {
 	router, err := newRouter(config.Admin{}, &resources{}, authhttp.AdminAuth{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	actual := map[string]bool{}
 	for _, route := range router.Routes() {
-		actual[route.Method+" "+route.Path] = true
 		if strings.HasPrefix(route.Path, "/api/v1/") && !strings.HasPrefix(route.Path, "/api/v1/admin/") {
 			t.Fatalf("admin mounted another process's route: %s", route.Path)
-		}
-	}
-	data, err := os.ReadFile("../../http/auth/admin.openapi.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc struct {
-		Paths map[string]map[string]json.RawMessage `json:"paths"`
-	}
-	if err := json.Unmarshal(data, &doc); err != nil {
-		t.Fatal(err)
-	}
-	parameters := regexp.MustCompile(`\{([^}]+)\}`)
-	for path, operations := range doc.Paths {
-		for method := range operations {
-			switch method {
-			case "get", "post", "put", "patch", "delete", "options", "head":
-			default:
-				continue
-			}
-			key := strings.ToUpper(method) + " " + parameters.ReplaceAllString(path, ":$1")
-			if !actual[key] {
-				t.Errorf("documented route not mounted: %s", key)
-			}
 		}
 	}
 }

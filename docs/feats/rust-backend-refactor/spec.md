@@ -27,7 +27,7 @@ flowchart LR
 
 ## 进程接口与恢复
 
-- **公开接口**。Central 沿用 `/api/v1/user/*`、`/api/v1/admin/*`、`/api/v1/public/*` 和现有后台/H5 路径及部署交付方式。对照两份 OpenAPI、实际路由、错误码和序列化测试，保留请求行为、JSON 字段、空值、时间、单位和大整数 ID 字符串。Caddy 将现有公开白名单切到 Central，支付回调 URL 保持可用。[Caddy 配置](../../../deploy/Caddyfile) · [用户 OpenAPI](../../../backend/internal/http/user/user.openapi.json) · [后台 OpenAPI](../../../backend/internal/http/auth/admin.openapi.json)
+- **公开接口**。Central 沿用 `/api/v1/user/*`、`/api/v1/admin/*`、`/api/v1/public/*` 和现有后台/H5 路径及部署交付方式。通过实际路由、错误码和契约测试核对请求行为、JSON 字段、空值、时间、单位和大整数 ID 字符串。Caddy 将现有公开白名单切到 Central，支付回调 URL 保持可用。[Caddy 配置](../../../deploy/Caddyfile) · [用户路由](../../../backend/rust/apps/central/src/user/mod.rs) · [后台路由](../../../backend/rust/apps/central/src/admin/mod.rs)
 - **内部接口**。复用 `/api/v1/internal/*` 的 HTTP/JSON、`X-Service-Token` 和错误语义。Central 拉取待处理启动结果、结束、卡事件及故障，派发启动、停止和补偿，读取采样及设备状态。Gateway 下发前实时向 Central 查询订单授权。两边的内部接口只绑定内网，使用受控连接和请求截止时间。Central 内的调度任务直接调用所属用例，可通过同一适配层保留过渡期内部路由。写请求在超时后用原业务 ID 查询或重试，按契约区分明确拒绝和结果未知。[Central 内部契约](../../../backend/internal/contracts/central) · [Gateway 内部契约](../../../backend/internal/contracts/gateway)
 - **命令和回执**。Gateway 先持久化命令和发送尝试，再通过当前设备会话下发。保留每设备操作串行化、设备/端口/命令会话匹配，以及设备事件提交后才发协议 ACK。Central 以原编号接收并幂等保存业务回执。结束流程沿用冻结首次投递计量证据、Central 提交结束回执与计费任务、Gateway 按原订单释放占用、标记事件已处理的顺序。断线或迟到回执时保留占用及补偿路径，由权威回执推进状态。[业务契约](../../business-contracts.md#支付启动与结束) · [结束结果同步](../../../backend/internal/worker/charge/end_sync.go)
 - **恢复与就绪**。拆除共享进程内唤醒后，以持久任务定时扫描兜底，低延迟唤醒可在验证延迟后再纳入。两应用分别提供 `/health/live`、`/health/ready` 和内部指标。Gateway 就绪检查监听和设备数据库，Central 检查本地依赖、任务运行及与 Gateway 的同步能力，避免双向就绪等待。Central 短时不可用时，Gateway 仍可处理可独立持久化的设备上报，需实时授权的命令按原契约失败或待恢复。停机先退出就绪并停止接收新请求和连接，再收敛会话、任务及数据库连接。记录重连量、同步积压、未知命令、任务龄和 Outbox 发布延迟。[当前启动与停机](https://github.com/Yangshifu1024/WattHarbor/blob/a7a2ff87586ea47532cf71a06b65aef3961e5019/backend/internal/application/monolith/app.go)
@@ -799,7 +799,7 @@ Central 连接原 Worker 库，复用定时任务定义、执行历史和令牌�
 
 ### Central 前端和内网运维入口实施记录
 
-Central 可从同一部署目录提供后台与 H5，保留入口跳转、前端深路由和原后台 OpenAPI 文档。内网监听器合并原 Central 与 Worker 的诊断，并按原键查询五条 Redis Stream 长度。[前端入口](../../../backend/rust/apps/central/src/web.rs) · [内网运维](../../../backend/rust/apps/central/src/operations.rs)
+Central 可从同一部署目录提供后台与 H5，支持入口跳转和前端深路由。内网监听器合并原 Central 与 Worker 的诊断，并按原键查询五条 Redis Stream 长度。全量验收后移除后台与用户静态 OpenAPI JSON、原后台文档端点及旧 Go 测试中的文档依赖。[前端入口](../../../backend/rust/apps/central/src/web.rs) · [内网运维](../../../backend/rust/apps/central/src/operations.rs)
 
 实际前端构建产物通过首页、深路由、脚本 MIME 和字节范围验证。MySQL 和 Redis 验证了诊断队列、内部令牌、公开端口隔离、实时流长度和 Redis 类型错误时的公共错误映射。
 

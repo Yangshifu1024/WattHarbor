@@ -4,10 +4,8 @@ package admin_test
 // 保留端点应由鉴权返回 401，避免漏注册被 404 掩盖。
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -20,7 +18,6 @@ import (
 	"wattharbor/internal/http/admin/station"
 	"wattharbor/internal/http/admin/user"
 	"wattharbor/internal/http/admin/vendor"
-	authhttp "wattharbor/internal/http/auth"
 )
 
 func TestRetiredAdminRoutesAreRemoved(t *testing.T) {
@@ -83,18 +80,6 @@ func TestRetiredAdminRoutesAreRemoved(t *testing.T) {
 		router.ServeHTTP(response, httptest.NewRequest(method, "/api/v1/admin/"+path, nil))
 		if response.Code != http.StatusUnauthorized {
 			t.Fatalf("retained route %s returned %d", path, response.Code)
-		}
-	}
-	var document struct {
-		// Paths 是嵌入 OpenAPI 的公开路径索引。
-		Paths map[string]any `json:"paths"`
-	}
-	if err := json.Unmarshal(authhttp.OpenAPIDocument, &document); err != nil {
-		t.Fatal(err)
-	}
-	for path := range document.Paths {
-		if strings.Contains(path, "customer-service") || strings.Contains(path, "alert-rules") || strings.Contains(path, "alert-subscriptions") || strings.Contains(path, "/ota/") {
-			t.Fatalf("retired route still documented: %s", path)
 		}
 	}
 }

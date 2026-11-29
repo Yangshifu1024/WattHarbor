@@ -1,4 +1,4 @@
-//! 后台、H5 与原后台接口描述的部署入口。
+//! 后台与 H5 的静态文件部署入口。
 
 use std::path::PathBuf;
 
@@ -13,20 +13,8 @@ use axum::{
 };
 use tower_http::services::{ServeDir, ServeFile};
 
-const ADMIN_OPENAPI: &str = include_str!("../../../../internal/http/auth/admin.openapi.json");
-
 pub(crate) fn router(root: Option<PathBuf>) -> Result<Router> {
-    let mut routes = Router::new()
-        .route("/", get(|| async { Redirect::temporary("/admin/") }))
-        .route(
-            "/api/docs/admin.openapi.json",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-                    ADMIN_OPENAPI,
-                )
-            }),
-        );
+    let mut routes = Router::new().route("/", get(|| async { Redirect::temporary("/admin/") }));
     if let Some(root) = root.filter(|root| !root.as_os_str().is_empty()) {
         let mut frontend = Router::new();
         for (prefix, folder) in [("/admin", "admin"), ("/h5", "h5")] {
