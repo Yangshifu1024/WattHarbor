@@ -16,7 +16,7 @@ WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，�
 
 这些能力按当前代码归纳；真实支付、实机与外部平台的接入边界见[当前边界](#当前边界)。
 
-阅读入口：[本地运行](#本地运行) · [应用与代码](#应用与代码) · [核心业务流程](#核心业务流程) · [接口与业务约定](#接口与业务约定) · [开发与验证](#开发与验证) · [生产部署与维护](#生产部署与维护)。
+阅读入口：[本地运行](#本地运行) · [应用与代码](#应用与代码) · [核心业务流程](#核心业务流程) · [接口与业务约定](#接口与业务约定) · [开发与验证](#开发与验证) · [镜像与版本发布](#镜像与版本发布) · [生产部署与维护](#生产部署与维护)。
 
 ## 仓库结构
 
@@ -27,7 +27,7 @@ WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，�
 
 ## 本地运行
 
-需要 Docker Desktop（或 Docker Engine）、Compose v2 及 Node.js 24。脚本均为跨平台 Node 脚本，以下命令在任意系统均从仓库根目录直接执行：
+开发栈需要运行 Linux 容器的 Docker、Compose v2 和 Node.js 24。以下命令从仓库根目录执行。
 
 ```sh
 node scripts/dev/start.mjs
@@ -58,7 +58,7 @@ docker compose -f deploy/compose.dev.yaml up -d --build --wait gateway central
 
 ### 模拟器
 
-准备设备后，在两个终端分别执行：
+准备设备后，使用 `backend/rust-toolchain.toml` 指定的 Rust 工具链。以下命令分别在两个终端运行。
 
 ```sh
 node scripts/dev/simulator.mjs --number 1
@@ -387,11 +387,11 @@ node tasks.mjs build-all
 node scripts/db/test-integration.mjs
 ```
 
-正常门禁先检查规则文档和迁移 schema，再检查 Rust 格式，运行 Clippy 和默认测试。可选的 Git 钩子调用同一入口。构建产物为 `bin/gateway`、`bin/central`、`bin/simulator`。Windows 产物带 `.exe`。可运行 `node tasks.mjs build central` 单独构建。
+默认门禁依次执行规则检查、Rust 格式检查、Clippy 和 Cargo 工作区默认测试。可选的 Git 钩子调用同一入口。构建产物为 `bin/gateway`、`bin/central`、`bin/simulator`。Windows 产物带 `.exe`。可运行 `node tasks.mjs build central` 单独构建。
 
 查看全部任务可运行 `node tasks.mjs --help`。`clean` 清理 `bin/`，`dev-down` 停止容器并保留开发数据卷。任务编排测试为 `node --test scripts/tasks.test.mjs`。
 
-真库脚本启动独立 MySQL 和 Redis，校验 TLS，执行 Gateway 持久化与 Central 的调度和微信签名夹具。签名夹具需要 Python 3 和 `cryptography`。自行指定连接时按 `node tasks.mjs --help` 设置测试变量。保留的 Go 模块用于历史契约对照。
+真库脚本启动隔离的 MySQL 和 Redis，执行三库迁移、Gateway 持久化、Central 调度与长订单结算用例。微信签名夹具需要 Python 3 和 `cryptography`。自备连接可按 `node tasks.mjs --help` 的用法运行 `test-integration`。DC589 契约测试使用历史 Go 实现生成的字节和状态夹具。
 
 前端命令在对应目录执行：
 
@@ -400,7 +400,13 @@ node scripts/db/test-integration.mjs
 | `frontend/admin-web` | `npm ci`、`npm run dev` | `npm test`、`npm run lint`、`npm run build` |
 | `frontend/miniprogram` | `npm ci`、`npm run dev:h5` 或 `npm run dev:weapp` | `npm run typecheck`、`npm test`、`npm run build:h5`、`npm run build:weapp` |
 
-产物为 `frontend/admin-web/dist`、`frontend/miniprogram/dist/h5` 和 `frontend/miniprogram/dist/weapp`。微信开发工具导入 `dist/weapp` 并配置真实 AppID。提交前在本地执行 `node tasks.mjs check`（启用的 pre-commit 钩子会执行同一入口）与 `node scripts/db/test-integration.mjs`。`main` 的发布工作流验证并发布三个后端镜像、运营后台和用户 H5。用户端后续计划见[小程序后续工作](docs/feats/miniprogram-follow-up/spec.md)。
+产物为 `frontend/admin-web/dist`、`frontend/miniprogram/dist/h5` 和 `frontend/miniprogram/dist/weapp`。微信开发工具导入 `dist/weapp` 并配置真实 AppID。按改动范围执行默认门禁、真库测试和前端验证。用户端后续计划见[小程序后续工作](docs/feats/miniprogram-follow-up/spec.md)。
+
+## 镜像与版本发布
+
+推送到 `main` 后，GitHub Actions 构建、联调并发布五个 `linux/amd64` 镜像。GHCR 镜像名以 `ghcr.io/yangshifu1024/wattharbor-` 开头，后缀分别为 `central`、`gateway`、`simulator`、`admin-web` 和 `user-h5`。同一批镜像使用发布时的北京时间标签 `YYYYMMDDHHmm`（年、月、日、小时和分钟），整批回拉验证后更新各镜像的 `latest`。提交 SHA 写入镜像元数据。 [发布工作流](.github/workflows/publish-images.yml)
+
+在 `main` 历史上的提交推送 `v<主版本>.<次版本>.<修订版本>` Git 标签，会为五个通过验证的镜像追加同名版本标签。版本发布页附带该批次的时间标签、提交和 digest。 [GitHub Releases](https://github.com/Yangshifu1024/WattHarbor/releases)
 
 ## 生产部署与维护
 

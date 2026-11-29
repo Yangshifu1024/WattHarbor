@@ -3,6 +3,7 @@ name: 发布五个容器镜像
 on:
   push:
     branches: [main]
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -15,7 +16,19 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: 校验正式版本的来源
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor HEAD origin/main
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "版本 $GITHUB_REF_NAME 已发布，请使用新版本号。" >&2
+            exit 1
+          fi
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
@@ -28,6 +41,12 @@ jobs:
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    concurrency:
+      group: ghcr-publish
+      queue: max
+      cancel-in-progress: false
+    outputs:
+      image_notes: ${{ steps.push.outputs.image_notes }}
     permissions:
       contents: read
       packages: write
@@ -39,11 +58,11 @@ jobs:
         with:
           node-version: '24'
       - uses: docker/setup-buildx-action@v3
-      - name: 设置镜像名与提交标签
+      - name: 设置镜像名和联调引用
         run: |
           echo "IMAGE_PREFIX=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
-          echo "IMAGE_TAG=sha-$GITHUB_SHA" >> "$GITHUB_ENV"
-          echo "IMAGE_REVISION=$GITHUB_SHA" >> "$GITHUB_ENV"
+          echo "IMAGE_TAG=ci-$GITHUB_RUN_ID" >> "$GITHUB_ENV"
+          echo "IMAGE_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
       - name: 构建五个 linux/amd64 镜像
         run: docker buildx bake -f deploy/docker-bake.hcl --load
       - name: 隔离环境验证五个镜像
@@ -54,20 +73,68 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: 推送镜像并按摘要回拉验证
+        id: push
         run: |
           set -euo pipefail
+          apps=(central gateway simulator admin-web user-h5)
+          timestamp() { TZ=Asia/Shanghai date '+%Y%m%d%H%M'; }
+          manifest_digest() {
+            docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -er '.digest'
+          }
+          # Central 始终先推送，已有同分钟批次时等待下一分钟。
+          tag=$(timestamp)
+          while docker buildx imagetools inspect "$IMAGE_PREFIX-central:$tag" >/dev/null 2>&1; do
+            sleep 5
+            tag=$(timestamp)
+          done
           record=$(mktemp)
-          printf '### 已发布并回拉验证的镜像\n\n| 镜像 | 固定引用 |\n| --- | --- |\n' > "$record"
-          for app in central gateway simulator admin-web user-h5; do
+          printf '### 已发布并回拉验证的镜像\n\n北京时间标签 `%s`，源码提交 `%s`。\n\n| 镜像 | 固定引用 |\n| --- | --- |\n' "$tag" "$IMAGE_REVISION" > "$record"
+          for app in "${apps[@]}"; do
             name="$IMAGE_PREFIX-$app"
-            image="$name:$IMAGE_TAG"
-            local_id=$(docker image inspect "$image" --format '{{.Id}}')
+            image="$name:$tag"
+            local_id=$(docker image inspect "$name:$IMAGE_TAG" --format '{{.Id}}')
+            docker tag "$name:$IMAGE_TAG" "$image"
             docker push "$image"
-            digest=$(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' | jq -er '.digest')
+            digest=$(manifest_digest "$image")
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
             ref="$name@$digest"
             docker pull --platform linux/amd64 "$ref"
             test "$(docker image inspect "$ref" --format '{{.Id}}')" = "$local_id"
             printf '| `%s` | `%s` |\n' "$image" "$ref" >> "$record"
           done
+          aliases=(latest)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            aliases=("$GITHUB_REF_NAME" latest)
+          fi
+          for alias in "${aliases[@]}"; do
+            for app in "${apps[@]}"; do
+              name="$IMAGE_PREFIX-$app"
+              digest=$(manifest_digest "$name:$tag")
+              docker buildx imagetools create --prefer-index=false --tag "$name:$alias" "$name@$digest"
+              test "$(manifest_digest "$name:$alias")" = "$digest"
+            done
+            printf '\n发布当时，五个镜像的 `%s` 标签均与时间标签指向相同 digest。\n' "$alias" >> "$record"
+          done
           cat "$record" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo 'image_notes<<IMAGE_NOTES'
+            cat "$record"
+            echo IMAGE_NOTES
+          } >> "$GITHUB_OUTPUT"
+
+  release:
+    name: 创建 GitHub Release
+    needs: publish
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 发布版本说明
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_NOTES: ${{ needs.publish.outputs.image_notes }}
+        run: |
+          test -n "$IMAGE_NOTES"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "WattHarbor $GITHUB_REF_NAME" --generate-notes --notes "$IMAGE_NOTES"

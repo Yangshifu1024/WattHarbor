@@ -61,7 +61,7 @@ Caddy 将后台和 H5 转发至各自的静态服务，将公开 API 和通知�
 COMPOSE_ENV_FILES=.env.example node scripts/ops/check-deploy.mjs --config-only
 ```
 
-推送到 `main` 后，GitHub Actions 以完整提交 SHA 为标签发布五个 `linux/amd64` 镜像。使用 Actions 摘要中的固定引用部署，迁移与运行共用同一 Central 镜像。若镜像包限制访问，部署机先用具有读取权限的凭据执行 `docker login ghcr.io`。[发布工作流](../.github/workflows/publish-images.yml)
+推送到 `main` 后，GitHub Actions 用北京时间 `YYYYMMDDHHmm` 标签发布五个 `linux/amd64` 镜像。每批镜像回拉验证通过后，统一更新五个 `latest` 标签。推送 `main` 历史上的 `v<主版本>.<次版本>.<修订版本>` 标签时，还会追加版本标签并创建 GitHub Release。使用发布说明或 Actions 摘要中的固定引用部署，迁移与运行共用同一 Central 镜像。若镜像包限制访问，部署机先用具有读取权限的凭据执行 `docker login ghcr.io`。[发布工作流](../.github/workflows/publish-images.yml)
 
 本地可构建和验证同一批镜像。组织 CA 通过 Bake 的 `secret` 设置向 BuildKit 传入 `registry_ca`。
 
@@ -164,7 +164,7 @@ node tasks.mjs build central
 ./bin/central migrate --schema all
 ```
 
-MySQL init 脚本仅在空数据卷创建三库和授权，表由 `central migrate` 初始化，版本保存到原 Goose 表。项目尚未发布，初始化定义和已登记的增量按现有版本顺序执行，发布前结构调整直接修改相应定义，不新增发布前递增迁移，也不自动建表。已执行版本不会因文件修改重新应用；既有数据需要兼容迁移，不能只删除 Goose 版本表。MySQL DDL 无事务回滚。
+MySQL init 脚本仅在空数据卷创建三库和授权，表由 `central migrate` 初始化，版本保存到原 Goose 表。空库按版本顺序执行初始化 SQL 和已登记的增量迁移。结构变更使用后续迁移版本，并同步维护 Central 的三库和生产单库迁移计划。既有库按 Goose 记录应用后续版本。MySQL DDL 失败后先核对实际结构和备份，再继续迁移。
 
 本次设计兼容更新使用 [upgrade-design.mjs](../scripts/db/upgrade-design.mjs)，仅连接本项目开发编排。先执行无参数预检，再停止业务写入，以 `--apply` 备份至 `.tmp/db-design-backups/` 并补字段、索引与约束。工具发现有效身份冲突、非法金额或月首归一后的唯一键碰撞即停止，不删除或合并数据，也不修改 Goose 版本。DDL 中断后可重复执行补齐缺项；生产数据先在恢复副本验证，再按变更窗口执行经过审核的同等 DDL。
 
