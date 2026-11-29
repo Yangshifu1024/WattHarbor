@@ -829,6 +829,8 @@ PR #1 合并后移除旧 Go 后端模块、测试和模块依赖清单。保留 
 
 候选发布镜像由仓库 Dockerfile 构建。在生产拓扑副本恢复 87 张表，复验迁移、运行账号、Caddy HTTPS、公开 API 和内部路由隔离。Goose 版本、后台账号、站点与导出任务抽样一致。原生 Windows 模拟器由 PR 工作流验证真实 TCP、启动脚本、TUI 及文件恢复。[Windows 工作流](../../../.github/workflows/simulator-windows.yml)
 
+GitHub 托管 Windows 通过 DC589 TCP 联调测试与 `simulator.exe` 构建。使用伪终端运行开发启动脚本，验证 TUI 打开操作菜单并正常退出，将端口功率写入状态文件，再启动时读取同一值。[Windows 验收记录](https://github.com/Yangshifu1024/WattHarbor/actions/runs/46232180839)
+
 ## 全量功能验证
 
 2026-11-29 在隔离 Linux 环境使用发布构建、MySQL 8.4、Redis 8、开发 Compose 和生产拓扑副本复验。上方各模块实施记录包含权限、并发、故障注入及逐字段兼容的分项证据。
