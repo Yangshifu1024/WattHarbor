@@ -91,7 +91,7 @@ try {
   process.exitCode = 1;
 } finally {
   try {
-    execCompose(['down']);
+    execCompose(['down', '--volumes']);
   } catch (error) {
     console.error(`${error.message}，测试项目为 ${project}`);
     process.exitCode = 1;

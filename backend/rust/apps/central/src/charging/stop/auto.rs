@@ -1,8 +1,8 @@
 //! 扫描已购时长、金额预算及连续零功率，首写计费截止点后交给 Gateway 停机。
 
-use std::{collections::HashMap, sync::Arc, time::Duration as Timeout};
+use std::{sync::Arc, time::Duration as Timeout};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Extension, Router, extract::State, http::StatusCode, middleware, response::Response,
     routing::post,
@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 use super::{repo, request};
 use crate::charging::{
     end::segments::{Event, budget_meter},
-    evidence::{self, MAX_BATCH, Target},
+    evidence::{self, Target},
     go_zero_time,
     pricing::{Offer, Rule, budget},
 };
@@ -30,7 +30,10 @@ use crate::charging::{
 const GAP: Duration = Duration::seconds(30);
 const STOP_INTERVAL: Timeout = Timeout::from_secs(10);
 const SWEEP_TIMEOUT: Timeout = Timeout::from_secs(25);
-const MAX_PAGES: usize = 8;
+// 每次只读一个端口。即使设备号需 JSON 转义，4,032 条单端口心跳也低于 4 MiB。
+// 总扫描上限与原来的 8 × 10,080 行一致。
+const PAGE_SIZE: usize = 4032;
+const MAX_PAGES: usize = 20;
 
 #[derive(Clone)]
 pub(crate) struct AutoStop {
@@ -77,6 +80,7 @@ impl AutoStop {
     }
 
     pub(crate) async fn run(self, scanners: Arc<Scanners>, stop: CancellationToken) -> Result<()> {
+        let mut cursor = 0;
         let mut timer = interval_at(Instant::now() + STOP_INTERVAL, STOP_INTERVAL);
         timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
@@ -88,7 +92,7 @@ impl AutoStop {
             tokio::select! {
                 biased;
                 _ = stop.cancelled() => return Ok(()),
-                result = scanners.run("charge auto stop", async { self.sweep().await.1 }) => {
+                result = scanners.run("charge auto stop", async { self.sweep(&mut cursor).await.1 }) => {
                     if let Err(cause) = result {
                         tracing::warn!(%cause, "自动停机扫描等待重试");
                     }
@@ -97,49 +101,38 @@ impl AutoStop {
         }
     }
 
-    async fn sweep(&self) -> (usize, Result<()>) {
+    async fn sweep(&self, cursor: &mut u64) -> (usize, Result<()>) {
         let mut accepted = 0;
-        let result = match timeout(SWEEP_TIMEOUT, self.scan(&mut accepted)).await {
+        let result = match timeout(SWEEP_TIMEOUT, self.scan(&mut accepted, cursor)).await {
             Ok(result) => result,
             Err(cause) => Err(cause).context("自动停机扫描超时"),
         };
         (accepted, result)
     }
 
-    async fn scan(&self, accepted: &mut usize) -> Result<()> {
+    async fn scan(&self, accepted: &mut usize, cursor: &mut u64) -> Result<()> {
         let gateway = self.gateway.as_ref().context("未配置 Gateway 停机服务")?;
         let mut first_failure = None;
-        let mut cursor = 0;
-        let now = OffsetDateTime::now_utc();
+
         loop {
-            let orders = page(&self.pool, cursor).await?;
-            let Some(last) = orders.last() else { break };
-            cursor = last.id;
-            let mut pending = Vec::new();
-            for order in orders {
-                if order.has_cutoff {
-                    match request(gateway, &order.number, order.user, "auto").await {
-                        Ok(_) => *accepted += 1,
-                        Err(cause) => {
-                            first_failure.get_or_insert_with(|| {
-                                anyhow::Error::new(cause).context("从截止点恢复停机")
-                            });
-                        }
-                    }
-                } else {
-                    pending.push(order);
-                }
+            let orders = page(&self.pool, *cursor).await?;
+            if orders.is_empty() {
+                *cursor = 0;
+                break;
             }
-            let evidence = complete_evidence(gateway, &pending).await?;
-            for order in pending {
-                let samples = evidence
-                    .get(&order.id)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
-                match stop_order(&self.pool, gateway, order, samples, now).await {
+            for order in orders {
+                // 超时取消时，下轮先处理后面的订单，走到末尾后再重试本单。
+                *cursor = order.id;
+                let result = if order.has_cutoff {
+                    send_if_eligible(gateway, &order, true).await
+                } else {
+                    stop_order(&self.pool, gateway, order, OffsetDateTime::now_utc()).await
+                };
+                match result {
                     Ok(did_accept) => *accepted += usize::from(did_accept),
                     Err(cause) => {
-                        first_failure.get_or_insert(cause);
+                        first_failure
+                            .get_or_insert(cause.context(format!("自动停机订单 {}", *cursor)));
                     }
                 }
             }
@@ -152,7 +145,8 @@ async fn dispatch(
     State(service): State<AutoStop>,
     Extension(id): Extension<RequestId>,
 ) -> Response {
-    let (stopped, result) = service.sweep().await;
+    let mut cursor = 0;
+    let (stopped, result) = service.sweep(&mut cursor).await;
     let data = json!({"stopped":stopped});
     match result {
         Ok(()) => respond(&id, StatusCode::OK, 0, "ok", data),
@@ -197,52 +191,35 @@ async fn page(pool: &MySqlPool, cursor: u64) -> Result<Vec<Order>, sqlx::Error> 
     .await
 }
 
-/// 收齐本页全部心跳后才判定新增停机，游标必须严格前进。
-async fn complete_evidence(gateway: &Client, orders: &[Order]) -> Result<HashMap<u64, Vec<Event>>> {
-    let mut output: HashMap<u64, Vec<Event>> = HashMap::new();
-    for group in orders.chunks(MAX_BATCH) {
-        let mut targets: Vec<_> = group
-            .iter()
-            .map(|order| {
-                (
-                    order.id,
-                    Target {
-                        device_id: &order.device,
-                        port_no: order.port,
-                        started_at: order.start,
-                        after_id: 0,
-                    },
-                )
-            })
-            .collect();
-        for _ in 0..MAX_PAGES {
-            if targets.is_empty() {
-                break;
-            }
-            let queries: Vec<_> = targets.iter().map(|(_, query)| *query).collect();
-            let pages = evidence::read(gateway, &queries)
-                .await
-                .context("读取自动停机心跳")?;
-            targets = targets
-                .into_iter()
-                .zip(pages)
-                .filter_map(|((id, mut target), page)| {
-                    output.entry(id).or_default().extend(page.samples);
-                    target.after_id = page.next_after_id;
-                    (!page.complete).then_some((id, target))
-                })
-                .collect();
+/// 按单个订单的事件游标读完计量证据；不使用失败或截断的序列做停机判断。
+async fn complete_evidence(gateway: &Client, order: &Order) -> Result<Vec<Event>> {
+    let mut samples = Vec::new();
+    let mut target = Target {
+        device_id: &order.device,
+        port_no: order.port,
+        started_at: order.start,
+        after_id: 0,
+    };
+    for _ in 0..MAX_PAGES {
+        let mut pages = evidence::read_pages(gateway, &[target], Some(PAGE_SIZE)).await?;
+        let page = pages.pop().context("缺少自动停机心跳页")?;
+        ensure!(
+            samples.len() + page.samples.len() <= MAX_PAGES * PAGE_SIZE,
+            "自动停机证据超过最大行数"
+        );
+        samples.extend(page.samples);
+        if page.complete {
+            return Ok(samples);
         }
-        ensure!(targets.is_empty(), "自动停机证据超过最大页数");
+        target.after_id = page.next_after_id;
     }
-    Ok(output)
+    bail!("自动停机证据超过最大页数")
 }
 
 async fn stop_order(
     pool: &MySqlPool,
     gateway: &Client,
     mut order: Order,
-    samples: &[Event],
     now: OffsetDateTime,
 ) -> Result<bool> {
     let Some(Json(raw)) = order.snapshot.take() else {
@@ -279,7 +256,7 @@ async fn stop_order(
             .map(|time| (time.max_minutes, "duration_limit")),
         _ => None,
     };
-    let cutoff = deadline
+    let deadline = deadline
         .and_then(|(minutes, reason)| {
             order
                 .start
@@ -290,17 +267,23 @@ async fn stop_order(
                     fee: None,
                 })
         })
-        .filter(|cutoff| now >= cutoff.at)
-        .or_else(|| {
-            no_power(samples, &order.device, order.port, now).then_some(Cutoff {
+        .filter(|cutoff| now >= cutoff.at);
+    let cutoff = if let Some(cutoff) = deadline {
+        cutoff
+    } else {
+        let samples = complete_evidence(gateway, &order).await?;
+        let now = OffsetDateTime::now_utc();
+        if no_power(&samples, &order.device, order.port, now) {
+            Cutoff {
                 at: now,
                 reason: "automatic_stop",
                 fee: None,
-            })
-        })
-        .or_else(|| budget_cutoff(&order, &frozen, samples, now));
-    let Some(cutoff) = cutoff else {
-        return Ok(false);
+            }
+        } else if let Some(cutoff) = budget_cutoff(&order, &frozen, &samples, now) {
+            cutoff
+        } else {
+            return Ok(false);
+        }
     };
     let eligible = repo::freeze_auto(pool, order.id, cutoff.at, cutoff.reason, cutoff.fee).await?;
     send_if_eligible(gateway, &order, eligible).await
@@ -417,3 +400,6 @@ mod tests {
         assert!(!no_power(&reordered, "fixture", 1, at(60)));
     }
 }
+
+#[cfg(test)]
+mod integration;

@@ -35,6 +35,8 @@ struct Target {
 #[derive(Deserialize)]
 struct BatchRequest {
     requests: Option<Vec<Target>>,
+    // 每个端口一页的最大行数；旧调用方沿用默认上限。
+    page_size: Option<usize>,
 }
 
 /// 与 Go PortTelemetry 的 JSON 大小写和单位一致。
@@ -140,9 +142,17 @@ pub(super) async fn batch(
     Extension(id): Extension<RequestId>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let targets = body
+    let request = body
         .ok()
-        .and_then(|body| serde_json::from_slice::<BatchRequest>(&body).ok())
+        .and_then(|body| serde_json::from_slice::<BatchRequest>(&body).ok());
+    let limit = request
+        .as_ref()
+        .and_then(|r| r.page_size)
+        .unwrap_or(MAX_ROWS);
+    if !(1..=MAX_ROWS).contains(&limit) {
+        return bad_request(&id, "证据页大小无效");
+    }
+    let targets = request
         .and_then(|request| request.requests)
         .filter(|targets| (1..=MAX_BATCH).contains(&targets.len()));
     let Some(targets) = targets else {
@@ -164,7 +174,7 @@ pub(super) async fn batch(
     }
     let mut evidence = Vec::with_capacity(inputs.len());
     for (device, port, start, after) in inputs {
-        match collect(&pool, device, port, start, after, MAX_ROWS).await {
+        match collect(&pool, device, port, start, after, limit).await {
             Ok(page) => evidence.push(EvidenceEntry {
                 device_id: device,
                 port_no: port,

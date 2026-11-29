@@ -545,7 +545,9 @@ Central 配置 `REDIS_STREAM_URL` 后接管业务发布。会话继续使用 `RE
 
 ### Central 自动停机与时限实施记录
 
-Central 每十秒扫描充电中的订单，分批读取完整心跳。时长用尽、金额套餐达到最长时限或有效心跳覆盖连续一分钟零功率时，首写计费截止点再向 Gateway 请求停机。在线卡在冻结前按卡、订单的锁序重读累计购买。已冻结订单优先用原截止点恢复停机。[自动扫描](../../../backend/rust/apps/central/src/charging/stop/auto.rs) · [截止事务](../../../backend/rust/apps/central/src/charging/stop/repo.rs)
+Central 每十秒扫描充电中的订单。已冻结的订单直接重试停机，已到期的订单直接进入截止事务。其余订单按单个端口分页读取完整心跳。批量证据接口的可选字段 `page_size` 表示每个端口每页的行数，可取 1 至 10,080，默认 10,080。自动停机每次请求一个端口、每页 4,032 行。一笔订单取证失败后继续扫描其他订单，后台扫描超时后从上次处理的订单 ID 之后继续，到末尾再回到起点。隔离 MySQL 回归确认，第一笔订单取证失败时，后续两笔订单分别按购买时长和跨页连续零功率写入截止点，并获得 Gateway 夹具的停机受理回执。[故障隔离与分页回归测试](../../../backend/rust/apps/central/src/charging/stop/auto/integration.rs)
+
+时长用尽、金额套餐达到最长时限或有效心跳覆盖连续一分钟零功率时，首写计费截止点再向 Gateway 请求停机。在线卡在冻结前按卡、订单的锁序重读累计购买。已冻结订单优先用原截止点恢复停机。[自动扫描](../../../backend/rust/apps/central/src/charging/stop/auto.rs) · [截止事务](../../../backend/rust/apps/central/src/charging/stop/repo.rs)
 
 实际 DC589 模拟设备拔枪后，连续一分钟零功率才触发一条停机命令和 B9、BA、BB 回执。90 分钟套餐按完整使用分钟计费 5 分，模拟渠道退回 495 分。隔离数据库和 Gateway 夹具覆盖分页零功率、错误游标、时限、并发续购、Gateway 拒绝后的原截止恢复。用户状态快照兼容性也已复测。
 

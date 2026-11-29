@@ -36,6 +36,15 @@ pub(super) struct Page {
 }
 
 pub(super) async fn read(gateway: &Client, targets: &[Target<'_>]) -> anyhow::Result<Vec<Page>> {
+    read_pages(gateway, targets, None).await
+}
+
+/// 请求较小的心跳页；旧版 Gateway 可忽略 page_size，响应仍须通过字节数和行数校验。
+pub(super) async fn read_pages(
+    gateway: &Client,
+    targets: &[Target<'_>],
+    page_size: Option<usize>,
+) -> anyhow::Result<Vec<Page>> {
     ensure!(
         (1..=MAX_BATCH).contains(&targets.len()),
         "计量证据目标数无效"
@@ -43,13 +52,18 @@ pub(super) async fn read(gateway: &Client, targets: &[Target<'_>]) -> anyhow::Re
     #[derive(Serialize)]
     struct Request<'a> {
         requests: &'a [Target<'a>],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        page_size: Option<usize>,
     }
     let request = gateway
         .request(
             Method::POST,
             &["api", "v1", "internal", "charging-evidence"],
         )
-        .json(&Request { requests: targets })
+        .json(&Request {
+            requests: targets,
+            page_size,
+        })
         .timeout(Timeout::from_secs(5));
     let response = Client::send(request).await?;
     let reply: Reply = Client::bounded_json(response, StatusCode::OK, 4 << 20).await?;
