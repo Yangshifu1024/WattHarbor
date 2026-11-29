@@ -21,7 +21,7 @@
 - 充电的启动、停止和结束用例保持独立，共用计量转换和纯领域规则。用例定义所需的窄接口，由入口注入实现。服务间调用使用专用客户端，保留内部令牌校验。业务用例和前端不得持有服务令牌，后台任务经所属用例及既有内部接口执行业务操作。
 - 跨模块请求 DTO 用 `Request` 后缀，响应 DTO 用 `Reply` 后缀。变更接口时同步核对注册、调用方、鉴权、错误映射、JSON 字段、类型、单位和空值语义，并更新对应契约测试与受影响的文档。新增环境变量须核对加载、消费、Compose 注入及模板。
 - 新增和修改的代码遵循 [中文注释规范](docs/architecture-boundaries.md#中文注释规范)。说明字段来源、单位、范围与空值语义，以及函数契约、错误和副作用。涉及事务、锁、幂等、取消与资源生命周期时，在代码附近说明约束和依据。保持注释与 SQL `COMMENT` 及 DTO 一致。
-- Rust 工具链以 `backend/rust/rust-toolchain.toml` 为准。Go 契约基线使用 `backend/go.mod` 声明的版本。前端用 `npm ci` 与已提交的锁文件，保留小程序的 `.npmrc`。新增 Taro 页面只登记 `frontend/miniprogram/src/app.config.ts`，修改后重启 `user-h5` 以重建路由表。
+- Rust 工具链以 `backend/rust/rust-toolchain.toml` 为准。前端用 `npm ci` 与已提交的锁文件，保留小程序的 `.npmrc`。新增 Taro 页面只登记 `frontend/miniprogram/src/app.config.ts`，修改后重启 `user-h5` 以重建路由表。
 
 ## 数据与业务安全
 

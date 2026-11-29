@@ -10,5 +10,3 @@
 **/.secrets
 **/bin
 **/backups
-backend/internal/application/monolith/web/admin
-backend/internal/application/monolith/web/h5

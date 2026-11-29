@@ -1,4 +1,4 @@
--- 创建三个业务数据库并授予迁移、测试账号权限；建表由 cmd/migrate 的 Goose 执行。
+-- 创建三个业务数据库并授予迁移、测试账号权限；表结构由 central migrate 应用，沿用 Goose 版本账本。
 -- Compose 通过 /docker-entrypoint-initdb.d 加载，其他环境可用 MySQL 客户端执行同一文件。
 -- 缺少授权会使迁移报 Access denied。
 
