@@ -48,7 +48,7 @@ export function main(argv, {
     error('缺少真库测试连接或证书配置。可执行 node scripts/db/test-integration.mjs 自动启动隔离环境。');
     return 2;
   }
-  const backend = join(root, 'backend', 'rust');
+  const backend = join(root, 'backend');
   const bin = join(root, 'bin');
   const target = join(backend, 'target');
   const executable = platform === 'win32' ? 'cargo.exe' : 'cargo';

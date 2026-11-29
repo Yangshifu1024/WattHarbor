@@ -1,0 +1,73 @@
+name: 发布五个容器镜像
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Rust 与部署配置检查
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - run: node tasks.mjs check
+      - run: node --test 'scripts/**/*.test.mjs'
+      - run: COMPOSE_ENV_FILES=.env.example node scripts/ops/check-deploy.mjs --config-only
+
+  publish:
+    name: 构建、联调并发布到 GHCR
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - uses: docker/setup-buildx-action@v3
+      - name: 设置镜像名与提交标签
+        run: |
+          echo "IMAGE_PREFIX=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          echo "IMAGE_TAG=sha-$GITHUB_SHA" >> "$GITHUB_ENV"
+          echo "IMAGE_REVISION=$GITHUB_SHA" >> "$GITHUB_ENV"
+      - name: 构建五个 linux/amd64 镜像
+        run: docker buildx bake -f deploy/docker-bake.hcl --load
+      - name: 隔离环境验证五个镜像
+        run: bash scripts/ops/smoke-images.sh
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: 推送镜像并按摘要回拉验证
+        run: |
+          set -euo pipefail
+          record=$(mktemp)
+          printf '### 已发布并回拉验证的镜像\n\n| 镜像 | 固定引用 |\n| --- | --- |\n' > "$record"
+          for app in central gateway simulator admin-web user-h5; do
+            name="$IMAGE_PREFIX-$app"
+            image="$name:$IMAGE_TAG"
+            local_id=$(docker image inspect "$image" --format '{{.Id}}')
+            docker push "$image"
+            digest=$(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' | jq -er '.digest')
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            ref="$name@$digest"
+            docker pull --platform linux/amd64 "$ref"
+            test "$(docker image inspect "$ref" --format '{{.Id}}')" = "$local_id"
+            printf '| `%s` | `%s` |\n' "$image" "$ref" >> "$record"
+          done
+          cat "$record" >> "$GITHUB_STEP_SUMMARY"

@@ -47,7 +47,7 @@ async function call(url, body, token) {
 
 export async function testLongOrder(root, env, sql) {
   const build = execFileSync('cargo', ['build', '--locked', '-p', 'central', '-p', 'gateway', '--bins', '--tests', '--message-format=json'], {
-    cwd: join(root, 'backend/rust'), encoding: 'utf8', env, maxBuffer: 32 << 20,
+    cwd: join(root, 'backend'), encoding: 'utf8', env, maxBuffer: 32 << 20,
   });
   const binaries = build.trim().split('\n').map(line => JSON.parse(line)).filter(record => record.executable);
   const gatewayBin = binaries.find(record => record.target.name === 'gateway' && !record.profile.test).executable;

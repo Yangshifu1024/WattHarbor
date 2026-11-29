@@ -8,11 +8,11 @@ use clap::ValueEnum;
 use sqlx::{AssertSqlSafe, Connection, MySqlConnection};
 use tokio::time::timeout;
 
-const CENTRAL_INIT: &str = include_str!("../../../../migrations/central_db/0001_init.sql");
-const GATEWAY_INIT: &str = include_str!("../../../../migrations/gateway_db/0001_init.sql");
-const WORKER_INIT: &str = include_str!("../../../../migrations/worker_db/0001_init.sql");
+const CENTRAL_INIT: &str = include_str!("../../../migrations/central_db/0001_init.sql");
+const GATEWAY_INIT: &str = include_str!("../../../migrations/gateway_db/0001_init.sql");
+const WORKER_INIT: &str = include_str!("../../../migrations/worker_db/0001_init.sql");
 const INVOICE_INDEX: &str =
-    include_str!("../../../../migrations/central_db/0002_invoice_active_unique.sql");
+    include_str!("../../../migrations/central_db/0002_invoice_active_unique.sql");
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Selection {

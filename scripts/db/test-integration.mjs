@@ -69,7 +69,7 @@ try {
     TEST_REDIS_URL: `redis://127.0.0.1:${redisPort}/0`,
   };
   const migrated = spawnSync('cargo', ['run', '--locked', '-p', 'central', '--', 'migrate', '--schema', 'all'], {
-    cwd: join(root, 'backend', 'rust'),
+    cwd: join(root, 'backend'),
     env: {
       ...env,
       MYSQL_CA_PATH: ca,
