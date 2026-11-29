@@ -69,7 +69,7 @@ FROM caddy:2 AS frontend-runtime
 COPY --chmod=644 deploy/Caddyfile.frontend /etc/caddy/Caddyfile
 USER 10001:10001
 HEALTHCHECK --interval=5s --timeout=3s --retries=10 \
-    CMD wget -q -O /dev/null "http://127.0.0.1:8080${FRONTEND_PREFIX}/"
+    CMD wget -Y off -q -O /dev/null "http://127.0.0.1:8080${FRONTEND_PREFIX}/"
 
 FROM frontend-runtime AS admin-web
 ENV FRONTEND_PREFIX=/admin
