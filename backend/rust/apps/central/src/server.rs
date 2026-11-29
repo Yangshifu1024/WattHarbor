@@ -34,6 +34,7 @@ use crate::{
     payment_channel::{Mode as PaymentMode, WechatConfig},
     payments::Payments,
     refunds::Refunds,
+    schedule::Scheduler,
     stations,
     user::{self, LoginMode},
 };
@@ -53,6 +54,9 @@ pub struct Config {
         hide_env_values = true
     )]
     database_url: String,
+    /// 配置后接管原 Worker 数据库的定时任务和执行历史。
+    #[arg(long, env = "DATABASE_URL_WORKER", hide = true, hide_env_values = true)]
+    worker_url: Option<String>,
     #[arg(long, env = "MYSQL_CA_PATH")]
     mysql_ca: PathBuf,
     #[arg(long, env = "DB_MAX_OPEN_CONNS", default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
@@ -109,6 +113,7 @@ fn address(value: &str) -> Result<SocketAddr, std::net::AddrParseError> {
 #[derive(Clone)]
 struct Health {
     mysql: MySqlPool,
+    worker: Option<MySqlPool>,
     cache: ConnectionManager,
     stream: Option<ConnectionManager>,
     stop: CancellationToken,
@@ -131,6 +136,12 @@ async fn ready(State(health): State<Health>) -> (StatusCode, &'static str) {
         outcome = timeout(Duration::from_secs(2), async {
             tokio::try_join!(
                 mysql::ping(&health.mysql),
+                async {
+                    if let Some(worker) = &health.worker {
+                        mysql::ping(worker).await?;
+                    }
+                    Ok(())
+                },
                 redis_stream::ping(&health.cache),
                 async {
                     if let Some(stream) = &health.stream {
@@ -188,13 +199,29 @@ pub async fn run(config: Config) -> Result<()> {
         max_connections: config.db_max_open_conns,
         ..mysql::PoolLimits::default()
     };
-    let (db, cache, stream) = tokio::try_join!(
+    let worker_url = config.worker_url.as_deref().filter(|url| !url.is_empty());
+    let (db, worker, cache, stream) = tokio::try_join!(
         mysql::connect(
             &config.database_url,
             &config.mysql_ca,
             limits,
             mysql::Isolation::RepeatableRead
         ),
+        async {
+            match worker_url.filter(|url| *url != config.database_url) {
+                Some(url) => Ok(Some(
+                    mysql::connect(
+                        url,
+                        &config.mysql_ca,
+                        limits,
+                        mysql::Isolation::ReadCommitted,
+                    )
+                    .await
+                    .context("连接定时任务数据库")?,
+                )),
+                None => Ok(None),
+            }
+        },
         redis_stream::connect(&config.redis_url),
         async {
             match config.stream_url.as_deref().filter(|url| !url.is_empty()) {
@@ -205,6 +232,7 @@ pub async fn run(config: Config) -> Result<()> {
             }
         },
     )?;
+    let worker = worker.or_else(|| worker_url.map(|_| db.clone()));
     if stream.is_some() {
         tokio::try_join!(Queue::User.validate(&db), Queue::Admin.validate(&db))?;
     }
@@ -233,11 +261,15 @@ pub async fn run(config: Config) -> Result<()> {
     .context("初始化后台账号")?;
     let stop = CancellationToken::new();
     let operations = TaskTracker::new();
+    let scheduler = Scheduler::new(worker.clone(), stop.clone(), operations.clone());
     let checks = Router::new()
         .route("/health/live", get(|| async { "ok" }))
         .route("/health/ready", get(ready))
         .with_state(Health {
             mysql: db.clone(),
+            worker: worker
+                .clone()
+                .filter(|_| worker_url != Some(&config.database_url)),
             cache: cache.clone(),
             stream: stream.clone(),
             stop: stop.clone(),
@@ -285,6 +317,7 @@ pub async fn run(config: Config) -> Result<()> {
         .merge(auto_stop.router(&config.service_token))
         .merge(refunds.router(&config.service_token))
         .merge(payments.internal_router(&config.service_token))
+        .merge(scheduler.router(&config.service_token))
         .layer(middleware::from_fn(trace));
     let (http, internal) = tokio::try_join!(
         async {
@@ -358,6 +391,9 @@ pub async fn run(config: Config) -> Result<()> {
         scanners.clone(),
         stop.clone(),
     ));
+    if worker.is_some() {
+        services.spawn(scheduler.run(scanners.clone()));
+    }
     if refunds.enabled() {
         services.spawn(refunds.run(scanners, stop.clone()));
     }
@@ -376,6 +412,9 @@ pub async fn run(config: Config) -> Result<()> {
     operations.close();
     operations.wait().await;
     db.close().await;
+    if let Some(worker) = worker {
+        worker.close().await;
+    }
     result
 }
 

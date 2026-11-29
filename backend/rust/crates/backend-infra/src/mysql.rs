@@ -18,6 +18,7 @@ pub enum Isolation {
 }
 
 /// MySQL 池的连接预算。多个用途的池由调用方分配预算后分别创建。
+#[derive(Clone, Copy)]
 pub struct PoolLimits {
     /// 池的连接上限，必须为正。
     pub max_connections: u32,

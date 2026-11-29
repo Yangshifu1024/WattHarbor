@@ -19,6 +19,7 @@ mod paging;
 mod payment_channel;
 mod payments;
 mod refunds;
+mod schedule;
 mod scope;
 mod server;
 mod session;
