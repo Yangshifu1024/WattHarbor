@@ -1,0 +1,52 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /backend
+    schedule:
+      interval: weekly
+    groups:
+      rust-patches:
+        patterns: ["*"]
+        update-types: [patch]
+
+  - package-ecosystem: npm
+    directory: /frontend/admin-web
+    schedule:
+      interval: weekly
+    groups:
+      admin-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /frontend/miniprogram
+    schedule:
+      interval: weekly
+    groups:
+      taro:
+        patterns: ["@tarojs/*", babel-preset-taro]
+      miniprogram-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  # Docker 更新器同时识别 Dockerfile 和 Compose YAML 中的镜像引用。
+  - package-ecosystem: docker
+    directories: [/deploy, /deploy/mysql]
+    schedule:
+      interval: weekly
+    groups:
+      container-images:
+        patterns: ["*"]
+        group-by: dependency-name
+    ignore:
+      # Rust 版本须与 rust-toolchain.toml 和 Cargo 工作区一起升级。
+      - dependency-name: rust
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # Node 大版本须与 GitHub Actions 中的 setup-node 一起升级。
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]

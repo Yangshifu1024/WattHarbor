@@ -402,6 +402,8 @@ node scripts/db/test-integration.mjs
 
 产物为 `frontend/admin-web/dist`、`frontend/miniprogram/dist/h5` 和 `frontend/miniprogram/dist/weapp`。微信开发工具导入 `dist/weapp` 并配置真实 AppID。按改动范围执行默认门禁、真库测试和前端验证。用户端后续计划见[小程序后续工作](docs/feats/miniprogram-follow-up/spec.md)。
 
+Dependabot 每周检查 Cargo 工作区、两个前端的 npm 依赖、GitHub Actions 和部署镜像。Taro 框架与配套构建包放在同一个更新 PR 中。Rust 工具链和 Node.js 大版本升级时同步调整对应的构建配置。 [Dependabot 配置](.github/dependabot.yml)
+
 ## 镜像与版本发布
 
 推送到 `main` 后，GitHub Actions 构建、联调并发布五个 `linux/amd64` 镜像。GHCR 镜像名以 `ghcr.io/yangshifu1024/wattharbor-` 开头，后缀分别为 `central`、`gateway`、`simulator`、`admin-web` 和 `user-h5`。同一批镜像使用发布时的北京时间标签 `YYYYMMDDHHmm`（年、月、日、小时和分钟），整批回拉验证后更新各镜像的 `latest`。提交 SHA 写入镜像元数据。 [发布工作流](.github/workflows/publish-images.yml)
