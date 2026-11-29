@@ -6,9 +6,10 @@ rust-version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-axum.workspace = true
+axum = { workspace = true, features = ["matched-path"] }
 getrandom = "0.4"
 hex = "0.4"
+prometheus = { version = "0.14", default-features = false }
 redis.workspace = true
 reqwest.workspace = true
 serde.workspace = true

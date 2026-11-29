@@ -106,3 +106,57 @@ async fn streams(State(ops): State<Ops>, Extension(id): Extension<RequestId>) ->
         },
     )
 }
+
+#[derive(Clone)]
+struct MetricsRoutes {
+    local: backend_infra::metrics::Metrics,
+    gateway: Option<backend_infra::service_client::Client>,
+}
+
+/// 旧角色采集地址保留为兼容入口。Central 的统一指标使用同一个采集器。
+pub(crate) fn metrics(
+    local: backend_infra::metrics::Metrics,
+    gateway: Option<backend_infra::service_client::Client>,
+) -> Router {
+    Router::new()
+        .route("/metrics", get(metrics_local))
+        .route("/metrics/admin", get(metrics_local))
+        .route("/metrics/user", get(metrics_local))
+        .route("/metrics/central", get(metrics_local))
+        .route("/metrics/worker", get(metrics_local))
+        .route("/metrics/gateway", get(metrics_gateway))
+        .with_state(MetricsRoutes { local, gateway })
+}
+
+async fn metrics_local(State(routes): State<MetricsRoutes>) -> Response {
+    routes.local.response("")
+}
+
+async fn metrics_gateway(State(routes): State<MetricsRoutes>) -> Response {
+    use axum::{http::header, response::IntoResponse};
+    use backend_infra::{metrics::CONTENT_TYPE, service_client::Client};
+    const LIMIT: usize = 512 << 10;
+    let Some(gateway) = routes.gateway else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let result = timeout(Duration::from_secs(2), async {
+        let mut response =
+            Client::send(gateway.request(reqwest::Method::GET, &["metrics"])).await?;
+        anyhow::ensure!(response.status() == StatusCode::OK, "网关监控不可用");
+        let mut data = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(reqwest::Error::without_url)?
+        {
+            anyhow::ensure!(data.len() + chunk.len() <= LIMIT, "网关监控响应超限");
+            data.extend_from_slice(&chunk);
+        }
+        Ok::<_, anyhow::Error>(data)
+    })
+    .await;
+    match result {
+        Ok(Ok(body)) => ([(header::CONTENT_TYPE, CONTENT_TYPE)], body).into_response(),
+        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}

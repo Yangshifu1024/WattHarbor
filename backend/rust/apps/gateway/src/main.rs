@@ -11,13 +11,8 @@ mod repo;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
-use axum::{
-    Extension, Router,
-    extract::State,
-    http::{StatusCode, header},
-    routing::get,
-};
-use backend_infra::{mysql, redis_stream};
+use axum::{Extension, Router, extract::State, http::StatusCode, middleware, routing::get};
+use backend_infra::{metrics::Metrics, mysql, redis_stream};
 use clap::Parser;
 use redis::aio::ConnectionManager;
 use sqlx::MySqlPool;
@@ -145,19 +140,20 @@ async fn main() -> Result<()> {
     let connections = Arc::new(device::ConnectionLimit::new(
         config.device_max_connections as usize,
     ));
+    let schema = if config.unified_database {
+        "wattharbor"
+    } else {
+        "gateway_db"
+    };
+    let metrics = Metrics::new("gateway", vec![(schema, mysql.clone())])?;
+    let exporter = metrics.clone();
     let router = Router::new()
         .route("/health/live", get(|| async { StatusCode::OK }))
         .route("/health/ready", get(ready))
         .route(
             "/metrics",
-            get(|State(health): State<Health>| async move {
-                (
-                    [(
-                        header::CONTENT_TYPE,
-                        "text/plain; version=0.0.4; charset=utf-8",
-                    )],
-                    health.connections.metrics(),
-                )
+            get(move |State(health): State<Health>| async move {
+                exporter.response(&health.connections.metrics())
             }),
         )
         .with_state(Health {
@@ -175,7 +171,9 @@ async fn main() -> Result<()> {
                 central,
             )
             .layer(Extension(scanners.clone())),
-        );
+        )
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(middleware::from_fn_with_state(metrics, Metrics::observe));
     tracing::info!(http = %http.local_addr()?, dc589 = %dc589.local_addr()?, "Gateway 开始监听");
 
     let mut services = JoinSet::new();

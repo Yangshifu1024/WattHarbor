@@ -15,6 +15,7 @@ use axum::{Router, extract::State, http::StatusCode, middleware, routing::get};
 use backend_infra::{
     diagnostics::Scanners,
     http::trace,
+    metrics::Metrics,
     mysql,
     outbox::{self, Queue},
     redis_stream, service_client,
@@ -206,6 +207,7 @@ pub async fn run(config: Config) -> Result<()> {
         ..mysql::PoolLimits::default()
     };
     let worker_url = config.worker_url.as_deref().filter(|url| !url.is_empty());
+    let unified = worker_url == Some(config.database_url.as_str());
     let (db, worker, cache, stream) = tokio::try_join!(
         mysql::connect(
             &config.database_url,
@@ -238,6 +240,12 @@ pub async fn run(config: Config) -> Result<()> {
             }
         },
     )?;
+    let schema = if unified { "wattharbor" } else { "central_db" };
+    let mut metric_pools = vec![(schema, db.clone())];
+    if let Some(worker) = &worker {
+        metric_pools.push(("worker_db", worker.clone()));
+    }
+    let metrics = Metrics::new("central", metric_pools)?;
     let worker = worker.or_else(|| worker_url.map(|_| db.clone()));
     if stream.is_some() {
         tokio::try_join!(Queue::User.validate(&db), Queue::Admin.validate(&db))?;
@@ -273,9 +281,7 @@ pub async fn run(config: Config) -> Result<()> {
         .route("/health/ready", get(ready))
         .with_state(Health {
             mysql: db.clone(),
-            worker: worker
-                .clone()
-                .filter(|_| worker_url != Some(&config.database_url)),
+            worker: worker.clone().filter(|_| !unified),
             cache: cache.clone(),
             stream: stream.clone(),
             stop: stop.clone(),
@@ -286,6 +292,7 @@ pub async fn run(config: Config) -> Result<()> {
     let public = checks
         .clone()
         .merge(web)
+        .merge(internal_ops::metrics(metrics.clone(), gateway.clone()))
         .merge(user::router(
             db.clone(),
             cache.clone(),
@@ -310,7 +317,12 @@ pub async fn run(config: Config) -> Result<()> {
             )
             .layer(axum::Extension(export_directory.clone())),
         )
-        .layer(middleware::from_fn(trace));
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(middleware::from_fn(trace))
+        .layer(middleware::from_fn_with_state(
+            metrics.clone(),
+            Metrics::observe,
+        ));
     let alert_sync = crate::device_alerts::Sync::new(db.clone(), gateway.clone());
     let internal_routes = checks
         .merge(card::internal_router(
@@ -331,7 +343,10 @@ pub async fn run(config: Config) -> Result<()> {
             scanners.clone(),
             &config.service_token,
         ))
-        .layer(middleware::from_fn(trace));
+        .merge(internal_ops::metrics(metrics.clone(), gateway.clone()))
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(middleware::from_fn(trace))
+        .layer(middleware::from_fn_with_state(metrics, Metrics::observe));
     let (http, internal) = tokio::try_join!(
         async {
             TcpListener::bind(config.http_addr)

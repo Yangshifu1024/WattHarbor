@@ -802,6 +802,12 @@ Central 可从同一部署目录提供后台与 H5，保留入口跳转、前端
 
 实际前端构建产物通过首页、深路由、脚本 MIME 和字节范围验证。MySQL 和 Redis 验证了诊断队列、内部令牌、公开端口隔离、实时流长度和 Redis 类型错误时的公共错误映射。
 
+### Gateway 与 Central 监控实施记录
+
+两个应用提供 Prometheus HTTP 请求、耗时、连接池和进程指标。Central 的旧角色路径指向同一采集器，旧 Gateway 路径代理 Gateway 原生指标。使用固定路由模板和库名作为标签。[指标采集](../../../backend/rust/crates/backend-infra/src/metrics.rs) · [运维路由](../../../backend/rust/apps/central/src/operations.rs)
+
+实际双进程与 MySQL 验证了旧采集路径、404 汇总、未授权请求、双库连接池标签，以及 TCP 连接建立与关闭时 Gateway 指标变化。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |
