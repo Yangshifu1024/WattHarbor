@@ -404,7 +404,7 @@ node scripts/db/test-integration.mjs
 
 ## 镜像与版本发布
 
-推送到 `main` 后，GitHub Actions 构建、联调并发布五个 `linux/amd64` 镜像。GHCR 镜像名以 `ghcr.io/yangshifu1024/wattharbor-` 开头，后缀分别为 `central`、`gateway`、`simulator`、`admin-web` 和 `user-h5`。同一批镜像使用发布时的北京时间标签 `YYYYMMDDHHmm`（年、月、日、小时和分钟），提交 SHA 写入镜像元数据。 [发布工作流](.github/workflows/publish-images.yml)
+推送到 `main` 后，GitHub Actions 构建、联调并发布五个 `linux/amd64` 镜像。GHCR 镜像名以 `ghcr.io/yangshifu1024/wattharbor-` 开头，后缀分别为 `central`、`gateway`、`simulator`、`admin-web` 和 `user-h5`。同一批镜像使用发布时的北京时间标签 `YYYYMMDDHHmm`（年、月、日、小时和分钟），整批回拉验证后更新各镜像的 `latest`。提交 SHA 写入镜像元数据。 [发布工作流](.github/workflows/publish-images.yml)
 
 在 `main` 历史上的提交推送 `v<主版本>.<次版本>.<修订版本>` Git 标签，会为五个通过验证的镜像追加同名版本标签。版本发布页附带该批次的时间标签、提交和 digest。 [GitHub Releases](https://github.com/Yangshifu1024/WattHarbor/releases)
 

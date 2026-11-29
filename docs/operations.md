@@ -61,7 +61,7 @@ Caddy 将后台和 H5 转发至各自的静态服务，将公开 API 和通知�
 COMPOSE_ENV_FILES=.env.example node scripts/ops/check-deploy.mjs --config-only
 ```
 
-推送到 `main` 后，GitHub Actions 用北京时间 `YYYYMMDDHHmm` 标签发布五个 `linux/amd64` 镜像。推送 `main` 历史上的 `v<主版本>.<次版本>.<修订版本>` 标签时，给同一批镜像追加版本标签并创建 GitHub Release。使用发布说明或 Actions 摘要中的固定引用部署，迁移与运行共用同一 Central 镜像。若镜像包限制访问，部署机先用具有读取权限的凭据执行 `docker login ghcr.io`。[发布工作流](../.github/workflows/publish-images.yml)
+推送到 `main` 后，GitHub Actions 用北京时间 `YYYYMMDDHHmm` 标签发布五个 `linux/amd64` 镜像。每批镜像回拉验证通过后，统一更新五个 `latest` 标签。推送 `main` 历史上的 `v<主版本>.<次版本>.<修订版本>` 标签时，还会追加版本标签并创建 GitHub Release。使用发布说明或 Actions 摘要中的固定引用部署，迁移与运行共用同一 Central 镜像。若镜像包限制访问，部署机先用具有读取权限的凭据执行 `docker login ghcr.io`。[发布工作流](../.github/workflows/publish-images.yml)
 
 本地可构建和验证同一批镜像。组织 CA 通过 Bake 的 `secret` 设置向 BuildKit 传入 `registry_ca`。
 

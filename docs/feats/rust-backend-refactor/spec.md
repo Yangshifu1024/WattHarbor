@@ -854,7 +854,7 @@ GitHub 托管 Windows 通过 DC589 TCP 联调测试与 `simulator.exe` 构建。
 
 Cargo 工作区提升到 `backend/` 后，Rust 默认门禁、契约测试和 75 项 Node 脚本测试通过。Central 使用编译时嵌入的 SQL 在隔离 MySQL 完成三库迁移，19 项集成用例通过，包含长订单停机及结算。生产镜像包含 `central`、`gateway` 和 `simulator`，Simulator 通过 Windows 目标编译检查。[Cargo 工作区](../../../backend/Cargo.toml) · [发布镜像](../../../deploy/Dockerfile.rust)
 
-`main` 的发布工作流构建三个 Rust 应用和两个前端静态镜像，用生产编排的隔离副本验证迁移、就绪、DC589 接入、前端静态资源与公开路由，再以北京时间的年、月、日、时、分标记同批镜像，逐一推送并按 digest 回拉。正式 Git 版本标签还会关联同批镜像并创建 GitHub Release。[发布工作流](../../../.github/workflows/publish-images.yml) · [镜像验证脚本](../../../scripts/ops/smoke-images.sh)
+`main` 的发布工作流构建三个 Rust 应用和两个前端静态镜像，用生产编排的隔离副本验证迁移、就绪、DC589 接入、前端静态资源与公开路由，再以北京时间的年、月、日、时、分标记同批镜像，逐一推送并按 digest 回拉。每批验证通过后更新五个 `latest` 标签。正式 Git 版本标签还会关联同批镜像并创建 GitHub Release。[发布工作流](../../../.github/workflows/publish-images.yml) · [镜像验证脚本](../../../scripts/ops/smoke-images.sh)
 
 ## 实施顺序
 

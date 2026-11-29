@@ -101,15 +101,19 @@ jobs:
             test "$(docker image inspect "$ref" --format '{{.Id}}')" = "$local_id"
             printf '| `%s` | `%s` |\n' "$image" "$ref" >> "$record"
           done
+          aliases=(latest)
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            aliases=("$GITHUB_REF_NAME" latest)
+          fi
+          for alias in "${aliases[@]}"; do
             for app in "${apps[@]}"; do
               name="$IMAGE_PREFIX-$app"
               digest=$(manifest_digest "$name:$tag")
-              docker buildx imagetools create --prefer-index=false --tag "$name:$GITHUB_REF_NAME" "$name@$digest"
-              test "$(manifest_digest "$name:$GITHUB_REF_NAME")" = "$digest"
+              docker buildx imagetools create --prefer-index=false --tag "$name:$alias" "$name@$digest"
+              test "$(manifest_digest "$name:$alias")" = "$digest"
             done
-            printf '\n五个镜像均可使用版本标签 `%s`，其 digest 与时间标签一致。\n' "$GITHUB_REF_NAME" >> "$record"
-          fi
+            printf '\n发布当时，五个镜像的 `%s` 标签均与时间标签指向相同 digest。\n' "$alias" >> "$record"
+          done
           cat "$record" >> "$GITHUB_STEP_SUMMARY"
           {
             echo 'image_notes<<IMAGE_NOTES'
