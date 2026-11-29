@@ -1,0 +1,38 @@
+name: Windows 模拟器验收
+
+on:
+  pull_request:
+    paths:
+      - "backend/rust/**"
+      - "scripts/dev/simulator.mjs"
+      - "scripts/dev/test-simulator-windows.py"
+      - "tasks.mjs"
+      - ".github/workflows/simulator-windows.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: 测试 DC589 命令、TCP 和状态恢复
+        run: cargo test --locked -p simulator
+        working-directory: backend/rust
+      - name: 验证构建入口并生成 Windows 程序
+        run: |
+          node --test scripts/tasks.test.mjs
+          node tasks.mjs build simulator
+          ./bin/simulator.exe --version
+      - name: 验证启动脚本、TUI 和状态恢复
+        run: |
+          python -m pip install --disable-pip-version-check --only-binary=:all: pywinpty==3.0.2
+          python -X utf8 scripts/dev/test-simulator-windows.py

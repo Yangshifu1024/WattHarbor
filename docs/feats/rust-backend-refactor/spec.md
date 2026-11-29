@@ -27,9 +27,9 @@ flowchart LR
 
 ## 进程接口与恢复
 
-- **公开接口**。Central 沿用 `/api/v1/user/*`、`/api/v1/admin/*`、`/api/v1/public/*` 和现有后台/H5 路径及部署交付方式。对照两份 OpenAPI、实际路由、错误码和序列化测试，保留请求行为、JSON 字段、空值、时间、单位和大整数 ID 字符串。Caddy 将现有公开白名单切到 Central，支付回调 URL 保持可用。[Caddy 配置](../../../deploy/Caddyfile) · [用户 OpenAPI](../../../backend/internal/http/user/user.openapi.json) · [后台 OpenAPI](../../../backend/internal/http/auth/admin.openapi.json)
-- **内部接口**。复用 `/api/v1/internal/*` 的 HTTP/JSON、`X-Service-Token` 和错误语义。Central 拉取待处理启动结果、结束、卡事件及故障，派发启动、停止和补偿，读取采样及设备状态。Gateway 下发前实时向 Central 查询订单授权。两边的内部接口只绑定内网，使用受控连接和请求截止时间。Central 内的调度任务直接调用所属用例，可通过同一适配层保留过渡期内部路由。写请求在超时后用原业务 ID 查询或重试，按契约区分明确拒绝和结果未知。[Central 内部契约](../../../backend/internal/contracts/central) · [Gateway 内部契约](../../../backend/internal/contracts/gateway)
-- **命令和回执**。Gateway 先持久化命令和发送尝试，再通过当前设备会话下发。保留每设备操作串行化、设备/端口/命令会话匹配，以及设备事件提交后才发协议 ACK。Central 以原编号接收并幂等保存业务回执。结束流程沿用冻结首次投递计量证据、Central 提交结束回执与计费任务、Gateway 按原订单释放占用、标记事件已处理的顺序。断线或迟到回执时保留占用及补偿路径，由权威回执推进状态。[业务契约](../../business-contracts.md#支付启动与结束) · [结束结果同步](../../../backend/internal/worker/charge/end_sync.go)
+- **公开接口**。Central 沿用 `/api/v1/user/*`、`/api/v1/admin/*`、`/api/v1/public/*` 和现有后台/H5 路径及部署交付方式。通过实际路由、错误码和契约测试核对请求行为、JSON 字段、空值、时间、单位和大整数 ID 字符串。Caddy 将现有公开白名单切到 Central，支付回调 URL 保持可用。[Caddy 配置](../../../deploy/Caddyfile) · [用户路由](../../../backend/rust/apps/central/src/user/mod.rs) · [后台路由](../../../backend/rust/apps/central/src/admin/mod.rs)
+- **内部接口**。复用 `/api/v1/internal/*` 的 HTTP/JSON、`X-Service-Token` 和错误语义。Central 拉取待处理启动结果、结束、卡事件及故障，派发启动、停止和补偿，读取采样及设备状态。Gateway 下发前实时向 Central 查询订单授权。两边的内部接口只绑定内网，使用受控连接和请求截止时间。Central 内的调度任务直接调用所属用例，可通过同一适配层保留过渡期内部路由。写请求在超时后用原业务 ID 查询或重试，按契约区分明确拒绝和结果未知。[原 Central 内部契约](https://github.com/Yangshifu1024/WattHarbor/tree/37d56cbead476cae42dc0251877c723e3ac7625d/backend/internal/contracts/central) · [原 Gateway 内部契约](https://github.com/Yangshifu1024/WattHarbor/tree/37d56cbead476cae42dc0251877c723e3ac7625d/backend/internal/contracts/gateway)
+- **命令和回执**。Gateway 先持久化命令和发送尝试，再通过当前设备会话下发。保留每设备操作串行化、设备/端口/命令会话匹配，以及设备事件提交后才发协议 ACK。Central 以原编号接收并幂等保存业务回执。结束流程沿用冻结首次投递计量证据、Central 提交结束回执与计费任务、Gateway 按原订单释放占用、标记事件已处理的顺序。断线或迟到回执时保留占用及补偿路径，由权威回执推进状态。[业务契约](../../business-contracts.md#支付启动与结束) · [原结束结果同步](https://github.com/Yangshifu1024/WattHarbor/blob/37d56cbead476cae42dc0251877c723e3ac7625d/backend/internal/worker/charge/end_sync.go)
 - **恢复与就绪**。拆除共享进程内唤醒后，以持久任务定时扫描兜底，低延迟唤醒可在验证延迟后再纳入。两应用分别提供 `/health/live`、`/health/ready` 和内部指标。Gateway 就绪检查监听和设备数据库，Central 检查本地依赖、任务运行及与 Gateway 的同步能力，避免双向就绪等待。Central 短时不可用时，Gateway 仍可处理可独立持久化的设备上报，需实时授权的命令按原契约失败或待恢复。停机先退出就绪并停止接收新请求和连接，再收敛会话、任务及数据库连接。记录重连量、同步积压、未知命令、任务龄和 Outbox 发布延迟。[当前启动与停机](https://github.com/Yangshifu1024/WattHarbor/blob/a7a2ff87586ea47532cf71a06b65aef3961e5019/backend/internal/application/monolith/app.go)
 
 ## 数据归属与兼容
@@ -41,13 +41,13 @@ flowchart LR
 | 厂商表 `vendor` | 管理用例与唯一写入方迁入 Central，表先留在现有物理位置。当前厂商适配器变更需排他锁并检查已有设备，设备开通对同一厂商行取共享锁。Central 的专用仓储在同一 MySQL 事务中保留锁和设备引用检查，Gateway 保留接入所需的厂商读取。以并发真库测试验证厂商变更与设备开通的原有结果。 |
 | Outbox 与 Redis | Gateway 发布设备 Outbox，Central 发布用户和后台 Outbox。保留单库 `gateway_event_outbox` 与三库 `gateway_db.event_outbox` 映射，以及 Redis Stream 名称、字段、稳定事件 ID 和业务回执去重。切换前移交各自发布任务，避免两个版本同时领取同一来源。 |
 
-沿用 MySQL 初始化 SQL、Goose 版本历史和现有数据卷。Rust 期由 `central migrate` 承接一次性迁移，复现三库路径、单库合并顺序和历史版本识别，以空库、从现库备份恢复两类演练验收。独立迁移账号执行 DDL，运行账号按表授权并验证锁定读取所需权限。迁移窗口不合库、不重命名表，不引入旧版本无法读取的落库格式。种子功能可放在 `central dev-seed` 子命令，运维和测试继续由现有脚本驱动。[单库迁移](https://github.com/Yangshifu1024/WattHarbor/blob/a7a2ff87586ea47532cf71a06b65aef3961e5019/backend/cmd/migrate/unified.go) · [运行账号](../../operations.md#迁移与运行账号) · [厂商和开通事务](../../../backend/internal/gateway/repo/provision_repo.go)
+沿用 MySQL 初始化 SQL、Goose 版本历史和现有数据卷。Rust 期由 `central migrate` 承接一次性迁移，复现三库路径、单库合并顺序和历史版本识别，以空库、从现库备份恢复两类演练验收。独立迁移账号执行 DDL，运行账号按表授权并验证锁定读取所需权限。迁移窗口不合库、不重命名表，不引入旧版本无法读取的落库格式。种子功能可放在 `central dev-seed` 子命令，运维和测试继续由现有脚本驱动。[单库迁移](https://github.com/Yangshifu1024/WattHarbor/blob/a7a2ff87586ea47532cf71a06b65aef3961e5019/backend/cmd/migrate/unified.go) · [运行账号](../../operations.md#迁移与运行账号) · [原厂商和开通事务](https://github.com/Yangshifu1024/WattHarbor/blob/37d56cbead476cae42dc0251877c723e3ac7625d/backend/internal/gateway/repo/provision_repo.go)
 
-以 Go 产生的样本检验 Rust 落库编码和反向读取，覆盖历史 `device_event` 事件 JSON 和 `EnergyMilliKWh` 字段（实际单位 Wh）、二进制载荷、冻结请求、命令和订单编号、Redis 会话以及模拟器状态文件。金额用整数分，费率按定点十进制和原舍入规则，量测字段标明 Wh/kWh、秒和 0.1 W；数据库时间按 UTC 解析，业务日界和 DC589 本地时间沿用北京时间。离线与缺失功率保留缺失语义。历史证据不足沿用人工复核。[现有协议事件字段](../../../backend/internal/protocol/adapter.go) · [业务计量规则](../../business-contracts.md#方案与计量)
+以 Go 产生的样本检验 Rust 落库编码和反向读取，覆盖历史 `device_event` 事件 JSON 和 `EnergyMilliKWh` 字段（实际单位 Wh）、二进制载荷、冻结请求、命令和订单编号、Redis 会话以及模拟器状态文件。金额用整数分，费率按定点十进制和原舍入规则，量测字段标明 Wh/kWh、秒和 0.1 W；数据库时间按 UTC 解析，业务日界和 DC589 本地时间沿用北京时间。离线与缺失功率保留缺失语义。历史证据不足沿用人工复核。[原协议事件字段](https://github.com/Yangshifu1024/WattHarbor/blob/37d56cbead476cae42dc0251877c723e3ac7625d/backend/internal/protocol/adapter.go) · [业务计量规则](../../business-contracts.md#方案与计量)
 
 ## Rust 工作区和协议扩展
 
-Cargo 工作区保留在 `backend/rust/`。现有 Go 领域代码和测试留在 `backend/`，用于契约对照与历史维护。独立工作区保持 Rust 门禁和发布产物边界。按技术选型固定工具链与依赖，构建三个应用。[版本基线、依赖归属和验证安排](technology-stack.md)
+Cargo 工作区位于 `backend/rust/`，数据库迁移在 `backend/migrations/`。旧 Go 实现及测试通过 Git 历史查阅。固定样本和隔离联调继续验证兼容性。按技术选型固定工具链与依赖，构建三个应用。[版本基线、依赖归属和验证安排](technology-stack.md)
 
 ```text
 backend/rust/
@@ -799,7 +799,7 @@ Central 连接原 Worker 库，复用定时任务定义、执行历史和令牌�
 
 ### Central 前端和内网运维入口实施记录
 
-Central 可从同一部署目录提供后台与 H5，保留入口跳转、前端深路由和原后台 OpenAPI 文档。内网监听器合并原 Central 与 Worker 的诊断，并按原键查询五条 Redis Stream 长度。[前端入口](../../../backend/rust/apps/central/src/web.rs) · [内网运维](../../../backend/rust/apps/central/src/operations.rs)
+Central 可从同一部署目录提供后台与 H5，支持入口跳转和前端深路由。内网监听器合并原 Central 与 Worker 的诊断，并按原键查询五条 Redis Stream 长度。全量验收后移除后台与用户静态 OpenAPI JSON、原后台文档端点及旧 Go 测试中的文档依赖。[前端入口](../../../backend/rust/apps/central/src/web.rs) · [内网运维](../../../backend/rust/apps/central/src/operations.rs)
 
 实际前端构建产物通过首页、深路由、脚本 MIME 和字节范围验证。MySQL 和 Redis 验证了诊断队列、内部令牌、公开端口隔离、实时流长度和 Redis 类型错误时的公共错误映射。
 
@@ -821,6 +821,16 @@ Central 可从同一部署目录提供后台与 H5，保留入口跳转、前端
 
 开发门禁、隔离 MySQL 和 Redis 真库套件、Node 脚本测试及保留的 Go 契约测试全部通过。宿主机 release 构建输出三个程序。Gateway 中断后模拟器重新注册，原订单只结算一次，零金额费用对应原预付全退。
 
+### Go 源码清退
+
+PR #1 合并后移除旧 Go 后端模块、测试和模块依赖清单。保留 MySQL 迁移 SQL、Go 生成的 DC589 字节与状态文件样本，以及 Rust 业务契约测试。历史 Go 实现从迁移完成时的代码版本查阅。上线回滚使用切换前归档的镜像和配置。[历史代码](https://github.com/Yangshifu1024/WattHarbor/tree/37d56cbead476cae42dc0251877c723e3ac7625d/backend) · [回滚流程](../../operations.md#切换与回滚)
+
+在 PATH 中没有 Go 或 gofmt 的 Linux 环境，通过后端检查、契约测试、19 项隔离 MySQL 和 Redis 用例及 75 项 Node 脚本测试。真库用例包含实际 Gateway 和 Central 的长订单停机、计量、费用与账单。Compose 和 Caddy 配置检查通过，宿主机发布构建只产出三个应用程序。
+
+候选发布镜像由仓库 Dockerfile 构建。在生产拓扑副本恢复 87 张表，复验迁移、运行账号、Caddy HTTPS、公开 API 和内部路由隔离。Goose 版本、后台账号、站点与导出任务抽样一致。原生 Windows 模拟器由 PR 工作流验证真实 TCP、启动脚本、TUI 及文件恢复。[Windows 工作流](../../../.github/workflows/simulator-windows.yml)
+
+GitHub 托管 Windows 通过 DC589 TCP 联调测试与 `simulator.exe` 构建。使用伪终端运行开发启动脚本，验证 TUI 打开操作菜单并正常退出，将端口功率写入状态文件，再启动时读取同一值。[Windows 验收记录](https://github.com/Yangshifu1024/WattHarbor/actions/runs/46232180839)
+
 ## 全量功能验证
 
 2026-11-29 在隔离 Linux 环境使用发布构建、MySQL 8.4、Redis 8、开发 Compose 和生产拓扑副本复验。上方各模块实施记录包含权限、并发、故障注入及逐字段兼容的分项证据。
@@ -837,7 +847,7 @@ Central 可从同一部署目录提供后台与 H5，保留入口跳转、前端
 
 在同一隔离开发栈用 8 个并发客户端分别请求 240 次附近站点接口。Go 的中位延迟为 9.56 ms，p95 为 31.89 ms。Rust 的中位延迟为 5.10 ms，p95 为 11.77 ms。数据用于本次回归对照。生产流量的扩容和切换阈值仍需以现网数据确定。
 
-本次使用签名支付夹具、模拟支付、DC589 模拟设备及 Linux。上线验收仍需真实微信商户、实机和实际生产环境。原生 Windows 运行待对应环境验证。[联调入口](../../../scripts/dev/e2e/scenarios.mjs) · [真库门禁](../../../scripts/db/test-integration.mjs) · [上线验收](../../operations.md#上线验收)
+本次使用签名支付夹具、模拟支付、DC589 模拟设备及 Linux。上线验收仍需真实微信商户、实机和实际生产环境。[联调入口](../../../scripts/dev/e2e/scenarios.mjs) · [真库门禁](../../../scripts/db/test-integration.mjs) · [上线验收](../../operations.md#上线验收)
 
 ## 实施顺序
 
