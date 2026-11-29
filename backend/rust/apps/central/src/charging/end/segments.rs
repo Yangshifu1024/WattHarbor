@@ -42,7 +42,7 @@ pub(in crate::charging) struct Event {
     charging_ports: Option<Vec<Reading>>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 struct Reading {
     port: u8,
@@ -83,14 +83,11 @@ struct Span<'a> {
     charged_seconds: u32,
 }
 
-/// 分页之间保留上条读数，累计电量及功率只由相邻实测值产生。
+/// 跨页只保存目标端口的有效读数；事件 ID 用于分页，设备累计秒数决定实测分段的顺序。
 pub(super) struct Measurements<'a> {
     span: Span<'a>,
     start: OffsetDateTime,
-    cursor: OffsetDateTime,
-    previous: u32,
-    previous_power: Option<u32>,
-    segments: Vec<MeterSegment>,
+    readings: Vec<Reading>,
 }
 
 impl<'a> Measurements<'a> {
@@ -122,10 +119,7 @@ impl<'a> Measurements<'a> {
         Some(Self {
             span: end,
             start,
-            cursor: start,
-            previous: 0,
-            previous_power: None,
-            segments: Vec::new(),
+            readings: Vec::new(),
         })
     }
 
@@ -142,74 +136,82 @@ impl<'a> Measurements<'a> {
             .filter(|r| r.port == end.port)
         {
             let at = end.started_at + Duration::seconds(i64::from(reading.charged_seconds));
-            let wh = reading.charged_mwh / 1000;
             if (sample.received_at - at).abs() > CLOCK_SKEW
                 || reading.charged_seconds > end.charged_seconds
                 || !reading.charged_mwh.is_multiple_of(1000)
-                || wh < self.previous
-                || wh > end.energy_wh
+                || reading.charged_mwh / 1000 > end.energy_wh
+                || self.readings.len() >= MAX_SESSION_SAMPLES
             {
                 return None;
             }
-            let power = reading.watts();
-            if at <= self.cursor {
-                // 起充前容差内的读数和相同时间的读数仅在累计电量未变化时有效。
-                if wh != self.previous
-                    || (at < self.cursor && (at >= self.start || self.start - at > CLOCK_SKEW))
-                {
-                    return None;
-                }
-            } else {
-                self.segments.push(segment(
-                    self.cursor,
-                    at,
-                    wh - self.previous,
-                    self.previous_power,
-                    power,
-                ));
-                self.cursor = at;
-                self.previous = wh;
-            }
-            self.previous_power = Some(power);
+            self.readings.push(*reading);
         }
         Some(())
     }
 
-    pub(super) fn finish(mut self) -> Option<Vec<MeterSegment>> {
+    pub(super) fn finish(&mut self) -> Option<Vec<MeterSegment>> {
+        self.readings.sort_by_key(|r| r.charged_seconds);
         let end = &self.span;
-        if self.segments.is_empty() {
+        let mut cursor = self.start;
+        let mut previous = 0;
+        let mut previous_power = None;
+        let mut segments = Vec::with_capacity(self.readings.len());
+        for reading in &self.readings {
+            let at = end.started_at + Duration::seconds(i64::from(reading.charged_seconds));
+            let wh = reading.charged_mwh / 1000;
+            let power = reading.watts();
+            if at <= cursor {
+                // 起充前容差内的读数和相同时间的读数必须具有相同累计电量。
+                if wh != previous || cursor - at > CLOCK_SKEW {
+                    return None;
+                }
+            } else {
+                segments.push(segment(
+                    cursor,
+                    at,
+                    wh.checked_sub(previous)?,
+                    previous_power,
+                    power,
+                ));
+                cursor = at;
+                previous = wh;
+            }
+            previous_power = Some(power);
+        }
+        if segments.is_empty() {
             return None;
         }
-        if self.cursor == end.ended_at {
-            if self.previous != end.energy_wh {
+        if cursor == end.ended_at {
+            if previous != end.energy_wh {
                 return None;
             }
         } else {
-            self.segments.push(segment(
-                self.cursor,
+            segments.push(segment(
+                cursor,
                 end.ended_at,
-                end.energy_wh - self.previous,
-                self.previous_power,
-                self.previous_power.unwrap_or_default(),
+                end.energy_wh - previous,
+                previous_power,
+                previous_power.unwrap_or_default(),
             ));
         }
-        Some(self.segments)
+        Some(segments)
     }
 }
 
-fn measured_span(
+/// 截止于本次观测，仅采集目标端口；构段后实时估算可复用同一批已排序读数。
+fn measurements_until<'a>(
     start: OffsetDateTime,
-    span: &Span<'_>,
+    span: Span<'a>,
     samples: &[Event],
-) -> Option<Vec<MeterSegment>> {
+) -> Option<Measurements<'a>> {
     if samples.len() > MAX_SESSION_SAMPLES {
         return None;
     }
-    let mut meter = Measurements::new(start, *span)?;
-    for sample in samples {
+    let mut meter = Measurements::new(start, span)?;
+    for sample in samples.iter().filter(|s| s.received_at <= span.ended_at) {
         meter.push(sample)?;
     }
-    meter.finish()
+    Some(meter)
 }
 
 pub(in crate::charging) struct Observation {
@@ -226,39 +228,39 @@ pub(in crate::charging) fn budget_meter(
     samples: &[Event],
     max_age: Duration,
 ) -> Option<Meter> {
-    for sample in samples.iter().rev() {
-        let at = sample.received_at;
-        if at > now || at < start || now - at > max_age {
-            break;
-        }
-        if sample.kind != "heartbeat" || sample.device_id != device {
-            continue;
-        }
-        let reading = sample
-            .charging_ports
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .find(|reading| reading.port == port && reading.charged_mwh.is_multiple_of(1000));
-        let Some(reading) = reading else { continue };
-        let span = Span {
-            device_id: device,
-            port,
-            started_at: at - Duration::seconds(i64::from(reading.charged_seconds)),
-            ended_at: at,
-            energy_wh: reading.charged_mwh / 1000,
-            charged_seconds: reading.charged_seconds,
-        };
-        return Some(Meter {
-            review_required: false,
-            started_at: start,
-            ended_at: at,
-            charged_wh: span.energy_wh,
-            charged_seconds: span.charged_seconds,
-            segments: measured_span(start, &span, samples).unwrap_or_default(),
-        });
-    }
-    None
+    let (at, reading) = samples
+        .iter()
+        .filter_map(|sample| {
+            let at = sample.heartbeat_at()?;
+            if sample.device_id != device || !(start..=now).contains(&at) || now - at > max_age {
+                return None;
+            }
+            let reading = sample
+                .charging_ports
+                .as_deref()?
+                .iter()
+                .find(|r| r.port == port && r.charged_mwh.is_multiple_of(1000))?;
+            Some((at, reading))
+        })
+        .max_by_key(|(at, _)| *at)?;
+    let span = Span {
+        device_id: device,
+        port,
+        started_at: at - Duration::seconds(i64::from(reading.charged_seconds)),
+        ended_at: at,
+        energy_wh: reading.charged_mwh / 1000,
+        charged_seconds: reading.charged_seconds,
+    };
+    Some(Meter {
+        review_required: false,
+        started_at: start,
+        ended_at: at,
+        charged_wh: span.energy_wh,
+        charged_seconds: span.charged_seconds,
+        segments: measurements_until(start, span, samples)
+            .and_then(|mut m| m.finish())
+            .unwrap_or_default(),
+    })
 }
 
 pub(in crate::charging) fn observe(
@@ -268,10 +270,9 @@ pub(in crate::charging) fn observe(
     port: u8,
     samples: &[Event],
 ) -> Option<Observation> {
-    let (index, sample, reading) = samples
+    let (sample, reading) = samples
         .iter()
-        .enumerate()
-        .filter_map(|(index, sample)| {
+        .filter_map(|sample| {
             if sample.kind != "heartbeat"
                 || sample.device_id != device
                 || !(start..=now).contains(&sample.received_at)
@@ -283,9 +284,9 @@ pub(in crate::charging) fn observe(
                 .as_deref()?
                 .iter()
                 .find(|reading| reading.port == port)
-                .map(|reading| (index, sample, reading))
+                .map(|reading| (sample, reading))
         })
-        .max_by_key(|(_, sample, _)| sample.received_at)?;
+        .max_by_key(|(sample, _)| sample.received_at)?;
     let span = Span {
         device_id: device,
         port,
@@ -294,9 +295,13 @@ pub(in crate::charging) fn observe(
         energy_wh: reading.charged_mwh / 1000,
         charged_seconds: reading.charged_seconds,
     };
-    let inputs = &samples[..=index];
-    let mut segments = measured_span(start, &span, inputs).unwrap_or_default();
-    supplement_live_power(start, &span, inputs, &mut segments);
+    let segments = measurements_until(start, span, samples)
+        .and_then(|mut meter| {
+            let mut segments = meter.finish()?;
+            supplement_live_power(start, &span, &meter.readings, &mut segments);
+            Some(segments)
+        })
+        .unwrap_or_default();
     Some(Observation {
         charged_mwh: reading.charged_mwh,
         meter: Meter {
@@ -314,22 +319,15 @@ pub(in crate::charging) fn observe(
 fn supplement_live_power(
     start: OffsetDateTime,
     span: &Span<'_>,
-    samples: &[Event],
+    readings: &[Reading],
     segments: &mut [MeterSegment],
 ) {
-    let readings = || {
-        samples
-            .iter()
-            .filter(|sample| sample.device_id == span.device_id)
-            .flat_map(|sample| sample.charging_ports.as_deref().unwrap_or_default())
-            .filter(|reading| reading.port == span.port)
-    };
     let Some((first, rest)) = segments.split_first_mut() else {
         return;
     };
     if first.power_w.is_none()
         && first.ended_at - start <= Duration::seconds(30)
-        && let Some(reading) = readings().next()
+        && let Some(reading) = readings.first()
     {
         let power = reading.watts();
         first.power_w = Some(power);
@@ -339,19 +337,19 @@ fn supplement_live_power(
     for segment in rest {
         if segment.power_w.is_none()
             && segment.ended_at - segment.started_at <= Duration::seconds(180)
-            && let Some(mut power) = previous
+            && let Some(previous_watts) = previous
         {
-            let mut peak = 0;
-            for reading in readings() {
-                let at = span.started_at + Duration::seconds(i64::from(reading.charged_seconds));
-                if at <= segment.started_at {
-                    power = reading.watts();
-                } else if at <= segment.ended_at {
-                    peak = peak.max(reading.watts());
-                }
-            }
+            let start_secs = (segment.started_at - span.started_at).whole_seconds();
+            let end_secs = (segment.ended_at - span.started_at).whole_seconds();
+            let left = readings.partition_point(|r| i64::from(r.charged_seconds) <= start_secs);
+            let right = readings.partition_point(|r| i64::from(r.charged_seconds) <= end_secs);
+            let power = readings[..left]
+                .last()
+                .map_or(previous_watts, |r| r.watts());
             segment.power_w = Some(power);
-            segment.peak_w = peak.max(power);
+            segment.peak_w = readings[left..right]
+                .iter()
+                .fold(power, |peak, r| peak.max(r.watts()));
         }
         previous = segment.power_w;
     }
@@ -438,6 +436,61 @@ mod tests {
     }
 
     #[test]
+    fn live_power_uses_late_inserted_earlier_readings() {
+        let samples = [reading(100, 2000, 2000), reading(20, 1000, 1000)];
+        let view = observe(instant(1), instant(101), "D-SKEW", 1, &samples).unwrap();
+        let segments = view.meter.segments;
+        assert_eq!(segments.len(), 2);
+        assert_eq!((segments[0].power_w, segments[0].peak_w), (Some(100), 100));
+        assert_eq!((segments[1].power_w, segments[1].peak_w), (Some(100), 200));
+    }
+
+    #[test]
+    fn budget_selects_freshest_target_across_late_inserts() {
+        let mut other = reading(10, 1000, 0);
+        other.charging_ports.as_mut().unwrap().remove(0);
+        let samples = [
+            reading(0, 0, 1000),
+            reading(60, 3000, 2000),
+            reading(40, 2000, 1500),
+            other,
+            reading(90, 4000, 1000),
+        ];
+        let meter = budget_meter(
+            instant(1),
+            instant(63),
+            "D-SKEW",
+            1,
+            &samples,
+            Duration::seconds(30),
+        )
+        .unwrap();
+        assert_eq!(
+            (meter.ended_at, meter.charged_wh, meter.charged_seconds),
+            (instant(61), 3, 60)
+        );
+        assert_eq!(
+            meter
+                .segments
+                .iter()
+                .map(|s| (s.energy_wh, s.power_w))
+                .collect::<Vec<_>>(),
+            [(2, Some(100)), (1, Some(150))]
+        );
+        assert!(
+            budget_meter(
+                instant(1),
+                instant(130),
+                "D-SKEW",
+                1,
+                &samples,
+                Duration::seconds(30)
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn inconsistent_readings_never_generate_partial_evidence() {
         let end = Event {
             device_id: "D-SKEW".into(),
@@ -450,7 +503,8 @@ mod tests {
         };
         for samples in [
             vec![reading(0, 1000, 1500), reading(20, 2000, 1500)],
-            vec![reading(40, 2000, 1500), reading(20, 2000, 1500)],
+            vec![reading(40, 1000, 1500), reading(20, 2000, 1500)],
+            vec![reading(20, 1000, 1500), reading(20, 2000, 1500)],
             vec![reading(20, 2001, 1500)],
             vec![reading(20, 5000, 1500)],
             vec![reading(60, 3000, 1500)],

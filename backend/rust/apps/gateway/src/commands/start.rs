@@ -61,24 +61,19 @@ pub async fn start(
             command.status = "sent".to_owned();
             if let Err(error) = registry.send(&paid.device_id, command.start).await {
                 tracing::debug!(%error, "启动发送结果待核实，登记补偿");
-                timeout(
+                let prepared = timeout(
                     Duration::from_secs(5),
                     prepare_compensation(pool, &command.command_id),
                 )
                 .await
                 .map_err(|error| CommandError::Dependency(error.into()))??;
-                command.status = "stopping".to_owned();
-                if mark_stop_sent(pool, &command.command_id, true).await? {
+                if prepared && mark_stop_sent(pool, &command.command_id, true).await? {
                     let _ = registry.send(&paid.device_id, command.stop).await;
                 }
+                command.status = current_status(pool, &command.command_id).await?;
             }
         } else {
-            command.status = sqlx::query_scalar(
-                "SELECT CAST(status AS CHAR) FROM charge_command WHERE command_id = ?",
-            )
-            .bind(&command.command_id)
-            .fetch_one(pool)
-            .await?;
+            command.status = current_status(pool, &command.command_id).await?;
         }
     }
     Ok(StartReply {
@@ -215,10 +210,18 @@ fn reservation(
     })
 }
 
-async fn prepare_compensation(pool: &MySqlPool, id: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE charge_command SET status = 'stopping', error = 'uncertain TCP write' WHERE command_id = ? AND status IN ('sent', 'acked')")
+async fn current_status(pool: &MySqlPool, id: &str) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar("SELECT CAST(status AS CHAR) FROM charge_command WHERE command_id = ?")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+}
+
+/// TCP 写入超时仅说明本地结果未知，已提交的设备回执优先。
+async fn prepare_compensation(pool: &MySqlPool, id: &str) -> Result<bool, sqlx::Error> {
+    let updated = sqlx::query("UPDATE charge_command SET status = 'stopping', error = 'uncertain TCP write' WHERE command_id = ? AND status = 'sent'")
         .bind(id).execute(pool).await?;
-    Ok(())
+    Ok(updated.rows_affected() == 1)
 }
 
 // 留出一分钟等待 START 回执。进程中断和回执丢失均按结果未知处理。

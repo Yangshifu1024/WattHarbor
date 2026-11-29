@@ -33,7 +33,15 @@ async fn multi_day_power_evidence_survives_paging_freezing_and_pricing() -> Resu
             .unwrap();
         let last = (after + 256).min(LAST + 1);
         let items: Vec<_> = (after + 1..=last)
-            .map(|id| json!({"id":id,"payload":sample(id-1).to_string()}))
+            .map(|id| {
+                // 第 256、257 个事件跨页倒序入库，设备时间与累计电量仍一致。
+                let tick = match id {
+                    256 => 256,
+                    257 => 255,
+                    _ => id - 1,
+                };
+                json!({"id":id,"payload":sample(tick).to_string()})
+            })
             .collect();
         let next = if last == LAST + 1 { 0 } else { last };
         Json(json!({"code":0,"data":{"items":items, "next_after_id":next}}))

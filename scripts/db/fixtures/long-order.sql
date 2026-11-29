@@ -39,5 +39,6 @@ samples AS (SELECT n, TIMESTAMPADD(SECOND,n * 15,@start) AS at_time,
 SELECT SHA2(CONCAT(@board, n),256),'dc589',@board,'heartbeat',at_time,
     JSON_OBJECT('Type','heartbeat','DeviceID',@board,'ReceivedAt',DATE_FORMAT(at_time,'%Y-%m-%dT%H:%i:%sZ'),
         'ChargingPorts',JSON_ARRAY(JSON_SET(meter,'$.Port',1),JSON_SET(meter,'$.Port',2),JSON_SET(meter,'$.Port',3)))
-FROM samples ORDER BY n;
+-- 首分钟的一条心跳在最后才入库；预算扫描和 END 分页读取都会遇到这条迟到记录。
+FROM samples ORDER BY CASE WHEN n=1 THEN 10405 ELSE n END;
 COMMIT;

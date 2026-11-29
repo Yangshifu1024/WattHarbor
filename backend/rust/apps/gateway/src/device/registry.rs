@@ -241,3 +241,6 @@ mod recovery_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod start_race;

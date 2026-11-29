@@ -250,7 +250,10 @@ async fn read_segments(
             }
             _ => {
                 return Ok((
-                    meter.and_then(Measurements::finish).unwrap_or_default(),
+                    meter
+                        .as_mut()
+                        .and_then(Measurements::finish)
+                        .unwrap_or_default(),
                     paged,
                 ));
             }

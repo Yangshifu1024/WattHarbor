@@ -93,16 +93,17 @@ pub(crate) async fn read_batch(
     let now = OffsetDateTime::now_utc();
     let deadline = Instant::now() + Timeout::from_secs(4);
     let mut priced = Vec::new();
-    let mut batches: Vec<_> = orders
-        .chunks(MAX_BATCH)
+    // 保留原下标；不让超出 Gateway 七天窗口的单笔订单阻断同页展示。
+    let eligible: Vec<_> = orders
+        .iter()
         .enumerate()
-        .map(|(batch, orders)| (batch * MAX_BATCH, orders))
-        .rev()
+        .filter(|(_, order)| (now - Duration::days(7)..=now).contains(&order.started_at))
         .collect();
-    while let Some((offset, orders)) = batches.pop() {
+    let mut batches: Vec<_> = eligible.chunks(MAX_BATCH).rev().collect();
+    while let Some(orders) = batches.pop() {
         let targets: Vec<_> = orders
             .iter()
-            .map(|order| Target {
+            .map(|(_, order)| Target {
                 device_id: order.device,
                 port_no: order.port,
                 started_at: order.started_at,
@@ -111,11 +112,18 @@ pub(crate) async fn read_batch(
             .collect();
         let pages = match timeout_at(deadline, evidence::read(gateway, &targets, now)).await {
             Ok(Ok(pages)) => pages,
-            Ok(Err(cause)) if cause.is::<ResponseTooLarge>() && orders.len() > 1 => {
-                // 旧网关按端口限制行数。超长时拆批，保留原列表下标及整体截止时间。
+            Ok(Err(cause))
+                if orders.len() > 1
+                    && (cause.is::<ResponseTooLarge>()
+                        || cause
+                            .downcast_ref::<reqwest::Error>()
+                            .and_then(reqwest::Error::status)
+                            == Some(reqwest::StatusCode::BAD_REQUEST)) =>
+            {
+                // 网关时钟边界、非法目标及旧版响应超限都按子批隔离，共用原截止时间。
                 let (left, right) = orders.split_at(orders.len() / 2);
-                batches.push((offset + left.len(), right));
-                batches.push((offset, left));
+                batches.push(right);
+                batches.push(left);
                 continue;
             }
             Ok(Err(cause)) => {
@@ -124,10 +132,10 @@ pub(crate) async fn read_batch(
             }
             Err(_) => break,
         };
-        for (index, (order, mut page)) in orders.iter().zip(pages).enumerate() {
+        for ((&(index, order), target), mut page) in orders.iter().zip(targets).zip(pages) {
             if !page.complete && !page.latest_only {
                 let Ok(Ok(latest)) =
-                    timeout_at(deadline, legacy_latest(gateway, targets[index], page, now)).await
+                    timeout_at(deadline, legacy_latest(gateway, target, page, now)).await
                 else {
                     continue;
                 };
@@ -142,7 +150,6 @@ pub(crate) async fn read_batch(
             ) else {
                 continue;
             };
-            let index = offset + index;
             results[index] = (
                 Some(Live {
                     at: meter.ended_at,
@@ -412,3 +419,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod mixed_batch;

@@ -87,6 +87,9 @@ async fn request(
         })
         .timeout(Timeout::from_secs(5));
     let response = Client::send(request).await?;
+    response
+        .error_for_status_ref()
+        .map_err(reqwest::Error::without_url)?;
     let reply: Reply = Client::bounded_json(response, StatusCode::OK, 4 << 20).await?;
     ensure!(
         reply.evidence.len() == targets.len(),
