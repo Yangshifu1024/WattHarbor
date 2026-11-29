@@ -827,6 +827,8 @@ PR #1 合并后移除旧 Go 后端模块、测试和模块依赖清单。保留 
 
 在 PATH 中没有 Go 或 gofmt 的 Linux 环境，通过后端检查、契约测试、19 项隔离 MySQL 和 Redis 用例及 75 项 Node 脚本测试。真库用例包含实际 Gateway 和 Central 的长订单停机、计量、费用与账单。Compose 和 Caddy 配置检查通过，宿主机发布构建只产出三个应用程序。
 
+候选发布镜像由仓库 Dockerfile 构建。在生产拓扑副本恢复 87 张表，复验迁移、运行账号、Caddy HTTPS、公开 API 和内部路由隔离。Goose 版本、后台账号、站点与导出任务抽样一致。原生 Windows 模拟器由 PR 工作流验证真实 TCP、启动脚本、TUI 及文件恢复。[Windows 工作流](../../../.github/workflows/simulator-windows.yml)
+
 ## 全量功能验证
 
 2026-11-29 在隔离 Linux 环境使用发布构建、MySQL 8.4、Redis 8、开发 Compose 和生产拓扑副本复验。上方各模块实施记录包含权限、并发、故障注入及逐字段兼容的分项证据。
@@ -843,7 +845,7 @@ PR #1 合并后移除旧 Go 后端模块、测试和模块依赖清单。保留 
 
 在同一隔离开发栈用 8 个并发客户端分别请求 240 次附近站点接口。Go 的中位延迟为 9.56 ms，p95 为 31.89 ms。Rust 的中位延迟为 5.10 ms，p95 为 11.77 ms。数据用于本次回归对照。生产流量的扩容和切换阈值仍需以现网数据确定。
 
-本次使用签名支付夹具、模拟支付、DC589 模拟设备及 Linux。上线验收仍需真实微信商户、实机和实际生产环境。原生 Windows 运行待对应环境验证。[联调入口](../../../scripts/dev/e2e/scenarios.mjs) · [真库门禁](../../../scripts/db/test-integration.mjs) · [上线验收](../../operations.md#上线验收)
+本次使用签名支付夹具、模拟支付、DC589 模拟设备及 Linux。上线验收仍需真实微信商户、实机和实际生产环境。[联调入口](../../../scripts/dev/e2e/scenarios.mjs) · [真库门禁](../../../scripts/db/test-integration.mjs) · [上线验收](../../operations.md#上线验收)
 
 ## 实施顺序
 

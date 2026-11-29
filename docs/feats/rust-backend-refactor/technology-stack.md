@@ -41,7 +41,7 @@
 
 ## 构建、验证与切换条件
 
-生产镜像使用 Debian 12 bookworm slim 多阶段构建。Rust HTTP 与 MySQL TLS 使用 Rustls，镜像提供系统 CA 和时区数据。发布产物为 `gateway`、`central`、`simulator`，迁移与种子作为 `central` 子命令执行。Linux 联调和跨平台脚本模拟测试已执行，原生 Windows 运行待实际环境验证。[生产容器构建](../../../deploy/Dockerfile.rust) · [模拟器启动脚本](../../../scripts/dev/simulator.mjs)
+生产镜像使用 Debian 12 bookworm slim 多阶段构建。Rust HTTP 与 MySQL TLS 使用 Rustls，镜像提供系统 CA 和时区数据。发布产物为 `gateway`、`central`、`simulator`，迁移与种子作为 `central` 子命令执行。Linux 验收使用隔离 Compose，模拟器的原生 Windows 验收使用 GitHub Actions。[生产容器构建](../../../deploy/Dockerfile.rust) · [Windows 工作流](../../../.github/workflows/simulator-windows.yml) · [模拟器启动脚本](../../../scripts/dev/simulator.mjs)
 
 工作区门禁采用 `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace` 和 `cargo build --locked --release --workspace`。依赖启用 `cargo audit`，核对 feature 树和三个发布用 bin target。SQL、锁与迁移测试复用既有 Compose 的 MySQL 8.4 和 Redis 8，使用隔离夹具。异步 HTTP 用 `tower::ServiceExt::oneshot` 验证处理器，并通过真实 TCP 测试跨进程的超时和重启。[开发 Compose](../../../deploy/compose.dev.yaml) · [现有真库测试入口](../../../scripts/db/test-integration.mjs)
 

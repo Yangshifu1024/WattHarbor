@@ -1,6 +1,7 @@
 """在 Windows 伪终端中运行用户操作的模拟器入口。"""
 
 import json
+import re
 import time
 from collections import deque
 from pathlib import Path
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CONTROL = "http://127.0.0.1:9191"
 STATE = ROOT / ".tmp" / "simulator-rust-2-5348240514082653.json"
 POWER_DECIWATTS = 2750
+TERMINAL_CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 def state():
@@ -52,13 +54,17 @@ def run_simulator(expected_power, update=False):
     def terminal_output():
         return "".join(output.copy())
 
+    def terminal_text():
+        # WinPTY 会在相邻汉字之间插入光标定位序列。
+        return TERMINAL_CONTROL.sub("", terminal_output())
+
     Thread(target=read_terminal, daemon=True).start()
     try:
         initial = wait_for(state, "控制接口未启动")
         assert initial["ports"]["1"]["power_deciwatts"] == expected_power
-        wait_for(lambda: "退出" in terminal_output(), "终端界面未绘制")
+        wait_for(lambda: "退出" in terminal_text(), "终端界面未绘制")
         process.write("m")
-        wait_for(lambda: "设备操作" in terminal_output(), "终端未打开操作菜单")
+        wait_for(lambda: "设备操作" in terminal_text(), "终端未打开操作菜单")
         if update:
             body = json.dumps({"type": "power", "port": 1, "power_deciwatts": POWER_DECIWATTS}).encode()
             request = Request(f"{CONTROL}/events", body, headers={"Content-Type": "application/json"})
