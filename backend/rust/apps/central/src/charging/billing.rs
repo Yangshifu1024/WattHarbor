@@ -260,7 +260,7 @@ async fn freeze(
     Ok(())
 }
 
-fn calculation_number(order: &str, id: u64) -> String {
+pub(crate) fn calculation_number(order: &str, id: u64) -> String {
     if is_charge_number(order) {
         return format!("B{}", &order[1..]);
     }

@@ -6,6 +6,7 @@ mod audit;
 mod card;
 mod charging;
 mod database_time;
+mod dev_seed;
 mod device_alerts;
 mod device_summaries;
 mod discovery;
@@ -55,6 +56,8 @@ enum Command {
         #[arg(long, env = "MYSQL_CA_PATH")]
         mysql_ca: PathBuf,
     },
+    /// 创建或清理本地开发示例。
+    DevSeed(dev_seed::Config),
 }
 
 #[tokio::main]
@@ -62,6 +65,7 @@ async fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Serve(config) => server::run(*config).await,
         Command::Migrate { schema, mysql_ca } => migrations::run(schema, &mysql_ca).await,
+        Command::DevSeed(config) => dev_seed::run(config).await,
     }
 }
 

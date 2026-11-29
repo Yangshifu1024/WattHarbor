@@ -440,7 +440,7 @@ impl Scheme {
         Ok(())
     }
 
-    fn offers(&self, id: u64, station: u64, device: &str) -> Result<Vec<Offer>, Error> {
+    pub(crate) fn offers(&self, id: u64, station: u64, device: &str) -> Result<Vec<Offer>, Error> {
         self.packages
             .iter()
             .map(|package| {
