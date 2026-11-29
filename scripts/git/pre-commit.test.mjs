@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
@@ -36,4 +37,11 @@ test('钩子拒绝多余参数', () => {
   assert.equal(main(['--force'], options), 2);
   assert.equal(commands.length, 0);
   assert.match(messages[0], /用法/);
+});
+
+test('真实脚本入口将多余参数作为用法错误返回', () => {
+  const result = spawnSync(process.execPath, [join(root, 'scripts/git/pre-commit.mjs'), '--force'], { encoding: 'utf8' });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /不接受参数/);
+  assert.equal(result.stdout, '');
 });

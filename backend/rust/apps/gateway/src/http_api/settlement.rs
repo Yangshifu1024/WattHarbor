@@ -46,7 +46,7 @@ pub(super) async fn freeze(
         request.device_event_id > 0
             && request.charge_order_id > 0
             && !request.payload.is_empty()
-            && request.payload.chars().count() <= 65535
+            && request.payload.len() <= 16 << 20
     });
     let Some(request) = input else {
         return bad_request(&id, "冻结请求无效");
@@ -218,7 +218,28 @@ async fn release_port(
     .bind(input.port_id)
     .fetch_one(&mut *tx)
     .await?;
+    let transferred = if let (Some(event), Some(owner)) = (input.device_event_id, order.as_deref())
+        && owner != input.order_no
+    {
+        // 旧版可能在释放后中断。只认可结束事件之后在同一物理端口创建的新订单命令。
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM charge_command c
+             JOIN device_event e ON e.id = ?
+             WHERE c.port_id = ? AND c.device_id = ? AND c.order_no = ? AND c.order_no <> ?
+               AND c.created_at >= e.received_at)",
+        )
+        .bind(event)
+        .bind(input.port_id)
+        .bind(&device)
+        .bind(owner)
+        .bind(&input.order_no)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        false
+    };
     let result = match (status.as_str(), order) {
+        _ if transferred => Some(true),
         ("idle", None) => Some(true),
         ("charging", Some(_)) => {
             // 使用列的现有比较规则和完整订单条件，释放操作与换单串行。
@@ -339,11 +360,12 @@ mod tests {
         .await?;
         for setup in [
             "CREATE TEMPORARY TABLE device_port (id BIGINT UNSIGNED PRIMARY KEY, device_id VARCHAR(32), status VARCHAR(16), current_order_id VARCHAR(32))",
-            "CREATE TEMPORARY TABLE device_event (id BIGINT UNSIGNED PRIMARY KEY, event_type VARCHAR(16), processed_at DATETIME(3))",
+            "CREATE TEMPORARY TABLE device_event (id BIGINT UNSIGNED PRIMARY KEY, event_type VARCHAR(16), processed_at DATETIME(3), received_at DATETIME(3))",
+            "CREATE TEMPORARY TABLE charge_command (port_id BIGINT UNSIGNED, device_id VARCHAR(32), order_no VARCHAR(32), created_at DATETIME(3))",
             "CREATE TEMPORARY TABLE charge_end_delivery (device_event_id BIGINT UNSIGNED PRIMARY KEY, payload_json JSON)",
             "CREATE TEMPORARY TABLE sync_delivery_retry (kind VARCHAR(16))",
             "INSERT INTO device_port VALUES (1, 'fixture', 'charging', 'A')",
-            "INSERT INTO device_event VALUES (9, 'charge_end', NULL)",
+            "INSERT INTO device_event VALUES (9, 'charge_end', NULL, '2026-10-01')",
             "INSERT INTO charge_end_delivery VALUES (9, JSON_OBJECT('port_id', 1, 'order_no', 'A'))",
         ] {
             sqlx::query(setup).execute(&db).await?;
@@ -390,6 +412,29 @@ mod tests {
         .fetch_one(&db)
         .await?;
         assert_eq!(owner, "B");
+
+        // 模拟旧版本已释放 A，尚未确认该事件，B 已取得端口。
+        sqlx::query("UPDATE device_event SET processed_at = NULL")
+            .execute(&db)
+            .await?;
+        sqlx::query("INSERT INTO sync_delivery_retry VALUES ('end', '9')")
+            .execute(&db)
+            .await?;
+        sqlx::query("INSERT INTO charge_command VALUES (1,'fixture','B','2026-09-30'),(2,'fixture','B','2026-10-02')").execute(&db).await?;
+        assert_eq!(release_port(&db, &registry, release("A")).await?, None);
+        sqlx::query("INSERT INTO charge_command VALUES (1,'fixture','B','2026-10-02')")
+            .execute(&db)
+            .await?;
+        assert_eq!(
+            release_port(&db, &registry, release("A")).await?,
+            Some(true)
+        );
+        let current: (Option<String>, bool) = sqlx::query_as(state).fetch_one(&db).await?;
+        assert_eq!(current, (Some("B".into()), true));
+        let retries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_delivery_retry")
+            .fetch_one(&db)
+            .await?;
+        assert_eq!(retries, 0);
         Ok(())
     }
 }

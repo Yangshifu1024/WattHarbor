@@ -103,7 +103,7 @@ pub(crate) async fn read_batch(
                 after_id: 0,
             })
             .collect();
-        let pages = match timeout_at(deadline, evidence::read(gateway, &targets)).await {
+        let pages = match timeout_at(deadline, evidence::read(gateway, &targets, now)).await {
             Ok(Ok(pages)) => pages,
             Ok(Err(cause)) => {
                 tracing::warn!(%cause, "读取充电中计量证据失败");
@@ -111,7 +111,15 @@ pub(crate) async fn read_batch(
             }
             Err(_) => break,
         };
-        for (index, (order, page)) in orders.iter().zip(pages).enumerate() {
+        for (index, (order, mut page)) in orders.iter().zip(pages).enumerate() {
+            if !page.complete && !page.latest_only {
+                let Ok(Ok(latest)) =
+                    timeout_at(deadline, legacy_latest(gateway, targets[index], page, now)).await
+                else {
+                    continue;
+                };
+                page = latest;
+            }
             let Some(Observation { meter, charged_mwh }) = observe(
                 order.started_at,
                 now,
@@ -163,6 +171,36 @@ pub(crate) async fn read_batch(
         }
     }
     results
+}
+
+/// 旧版按事件 ID 升序返回历史页；只保留最新的本端口读数，未读完时不展示前页数据。
+async fn legacy_latest(
+    gateway: &Client,
+    mut target: Target<'_>,
+    mut page: evidence::Page,
+    now: OffsetDateTime,
+) -> anyhow::Result<evidence::Page> {
+    let mut latest = None;
+    loop {
+        if let Some(sample) = page.samples.drain(..).rev().find(|e| {
+            e.device_id == target.device_id
+                && e.heartbeat_at()
+                    .is_some_and(|at| (target.started_at..=now).contains(&at))
+                && e.has_power(target.port_no).is_some()
+        }) {
+            latest = Some(sample);
+        }
+        if page.complete {
+            page.samples = latest.into_iter().collect();
+            page.complete = false;
+            page.latest_only = true;
+            return Ok(page);
+        }
+        target.after_id = page.next_after_id;
+        page = evidence::read_pages(gateway, &[target], Some(4032))
+            .await?
+            .remove(0);
+    }
 }
 
 fn apply_price(
@@ -243,4 +281,58 @@ async fn price_inputs(
             .map(|(id, paid, minutes)| (id, (paid, minutes)))
             .collect(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Json as HttpJson, Router, routing::post};
+    use serde_json::{Value, json};
+    use time::format_description::well_known::Rfc3339;
+
+    #[tokio::test]
+    async fn incomplete_history_displays_current_port_reading_without_pricing_a_partial_page()
+    -> anyhow::Result<()> {
+        let now = OffsetDateTime::now_utc() - Duration::seconds(2);
+        let start = now - Duration::hours(44);
+        for legacy in [false, true] {
+            let evidence = move |HttpJson(body): HttpJson<Value>| async move {
+                let first = body["requests"][0]["after_id"] == 0;
+                let old = legacy && first;
+                let at = if old {
+                    start + Duration::hours(42)
+                } else {
+                    now
+                };
+                let wh = if old { 1 } else { 15 };
+                let sample = json!({"Type":"heartbeat","DeviceID":"board","ReceivedAt":at.format(&Rfc3339).unwrap(),
+                    "ChargingPorts":[{"Port":1,"ChargedSeconds":(at-start).whole_seconds(),"ChargedMWh":wh*1000}]});
+                HttpJson(
+                    json!({"code":0,"data":{"evidence":[{"device_id":"board","port_no":1,"samples":[sample],
+                    "complete":legacy && !first,"next_after_id":if old {10080} else {0},"latest_only":!legacy}]}}),
+                )
+            };
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let gateway = Client::new(&format!("http://{}", listener.local_addr()?), "fixture")?;
+            let server = tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    Router::new().route("/api/v1/internal/charging-evidence", post(evidence)),
+                )
+                .await
+            });
+            let db =
+                sqlx::mysql::MySqlPoolOptions::new().connect_lazy("mysql://localhost/unused")?;
+            let (view, reason) = read(&db, Some(&gateway), 1, "board", 1, start).await;
+            assert_eq!(reason, "");
+            let view = view.unwrap();
+            assert_eq!(view.at, now);
+            assert_eq!(view.kwh, 0.015);
+            assert_eq!(view.seconds, 44 * 3600);
+            assert!(!view.stale);
+            assert!(view.fee.is_none() && !view.fee_unavailable.is_empty());
+            server.abort();
+        }
+        Ok(())
+    }
 }

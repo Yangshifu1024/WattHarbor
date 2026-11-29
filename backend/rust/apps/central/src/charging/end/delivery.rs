@@ -10,13 +10,14 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::{
     EndMeter, EndResult, repo,
-    segments::{Event, MAX_SAMPLES, measured},
+    segments::{Event, MAX_PAGE_SAMPLES, MAX_SESSION_SAMPLES, Measurements},
 };
 use crate::charging::{go_zero_time, sync::defer, unsigned};
 
 #[derive(Deserialize)]
 struct EventPage {
     items: Vec<QueuedEvent>,
+    next_after_id: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -158,7 +159,7 @@ async fn apply(
     {
         return Err(DeliveryError::Unknown);
     }
-    let segments = read_segments(gateway, command.ack_at, queued.id, &end).await?;
+    let (segments, paged) = read_segments(gateway, command.ack_at, queued.id, &end).await?;
     let candidate = EndResult {
         order_no: command.order_no,
         charge_order_id: order_id,
@@ -175,7 +176,7 @@ async fn apply(
             stop_reason: end.stop_reason,
         },
     };
-    let mut result = freeze(gateway, queued.id, candidate).await?;
+    let mut result = freeze(gateway, queued.id, candidate, paged).await?;
     result.normalize_meter().context("核对冻结的结束回执")?;
     repo::apply(pool, &result)
         .await
@@ -197,44 +198,75 @@ async fn read_segments(
     ack: Option<OffsetDateTime>,
     id: u64,
     end: &Event,
-) -> Result<Vec<super::MeterSegment>> {
+) -> Result<(Vec<super::MeterSegment>, bool)> {
     let Some(ack) = ack.filter(|_| end.started_at != go_zero_time()) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     };
-    let get = gateway
-        .request(
-            Method::GET,
-            &[
-                "api",
-                "v1",
-                "internal",
-                "devices",
-                &end.device_id,
-                "meter-samples",
-            ],
-        )
-        .query(&[
-            ("ack_at", ack.format(&Rfc3339)?),
-            ("end_at", end.received_at.format(&Rfc3339)?),
-            ("end_id", id.to_string()),
-        ]);
-    let samples: EventPage = Client::json(get).await.context("读取设备会话的计量样本")?;
-    if samples.items.len() > MAX_SAMPLES {
-        return Ok(Vec::new());
+    let mut meter = Measurements::for_end(ack, end);
+    let mut after = 0;
+    let mut count = 0;
+    loop {
+        let get = gateway
+            .request(
+                Method::GET,
+                &[
+                    "api",
+                    "v1",
+                    "internal",
+                    "devices",
+                    &end.device_id,
+                    "meter-samples",
+                ],
+            )
+            .query(&[
+                ("ack_at", ack.format(&Rfc3339)?),
+                ("end_at", end.received_at.format(&Rfc3339)?),
+                ("end_id", id.to_string()),
+                ("after_id", after.to_string()),
+            ]);
+        let page: EventPage = Client::json(get).await.context("读取设备会话的计量样本")?;
+        count += page.items.len();
+        let paged = page.next_after_id.is_some();
+        ensure!(paged || after == 0, "计量分页能力在读取期间改变");
+        if count > MAX_SESSION_SAMPLES || (!paged && count > MAX_PAGE_SAMPLES) {
+            return Ok((Vec::new(), paged));
+        }
+        let mut last = after;
+        for row in page.items {
+            ensure!(row.id > last && row.id <= id, "计量页包含越界或乱序的事件");
+            last = row.id;
+            let sample: Event =
+                serde_json::from_str(&row.payload).context("解码设备会话的计量样本")?;
+            if let Some(builder) = &mut meter
+                && builder.push(&sample).is_none()
+            {
+                meter = None;
+            }
+        }
+        match page.next_after_id {
+            Some(next) if next != 0 => {
+                ensure!(next == last && next > after, "计量游标未前进");
+                after = next;
+            }
+            _ => {
+                return Ok((
+                    meter.and_then(Measurements::finish).unwrap_or_default(),
+                    paged,
+                ));
+            }
+        }
     }
-    let samples = samples
-        .items
-        .into_iter()
-        .map(|row| serde_json::from_str(&row.payload))
-        .collect::<std::result::Result<Vec<Event>, _>>()
-        .context("解码设备会话的计量样本")?;
-    Ok(measured(ack, end, &samples).unwrap_or_default())
 }
 
-async fn freeze(gateway: &Client, id: u64, mut candidate: EndResult) -> Result<EndResult> {
+async fn freeze(
+    gateway: &Client,
+    id: u64,
+    mut candidate: EndResult,
+    paged: bool,
+) -> Result<EndResult> {
     let mut payload = serde_json::to_string(&candidate)?;
-    // 沿用网关冻结请求的长度限制。超限时仍保存原始计量总值，交给计费复核。
-    if payload.chars().count() > 65_535 {
+    // 旧网关的冻结请求最多 65535 字符；支持完整会话分页的网关同时支持完整分段。
+    if !paged && payload.chars().count() > 65_535 {
         candidate.meter.segments.clear();
         payload = serde_json::to_string(&candidate)?;
     }
@@ -244,3 +276,6 @@ async fn freeze(gateway: &Client, id: u64, mut candidate: EndResult) -> Result<E
     let frozen: Frozen = Client::json(freeze).await.context("Gateway 冻结结束证据")?;
     serde_json::from_str(&frozen.payload).context("读取冻结的结束证据")
 }
+
+#[cfg(test)]
+mod tests;

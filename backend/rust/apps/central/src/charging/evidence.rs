@@ -8,7 +8,7 @@ use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use super::end::segments::{Event, MAX_SAMPLES};
+use super::end::segments::{Event, MAX_PAGE_SAMPLES};
 
 pub(super) const MAX_BATCH: usize = 20;
 
@@ -32,11 +32,17 @@ pub(super) struct Page {
     port_no: u8,
     pub samples: Vec<Event>,
     pub complete: bool,
+    #[serde(default)]
+    pub latest_only: bool,
     pub next_after_id: u64,
 }
 
-pub(super) async fn read(gateway: &Client, targets: &[Target<'_>]) -> anyhow::Result<Vec<Page>> {
-    read_pages(gateway, targets, None).await
+pub(super) async fn read(
+    gateway: &Client,
+    targets: &[Target<'_>],
+    until: OffsetDateTime,
+) -> anyhow::Result<Vec<Page>> {
+    request(gateway, targets, None, Some(until)).await
 }
 
 /// 请求较小的心跳页；旧版 Gateway 可忽略 page_size，响应仍须通过字节数和行数校验。
@@ -44,6 +50,15 @@ pub(super) async fn read_pages(
     gateway: &Client,
     targets: &[Target<'_>],
     page_size: Option<usize>,
+) -> anyhow::Result<Vec<Page>> {
+    request(gateway, targets, page_size, None).await
+}
+
+async fn request(
+    gateway: &Client,
+    targets: &[Target<'_>],
+    page_size: Option<usize>,
+    until: Option<OffsetDateTime>,
 ) -> anyhow::Result<Vec<Page>> {
     ensure!(
         (1..=MAX_BATCH).contains(&targets.len()),
@@ -54,6 +69,11 @@ pub(super) async fn read_pages(
         requests: &'a [Target<'a>],
         #[serde(skip_serializing_if = "Option::is_none")]
         page_size: Option<usize>,
+        #[serde(
+            with = "time::serde::rfc3339::option",
+            skip_serializing_if = "Option::is_none"
+        )]
+        live_until: Option<OffsetDateTime>,
     }
     let request = gateway
         .request(
@@ -63,6 +83,7 @@ pub(super) async fn read_pages(
         .json(&Request {
             requests: targets,
             page_size,
+            live_until: until,
         })
         .timeout(Timeout::from_secs(5));
     let response = Client::send(request).await?;
@@ -75,8 +96,10 @@ pub(super) async fn read_pages(
         ensure!(
             page.device_id == target.device_id
                 && page.port_no == target.port_no
-                && page.samples.len() <= MAX_SAMPLES
-                && (page.complete || page.next_after_id > target.after_id),
+                && page.samples.len() <= MAX_PAGE_SAMPLES
+                && (page.complete
+                    || page.next_after_id > target.after_id
+                    || (until.is_some() && page.latest_only && page.samples.len() <= 1)),
             "计量证据端口或分页无效"
         );
     }

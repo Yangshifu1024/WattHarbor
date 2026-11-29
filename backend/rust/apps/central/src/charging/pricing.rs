@@ -576,7 +576,7 @@ fn regular_span(meter: &Meter) -> Result<Duration, Error> {
         || duration.is_negative()
         || duration > Duration::days(7)
         || Duration::seconds(i64::from(meter.charged_seconds)) > duration + Duration::minutes(5)
-        || meter.segments.len() > 10080
+        || meter.segments.len() > super::end::segments::MAX_SESSION_SAMPLES + 1
     {
         return Err(Error::Meter);
     }

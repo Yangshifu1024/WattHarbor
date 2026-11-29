@@ -6,7 +6,9 @@ use time::{Duration, OffsetDateTime};
 use super::{MeterSegment, meter_time};
 use crate::charging::{go_zero_time, pricing::Meter};
 
-pub(in crate::charging) const MAX_SAMPLES: usize = 10080;
+pub(in crate::charging) const MAX_PAGE_SAMPLES: usize = 10_080;
+// 与自动停机的完整扫描预算一致。最后一个读数至 END 最多再产生一个分段。
+pub(in crate::charging) const MAX_SESSION_SAMPLES: usize = 80_640;
 const CLOCK_SKEW: Duration = Duration::seconds(5);
 const POWER_WINDOW: Duration = Duration::minutes(1);
 
@@ -71,6 +73,7 @@ impl Reading {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Span<'a> {
     device_id: &'a str,
     port: u8,
@@ -80,47 +83,57 @@ struct Span<'a> {
     charged_seconds: u32,
 }
 
-/// 只使用相邻累计读数的差额。时钟、读数顺序、总量不符时保留空分段供复核。
-pub(super) fn measured(
+/// 分页之间保留上条读数，累计电量及功率只由相邻实测值产生。
+pub(super) struct Measurements<'a> {
+    span: Span<'a>,
     start: OffsetDateTime,
-    end: &Event,
-    samples: &[Event],
-) -> Option<Vec<MeterSegment>> {
-    let span = Span {
-        device_id: &end.device_id,
-        port: end.port,
-        started_at: end.started_at,
-        ended_at: end.ended_at,
-        energy_wh: end.energy_wh,
-        charged_seconds: end.charged_seconds,
-    };
-    measured_span(start, &span, samples)
+    cursor: OffsetDateTime,
+    previous: u32,
+    previous_power: Option<u32>,
+    segments: Vec<MeterSegment>,
 }
 
-fn measured_span(
-    start: OffsetDateTime,
-    end: &Span<'_>,
-    samples: &[Event],
-) -> Option<Vec<MeterSegment>> {
-    let elapsed = end.ended_at - start;
-    if start == go_zero_time()
-        || end.started_at == go_zero_time()
-        || elapsed.is_negative()
-        || elapsed > Duration::days(7)
-        || end.ended_at - end.started_at != Duration::seconds(i64::from(end.charged_seconds))
-        || (start - end.started_at).abs() > CLOCK_SKEW
-        || samples.len() > MAX_SAMPLES
-    {
-        return None;
+impl<'a> Measurements<'a> {
+    pub(super) fn for_end(start: OffsetDateTime, end: &'a Event) -> Option<Self> {
+        Self::new(
+            start,
+            Span {
+                device_id: &end.device_id,
+                port: end.port,
+                started_at: end.started_at,
+                ended_at: end.ended_at,
+                energy_wh: end.energy_wh,
+                charged_seconds: end.charged_seconds,
+            },
+        )
     }
-    let mut cursor = start;
-    let mut previous = 0;
-    let mut previous_power = None;
-    let mut segments = Vec::new();
-    for sample in samples
-        .iter()
-        .filter(|s| s.kind == "heartbeat" && s.device_id == end.device_id)
-    {
+
+    fn new(start: OffsetDateTime, end: Span<'a>) -> Option<Self> {
+        let elapsed = end.ended_at - start;
+        if start == go_zero_time()
+            || end.started_at == go_zero_time()
+            || elapsed.is_negative()
+            || elapsed > Duration::days(7)
+            || end.ended_at - end.started_at != Duration::seconds(i64::from(end.charged_seconds))
+            || (start - end.started_at).abs() > CLOCK_SKEW
+        {
+            return None;
+        }
+        Some(Self {
+            span: end,
+            start,
+            cursor: start,
+            previous: 0,
+            previous_power: None,
+            segments: Vec::new(),
+        })
+    }
+
+    pub(super) fn push(&mut self, sample: &Event) -> Option<()> {
+        let end = &self.span;
+        if sample.kind != "heartbeat" || sample.device_id != end.device_id {
+            return Some(());
+        }
         for reading in sample
             .charging_ports
             .as_deref()
@@ -133,42 +146,70 @@ fn measured_span(
             if (sample.received_at - at).abs() > CLOCK_SKEW
                 || reading.charged_seconds > end.charged_seconds
                 || !reading.charged_mwh.is_multiple_of(1000)
-                || wh < previous
+                || wh < self.previous
                 || wh > end.energy_wh
             {
                 return None;
             }
             let power = reading.watts();
-            if at <= cursor {
+            if at <= self.cursor {
                 // 起充前容差内的读数和相同时间的读数仅在累计电量未变化时有效。
-                if wh != previous || (at < cursor && (at >= start || start - at > CLOCK_SKEW)) {
+                if wh != self.previous
+                    || (at < self.cursor && (at >= self.start || self.start - at > CLOCK_SKEW))
+                {
                     return None;
                 }
             } else {
-                segments.push(segment(cursor, at, wh - previous, previous_power, power));
-                cursor = at;
-                previous = wh;
+                self.segments.push(segment(
+                    self.cursor,
+                    at,
+                    wh - self.previous,
+                    self.previous_power,
+                    power,
+                ));
+                self.cursor = at;
+                self.previous = wh;
             }
-            previous_power = Some(power);
+            self.previous_power = Some(power);
         }
+        Some(())
     }
-    if segments.is_empty() {
-        return None;
-    }
-    if cursor == end.ended_at {
-        if previous != end.energy_wh {
+
+    pub(super) fn finish(mut self) -> Option<Vec<MeterSegment>> {
+        let end = &self.span;
+        if self.segments.is_empty() {
             return None;
         }
-    } else {
-        segments.push(segment(
-            cursor,
-            end.ended_at,
-            end.energy_wh - previous,
-            previous_power,
-            previous_power.unwrap_or_default(),
-        ));
+        if self.cursor == end.ended_at {
+            if self.previous != end.energy_wh {
+                return None;
+            }
+        } else {
+            self.segments.push(segment(
+                self.cursor,
+                end.ended_at,
+                end.energy_wh - self.previous,
+                self.previous_power,
+                self.previous_power.unwrap_or_default(),
+            ));
+        }
+        Some(self.segments)
     }
-    Some(segments)
+}
+
+fn measured_span(
+    start: OffsetDateTime,
+    span: &Span<'_>,
+    samples: &[Event],
+) -> Option<Vec<MeterSegment>> {
+    if samples.len() > MAX_SESSION_SAMPLES {
+        return None;
+    }
+    let mut meter = Measurements::new(start, *span)?;
+    for sample in samples {
+        meter.push(sample)?;
+    }
+    meter.finish()
 }
 
 pub(in crate::charging) struct Observation {
@@ -339,6 +380,18 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn measured(
+        start: OffsetDateTime,
+        end: &Event,
+        samples: &[Event],
+    ) -> Option<Vec<MeterSegment>> {
+        let mut meter = Measurements::for_end(start, end)?;
+        for sample in samples {
+            meter.push(sample)?;
+        }
+        meter.finish()
+    }
 
     fn instant(seconds: u32) -> OffsetDateTime {
         OffsetDateTime::from_unix_timestamp(1_791_187_794 + i64::from(seconds)).unwrap()

@@ -91,7 +91,7 @@ pub fn router(
         .route("/api/v1/internal/sync-deliveries/defer", post(sync::defer))
         .route(
             "/api/v1/internal/charge-end-deliveries/freeze",
-            post(settlement::freeze),
+            post(settlement::freeze).layer(DefaultBodyLimit::max(24 << 20)),
         )
         .route(
             "/api/v1/internal/device-events/mark-processed",

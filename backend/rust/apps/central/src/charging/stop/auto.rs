@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{repo, request};
 use crate::charging::{
-    end::segments::{Event, budget_meter},
+    end::segments::{Event, MAX_SESSION_SAMPLES, budget_meter},
     evidence::{self, Target},
     go_zero_time,
     pricing::{Offer, Rule, budget},
@@ -33,7 +33,7 @@ const SWEEP_TIMEOUT: Timeout = Timeout::from_secs(25);
 // 每次只读一个端口。即使设备号需 JSON 转义，4,032 条单端口心跳也低于 4 MiB。
 // 总扫描上限与原来的 8 × 10,080 行一致。
 const PAGE_SIZE: usize = 4032;
-const MAX_PAGES: usize = 20;
+const MAX_PAGES: usize = MAX_SESSION_SAMPLES / PAGE_SIZE;
 
 #[derive(Clone)]
 pub(crate) struct AutoStop {

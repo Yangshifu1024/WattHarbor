@@ -64,11 +64,42 @@ pub(super) async fn meter(
     if ack > end {
         return bad_request(&id, "计量窗口无效");
     }
+    let after = match params.first("after_id") {
+        Some(raw) => match unsigned(raw) {
+            Some(id) => Some(id),
+            None => return bad_request(&id, "计量游标无效"),
+        },
+        None => None,
+    };
+    // 旧调用方继续取得单页和一条溢出哨兵。新调用方从冻结 END 的同一窗口续读。
+    let size = if after.is_some() { 256 } else { 10_080 };
     let rows = sqlx::query_as::<_, (u64, String)>(
         "SELECT id, CAST(event_json AS CHAR) FROM device_event \
-         WHERE device_id = ? AND event_type = 'heartbeat' AND id <= ? AND received_at >= ? AND received_at <= ? \
-         ORDER BY id LIMIT 10081",
-    ).bind(device).bind(end_id).bind(sql_time(ack)).bind(sql_time(end)).fetch_all(&pool).await;
+         WHERE device_id = ? AND event_type = 'heartbeat' AND id > ? AND id <= ? AND received_at >= ? AND received_at <= ? \
+         ORDER BY id LIMIT ?",
+    ).bind(device).bind(after.unwrap_or(0)).bind(end_id).bind(sql_time(ack)).bind(sql_time(end)).bind(size + 1).fetch_all(&pool).await;
+    if after.is_some()
+        && let Ok(mut rows) = rows
+    {
+        let more = rows.len() > size as usize;
+        rows.truncate(size as usize);
+        let next = if more {
+            rows.last().map_or(0, |(id, _)| *id)
+        } else {
+            0
+        };
+        let items: Vec<_> = rows
+            .into_iter()
+            .map(|(id, payload)| EventPayload { id, payload })
+            .collect();
+        return respond(
+            &id,
+            StatusCode::OK,
+            0,
+            "ok",
+            json!({"items":items, "next_after_id":next}),
+        );
+    }
     read_events(&id, rows, "计量证据暂不可读取")
 }
 

@@ -37,6 +37,8 @@ struct BatchRequest {
     requests: Option<Vec<Target>>,
     // 每个端口一页的最大行数；旧调用方沿用默认上限。
     page_size: Option<usize>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    live_until: Option<OffsetDateTime>,
 }
 
 /// 与 Go PortTelemetry 的 JSON 大小写和单位一致。
@@ -84,6 +86,8 @@ struct Evidence<'a> {
     samples: Vec<Sample<'a>>,
     complete: bool,
     next_after_id: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    latest_only: bool,
 }
 
 #[derive(Serialize)]
@@ -130,7 +134,17 @@ pub(super) async fn single(
     else {
         return bad_request(&id, "after_id 无效");
     };
-    match collect(&pool, &device, port, start, after, MAX_ROWS).await {
+    match collect(
+        &pool,
+        &device,
+        port,
+        start,
+        after,
+        OffsetDateTime::now_utc(),
+        MAX_ROWS,
+    )
+    .await
+    {
         Ok(page) => respond(&id, StatusCode::OK, 0, "ok", page),
         Err(error) => failure(&id, error),
     }
@@ -152,6 +166,7 @@ pub(super) async fn batch(
     if !(1..=MAX_ROWS).contains(&limit) {
         return bad_request(&id, "证据页大小无效");
     }
+    let live_until = request.as_ref().and_then(|r| r.live_until);
     let targets = request
         .and_then(|request| request.requests)
         .filter(|targets| (1..=MAX_BATCH).contains(&targets.len()));
@@ -174,7 +189,12 @@ pub(super) async fn batch(
     }
     let mut evidence = Vec::with_capacity(inputs.len());
     for (device, port, start, after) in inputs {
-        match collect(&pool, device, port, start, after, limit).await {
+        let page = if let Some(until) = live_until {
+            live_page(&pool, device, port, start, until.min(now), limit).await
+        } else {
+            collect(&pool, device, port, start, after, now, limit).await
+        };
+        match page {
             Ok(page) => evidence.push(EvidenceEntry {
                 device_id: device,
                 port_no: port,
@@ -193,6 +213,7 @@ async fn collect<'a>(
     port: u8,
     start: OffsetDateTime,
     after: u64,
+    until: OffsetDateTime,
     limit: usize,
 ) -> Result<Evidence<'a>, sqlx::Error> {
     let mut rows = sqlx::query_as::<_, (u64, Json<Value>)>(
@@ -201,7 +222,7 @@ async fn collect<'a>(
     )
     .bind(device)
     .bind(sql_time(start))
-    .bind(sql_time(OffsetDateTime::now_utc()))
+    .bind(sql_time(until))
     .bind(after)
     .bind((limit + 1) as u32)
     .fetch_all(pool)
@@ -215,28 +236,84 @@ async fn collect<'a>(
     };
     let mut samples = Vec::with_capacity(rows.len());
     for (_, Json(value)) in rows {
-        let event: StoredHeartbeat =
-            serde_json::from_value(value).map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
-        if event.device != device || event.kind != "heartbeat" {
-            continue;
+        if let Some(sample) = port_sample(value, device, port)? {
+            samples.push(sample);
         }
-        let meter = event
-            .charging_ports
-            .into_iter()
-            .flatten()
-            .find(|meter| meter.port == port);
-        samples.push(Sample {
-            kind: "heartbeat",
-            device,
-            received_at: event.received_at,
-            charging_ports: meter.into_iter().collect(),
-        });
     }
     Ok(Evidence {
         samples,
         complete,
         next_after_id,
+        latest_only: false,
     })
+}
+
+/// 长订单不把早期心跳当成最新读数。先用索引探测是否溢出，溢出时只读取指定端口最后一次上报。
+async fn live_page<'a>(
+    pool: &MySqlPool,
+    device: &'a str,
+    port: u8,
+    start: OffsetDateTime,
+    until: OffsetDateTime,
+    limit: usize,
+) -> Result<Evidence<'a>, sqlx::Error> {
+    let overflow: Option<u64> = sqlx::query_scalar(
+        "SELECT id FROM device_event WHERE device_id = ?
+        AND event_type = 'heartbeat' AND received_at BETWEEN ? AND ? LIMIT 1 OFFSET ?",
+    )
+    .bind(device)
+    .bind(sql_time(start))
+    .bind(sql_time(until))
+    .bind(limit as u32)
+    .fetch_optional(pool)
+    .await?;
+    if overflow.is_none() {
+        let page = collect(pool, device, port, start, 0, until, limit).await?;
+        if page.complete {
+            return Ok(page);
+        }
+    }
+    let latest: Option<Json<Value>> = sqlx::query_scalar(
+        "SELECT event_json FROM device_event WHERE device_id = ?
+        AND event_type = 'heartbeat' AND received_at BETWEEN ? AND ?
+        AND JSON_CONTAINS(event_json->'$.ChargingPorts', JSON_OBJECT('Port', CAST(? AS UNSIGNED)))
+        ORDER BY received_at DESC, id DESC LIMIT 1",
+    )
+    .bind(device)
+    .bind(sql_time(start))
+    .bind(sql_time(until))
+    .bind(port)
+    .fetch_optional(pool)
+    .await?;
+    let sample = latest
+        .map(|Json(value)| port_sample(value, device, port))
+        .transpose()?
+        .flatten();
+    Ok(Evidence {
+        samples: sample.into_iter().collect(),
+        complete: false,
+        latest_only: true,
+        next_after_id: 0,
+    })
+}
+
+fn port_sample(value: Value, device: &str, port: u8) -> Result<Option<Sample<'_>>, sqlx::Error> {
+    let event: StoredHeartbeat =
+        serde_json::from_value(value).map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+    if event.device != device || event.kind != "heartbeat" {
+        return Ok(None);
+    }
+    let meter = event
+        .charging_ports
+        .into_iter()
+        .flatten()
+        .find(|meter| meter.port == port);
+    Ok(Some(Sample {
+        kind: "heartbeat",
+        device,
+        received_at: event.received_at,
+        charging_ports: meter.into_iter().collect(),
+    }))
 }
 
 fn in_window(start: OffsetDateTime, now: OffsetDateTime) -> bool {
@@ -256,4 +333,114 @@ fn failure(id: &RequestId, error: sqlx::Error) -> Response {
         "计量证据暂不可读取",
         Value::Null,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{central, http_api};
+    use backend_infra::{
+        mysql::{self, Isolation, PoolLimits},
+        service_client::Client,
+    };
+    use reqwest::Method;
+    use serde_json::json;
+
+    #[tokio::test]
+    #[ignore = "需要隔离 Gateway MySQL"]
+    async fn live_uses_latest_port_and_end_evidence_pages_stop_at_end_id() -> anyhow::Result<()> {
+        let pool = mysql::connect(
+            &std::env::var("TEST_MYSQL_URL")?,
+            std::path::Path::new(&std::env::var("TEST_MYSQL_CA")?),
+            PoolLimits {
+                max_connections: 1,
+                ..Default::default()
+            },
+            Isolation::ReadCommitted,
+        )
+        .await?;
+        sqlx::query("CREATE TEMPORARY TABLE device_event (id BIGINT UNSIGNED PRIMARY KEY, device_id VARCHAR(32), event_type VARCHAR(32), received_at DATETIME(3), event_json JSON)").execute(&pool).await?;
+        sqlx::query("CREATE TEMPORARY TABLE charge_end_delivery (device_event_id BIGINT UNSIGNED PRIMARY KEY, charge_order_id BIGINT UNSIGNED, payload_json JSON)").execute(&pool).await?;
+        let start = OffsetDateTime::now_utc() - Duration::days(2);
+        let until = start + Duration::hours(44);
+        let mut insert = sqlx::QueryBuilder::new("INSERT INTO device_event ");
+        insert.push_values(1..=258, |mut row, id: u32| {
+            let at = if id < 257 {start + Duration::seconds(i64::from(id))} else {until};
+            let port = if id == 258 {2} else {1};
+            let reading = json!({"Port":port,"ChargedSeconds":(at-start).whole_seconds(),
+                "RemainingSecs":0,"RemainingMWh":0,"ChargedMWh":1000*id,"PowerDeciWatts":1000});
+            let event = json!({"DeviceID":"board","Type":"heartbeat","ReceivedAt":at.format(&Rfc3339).unwrap(),"ChargingPorts":[reading]});
+            row.push_bind(id).push_bind("board").push_bind("heartbeat").push_bind(sql_time(at)).push_bind(Json(event));
+        });
+        insert.build().execute(&pool).await?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let app = http_api::router(
+            pool,
+            "fixture".into(),
+            Default::default(),
+            Default::default(),
+            central::Client::new(&url, "fixture")?,
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = Client::new(&url, "fixture")?;
+        let live: Value = Client::json(client.request(Method::POST,&["api","v1","internal","charging-evidence"])
+            .json(&json!({"requests":[{"device_id":"board","port_no":1,"started_at":start.format(&Rfc3339)?}],
+                "live_until":until.format(&Rfc3339)?,"page_size":2}))).await?;
+        let first = &live["evidence"][0];
+        assert_eq!(first["complete"], false);
+        assert_eq!(first["latest_only"], true);
+        assert_eq!(
+            first["samples"][0]["ChargingPorts"][0]["ChargedMWh"],
+            257000
+        );
+        assert_eq!(
+            first["samples"][0]["ChargingPorts"][0]["ChargedSeconds"],
+            44 * 3600
+        );
+
+        for (after, count, last, next) in [(0, 256, 256, 256), (256, 1, 257, 0)] {
+            let page: Value = Client::json(
+                client
+                    .request(
+                        Method::GET,
+                        &["api", "v1", "internal", "devices", "board", "meter-samples"],
+                    )
+                    .query(&[
+                        ("ack_at", start.format(&Rfc3339)?),
+                        ("end_at", until.format(&Rfc3339)?),
+                        ("end_id", "257".into()),
+                        ("after_id", after.to_string()),
+                    ]),
+            )
+            .await?;
+            let items = page["items"].as_array().unwrap();
+            assert_eq!(items.len(), count);
+            assert_eq!(items.last().unwrap()["id"], last);
+            assert_eq!(page["next_after_id"], next);
+        }
+        // 超过默认 2 MiB 的含分段回执仍能从正常冻结入口写入、精确重放。
+        let segment = json!({"started_at":"2026-10-01T00:00:00Z","ended_at":"2026-10-01T00:00:15Z","energy_wh":1,"power_w":100,"peak_w":100});
+        let payload = json!({"order_no":"A","meter":{"segments":vec![segment;20000]}});
+        let encoded = serde_json::to_string(&payload)?;
+        assert!(encoded.len() > 2 << 20);
+        for frozen in [false, true] {
+            let reply: Value = Client::json(
+                client
+                    .request(
+                        Method::POST,
+                        &["api", "v1", "internal", "charge-end-deliveries", "freeze"],
+                    )
+                    .json(&json!({"device_event_id":259,"charge_order_id":1,"payload":encoded})),
+            )
+            .await?;
+            assert_eq!(reply["frozen"], frozen);
+            assert_eq!(
+                serde_json::from_str::<Value>(reply["payload"].as_str().unwrap())?,
+                payload
+            );
+        }
+        server.abort();
+        Ok(())
+    }
 }
