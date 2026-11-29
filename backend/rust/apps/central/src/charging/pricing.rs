@@ -367,7 +367,7 @@ impl Scheme {
             if amount.algorithm.server_basis().is_none() {
                 return Err("金额模式须选择最大功率、实时功率或电量算法");
             }
-            tariff::validate(amount, &AmountPolicy::default())
+            tariff::validate(amount, &self.policy)
                 .map_err(|_| "请完整填写全天时段及电费、服务费，功率档位须递增")?;
         }
         if let Some(energy) = &self.energy

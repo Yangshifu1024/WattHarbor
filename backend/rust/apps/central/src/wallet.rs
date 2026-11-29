@@ -131,14 +131,18 @@ impl LockedWallet {
         .await
     }
 
-    /// 在付款回执事务中记入充值金额，冻结额度继续保留。
+    /// 在付款回执事务中记入充值金额，返回本次是否为该用户首次充值入账。
     pub async fn credit_recharge(
         &mut self,
         tx: &mut Transaction<'_, MySql>,
         cents: i64,
         request: &str,
         number: &str,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
+        // 调用方已按用户锁定钱包；退款不会抹去充值流水，历史到账也计入首充判定。
+        let has_recharged: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM wallet_txn WHERE user_id = ? AND biz_type = 'recharge' AND direction = 'in')",
+        ).bind(self.user).fetch_one(&mut **tx).await?;
         self.credit(
             tx,
             cents,
@@ -149,7 +153,8 @@ impl LockedWallet {
                 reason: "wechat recharge settled",
             },
         )
-        .await
+        .await?;
+        Ok(!has_recharged)
     }
 
     async fn credit(

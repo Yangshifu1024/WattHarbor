@@ -11,7 +11,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{MySqlPool, mysql::MySqlDatabaseError};
+use sqlx::{MySql, MySqlPool, Transaction, mysql::MySqlDatabaseError};
 
 use crate::device::Registry;
 
@@ -26,6 +26,7 @@ struct FreezeRequest {
 
 #[derive(Deserialize)]
 struct ReleaseRequest {
+    device_event_id: Option<u64>,
     port_id: u64,
     order_no: String,
 }
@@ -146,18 +147,26 @@ pub(super) async fn release(
     input: Result<Bytes, BytesRejection>,
 ) -> Response {
     let input = decode_json::<ReleaseRequest>(input).filter(|input| {
-        input.port_id > 0 && !input.order_no.is_empty() && input.order_no.chars().count() <= 64
+        input.device_event_id != Some(0)
+            && input.port_id > 0
+            && !input.order_no.is_empty()
+            && input.order_no.chars().count() <= 64
     });
     let Some(input) = input else {
         return bad_request(&id, "端口释放请求无效");
     };
+    let confirm_event = input.device_event_id.is_some();
     match release_port(&pool, &registry, input).await {
         Ok(Some(already)) => respond(
             &id,
             StatusCode::OK,
             0,
             "ok",
-            json!({"released":true, "already":already}),
+            if confirm_event {
+                json!({"released":true, "already":already, "event_processed":true})
+            } else {
+                json!({"released":true, "already":already})
+            },
         ),
         Ok(None) => respond(
             &id,
@@ -188,6 +197,21 @@ async fn release_port(
         .await?;
     let _operation = registry.operation(&device).await;
     let mut tx = pool.begin().await?;
+    if let Some(event) = input.device_event_id {
+        // 只承认与此次端口、订单匹配的冻结回执。重复投递不再依赖端口当前的占用者。
+        let processed: Option<bool> = sqlx::query_scalar(
+            "SELECT e.processed_at IS NOT NULL FROM device_event e
+             JOIN charge_end_delivery d ON d.device_event_id = e.id
+             WHERE e.id = ? AND e.event_type = 'charge_end'
+               AND d.payload_json->>'$.order_no' = ? AND d.payload_json->'$.port_id' = CAST(? AS UNSIGNED)
+             FOR UPDATE",
+        ).bind(event).bind(&input.order_no).bind(input.port_id).fetch_optional(&mut *tx).await?;
+        match processed {
+            Some(true) => return Ok(Some(true)),
+            None => return Ok(None),
+            Some(false) => {}
+        }
+    }
     let (status, order): (String, Option<String>) = sqlx::query_as(
         "SELECT CAST(status AS CHAR), current_order_id FROM device_port WHERE id = ? FOR UPDATE",
     )
@@ -204,6 +228,11 @@ async fn release_port(
         }
         _ => None,
     };
+    if result.is_some()
+        && let Some(event) = input.device_event_id
+    {
+        mark_event(&mut tx, event).await?;
+    }
     tx.commit().await?;
     Ok(result)
 }
@@ -240,15 +269,21 @@ async fn mark_events(pool: &MySqlPool, mut ids: Vec<u64>) -> Result<u64, sqlx::E
     let mut tx = pool.begin().await?;
     let mut marked = 0;
     for id in ids {
-        marked += sqlx::query("UPDATE device_event SET processed_at = UTC_TIMESTAMP(3) WHERE id = ? AND processed_at IS NULL")
-            .bind(id).execute(&mut *tx).await?.rows_affected();
-        // 源记录已处理或不存在，按源行到退避记录的相同顺序加锁。
-        sqlx::query("DELETE FROM sync_delivery_retry WHERE kind = 'end' AND delivery_key = ?")
-            .bind(id.to_string())
-            .execute(&mut *tx)
-            .await?;
+        marked += mark_event(&mut tx, id).await?;
     }
     tx.commit().await?;
+    Ok(marked)
+}
+
+/// 源事件和退避记录在调用方事务内依次更新。
+async fn mark_event(tx: &mut Transaction<'_, MySql>, id: u64) -> Result<u64, sqlx::Error> {
+    let marked = sqlx::query("UPDATE device_event SET processed_at = UTC_TIMESTAMP(3) WHERE id = ? AND processed_at IS NULL")
+            .bind(id).execute(&mut **tx).await?.rows_affected();
+    // 源记录已处理或不存在，按源行到退避记录的相同顺序加锁。
+    sqlx::query("DELETE FROM sync_delivery_retry WHERE kind = 'end' AND delivery_key = ?")
+        .bind(id.to_string())
+        .execute(&mut **tx)
+        .await?;
     Ok(marked)
 }
 
@@ -285,5 +320,76 @@ mod tests {
             &retry.replace("0.9812345678901234567", "0.9812345678901234568")
         ));
         assert!(same_identity("null", " null "));
+    }
+
+    #[tokio::test]
+    #[ignore = "需要隔离 Gateway MySQL"]
+    async fn end_confirmation_rolls_back_and_replays_after_port_reuse() -> anyhow::Result<()> {
+        use super::{Registry, ReleaseRequest, release_port};
+        use backend_infra::mysql::{self, Isolation, PoolLimits};
+        let db = mysql::connect(
+            &std::env::var("TEST_MYSQL_URL")?,
+            std::path::Path::new(&std::env::var("TEST_MYSQL_CA")?),
+            PoolLimits {
+                max_connections: 1,
+                ..Default::default()
+            },
+            Isolation::ReadCommitted,
+        )
+        .await?;
+        for setup in [
+            "CREATE TEMPORARY TABLE device_port (id BIGINT UNSIGNED PRIMARY KEY, device_id VARCHAR(32), status VARCHAR(16), current_order_id VARCHAR(32))",
+            "CREATE TEMPORARY TABLE device_event (id BIGINT UNSIGNED PRIMARY KEY, event_type VARCHAR(16), processed_at DATETIME(3))",
+            "CREATE TEMPORARY TABLE charge_end_delivery (device_event_id BIGINT UNSIGNED PRIMARY KEY, payload_json JSON)",
+            "CREATE TEMPORARY TABLE sync_delivery_retry (kind VARCHAR(16))",
+            "INSERT INTO device_port VALUES (1, 'fixture', 'charging', 'A')",
+            "INSERT INTO device_event VALUES (9, 'charge_end', NULL)",
+            "INSERT INTO charge_end_delivery VALUES (9, JSON_OBJECT('port_id', 1, 'order_no', 'A'))",
+        ] {
+            sqlx::query(setup).execute(&db).await?;
+        }
+        let registry = Registry::default();
+        let release = |order: &str| ReleaseRequest {
+            device_event_id: Some(9),
+            port_id: 1,
+            order_no: order.to_owned(),
+        };
+        assert_eq!(release_port(&db, &registry, release("B")).await?, None);
+        // 退避清理故障时，端口和源事件必须随事务一起回滚。
+        assert!(release_port(&db, &registry, release("A")).await.is_err());
+        let state = "SELECT current_order_id, processed_at IS NOT NULL FROM device_port CROSS JOIN device_event";
+        let current: (Option<String>, bool) = sqlx::query_as(state).fetch_one(&db).await?;
+        assert_eq!(current, (Some("A".into()), false));
+        sqlx::query("ALTER TABLE sync_delivery_retry ADD delivery_key VARCHAR(32)")
+            .execute(&db)
+            .await?;
+        sqlx::query("INSERT INTO sync_delivery_retry VALUES ('end', '9')")
+            .execute(&db)
+            .await?;
+        assert_eq!(
+            release_port(&db, &registry, release("A")).await?,
+            Some(false)
+        );
+        let current: (Option<String>, bool) = sqlx::query_as(state).fetch_one(&db).await?;
+        assert_eq!(current, (None, true));
+        let retries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_delivery_retry")
+            .fetch_one(&db)
+            .await?;
+        assert_eq!(retries, 0);
+
+        sqlx::query("UPDATE device_port SET status = 'charging', current_order_id = 'B'")
+            .execute(&db)
+            .await?;
+        assert_eq!(
+            release_port(&db, &registry, release("A")).await?,
+            Some(true)
+        );
+        let owner: String = sqlx::query_scalar(
+            "SELECT current_order_id FROM device_port WHERE status = 'charging'",
+        )
+        .fetch_one(&db)
+        .await?;
+        assert_eq!(owner, "B");
+        Ok(())
     }
 }

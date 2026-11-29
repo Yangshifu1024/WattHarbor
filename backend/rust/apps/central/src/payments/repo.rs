@@ -362,7 +362,7 @@ async fn recharge(
     }
     let wallet = wallet.ok_or(Error::Conflict)?;
     mark_paid(tx, payment, verified, digest, at).await?;
-    wallet
+    let first_recharge = wallet
         .credit_recharge(
             tx,
             cents,
@@ -370,15 +370,17 @@ async fn recharge(
             &format!("RC{}", digest[..32].to_ascii_uppercase()),
         )
         .await?;
-    marketing::grant_for(
-        tx,
-        "first_recharge",
-        user,
-        &format!("recharge:{id}"),
-        cents,
-        at,
-    )
-    .await?;
+    if first_recharge {
+        marketing::grant_for(
+            tx,
+            "first_recharge",
+            user,
+            &format!("recharge:{id}"),
+            cents,
+            at,
+        )
+        .await?;
+    }
     let event = format!("W{}", &digest[..32]);
     outbox::append(tx, &event, "wallet_recharge_settled_stream", json!({
         "event_id":event, "user_id":user, "payment_order_id":payment.id, "recharge_request_id":id, "amount_cents":cents
@@ -447,4 +449,92 @@ pub(crate) fn charge_number(device: &str, port: u8) -> Option<String> {
         now.second()
     );
     (number.len() <= 64).then_some(number)
+}
+
+#[cfg(test)]
+mod recharge_tests {
+    use super::*;
+    use sqlx::Acquire;
+
+    #[tokio::test]
+    #[ignore = "需要隔离 Central MySQL"]
+    async fn first_recharge_grants_one_coupon_across_retries_and_new_orders() -> anyhow::Result<()>
+    {
+        let db = crate::test_db::single_connection().await?;
+        let mut tx = db.begin().await?;
+        let user = sqlx::query("INSERT INTO user (openid) VALUES ('test-first-recharge')")
+            .execute(&mut *tx)
+            .await?
+            .last_insert_id();
+        sqlx::query("INSERT INTO wallet_account (user_id) VALUES (?)")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        let coupon = sqlx::query("INSERT INTO coupon (name, discount_type, discount_value_cents, per_user_quota) VALUES ('fixture','amount',10,5)")
+            .execute(&mut *tx).await?.last_insert_id();
+        sqlx::query("INSERT INTO coupon_activity_rule (name, trigger_type, coupon_id, per_user_limit, start_at, end_at) VALUES ('fixture','first_recharge',?,5,UTC_DATE() - INTERVAL 1 DAY,UTC_DATE() + INTERVAL 1 DAY)")
+            .bind(coupon).execute(&mut *tx).await?;
+        let mut wallet = wallet::lock(&mut tx, user).await?;
+        wallet
+            .refund(&mut tx, 40, "test-earlier-refund", "fixture")
+            .await?;
+
+        for (index, cents) in [(1, 100), (2, 50)] {
+            let verified = VerifiedPayment {
+                provider: "mock",
+                merchant: "fixture".into(),
+                app: "fixture".into(),
+                order_no: format!("first-recharge-{index}"),
+                transaction: format!("fixture-txn-{index}"),
+                openid: "test-first-recharge".into(),
+                cents,
+                at: OffsetDateTime::now_utc(),
+            };
+            let digest = digest(&verified);
+            let at = utc_millis(verified.at).unwrap();
+            let id = sqlx::query("INSERT INTO payment_order (order_no, biz_type, biz_id, user_id, pay_method, total_cents, created_month) VALUES (?, 'wallet_recharge', 0, ?, 'wechat', ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)")
+                .bind(&verified.order_no).bind(user).bind(cents).execute(&mut *tx).await?.last_insert_id();
+            sqlx::query("INSERT INTO wallet_recharge_request (request_id, user_id, amount_cents, payment_order_id) VALUES (?,?,?,?)")
+                .bind(&verified.order_no).bind(user).bind(cents).bind(id).execute(&mut *tx).await?;
+            let payment = lock_payment(&mut tx, id, &verified.order_no).await?;
+            if index == 1 {
+                let mut attempt = tx.begin().await?;
+                let mut wallet = wallet::lock(&mut attempt, user).await?;
+                recharge(
+                    &mut attempt,
+                    &payment,
+                    &verified,
+                    &digest,
+                    at,
+                    Some(&mut wallet),
+                )
+                .await?;
+                attempt.rollback().await?;
+            }
+            let mut wallet = wallet::lock(&mut tx, user).await?;
+            recharge(&mut tx, &payment, &verified, &digest, at, Some(&mut wallet)).await?;
+            let paid = lock_payment(&mut tx, id, &verified.order_no).await?;
+            assert!(
+                recharge(&mut tx, &paid, &verified, &digest, at, None)
+                    .await?
+                    .replayed
+            );
+            let grants: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM coupon_grant WHERE coupon_id = ? AND user_id = ?",
+            )
+            .bind(coupon)
+            .bind(user)
+            .fetch_one(&mut *tx)
+            .await?;
+            assert_eq!(grants, 1);
+        }
+        let balance: i64 =
+            sqlx::query_scalar("SELECT balance_cents FROM wallet_account WHERE user_id = ?")
+                .bind(user)
+                .fetch_one(&mut *tx)
+                .await?;
+        assert_eq!(balance, 190);
+        tx.rollback().await?;
+        Ok(())
+    }
 }

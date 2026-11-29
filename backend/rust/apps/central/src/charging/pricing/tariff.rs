@@ -55,7 +55,9 @@ impl Period {
 
 pub(super) fn validate(amount: &Amount, policy: &AmountPolicy) -> Result<(), Error> {
     let valid_cents = |cents| (0..=MAX_RATE_CENTS).contains(&cents);
-    if !(0..=1440).contains(&policy.free_minutes)
+    if policy.max_minutes > 4320
+        || !(0..=i32::from(super::minutes_or_default(policy.max_minutes)))
+            .contains(&policy.free_minutes)
         || !valid_cents(policy.min_electric_cents)
         || !matches!(
             amount.algorithm,
@@ -118,7 +120,7 @@ fn boundary(at: OffsetDateTime, period: &Period) -> Option<OffsetDateTime> {
 fn uniform(periods: &[Period], start: OffsetDateTime, end: OffsetDateTime) -> bool {
     let first = period_at(periods, start);
     let mut next = boundary(start, first);
-    while let Some(at) = next.filter(|at| *at <= end) {
+    while let Some(at) = next.filter(|at| *at < end) {
         let period = period_at(periods, at);
         if !period.equal_rate(first) {
             return false;
@@ -224,11 +226,7 @@ fn calculate(
     let mut fragments = Vec::new();
     for segment in segments {
         if mode == Mode::ServerEnergy {
-            if !uniform(
-                periods,
-                segment.started_at,
-                segment.ended_at - Duration::nanoseconds(1),
-            ) {
+            if !uniform(periods, segment.started_at, segment.ended_at) {
                 return Err(Error::Meter);
             }
             let rate = period_at(periods, segment.started_at);
@@ -430,6 +428,19 @@ mod tests {
         let result = price(&energy, &AmountPolicy::default(), &meter).unwrap();
         assert_eq!(result, Fee::split(104, 32).unwrap());
         meter.segments.clear();
+        assert_eq!(
+            price(&energy, &AmountPolicy::default(), &meter),
+            Err(Error::Meter)
+        );
+
+        // 只有累计读数时，恰在换价点结束仍全部采用原费率，多一纳秒才跨价。
+        meter.ended_at = midpoint;
+        meter.charged_seconds = 1800;
+        assert_eq!(
+            price(&energy, &AmountPolicy::default(), &meter).unwrap(),
+            Fee::split(72, 24).unwrap()
+        );
+        meter.ended_at += Duration::nanoseconds(1);
         assert_eq!(
             price(&energy, &AmountPolicy::default(), &meter),
             Err(Error::Meter)

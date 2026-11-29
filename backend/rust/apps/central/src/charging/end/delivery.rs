@@ -53,6 +53,8 @@ struct Frozen {
 #[derive(Deserialize)]
 struct Release {
     released: bool,
+    #[serde(default)]
+    event_processed: bool,
 }
 
 pub(crate) async fn synchronize(pool: &MySqlPool, gateway: &Client) -> Result<()> {
@@ -65,7 +67,12 @@ pub(crate) async fn synchronize(pool: &MySqlPool, gateway: &Client) -> Result<()
     let mut failed = 0;
     for row in page.items {
         match apply(pool, gateway, &row).await {
-            Ok(()) => processed.push(row.id),
+            Ok(release) => {
+                // 旧版 Gateway 仅归还端口，需要沿用独立的批量确认。
+                if !release.event_processed {
+                    processed.push(row.id);
+                }
+            }
             Err(error) => {
                 failed += 1;
                 let (category, cause) = match &error {
@@ -114,7 +121,7 @@ async fn apply(
     pool: &MySqlPool,
     gateway: &Client,
     queued: &QueuedEvent,
-) -> Result<(), DeliveryError> {
+) -> Result<Release, DeliveryError> {
     let end: Event = serde_json::from_str(&queued.payload).map_err(|_| DeliveryError::Invalid)?;
     let order_id = unsigned(&end.order_number)
         .filter(|id| *id > 0)
@@ -175,14 +182,14 @@ async fn apply(
         .context("Central 保存结束回执")?;
     let release = gateway
         .request(Method::POST, &["api", "v1", "internal", "ports", "release"])
-        .json(&json!({"port_id":result.port_id,"order_no":result.order_no}));
+        .json(&json!({"device_event_id":queued.id,"port_id":result.port_id,"order_no":result.order_no}));
     let release: Release = Client::json(release)
         .await
         .context("Gateway 释放结束端口")?;
     if !release.released {
         return Err(anyhow::anyhow!("Gateway 未确认端口释放").into());
     }
-    Ok(())
+    Ok(release)
 }
 
 async fn read_segments(

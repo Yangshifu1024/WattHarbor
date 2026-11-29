@@ -38,6 +38,11 @@ pub(crate) fn reached(rule: &Rule, offer: &Offer, meter: &Meter) -> Result<Optio
         periods: line.periods.clone(),
     };
     let policy = AmountPolicy {
+        // 已发布方案沿用冻结的时长上限；无方案的旧规则沿用一天的免费时长上限。
+        max_minutes: spec
+            .scheme
+            .as_ref()
+            .map_or(1440, |scheme| scheme.policy.max_minutes),
         free_minutes: spec.free_minutes,
         min_electric_cents: spec.min_electric_cents,
         ..AmountPolicy::default()
@@ -180,6 +185,47 @@ mod tests {
         assert!(plan.accrued_cents >= 100 && plan.exact_fee.is_none());
         meter.charged_wh += 1;
         assert!(matches!(reached(&rule, &offer, &meter), Err(Error::Meter)));
+    }
+
+    #[test]
+    fn published_multi_day_allowance_matches_billing_and_auto_stop() {
+        use super::super::{Scheme, first_package_spec, price};
+        let mut scheme: Scheme = serde_json::from_value(json!({
+            "name":"两天套餐", "policy":{"max_minutes":2880,"free_minutes":1500},
+            "amount":{"algorithm":"server_energy","periods":[{"end_minute":1440,"electric_cents":100}]},
+            "packages":[{"id":1,"name":"预付","mode":"amount","price_cents":100}]
+        })).unwrap();
+        scheme.normalize();
+        scheme.validate_input().unwrap();
+        let spec = serde_json::from_str(&first_package_spec(&scheme).unwrap()).unwrap();
+        let rule = Rule {
+            rule_id: 1,
+            station_id: 1,
+            version: 1,
+            spec,
+        };
+        let offer = scheme.offers(1, 1, "fixture").unwrap().remove(0);
+        let (_, _, mut meter) = fixture();
+        meter.segments.clear();
+        meter.charged_wh = 1000;
+        for (minutes, cents) in [(1500, 0), (1501, 100)] {
+            meter.ended_at = meter.started_at + Duration::minutes(minutes);
+            meter.charged_seconds = (minutes * 60) as u32;
+            assert_eq!(price(&scheme, &offer, &meter).unwrap().total_cents, cents);
+            assert_eq!(
+                reached(&rule, &offer, &meter)
+                    .unwrap()
+                    .map(|v| v.accrued_cents)
+                    .unwrap_or(0),
+                cents
+            );
+        }
+        scheme.policy.free_minutes = 2881;
+        assert!(scheme.validate_input().is_err());
+        assert!(matches!(
+            price(&scheme, &offer, &meter),
+            Err(Error::Invalid)
+        ));
     }
 
     #[test]
