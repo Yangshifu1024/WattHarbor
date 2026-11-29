@@ -8,7 +8,7 @@ use crate::paging::Page;
 
 const COLUMNS: &str = "SELECT id,task_no,resource,CAST(file_format AS CHAR) AS file_format,
  CAST(status AS CHAR) AS status,requested_by,CAST(filter_json AS CHAR) AS filter_json,
- row_count,error_msg,expires_at,created_at,completed_at FROM export_task";
+ row_count,file_path,error_msg,expires_at,created_at,completed_at FROM export_task";
 
 #[derive(Serialize)]
 pub(super) struct Task {
@@ -20,6 +20,8 @@ pub(super) struct Task {
     pub requested_by: u64,
     pub filter_json: Option<String>,
     pub row_count: u32,
+    #[serde(skip)]
+    pub file_path: Option<String>,
     error_msg: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
     pub expires_at: Option<OffsetDateTime>,
@@ -39,6 +41,7 @@ fn task(row: MySqlRow) -> Result<Task, sqlx::Error> {
         requested_by: row.try_get("requested_by")?,
         filter_json: row.try_get("filter_json")?,
         row_count: row.try_get("row_count")?,
+        file_path: row.try_get("file_path")?,
         error_msg: row.try_get("error_msg")?,
         expires_at: row.try_get("expires_at")?,
         created_at: row.try_get("created_at")?,
@@ -71,15 +74,17 @@ pub(super) async fn list(
     Ok((items, total))
 }
 
-pub(super) async fn detail(db: &MySqlPool, id: u64) -> Result<Task, sqlx::Error> {
+pub(super) async fn by_id<'a>(
+    db: impl Executor<'a, Database = MySql>,
+    id: u64,
+    lock: bool,
+) -> Result<Task, sqlx::Error> {
     let mut query = QueryBuilder::<MySql>::new(COLUMNS);
-    query
-        .push(" WHERE id=")
-        .push_bind(id)
-        .build()
-        .try_map(task)
-        .fetch_one(db)
-        .await
+    query.push(" WHERE id=").push_bind(id);
+    if lock {
+        query.push(" FOR UPDATE");
+    }
+    query.build().try_map(task).fetch_one(db).await
 }
 
 pub(super) async fn by_number<'a>(

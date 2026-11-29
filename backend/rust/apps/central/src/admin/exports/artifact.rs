@@ -349,3 +349,133 @@ impl Seek for Cancellable<'_> {
         self.file.seek(pos)
     }
 }
+
+pub(super) struct Opened {
+    pub file: std::fs::File,
+    pub name: String,
+    pub size: u64,
+    pub modified: Option<std::time::SystemTime>,
+    pub mime: &'static str,
+}
+
+/// 根目录旧文件缺少凭据时，只允许全局且无需脱敏的账号读取。
+pub(super) fn verified(
+    directory: &Directory,
+    task: &Task,
+    resource: &Resource,
+    scope: &DataScope,
+    masks: &[String],
+    stop: &CancellationToken,
+) -> Result<Opened, super::generate::Error> {
+    use super::generate::Error;
+    const INVALID: Error = Error::State("导出文件不可用，请重新导出");
+    let (name, proof_name) = names(task, false).map_err(|_| INVALID)?;
+    let saved = task
+        .file_path
+        .as_deref()
+        .ok_or(Error::State("导出尚未完成"))?;
+    let versioned = Path::new(saved) == directory.path().join("v1").join(&name);
+    if !versioned && Path::new(saved) != directory.path().join(&name) {
+        return Err(INVALID);
+    }
+    let io = |cause: io::Error| Error::Io(cause.into());
+    let root = directory.open(false).map_err(io)?;
+    let files = if versioned {
+        root.open_dir("v1").map_err(io)?
+    } else {
+        root
+    };
+    if !files.metadata(&name).map_err(io)?.is_file() {
+        return Err(INVALID);
+    }
+    let mut data = files.open(&name).map_err(io)?;
+    let stat = data.metadata().map_err(io)?;
+    if !stat.is_file() {
+        return Err(INVALID);
+    }
+    let current = ScopeProof::effective(resource.name, task.requested_by, scope);
+    let required_masks = resource
+        .columns
+        .iter()
+        .filter_map(|(_, column)| masks.iter().any(|mask| mask == column).then_some(*column));
+    match files.metadata(&proof_name) {
+        Err(cause) if cause.kind() == io::ErrorKind::NotFound => {
+            if versioned {
+                return Err(INVALID);
+            }
+            if !current.unrestricted {
+                return Err(Error::Forbidden("旧导出缺少范围凭据，请重新导出"));
+            }
+            if required_masks.count() != 0 {
+                return Err(Error::Forbidden("当前脱敏规则已变化，请重新导出"));
+            }
+        }
+        Err(cause) => return Err(io(cause)),
+        Ok(stat) => {
+            if !stat.is_file() {
+                return Err(INVALID);
+            }
+            let marker = files.open(&proof_name).map_err(io)?;
+            if !marker.metadata().map_err(io)?.is_file() {
+                return Err(INVALID);
+            }
+            const LIMIT: u64 = 64 << 10;
+            let mut encoded = Vec::new();
+            marker
+                .take(LIMIT + 1)
+                .read_to_end(&mut encoded)
+                .map_err(io)?;
+            if encoded.len() as u64 > LIMIT {
+                return Err(INVALID);
+            }
+            let proof: Proof = serde_json::from_slice(&encoded).map_err(|_| INVALID)?;
+            if proof.version != 1
+                || proof.task_no != task.task_no
+                || proof.resource != task.resource
+                || proof.format != task.file_format
+                || proof.requested_by != task.requested_by
+                || proof.row_count != task.row_count
+            {
+                return Err(INVALID);
+            }
+            if !current.covers(&proof.scope) {
+                return Err(Error::Forbidden("当前数据范围无权下载该导出"));
+            }
+            for column in required_masks {
+                if !proof.masked_columns.iter().any(|masked| masked == column) {
+                    return Err(Error::Forbidden("当前脱敏规则已变化，请重新导出"));
+                }
+            }
+            if digest(&mut data, stop).map_err(io)? != proof.sha256 {
+                return Err(INVALID);
+            }
+            data.seek(SeekFrom::Start(0)).map_err(io)?;
+        }
+    }
+    let mime = if task.file_format == "xlsx" {
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    } else {
+        "text/csv; charset=utf-8"
+    };
+    Ok(Opened {
+        file: data.into_std(),
+        name,
+        size: stat.len(),
+        modified: stat.modified().ok().map(|at| at.into_std()),
+        mime,
+    })
+}
+
+impl ScopeProof {
+    fn covers(&self, saved: &Self) -> bool {
+        fn dim(current: Option<&[u64]>, saved: Option<&[u64]>) -> bool {
+            let current = current.unwrap_or_default();
+            let saved = saved.unwrap_or_default();
+            current.is_empty() || (!saved.is_empty() && saved.iter().all(|id| current.contains(id)))
+        }
+        self.unrestricted
+            || !saved.unrestricted
+                && dim(self.station_ids.as_deref(), saved.station_ids.as_deref())
+                && dim(self.vendor_ids.as_deref(), saved.vendor_ids.as_deref())
+    }
+}

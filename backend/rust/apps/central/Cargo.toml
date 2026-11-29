@@ -14,8 +14,10 @@ bcrypt = "0.19"
 cap-std = "4.0.3"
 clap = { workspace = true, features = ["env"] }
 form_urlencoded = "1"
+futures-util.workspace = true
 getrandom = "0.4"
 hex = "0.4"
+httpdate = "1"
 ipnet = "2"
 jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs"] }
 protocol-dc589.workspace = true
@@ -30,7 +32,7 @@ sqlx.workspace = true
 subtle = "2"
 time = { workspace = true, features = ["formatting", "serde-well-known"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
 totp-rs = "5"
 tracing = "0.1"

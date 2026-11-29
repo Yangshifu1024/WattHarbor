@@ -1,6 +1,8 @@
 //! 导出任务的公开投影及资源白名单。
 
 mod artifact;
+mod download;
+mod file_response;
 mod generate;
 mod repo;
 mod source;
@@ -21,11 +23,16 @@ use crate::{paging, scope::DataScope};
 
 const MAX_ROWS: usize = 50_000;
 pub(crate) use artifact::Directory;
+pub(crate) use download::run_cleanup;
 
 pub(super) fn routes() -> Router<Service> {
     Router::new()
         .route("/api/v1/admin/exports", get(list).post(generate::create))
         .route("/api/v1/admin/exports/{id}", get(detail))
+        .route(
+            "/api/v1/admin/exports/{id}/download",
+            get(download::download),
+        )
         .route("/api/v1/admin/exports/resources", get(resources))
 }
 
@@ -71,7 +78,7 @@ async fn detail(
     let Some(target) = path_id(path) else {
         return bad_request(&id, "ID 必须为正整数");
     };
-    reply(&id, repo::detail(&service.db, target).await)
+    reply(&id, repo::by_id(&service.db, target, false).await)
 }
 
 async fn resources(

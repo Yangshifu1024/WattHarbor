@@ -244,6 +244,7 @@ pub async fn run(config: Config) -> Result<()> {
             sync_ready: sync_ready.clone(),
         });
     let scanners = Arc::new(Scanners::default());
+    let export_directory = admin::ExportDirectory::new(config.export_dir);
     let public = checks
         .clone()
         .merge(user::router(
@@ -268,9 +269,7 @@ pub async fn run(config: Config) -> Result<()> {
                 gateway.clone(),
                 scanners.clone(),
             )
-            .layer(axum::Extension(admin::ExportDirectory::new(
-                config.export_dir,
-            ))),
+            .layer(axum::Extension(export_directory.clone())),
         )
         .layer(middleware::from_fn(trace));
     let alert_sync = crate::device_alerts::Sync::new(db.clone(), gateway.clone());
@@ -350,6 +349,12 @@ pub async fn run(config: Config) -> Result<()> {
     }
     services.spawn(charging::run_billing(
         db.clone(),
+        scanners.clone(),
+        stop.clone(),
+    ));
+    services.spawn(admin::run_export_cleanup(
+        db.clone(),
+        export_directory,
         scanners.clone(),
         stop.clone(),
     ));

@@ -69,6 +69,7 @@ pub(super) enum Error {
     Auth(crate::admin::Error),
     Forbidden(&'static str),
     Conflict,
+    State(&'static str),
     Expired,
     Failure(&'static str),
     Io(anyhow::Error),
@@ -158,7 +159,9 @@ pub(super) async fn create(
     }
 }
 
-async fn transaction(db: &MySqlPool) -> Result<Transaction<'static, MySql>, sqlx::Error> {
+pub(super) async fn transaction(
+    db: &MySqlPool,
+) -> Result<Transaction<'static, MySql>, sqlx::Error> {
     // 权限和范围表的共享锁须覆盖新的范围与脱敏规则插入。
     db.begin_with("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; START TRANSACTION")
         .await
@@ -443,6 +446,7 @@ pub(super) fn reply_error(id: &RequestId, cause: Error) -> Response {
     match cause {
         Error::Auth(cause) => failure(id, cause),
         Error::Forbidden(message) => respond(id, StatusCode::FORBIDDEN, 1003, message, Value::Null),
+        Error::State(message) => respond(id, StatusCode::CONFLICT, 2009, message, Value::Null),
         Error::Conflict => respond(
             id,
             StatusCode::CONFLICT,
