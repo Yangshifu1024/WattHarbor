@@ -43,10 +43,10 @@ const backup = join(backupDir, `dev-db-before-reset-${new Date().toISOString().r
 const running = spawnSync('docker', ['ps', '--filter', 'label=com.docker.compose.project=wattharbor-dev',
   '--format', '{{ .Label "com.docker.compose.service" }}'], { cwd: ROOT, encoding: 'utf8' });
 if (running.status !== 0) fail('Unable to inspect running development services.');
-if (running.stdout.split(/\s+/).some(service => ['user', 'admin', 'central', 'gateway', 'worker'].includes(service))) {
-  fail('Old development backend containers are still running; switch to the monolith before resetting.');
+if (running.stdout.split(/\s+/).some(service => ['user', 'admin', 'worker', 'app'].includes(service))) {
+  fail('Old development backend containers are still running; switch to Gateway and Central before resetting.');
 }
-const stopped = run('docker', [...COMPOSE, 'stop', 'app']);
+const stopped = run('docker', [...COMPOSE, 'stop', 'central', 'gateway']);
 if (stopped.status !== 0) fail('Unable to stop backend services.');
 
 // 备份先于一切破坏性动作落盘；容器内重定向需要 sh，宿主机侧经 docker cp 取回。

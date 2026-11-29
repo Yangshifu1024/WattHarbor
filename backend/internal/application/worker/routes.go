@@ -2,7 +2,6 @@ package worker
 
 import (
 	"context"
-	"database/sql"
 	"net/http"
 	"time"
 
@@ -20,7 +19,11 @@ func newRouter(cfg config.Worker, r *resources, scheduler schedule.Scheduler) *g
 	gin.SetMode(gin.ReleaseMode)
 	// 在注册路由前安装指标中间件，覆盖全部 HTTP 请求。
 	// /metrics 无需登录，包含请求、进程和数据库连接池统计。
-	metrics := httpapi.NewMetrics("worker", httpapi.DatabasePool{Schema: "gateway_db", DB: r.GatewayDB.SQL}, httpapi.DatabasePool{Schema: "central_db", DB: r.CentralDB.SQL}, httpapi.DatabasePool{Schema: "worker_db", DB: r.WorkerDB.SQL})
+	pools := []httpapi.DatabasePool{{Schema: "central_db", DB: r.CentralDB.SQL}, {Schema: "worker_db", DB: r.WorkerDB.SQL}}
+	if r.GatewayDB.SQL != nil {
+		pools = append(pools, httpapi.DatabasePool{Schema: "gateway_db", DB: r.GatewayDB.SQL})
+	}
+	metrics := httpapi.NewMetrics("worker", pools...)
 	router := httpapi.NewRouter(metrics)
 	metrics.Register(router)
 	router.GET("/health/live", func(c *gin.Context) { httpapi.OK(c, gin.H{"status": "live"}) })
@@ -31,8 +34,8 @@ func newRouter(cfg config.Worker, r *resources, scheduler schedule.Scheduler) *g
 			httpapi.Write(c, http.StatusServiceUnavailable, 5003, "stream unavailable", nil)
 			return
 		}
-		for _, db := range []*sql.DB{r.GatewayDB.SQL, r.CentralDB.SQL, r.WorkerDB.SQL} {
-			if db.PingContext(check) != nil {
+		for _, pool := range pools {
+			if pool.DB.PingContext(check) != nil {
 				httpapi.Write(c, http.StatusServiceUnavailable, 5003, "database unavailable", nil)
 				return
 			}

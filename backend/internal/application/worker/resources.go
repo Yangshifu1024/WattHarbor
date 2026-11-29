@@ -23,7 +23,7 @@ type database struct {
 
 // resources 持有模块的连接，初始化失败或应用完全退出后统一关闭。
 type resources struct {
-	// GatewayDB gateway_db 的 SQL 池及 GORM 入口，用于设备事件与 Outbox 发布。
+	// GatewayDB 用于单体模式的设备 Outbox 发布。远端模式为空。
 	GatewayDB database
 	// CentralDB central_db 的 SQL 池及 GORM 入口，用于中央业务 Outbox 发布。
 	CentralDB database
@@ -48,25 +48,27 @@ func openDatabase(ctx context.Context, url string, pools ...dbconn.PoolConfig) (
 	return database{SQL: db, ORM: orm}, nil
 }
 
-// openResources 初始化三库和事件流 Redis；失败时释放已打开的资源。
-func openResources(ctx context.Context, cfg config.Worker) (_ *resources, err error) {
+// openResources 初始化任务与业务库。remoteGateway 模式跳过设备发布所需的连接池。
+func openResources(ctx context.Context, cfg config.Worker, remoteGateway bool) (_ *resources, err error) {
 	pool := dbconn.PoolConfig{MaxOpen: cfg.MaxOpen, MaxIdle: cfg.MaxIdle, Lifetime: cfg.Lifetime, IdleTime: cfg.IdleTime}
-	return openResourcesWithDatabase(ctx, cfg, func(ctx context.Context, url string) (database, error) {
+	return openResourcesWithDatabase(ctx, cfg, remoteGateway, func(ctx context.Context, url string) (database, error) {
 		return openDatabase(ctx, url, pool)
 	})
 }
 
-// openResourcesWithDatabase 依次打开 gateway、central、worker 数据库，再检查 Redis；失败时关闭已打开的资源。
+// openResourcesWithDatabase 打开当前模式所需的数据库后检查 Redis。途中失败时关闭已打开的资源。
 // open 成功时交出连接池，失败时自行清理未返回的资源。
-func openResourcesWithDatabase(ctx context.Context, cfg config.Worker, open func(context.Context, string) (database, error)) (_ *resources, err error) {
+func openResourcesWithDatabase(ctx context.Context, cfg config.Worker, remoteGateway bool, open func(context.Context, string) (database, error)) (_ *resources, err error) {
 	r := &resources{}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, r.Close())
 		}
 	}()
-	if r.GatewayDB, err = open(ctx, cfg.GatewayDatabaseURL); err != nil {
-		return nil, fmt.Errorf("gateway database: %w", err)
+	if !remoteGateway {
+		if r.GatewayDB, err = open(ctx, cfg.GatewayDatabaseURL); err != nil {
+			return nil, fmt.Errorf("gateway database: %w", err)
+		}
 	}
 	if r.CentralDB, err = open(ctx, cfg.CentralDatabaseURL); err != nil {
 		return nil, fmt.Errorf("central database: %w", err)

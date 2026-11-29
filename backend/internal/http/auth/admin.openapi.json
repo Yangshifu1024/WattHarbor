@@ -2541,6 +2541,7 @@
           {
             "name": "import_id",
             "in": "path",
+            "description": "使用创建任务时的原始 UUID，支持 32 位紧凑格式和 36 位连字符格式。",
             "required": true,
             "schema": {
               "type": "string"

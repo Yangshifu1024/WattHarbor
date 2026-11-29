@@ -4,53 +4,71 @@
 
 ## 配置
 
-以 [config.go](../backend/internal/platform/config/config.go)、Compose 和前端构建配置为准。开发 Compose 提供本地值；生产从 `.env` 和显式环境传入。密钥、私钥和真实配置不提交。
+应用参数以 [Gateway](../backend/rust/apps/gateway/src/main.rs)、[Central](../backend/rust/apps/central/src/server.rs)、Compose 和前端构建配置为准。开发 Compose 提供本地值；生产从 `.env` 和显式环境传入。密钥、私钥和真实配置不提交。
 
 | 变量 | 使用方及规则 |
 | --- | --- |
-| `DATABASE_URL` | 应用的设备库 URL；单库迁移使用此变量 |
+| `DATABASE_URL` | `central migrate --schema unified` 使用的单库维护账号 URL |
 | `DATABASE_URL_CENTRAL`、`DATABASE_URL_GATEWAY`、`DATABASE_URL_WORKER` | 角色数据库连接。生产指向同一个 `wattharbor` 单库，开发分别指向三库 |
-| `APP_UNIFIED_DATABASE` | 生产设为 `true`，使用单库中独立的设备 Outbox；三库模式为 `false` |
-| `APP_HTTP_ADDR`、`DC589_ADDR` | 单体 HTTP 和设备 TCP 监听，默认 `:8080`、`:9100` |
+| `APP_UNIFIED_DATABASE` | Gateway 连接单库时设为 `true`，使用独立设备 Outbox。三库模式用 `false` |
+| `APP_HTTP_ADDR`、`DC589_ADDR` | Central HTTP 和 Gateway 设备 TCP 监听，默认 `:8080`、`:9100` |
+| `CENTRAL_INTERNAL_ADDR`、`GATEWAY_INTERNAL_ADDR` | 内部 HTTP 监听，部署使用 8081、8082 |
+| `CENTRAL_INTERNAL_URL`、`GATEWAY_REMOTE_URL` | 分别为 Gateway 调用 Central、Central 调用 Gateway 的内部根地址 |
+| `MYSQL_CA_PATH`、`MYSQL_TLS_DIR` | Rust 客户端校验证书的 CA 文件、生产 MySQL 服务端证书目录 |
+| `DB_MAX_OPEN_CONNS` | 每个 SQLx 池的最大连接数，默认 20，同库的 Central 和 Worker 共享连接池 |
 | `REDIS_CACHE_URL`、`REDIS_STREAM_URL` | 分别用于会话缓存和事件流 |
 | `DB_PASSWORD`、`DB_APP_PASSWORD` | MySQL 维护账号和应用运行账号密码 |
 | `JWT_SECRET` | 用户与后台会话签名，至少 32 字节 |
-| `SERVICE_TOKEN` | 进程内接口共享令牌 |
+| `SERVICE_TOKEN` | 内部 HTTP 共享令牌 |
 | `DEVICE_MAX_CONNECTIONS` | gateway，正整数，默认 10000 |
-| `GATEWAY_DEBUG_HEARTBEAT` | gateway 心跳日志，默认 false；开发 Compose 固定 true |
-| `ADMIN_BOOTSTRAP_USER`、`ADMIN_BOOTSTRAP_PASSWORD` | 仅 admin，空后台账号表的引导凭证 |
-| `ADMIN_TRUSTED_PROXIES` | 仅 admin，逗号分隔的可信代理 IP／CIDR；默认空，非法值在路由装配时阻止启动。开发直连保留空值 |
-| `ADMIN_PROXY_SUBNET`、`CADDY_ADMIN_PROXY_IP` | 生产 Compose 的专用代理网段及 Caddy 固定 IPv4，默认 `172.30.82.0/24` 与 `172.30.82.2`；后台仅信任这个单一地址 |
-| `LOGIN_MODE` | 仅 user，默认 `wechat`；`development` 要求模拟支付 |
-| `WECHAT_APPID`、`WECHAT_SECRET` | AppID 为 user / central 必填；Secret 仅 user 登录与手机号授权使用 |
-| `PAYMENT_MODE` | user / central，`disabled/simulation/wechat_direct`，默认 disabled；生产 Compose 显式注入 |
-| `WECHAT_MCH_ID`、`WECHAT_CERT_SERIAL`、`WECHAT_APIV3_KEY` | user / central 的微信直连商户 ID、证书序列号及 32 字节 API v3 密钥 |
+| `ADMIN_BOOTSTRAP_USER`、`ADMIN_BOOTSTRAP_PASSWORD` | Central 的空后台账号表的引导凭证 |
+| `ADMIN_TRUSTED_PROXIES` | Central 的逗号分隔的可信代理 IP／CIDR；默认空，非法值在路由装配时阻止启动。开发直连保留空值 |
+| `ADMIN_PROXY_SUBNET`、`ADMIN_PROXY_DYNAMIC_RANGE`、`CADDY_ADMIN_PROXY_IP` | 生产 Compose 的专用代理网段及 Caddy 固定 IPv4，默认 `172.30.82.0/24`、`172.30.82.128/25` 与 `172.30.82.2`；后台仅信任这个单一地址 |
+| `LOGIN_MODE` | Central 默认 `wechat`；`development` 要求模拟支付 |
+| `WECHAT_APPID`、`WECHAT_SECRET` | AppID 用于 Central 的登录或支付，Secret 用于微信登录与手机号授权 |
+| `PAYMENT_MODE` | Central 的`disabled/simulation/wechat_direct`，默认 disabled；生产 Compose 显式注入 |
+| `WECHAT_MCH_ID`、`WECHAT_CERT_SERIAL`、`WECHAT_APIV3_KEY` | Central 的微信直连商户 ID、证书序列号及 32 字节 API v3 密钥 |
 | `WECHAT_PRIVATE_KEY_PATH`、`WECHAT_NOTIFY_URL` | 应用容器内私钥路径及对外支付回调地址；路径变量不代替私钥挂载 |
 | `REGULATORY_MODE` | 预留模板／Compose 变量；当前 config 与 worker 不读取，修改值不会启用监管任务 |
 | `REGULATORY_ENDPOINT`、`REGULATORY_SIGNING_SECRET` | 预留对接参数；当前 worker 未装配发送适配器，尚无已接线的平台字段、签名或响应契约 |
-| `EXPORT_DIR` | admin 导出目录，生产已配置持久卷 |
+| `EXPORT_DIR`、`WEB_ROOT` | Central 的导出目录与部署前端目录，生产导出使用原持久卷 |
 | `VITE_API_BASE` | 后台 API 地址，构建时使用 |
 | `TARO_APP_API_BASE` | 用户 API 前缀，默认 `/api/v1`；微信发布需绝对 HTTPS 地址 |
 | `TARO_APP_LOGIN_MODE` | 用户构建登录模式，默认 wechat |
-| `DEV_API_PROXY_TARGET` | 后台和 H5 的开发代理均指向单体 HTTP |
+| `DEV_API_PROXY_TARGET` | 后台和 H5 的开发代理均指向 Central HTTP |
 
 `.env.example` 还含未被当前实现或根 Compose 消费的 `TAG`、`ADMIN_BOOTSTRAP_PHONE`、`WECHAT_REFUND_NOTIFY_URL`、`WECHAT_CUSTOMER_SERVICE_CORP_ID`、`OTEL_EXPORTER_OTLP_ENDPOINT`、`DEFAULT_TIME_OF_USE_JSON`，修改这些值不会启用相应功能。
 
-## 单体部署
+## Gateway 与 Central 部署
 
-开发和生产均运行 `app`，对应单体命令 `wattharbor`。生产 [compose.prod.yaml](../deploy/compose.prod.yaml) 构建内嵌后台与 H5 的镜像。复制 `.env.example` 为 `.env`，配置数据库维护和运行密码、独立 Redis 密码、JWT、服务令牌、微信配置及公开域名。可选的 `ADMIN_BOOTSTRAP_USER` 和 `ADMIN_BOOTSTRAP_PASSWORD` 用于空库首次创建后台管理员。
+[生产 Compose](../deploy/compose.prod.yaml) 启动 Central 与 Gateway。Central 提供公开 API、后台与 H5、业务任务和内网接口。Gateway 监听 DC589 TCP 并提供内网接口。Simulator 供开发和验收单独运行。
+
+复制 `.env.example` 为 `.env`，配置凭据、域名与 `MYSQL_TLS_DIR`。在该目录放置 `ca.pem`、`server-cert.pem`、`server-key.pem`。证书须包含 DNS 名 `mysql` 并由指定 CA 签发。MySQL 镜像内的 `mysql` 用户须能访问该目录并读取私钥。Central、Gateway 和迁移容器只读挂载 CA，各自验证证书与主机名。
 
 ```sh
 node scripts/ops/check-deploy.mjs
 docker compose --env-file .env -f deploy/compose.prod.yaml up -d --build --wait
-docker compose --env-file .env -f deploy/compose.prod.yaml exec app wget -qO- http://127.0.0.1:8080/health/ready
+docker compose --env-file .env -f deploy/compose.prod.yaml exec central wget -qO- http://127.0.0.1:8080/health/ready
+docker compose --env-file .env -f deploy/compose.prod.yaml exec gateway wget -qO- http://127.0.0.1:8082/health/ready
 ```
 
-MySQL 就绪后，Goose 初始化 `wattharbor` 单库，随后配置运行账号。MySQL、运行账号配置和 Redis 就绪后，应用装配模块，绑定 HTTP 与 DC589 TCP 并启动后台任务。首次成功完成同步轮次且依赖检查通过后，`/health/ready` 返回 200。收到 SIGTERM 时先停止接收 HTTP 请求与设备连接，等待已接收请求后关闭设备会话和后台任务。应用关停上限为 15 秒，Compose 留出 20 秒。
+MySQL 就绪后由 `central migrate` 初始化或更新 `wattharbor`，继续写原 Goose 版本表。运行账号通过本地 MySQL socket 配置。Central 首次成功完成同步且依赖可用后进入就绪状态，Caddy 随后开始代理。收到 SIGTERM 时，各应用停止接收新连接，等待已受理操作与业务任务结清，再关闭资源。Compose 停止宽限期为 20 秒。
 
-Caddy 代理后台、H5、用户 API 和公开通知。默认固定代理地址为 `172.30.82.2`，调整时同时设置 `ADMIN_PROXY_SUBNET` 与 `CADDY_ADMIN_PROXY_IP`。内网从 `/metrics/{admin,user,central,gateway,worker}` 抓取各角色指标，前缀为 `wattharbor_`。配置检查核对数据库、Redis、网络及 Caddy 分流，并在临时容器中验证 Caddy 配置。从仓库根目录运行 `COMPOSE_ENV_FILES=.env.example node scripts/ops/check-deploy.mjs --config-only` 可用示例配置检查结构。
+Caddy 代理后台、H5、用户 API 和公开通知。固定代理地址默认 `172.30.82.2`，调整时同步修改网段、动态分配区间与固定地址。动态区间排除 Caddy 固定地址。Caddy 的入口白名单排除内部接口与指标。边界配置检查可用示例环境运行。
 
-开发项目沿用 `wattharbor-dev` 和已有三库数据卷。`dev-up` 会移除该 Compose 项目的旧进程容器并保留数据卷。生产项目保留既有单体项目名 `wattharbor-monolith` 及其数据卷。从旧生产拓扑切换前，需停旧 Go 进程，核对备份、数据卷、应用运行账号和 Redis Stream。已有三库可用 `node tasks.mjs build wattharbor` 构建单体，配置原三库 URL 运行，其中 `DATABASE_URL` 指向 gateway 库，`APP_UNIFIED_DATABASE=false`。需要合库时先在备份环境核对业务表、两路 Outbox 和 Redis Stream。
+```sh
+COMPOSE_ENV_FILES=.env.example node scripts/ops/check-deploy.mjs --config-only
+```
+
+镜像用 Cargo 锁定后端依赖和 npm 锁文件构建前端。需要组织 CA 的构建机可使用 BuildKit secret `registry_ca` 注入 CA 文件，再通过 Compose 启动已构建的镜像。
+
+开发保留 `wattharbor-dev`、原三库与持久卷，首次启动由 `mysql-tls` 创建开发证书。生产保留项目名 `wattharbor-monolith`、原 MySQL、Redis Stream、导出及 Caddy 数据卷。
+
+### 切换与回滚
+
+1. 在独立环境验收新镜像，核对 Go 版本、备份、Goose 版本、原数据卷名、数据库运行账号和 Redis Stream。三库现网可按原 DSN 独立启动两个应用。合库另行演练。
+2. 在维护窗口记录待处理订单、设备命令、退款及 Outbox 水位。停止旧 Go 应用及任务，再启用同一项目下的 Rust 容器。确认 API、设备连接、已受理任务和资金状态后恢复流量。
+3. 需要回滚时先停止 Central 与 Gateway 及其写入，使用切换前版本的 Compose、Caddy 配置和镜像恢复 Go 应用，同时沿用原项目名、数据卷和凭据。重放前核对已发生的支付、退款与设备动作，复用原业务号。数据库归档恢复按独立的数据故障流程执行。
 
 ### 微信小程序与支付上线申请
 
@@ -87,7 +105,7 @@ Caddy 代理后台、H5、用户 API 和公开通知。默认固定代理地址�
 | 正式域名、ICP 备案和 HTTPS | API 域名及管理权限、域名 ICP 备案信息、DNS 配置和有效 HTTPS 证书。需要新办域名备案时，按接入服务商要求提供主体、负责人及域名证明等材料。记录 `request` 合法域名、API 地址和支付回调完整地址。 | 网站域名备案、公众平台合法域名配置和生产反代。小程序备案编号和 API 域名备案信息分别留存。[小程序网络要求](https://developers.weixin.qq.com/miniprogram/dev/framework/ability/network.html) |
 | 隐私、接口权限与收费展示 | 用户隐私保护指引、实际收集信息和用途说明、定位接口申请所需的场景说明、手机号快速验证额度。准备充电电价、服务费、计费规则和退款说明页面。 | 隐私配置、能力开通及提审。按实际使用的定位、手机号能力填写。[用户隐私保护](https://developers.weixin.qq.com/miniprogram/dev/framework/user-privacy) · [定位接口](https://developers.weixin.qq.com/miniprogram/dev/api/location/wx.getLocation.html) · [手机号验证](https://developers.weixin.qq.com/miniprogram/dev/framework/open-ability/getPhoneNumber.html) · [充电收费通知](https://www.ndrc.gov.cn/xwdt/tzgg/202406/t20240620_1391225.html) |
 | 支付开通及绑定记录 | 直连商户号、商户签约结果、JSAPI 已开通状态及商户号与正式 AppID 的绑定记录。 | 支付接入验收。签约和权限状态从商户平台核对。[JSAPI 权限申请](https://pay.wechatpay.cn/doc/v3/merchant/4012791895) · [AppID 绑定](https://pay.wechatpay.cn/doc/v3/merchant/4013287010) |
-| 部署凭据 | 小程序 AppSecret、商户 API 证书序列号及对应私钥、32 字节 APIv3 密钥、商户侧已启用的验签模式。现有实现使用平台证书验签，SDK 下载平台证书。 | 仅用于服务端部署和验签。通过受控渠道交付，工单和文档只记录配置项及核验结果。[本项目部署配置](#微信直连支付) · [证书与密钥说明](https://pay.wechatpay.cn/doc/v3/merchant/4024350132) |
+| 部署凭据 | 小程序 AppSecret、商户 API 证书序列号及对应私钥、32 字节 APIv3 密钥、商户侧已启用的验签模式。现有实现使用平台证书验签，Central 下载平台证书。 | 仅用于服务端部署和验签。通过受控渠道交付，工单和文档只记录配置项及核验结果。[本项目部署配置](#微信直连支付) · [证书与密钥说明](https://pay.wechatpay.cn/doc/v3/merchant/4024350132) |
 | 体验版及提审测试资料 | 正式 AppID 对应的 `weapp` 构建和体验版、审核可访问的测试环境、测试站点及端口、测试二维码、操作说明，以及提交页面要求的测试账号。留存实机小额付款、差额原路退款和商户账单的验收记录。 | 提审及上线验收。测试资料要覆盖实际公开的服务路径。[提审与发布](https://developers.weixin.qq.com/miniprogram/introduction) · [上线验收](#上线验收) |
 
 ### 微信直连支付
@@ -96,7 +114,7 @@ Caddy 代理后台、H5、用户 API 和公开通知。默认固定代理地址�
 
 ```yaml
 services:
-  app:
+  central:
     volumes:
       - /etc/wattharbor/wechat-merchant.pem:/run/secrets/wechat-merchant.pem:ro
 ```
@@ -110,7 +128,7 @@ services:
 | 付款通知 | `WECHAT_NOTIFY_URL` 填公网 HTTPS 全路径，例如 `https://charge.example.com/api/v1/public/payments/wechat/callback`。确认反代可接收微信的 `POST`，回调处理不需要用户登录，按渠道签名验签及解密。当前退款通过原退款号查询确认，`WECHAT_REFUND_NOTIFY_URL` 为预留配置。 |
 | 小程序构建 | 从 `frontend/miniprogram` 执行 `npm ci`，设置 `TARO_APP_LOGIN_MODE=wechat` 和 `TARO_APP_API_BASE=https://charge.example.com/api/v1` 后执行 `npm run build:weapp`。在微信开发者工具用正式 AppID 导入 `dist/weapp`。公众平台的 `request` 合法域名登记 `https://charge.example.com`。真机体验关闭跳过域名和证书校验的调试选项。 |
 
-新申请商户默认使用微信支付公钥。[当前 SDK 装配](../backend/internal/payment/channel_wechat.go) 从微信支付下载平台证书，用于验签 API 响应和回调。接入前让商户管理员核对「API 安全」中的实际模式。沿用现有代码时，按微信指引确认同一商户号下的其他系统已停用公钥模式，再切换到平台证书。商户须跟踪证书到期日并安排轮换。如需保留公钥模式，须先改造并验证响应及通知验签。商户证书序列号与微信支付公钥 ID 分属不同凭据。[官方切换指引](https://pay.wechatpay.cn/doc/v3/merchant/4015419357) · [小程序下单](https://pay.wechatpay.cn/doc/v3/merchant/4012791897)
+新申请商户默认使用微信支付公钥。[Central 微信支付实现](../backend/rust/apps/central/src/payment_channel/wechat.rs) 从微信支付下载平台证书，用于验签 API 响应和回调。接入前让商户管理员核对「API 安全」中的实际模式。沿用现有代码时，按微信指引确认同一商户号下的其他系统已停用公钥模式，再切换到平台证书。商户须跟踪证书到期日并安排轮换。如需保留公钥模式，须先改造并验证响应及通知验签。商户证书序列号与微信支付公钥 ID 分属不同凭据。[官方切换指引](https://pay.wechatpay.cn/doc/v3/merchant/4015419357) · [小程序下单](https://pay.wechatpay.cn/doc/v3/merchant/4012791897)
 
 用体验版和真实商户做小额闭环。核对微信登录、扫码选端口、付款取消、付款后服务端确认、设备启动、结束计费、预付款差额原路退回、商户账单和实际到账。付款界面返回成功后仍需等待服务端确认。复核重复通知不重复入账，退款处理中按原退款号核实。钱包若纳入已确认的发布范围，另验充值到账及按原充值单退回。
 
@@ -118,7 +136,7 @@ services:
 
 验证公网 HTTPS、内部 API 隔离、真实登录和手机号授权、真实商户支付及重复回调、原路退款、实机启动及未知结果、停机、断线恢复、刷卡重复行为、最终计量、权限、审计、故障告警、外部投递及备份恢复。模拟链路不能代替真实资金或实机验证。
 
-REGULATORY_* 当前仅为预留变量，config 与 worker 未消费，设置 http 也不会启动监管投递。仓库保留可复用的发送适配器；目标平台的字段、签名、认证、响应与任务装配尚未接线。没有外部合规认证或可据此保证的 SLA、RPO、RTO。
+REGULATORY_* 当前仅为预留变量，Central 未消费，设置 http 也不会启动监管投递。仓库保留可复用的发送适配器；目标平台的字段、签名、认证、响应与任务装配尚未接线。没有外部合规认证或可据此保证的 SLA、RPO、RTO。
 
 
 ## 数据库
@@ -131,13 +149,14 @@ REGULATORY_* 当前仅为预留变量，config 与 worker 未消费，设置 htt
 
 另有各库的 Goose 版本表。表和字段 COMMENT 描述职责、单位、状态、快照及幂等用途。部分表按月分区，查询、更新及唯一性检查须使用实际联合键。表存在不表示对应功能已在主程序接线。
 
-初始化空库需配置 `DATABASE_URL_GATEWAY`、`DATABASE_URL_CENTRAL`、`DATABASE_URL_WORKER`，然后执行：
+初始化空库需配置 `MYSQL_CA_PATH`、`DATABASE_URL_GATEWAY`、`DATABASE_URL_CENTRAL`、`DATABASE_URL_WORKER`，然后执行：
 
 ```sh
-go run ./cmd/migrate -schema all
+node tasks.mjs build central
+./bin/central migrate --schema all
 ```
 
-MySQL init 脚本仅在空数据卷创建三库和授权，表由 Goose 初始化。项目尚未发布，初始化定义和已登记的增量按现有版本顺序执行，发布前结构调整直接修改相应定义，不新增发布前递增迁移，也不自动建表。已执行版本不会因文件修改重新应用；既有数据需要兼容迁移，不能只删除 Goose 版本表。MySQL DDL 无事务回滚。
+MySQL init 脚本仅在空数据卷创建三库和授权，表由 `central migrate` 初始化，版本保存到原 Goose 表。项目尚未发布，初始化定义和已登记的增量按现有版本顺序执行，发布前结构调整直接修改相应定义，不新增发布前递增迁移，也不自动建表。已执行版本不会因文件修改重新应用；既有数据需要兼容迁移，不能只删除 Goose 版本表。MySQL DDL 无事务回滚。
 
 本次设计兼容更新使用 [upgrade-design.mjs](../scripts/db/upgrade-design.mjs)，仅连接本项目开发编排。先执行无参数预检，再停止业务写入，以 `--apply` 备份至 `.tmp/db-design-backups/` 并补字段、索引与约束。工具发现有效身份冲突、非法金额或月首归一后的唯一键碰撞即停止，不删除或合并数据，也不修改 Goose 版本。DDL 中断后可重复执行补齐缺项；生产数据先在恢复副本验证，再按变更窗口执行经过审核的同等 DDL。
 
@@ -197,6 +216,8 @@ node scripts/dev/prepare.mjs
 
 ## 备份与恢复
 
+指定 `MYSQL_CLIENT_CONTAINER` 时，备份和恢复通过目标容器的 MySQL socket 连接。
+
 [backup.mjs](../scripts/db/backup.mjs) 和 [restore.mjs](../scripts/db/restore.mjs) 使用 Node.js 24 与 MySQL CLI。先创建输出目录。指定 `MYSQL_CLIENT_CONTAINER` 时使用容器客户端，凭据通过 `MYSQL_PWD` 传入。直连可配置 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_USER` 和 `MYSQL_PWD`。生产数据库端口保持在 Docker 内网。
 
 ```bash
@@ -212,13 +233,13 @@ node scripts/db/backup.mjs --unified .tmp/backups
 RESTORE_CONFIRM=wattharbor node scripts/db/restore.mjs "$BACKUP_ARCHIVE"
 ```
 
-恢复后核对 Goose 版本、业务数据和运行权限，再用相应 Compose 配置启动 `app`。生产使用 `migrate -schema unified`，三库使用 `migrate -schema all`。
+恢复后核对 Goose 版本、业务数据和运行权限，再启动 Central 与 Gateway。生产使用 `central migrate --schema unified`，三库使用 `central migrate --schema all`。
 
 ## 监控与故障定位
 
-单体提供 `/health/live`、`/health/ready` 和 `/metrics/{role}`。live 检查进程，ready 核对依赖和同步状态。HTTP 指标按已注册路由统计，不能作为 TCP 连接数或设备在线率。
+Gateway 与 Central 提供 `/health/live`、`/health/ready` 和 `/metrics`。Gateway 的 TCP 连接指标包含尚未注册的连接。Central 的旧角色指标路径复用同一采集器。每个应用采集一次以避免重复系列。
 
-每池增加 `wattharbor_db_open_connections/in_use_connections/idle_connections/max_open_connections`，以及 `wait_total/wait_seconds_total/max_idle_closed_total/max_idle_time_closed_total/max_lifetime_closed_total` 累计指标。标签仅固定 `service/schema`；等待持续增长时结合在用数、慢查询和锁等待诊断。所有新 MySQL 物理会话显式设置 UTC 和严格 SQL 模式，避免宿主机时区影响数据库时间。
+连接池指标包括 `wattharbor_db_open_connections`、`wattharbor_db_in_use_connections`、`wattharbor_db_idle_connections` 和 `wattharbor_db_max_open_connections`。HTTP 指标使用注册的路由模板。所有新 MySQL 会话设置 UTC 和严格 SQL 模式。
 
 | 现象 | 核对项 |
 | --- | --- |
@@ -233,7 +254,9 @@ RESTORE_CONFIRM=wattharbor node scripts/db/restore.mjs "$BACKUP_ARCHIVE"
 
 ## 模拟器操作
 
-编号为 16 位十进制数字，须与后台 DC589 设备一致。默认两端口，`-Ports` 支持 1～20，须与后台端口数一致。各实例使用独立编号、控制端口和状态文件。
+运行 `node tasks.mjs build simulator` 构建模拟器，Windows 使用相应的 `.exe`。
+
+编号为 16 位十进制数字，须与后台 DC589 设备一致。默认两端口，`--ports` 支持 1～20，须与后台端口数一致。各实例使用独立编号、控制端口和状态文件。
 
 TUI 支持调功率、插拔、刷卡与移卡、余额查询、设备参数、故障、温度、电压、烟雾、校时、断线重连和重启。`Tab` 切页，`m` 打开操作菜单，方向键选择，`Enter` 提交，`Esc` 返回，`q` 退出。卡持续贴住只触发一次刷卡事件，再次刷卡前需移卡。状态文件保存进行中的充电和待确认报告，支持进程重启恢复。
 
@@ -242,24 +265,24 @@ TUI 的启动信息、控制服务日志与设备通信日志统一显示在“�
 无界面运行及控制示例：
 
 ```powershell
-go run ./cmd/simulator-dc589 -board-id 5348240514082652 -ports 2 -tui=false -control 127.0.0.1:9190 -state-file .tmp/simulator-headless.json
+./bin/simulator --board-id 5348240514082652 --ports 2 --control 127.0.0.1:9190 --state-file .tmp/simulator-headless.json
 Invoke-RestMethod http://127.0.0.1:9190/state
 Invoke-RestMethod http://127.0.0.1:9190/events -Method Post -ContentType application/json -Body '{"type":"power","port":1,"power_deciwatts":2500}'
 ```
 
-控制接口只允许 loopback 监听。`power_deciwatts=2500` 表示 250 W；刷卡使用 `{"type":"card","port":1,"card":100001}`，移卡使用 `{"type":"remove-card","port":1}`。完整事件字段见 [Input](../backend/internal/gateway/simulator/dc589/behavior.go)，场景和参数见 `go run ./cmd/simulator-dc589 -h`。
+控制接口只允许 loopback 监听。`power_deciwatts=2500` 表示 250 W；刷卡使用 `{"type":"card","port":1,"card":100001}`，移卡使用 `{"type":"remove-card","port":1}`。完整事件字段见 [Rust 模拟器](../backend/rust/apps/simulator/src/dc589/)，场景和参数见 `./bin/simulator --help`。
 
 充电心跳 15 秒，空闲心跳 60 秒，网关读超时为相应周期的三倍。模拟器每秒更新计量。当前使用通用五档参数，不支持特殊双口八档扩展、心跳分片合并和 OTA；完整协议规范仍保留这些内容。
 
 ## 全链路场景验收
 
-本节是把充电、计量、计费与退款主流程做成可重复验收的操作清单。验收对象是开发栈的单体应用和宿主机 TCP 模拟器；模拟支付与模拟器结果不构成真实微信商户、实机设备或监管投递的验收，这些仍须按 [上线验收](#上线验收) 的外部条件单独执行。
+本节是把充电、计量、计费与退款主流程做成可重复验收的操作清单。验收对象是开发栈的 Gateway、Central 和宿主机 TCP 模拟器；模拟支付与模拟器结果不构成真实微信商户、实机设备或监管投递的验收，这些仍须按 [上线验收](#上线验收) 的外部条件单独执行。
 
 ### 环境准备
 
-1. 一键启动：`node tasks.mjs dev-up` 启动开发栈（`deploy/compose.dev.yaml`），再执行 `node scripts/dev/prepare.mjs` 建立厂商、站点、两台设备与方案。单体 HTTP 8080 与设备 TCP 9100 映射到宿主机环回地址。
+1. 一键启动：`node tasks.mjs dev-up` 启动开发栈（`deploy/compose.dev.yaml`），再执行 `node scripts/dev/prepare.mjs` 建立厂商、站点、两台设备与方案。Central HTTP 8080 与 Gateway TCP 9100 映射到宿主机环回地址。
 2. 场景断言直接落在开发库，统一取库中最新一笔订单。注意集成测试的显式高位主键会把 `central_db.charge_order` 自增抬到超出 16 位十进制 BCD 编码的范围，gateway 启动受理随之持续返回 409（业务码 2000）；这不是业务缺陷，用 `node scripts/db/reset-dev.mjs --reset-development-data` 重建开发数据即消失。
-3. 模拟器经真实 TCP 9100 接入宿主机映射端口，场景用 `-scenario` 选择（`by-energy`、`by-time`、`stop-on-command`、`reject-start`、`fault`、`silent`、`reconnect`），运行中调功率、插拔、刷卡见上一节控制接口。注意 `-power` 等功率参数单位是分瓦：`1500` 是 150 W，不是 1500 W。
+3. 模拟器经真实 TCP 9100 接入宿主机映射端口，场景用 `-scenario` 选择（`by-energy`、`by-time`、`stop-on-command`、`reject-start`、`fault`、`silent`、`reconnect`），运行中调功率、插拔、刷卡见上一节控制接口。注意 `--power` 等功率参数单位是分瓦：`1500` 是 150 W，不是 1500 W。
 4. 部分场景需要把站点生效方案换成特定模式（如 s4 的 10 分金额套餐），`scenarios.mjs budget` 已自动化该步骤；其余模式切换经后台执行，应用走乐观锁，`expected_version` 须读站点当前生效版本。
 
 ### 场景矩阵
@@ -274,7 +297,7 @@ Invoke-RestMethod http://127.0.0.1:9190/events -Method Post -ContentType applica
 | 4 | 预算封顶 | 小额金额套餐加高功率持续充电 | `charge_billing_cutoff` 落 `budget_exhausted`；电费加服务费精确等于套餐价；无人工复核 |
 | 5 | 掉电零功率 | 拔出或 `fault` 后等待满一分钟 | 截止原因 `automatic_stop`；电量为零全额退；不把断线当零功率提前停机 |
 | 6 | 刷卡全流程 | 绑卡、刷卡首购、移卡重刷续购、**不移开重复上报**、用户停机 | 扣款、累计时长、操作凭据同事务；**不移开的第二次上报不产生第二笔扣款**；停机后结算与余额退款到账 |
-| 7 | 单体中断恢复 | 充电中停止应用，启动后等待设备重连并发起停机 | 中断期间订单和设备占用保留；重连后停机、回执与计费完成 |
+| 7 | Gateway 中断恢复 | 充电中停止应用，启动后等待设备重连并发起停机 | 中断期间订单和设备占用保留；重连后停机、回执与计费完成 |
 | 8 | 断线重连 | `reconnect` 场景断网后恢复 | 恢复后证据连续，不因缺口误判零功率停机 |
 
 **场景 6 含一票否决项**：[ADR-0001](adr/0001-card-swipe-duplicate-report.md) 记录平台有意不引入服务端去重，代价是「同一张卡不移开而被重复上报」只能由设备侧保证不发生。该条因此是上线前的阻断条件：向模拟器控制口连发两次 `{"type":"card","port":<端口>,"card":<同一卡号>}` 且中间不发 `remove-card`，**第二笔不得产生扣款**。该断言不通过即视为阻断上线，不接受「最终余额相符」这类近似豁免——重复扣款会先发生，再被别的路径掩盖。
@@ -308,15 +331,15 @@ SELECT event FROM central_db.charge_event_log ORDER BY id;         -- payment_co
 | 场景 | 模拟器启动命令 |
 | --- | --- |
 | budget | 无需启动模拟器，只经后台应用方案 |
-| s1 | `go run ./cmd/simulator-dc589 -scenario by-time -board-id 5348240514082652` |
-| s2 | `go run ./cmd/simulator-dc589 -scenario stop-on-command -board-id 5348240514082652` |
-| s3 | `go run ./cmd/simulator-dc589 -scenario reject-start -board-id 5348240514082652` |
-| s4 | `go run ./cmd/simulator-dc589 -scenario stop-on-command -board-id 5348240514082652` |
-| s5 | `go run ./cmd/simulator-dc589 -scenario stop-on-command -board-id 5348240514082652` |
-| s7 | `go run ./cmd/simulator-dc589 -scenario stop-on-command -board-id 5348240514082652` |
-| s8 | `go run ./cmd/simulator-dc589 -scenario reconnect -board-id 5348240514082652` |
+| s1 | `./bin/simulator --scenario by-time --board-id 5348240514082652` |
+| s2 | `./bin/simulator --scenario stop-on-command --board-id 5348240514082652` |
+| s3 | `./bin/simulator --scenario reject-start --board-id 5348240514082652` |
+| s4 | `./bin/simulator --scenario stop-on-command --board-id 5348240514082652` |
+| s5 | `./bin/simulator --scenario stop-on-command --board-id 5348240514082652` |
+| s7 | `./bin/simulator --scenario stop-on-command --board-id 5348240514082652` |
+| s8 | `./bin/simulator --scenario reconnect --board-id 5348240514082652` |
 
-s1、s2、s4、s5、s7 共用 `stop-on-command`，差异全在驱动步骤：s2 调用户端停机，s4 起充后把功率推到 1500 W（`power_deciwatts: 15000`）尽快耗尽 10 分预算，s5 发 `unplug`，s7 请求停机前先中断并重启单体，等待设备重连。`-power` 只决定起充前的初始功率，默认 150 W 通常无需覆盖。
+s2、s4、s5、s7 共用 `stop-on-command`，差异全在驱动步骤：s2 调用户端停机，s4 起充后把功率推到 1500 W（`power_deciwatts: 15000`）尽快耗尽 10 分预算，s5 发 `unplug`，s7 请求停机前先中断并重启 Gateway，等待设备重连。`--power` 只决定起充前的初始功率，默认 150 W 通常无需覆盖。
 
 s5 起充后由驱动向模拟器控制口发 `unplug`（即拔枪，端口不再连接）模拟掉电，模拟器保持会话，平台才会在连续一分钟零功率后执行自动停机并落 `automatic_stop` 截止点。这里不能用 `-scenario fault`：`fault` 在起充后按 `-fault-after`（默认 5 秒）主动上报故障，设备自行结束充电并上报 `charge_ended`，而 `AutoStopper` 只处理仍处于 `charging` 的订单，于是不会出现 `automatic_stop`，表现为 s5 断言失败。矩阵场景 5 的「拔出或 `fault` 后等待满一分钟」是手工验收口径，脚本化路径固定为「`stop-on-command` 加驱动发 `unplug`」；`fault` 用于验证设备主动报故障的另一条路径。
 

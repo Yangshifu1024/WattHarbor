@@ -68,7 +68,7 @@ func TestInitializationFailureClosesEveryOpenedDatabase(t *testing.T) {
 				return database{SQL: pool}, nil
 			}
 			cfg := config.Worker{GatewayDatabaseURL: "gateway", CentralDatabaseURL: "central", DatabaseURL: "worker", RedisStreamURL: "invalid-redis-url"}
-			r, err := openResourcesWithDatabase(context.Background(), cfg, open)
+			r, err := openResourcesWithDatabase(context.Background(), cfg, false, open)
 			if err == nil || r != nil {
 				t.Fatalf("want initialization failure, got %v %v", r, err)
 			}
@@ -87,5 +87,19 @@ func TestInitializationFailureClosesEveryOpenedDatabase(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRemoteGatewayDoesNotOpenGatewayPublisherDatabase 验证远端模式跳过设备发布所需的数据库。
+func TestRemoteGatewayDoesNotOpenGatewayPublisherDatabase(t *testing.T) {
+	failure := errors.New("stop before opening any database")
+	cfg := config.Worker{GatewayDatabaseURL: "gateway", CentralDatabaseURL: "central"}
+	var urls []string
+	_, err := openResourcesWithDatabase(t.Context(), cfg, true, func(_ context.Context, url string) (database, error) {
+		urls = append(urls, url)
+		return database{}, failure
+	})
+	if !errors.Is(err, failure) || !reflect.DeepEqual(urls, []string{"central"}) {
+		t.Fatalf("远端模式连接顺序 = %v，错误 = %v", urls, err)
 	}
 }

@@ -14,7 +14,7 @@
 
     @public path / /admin /admin/* /h5 /h5/* /api/v1/admin/* /api/v1/user/* /api/v1/public/*
     handle @public {
-        reverse_proxy app:8080
+        reverse_proxy central:8080
     }
     handle {
         respond 404

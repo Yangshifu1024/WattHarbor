@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # 单体部署复用五个服务的业务边界
@@ -10,4 +10,4 @@ status: accepted
 
 单体共享进程故障范围。运行异常需要整进程恢复，所以端口绑定、依赖检查、任务停止和数据库资源释放都由单体入口统一管理。开发保留三库和原有数据卷，生产默认初始化单库。
 
-启动、配置和切换命令见 [单体部署](../operations.md#单体部署)。
+此决策由 [ADR 0004](0004-rust-gateway-central-deployment.md) 取代。

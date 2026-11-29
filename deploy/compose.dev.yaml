@@ -1,27 +1,32 @@
-# 本地开发栈：单体 Go 应用在 /workspace/backend 编译并运行。
-# 宿主机相对路径以 deploy/ 为起点，.. 表示仓库根。
-# 启动保留数据；重建数据库使用 scripts/db/reset-dev.mjs。
+# 本地开发栈沿用原项目名、三库及持久数据卷。
 name: wattharbor-dev
 
-x-go: &go
-  image: golang:1.27
-  working_dir: /workspace/backend
+x-rust: &rust
+  image: wattharbor:rust-dev
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile.rust
+    target: runtime
   init: true
   volumes:
-    - ..:/workspace
-    - go-modules:/go/pkg/mod
-    - go-build:/root/.cache/go-build
-  environment: &go-env
-    TZ: Asia/Shanghai
-    DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-20}
-    DB_MAX_IDLE_CONNS: ${DB_MAX_IDLE_CONNS:-5}
-    DB_CONN_MAX_LIFETIME: ${DB_CONN_MAX_LIFETIME:-30m}
-    DB_CONN_MAX_IDLE_TIME: ${DB_CONN_MAX_IDLE_TIME:-5m}
-    GOTOOLCHAIN: auto
-    # 使用 goproxy.cn 下载 Go 依赖；可按开发环境调整代理。
-    GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
+    - mysql-tls:/run/wattharbor/mysql-tls:ro
+
+x-runtime-env: &runtime-env
+  MYSQL_CA_PATH: /run/wattharbor/mysql-tls/ca.pem
+  REDIS_STREAM_URL: redis://redis-stream:6379/0
+  SERVICE_TOKEN: local-dev-service-token-do-not-use-in-production
+  DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-20}
 
 services:
+  mysql-tls:
+    image: mysql:8.4
+    entrypoint: ["/bin/sh", "/init-dev-tls.sh"]
+    network_mode: none
+    volumes:
+      - ./mysql/init-dev-tls.sh:/init-dev-tls.sh:ro
+      - mysql-tls:/tls
+    restart: "no"
+
   mysql:
     image: mysql:8.4
     environment:
@@ -29,14 +34,22 @@ services:
       MYSQL_ROOT_HOST: localhost
       MYSQL_USER: wattharbor
       MYSQL_PASSWORD: wattharbor_dev
-    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --ssl-ca=/run/wattharbor/mysql-tls/ca.pem
+      - --ssl-cert=/run/wattharbor/mysql-tls/server-cert.pem
+      - --ssl-key=/run/wattharbor/mysql-tls/server-key.pem
     ports: ["127.0.0.1:3306:3306"]
     volumes:
       - mysql-data:/var/lib/mysql
       - mysql-socket:/var/run/mysqld
+      - mysql-tls:/run/wattharbor/mysql-tls:ro
       - ./mysql/init-databases.sql:/docker-entrypoint-initdb.d/10-wattharbor.sql:ro
+    depends_on:
+      mysql-tls: { condition: service_completed_successfully }
     healthcheck:
-      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql --protocol=TCP -h 127.0.0.1 -u wattharbor -e 'SELECT 1'"]
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql --protocol=TCP --ssl-mode=VERIFY_IDENTITY --ssl-ca=/run/wattharbor/mysql-tls/ca.pem -h mysql -u wattharbor -e 'SELECT 1'"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -64,15 +77,10 @@ services:
       retries: 10
 
   migrate:
-    image: golang:1.27
-    working_dir: /workspace/backend
-    command: ["go", "run", "./cmd/migrate", "--schema", "all"]
-    volumes:
-      - ..:/workspace
-      - go-modules:/go/pkg/mod
-      - go-build:/root/.cache/go-build
+    <<: *rust
+    command: ["central", "migrate", "--schema", "all"]
     environment:
-      GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
+      MYSQL_CA_PATH: /run/wattharbor/mysql-tls/ca.pem
       DATABASE_URL_GATEWAY: mysql://wattharbor:wattharbor_dev@mysql:3306/gateway_db
       DATABASE_URL_CENTRAL: mysql://wattharbor:wattharbor_dev@mysql:3306/central_db
       DATABASE_URL_WORKER: mysql://wattharbor:wattharbor_dev@mysql:3306/worker_db
@@ -96,32 +104,44 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
 
-  app:
-    <<: *go
-    command: ["sh", "-ec", "go build -o /tmp/wattharbor ./cmd/wattharbor && exec /tmp/wattharbor"]
+  gateway:
+    <<: *rust
+    command: ["gateway"]
+    environment:
+      <<: *runtime-env
+      APP_UNIFIED_DATABASE: "false"
+      DATABASE_URL_GATEWAY: mysql://wattharbor_app:${DB_APP_PASSWORD:-wattharbor_app_dev}@mysql:3306/gateway_db
+      GATEWAY_INTERNAL_ADDR: 0.0.0.0:8082
+      CENTRAL_INTERNAL_URL: http://central:8081
+    depends_on:
+      provision-runtime: { condition: service_completed_successfully }
+      redis-stream: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8082/health/ready"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+    stop_grace_period: 20s
+    ports: ["127.0.0.1:9100:9100"]
+
+  central:
+    <<: *rust
+    command: ["central", "serve"]
     volumes:
-      - ..:/workspace
-      - go-modules:/go/pkg/mod
-      - go-build:/root/.cache/go-build
+      - mysql-tls:/run/wattharbor/mysql-tls:ro
       - export-files:/var/lib/wattharbor/exports
     environment:
-      <<: *go-env
-      APP_UNIFIED_DATABASE: "false"
-      DATABASE_URL: &gateway-dsn mysql://wattharbor_app:${DB_APP_PASSWORD:-wattharbor_app_dev}@mysql:3306/gateway_db
-      DATABASE_URL_GATEWAY: *gateway-dsn
+      <<: *runtime-env
+      CENTRAL_INTERNAL_ADDR: 0.0.0.0:8081
+      GATEWAY_REMOTE_URL: http://gateway:8082
       DATABASE_URL_CENTRAL: mysql://wattharbor_app:${DB_APP_PASSWORD:-wattharbor_app_dev}@mysql:3306/central_db
       DATABASE_URL_WORKER: mysql://wattharbor_app:${DB_APP_PASSWORD:-wattharbor_app_dev}@mysql:3306/worker_db
       REDIS_CACHE_URL: redis://redis-cache:6379/0
-      REDIS_STREAM_URL: redis://redis-stream:6379/0
       JWT_SECRET: local-dev-jwt-secret-do-not-use-in-production
-      SERVICE_TOKEN: local-dev-service-token-do-not-use-in-production
       WECHAT_APPID: wx_local_dev
-      WECHAT_SECRET: local-dev-placeholder
       PAYMENT_MODE: simulation
       LOGIN_MODE: development
-      GATEWAY_DEBUG_HEARTBEAT: true
       EXPORT_DIR: /var/lib/wattharbor/exports
-      # 开发后台由宿主机直连，不默认信任 Vite 或其他来源的转发头。
       ADMIN_TRUSTED_PROXIES: ${ADMIN_TRUSTED_PROXIES:-}
       ADMIN_BOOTSTRAP_USER: ${ADMIN_BOOTSTRAP_USER:-admin}
       ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-ChangeMe!Admin2026}
@@ -129,22 +149,22 @@ services:
       provision-runtime: { condition: service_completed_successfully }
       redis-cache: { condition: service_healthy }
       redis-stream: { condition: service_healthy }
+      gateway: { condition: service_started }
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/health/ready"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health/ready"]
       interval: 5s
       timeout: 4s
       retries: 30
-      start_period: 45s
     stop_grace_period: 20s
-    ports: ["127.0.0.1:8080:8080", "127.0.0.1:9100:9100"]
+    ports: ["127.0.0.1:8080:8080"]
 
   admin-web:
     image: node:24-bookworm-slim
     init: true
     working_dir: /workspace/frontend/admin-web
-    command: ["sh", "-c", "npm ci --no-audit --no-fund && exec npm run dev -- --host 0.0.0.0"]
+    command: ["sh", "-c", "npm ci --no-audit --no-fund --registry=https://registry.npmjs.org/ --replace-registry-host=always && exec npm run dev -- --host 0.0.0.0"]
     environment:
-      DEV_API_PROXY_TARGET: http://app:8080
+      DEV_API_PROXY_TARGET: http://central:8080
       DEV_USE_POLLING: "true"
       VITE_API_BASE: ""
     ports: ["127.0.0.1:5173:5173"]
@@ -153,15 +173,21 @@ services:
       - node-modules:/workspace/frontend/admin-web/node_modules
       - npm-cache:/root/.npm
     depends_on:
-      app: { condition: service_healthy }
+      central: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/admin/').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+      start_period: 90s
 
   user-h5:
     image: node:24-bookworm-slim
     init: true
     working_dir: /workspace/frontend/miniprogram
-    command: ["sh", "-c", "npm ci --legacy-peer-deps --no-audit --no-fund && exec npm run dev:h5"]
+    command: ["sh", "-c", "npm ci --no-audit --no-fund --registry=https://registry.npmjs.org/ --replace-registry-host=always && exec npm run dev:h5"]
     environment:
-      DEV_API_PROXY_TARGET: http://app:8080
+      DEV_API_PROXY_TARGET: http://central:8080
       TARO_APP_API_BASE: /api/v1
       TARO_APP_LOGIN_MODE: development
     ports: ["127.0.0.1:5174:5174"]
@@ -170,14 +196,19 @@ services:
       - user-node-modules:/workspace/frontend/miniprogram/node_modules
       - npm-cache:/root/.npm
     depends_on:
-      app: { condition: service_healthy }
+      central: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5174/').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+      start_period: 90s
 
 volumes:
   mysql-data:
+  mysql-tls:
   mysql-socket:
   redis-stream-data:
-  go-modules:
-  go-build:
   node-modules:
   npm-cache:
   export-files:

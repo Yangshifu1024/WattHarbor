@@ -1,10 +1,10 @@
-// 调用开发单体应用的 API，并通过 TCP 设备模拟器执行充电场景。
+// 调用开发 Central API，并通过 TCP 设备模拟器执行充电场景。
 // 场景结束后查询开发数据库，检查订单、费用和退款记录。场景及断言说明见
 // docs/operations.md「全链路场景验收」。
 //
 // 前置：开发栈已启动（node tasks.mjs dev-up）且 prepare.mjs 已建立厂商、站点、设备与
 // 方案基础数据；测试直连开发环境（deploy/compose.dev.yaml）。模拟器已按场景
-// 以 -scenario <x> 接入宿主机 9100 端口（控制口 9190）。场景与模拟器场景的对应关系：
+// 以 --scenario <x> 接入宿主机 9100 端口（控制口 9190）。场景与模拟器场景的对应关系：
 //   s3 → reject-start        s1 → by-time            s2 → stop-on-command
 //   s5 → stop-on-command     s7 → stop-on-command    s4 → stop-on-command（先执行 budget）
 //   s8 → reconnect
@@ -22,7 +22,7 @@ const API = process.env.DEV_API_BASE_URL || 'http://127.0.0.1:8080/api/v1';
 const SIM = process.env.DEV_SIMULATOR_URL || 'http://127.0.0.1:9190';
 // prepare.mjs 导入的 1 号模拟器设备的 1 号端口业务编码。
 const PORT_CODE = '5348240514082652-1';
-// S7 重启单体。指定 COMPOSE_FILE 时，数据库查询和重启动作使用同一个开发栈。
+// S7 重启 Gateway。指定 COMPOSE_FILE 时，数据库查询和重启动作使用同一个开发栈。
 const COMPOSE = ['compose', ...(process.env.COMPOSE_FILE ? [] : ['-f', 'deploy/compose.dev.yaml'])];
 
 // 将不安全的大整数按原 JSON 文本读为 BigInt，写请求时保留整数文本。
@@ -49,9 +49,9 @@ const simEvent = async body => {
 };
 
 function sql(db, text) {
-  const out = execFileSync('docker', [...COMPOSE, 'exec', '-T', 'mysql', 'sh', '-c',
-    `MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP -uwattharbor ${db} -N -B -e '${text}'`],
-    { encoding: 'utf8', cwd: ROOT });
+  const out = execFileSync('docker', [...COMPOSE, 'exec', '-T', 'mysql', 'sh', '-ec',
+    'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP --default-character-set=utf8mb4 -uwattharbor -N -B -r "$@"', 'sql', db],
+    { input: text, encoding: 'utf8', cwd: ROOT });
   return out.trim().split('\n').filter(l => l !== '').map(l => l.split('\t'));
 }
 
@@ -71,11 +71,11 @@ const latestOrder = () => sql('central_db',
   'SELECT id, order_no, status, started_at, ended_at, charged_kwh, charged_seconds FROM charge_order ORDER BY id DESC LIMIT 1');
 const orderEvents = id => sql('central_db',
   `SELECT event FROM charge_event_log WHERE charge_order_id = ${id} ORDER BY id`);
-// 本场景用 charge 业务的订单 ID 查询支付与退款；只按 biz_id 筛选，运行时须避免其他业务 ID 混入。
+// 支付及退款以业务类型和充电订单 ID 联合定位。
 const orderRefunds = id => sql('central_db',
-  `SELECT refund_cents, status FROM refund_record WHERE biz_id = ${id} ORDER BY id`);
+  `SELECT refund_cents, status FROM refund_record WHERE biz_type = 'charge' AND biz_id = ${id} ORDER BY id`);
 const orderPayment = id => sql('central_db',
-  `SELECT total_cents, refunded_cents, status FROM payment_order WHERE biz_id = ${id} ORDER BY id DESC LIMIT 1`);
+  `SELECT total_cents, refunded_cents, status FROM payment_order WHERE biz_type = 'charge' AND biz_id = ${id} ORDER BY id DESC LIMIT 1`);
 const orderCutoff = id => sql('central_db',
   `SELECT reason, electric_cents, service_cents FROM charge_billing_cutoff WHERE charge_order_id = ${id} ORDER BY created_at DESC LIMIT 1`);
 const orderJob = id => sql('central_db',
@@ -84,7 +84,7 @@ const orderJob = id => sql('central_db',
 const orderFee = id => {
   const rows = sql('central_db',
     `SELECT result_json FROM charge_fee_receipt WHERE charge_order_id = ${id} ORDER BY created_at DESC LIMIT 1`);
-  return rows.length ? JSON.parse(rows[0][0]) : null;
+  return rows.length ? readJSON(rows[0][0]) : null;
 };
 const orderEndReceipt = id => sql('central_db',
   `SELECT meter_json FROM charge_end_receipt WHERE charge_order_id = ${id}`);
@@ -128,6 +128,13 @@ const waitOrder = (check, what, timeoutMs) => until(async () => {
   return { ok: check(o), value: o };
 }, what, timeoutMs);
 const waitJobDone = id => until(async () => ({ ok: (await orderJob(id))[0]?.[0] === 'done', value: await orderJob(id) }), '计费任务 done', 90000);
+const settled = order => ['completed', 'refunded'].includes(order?.status);
+
+// 退款派发与计费独立，等退款回执落库后再核对实际金额。
+const waitRefund = id => until(async () => {
+  const rows = orderRefunds(id);
+  return { ok: rows.some(row => row[1] === 'success'), value: rows };
+}, '退款成功回执', 90000);
 
 function assert(cond, msg, acc) { if (!cond) acc.push(msg); }
 
@@ -214,7 +221,7 @@ async function s2() {
   await startCharge(token, 'amount');
   const o = await waitOrder(x => x?.status === 'charging', '订单转 charging', 90000);
   const id = o.id;
-  await simEvent({ type: 'power', port: 1, power_deciwatts: 2500 });
+  await simEvent({ type: 'power', port: 1, power_deciwatts: 10000 });
   await sleep(90000);
   await call('POST', '/user/charge/stop', { order_no: o.order_no }, token);
   const done = await waitOrder(x => x?.status === 'completed', '订单转 completed', 120000);
@@ -222,8 +229,8 @@ async function s2() {
   const cutoff = await orderCutoff(id);
   const job = await orderJob(id);
   const fee = await orderFee(id);
+  const refunds = await waitRefund(id);
   const pay = await orderPayment(id);
-  const refunds = await orderRefunds(id);
   const reviews = await orderReviews(id);
   const meter = meterSummary((await orderEndReceipt(id))[0]?.[0]);
   assert(cutoff[0]?.[0] === 'stop_request', `截止原因应 stop_request，得到 ${writeJSON(cutoff)}`, fail);
@@ -248,12 +255,8 @@ async function s5() {
   const o = await waitOrder(x => x?.status === 'charging', '订单转 charging', 90000);
   const id = o.id;
   await simEvent({ type: 'unplug', port: 1 });
-  const done = await waitOrder(x => ['completed', 'refunding', 'refunded'].includes(x?.status), '自动停机闭环', 420000);
+  const done = await waitOrder(x => x?.status === 'refunded', '自动停机与全额退款', 420000);
   await waitJobDone(id);
-  await until(async () => {
-    const r = await orderRefunds(id);
-    return { ok: r.length === 0 || r[0][1] === 'success', value: r };
-  }, '退款闭环', 90000);
   const cutoff = await orderCutoff(id);
   const fee = await orderFee(id);
   const pay = await orderPayment(id);
@@ -265,7 +268,7 @@ async function s5() {
   return verdict('S5 掉电零功率自动停机', done, fail, { cutoff, fee, pay, refunds });
 }
 
-// S7 单体中断恢复：充电中强制停止应用，检查订单状态与结束回执，
+// S7 Gateway 中断恢复：充电中强制停止 Gateway，检查订单状态与结束回执，
 // 重启后等待模拟器重新注册，再走用户停机和计费链路。
 async function s7() {
   const token = await login();
@@ -291,14 +294,14 @@ async function s7() {
 
   let paused;
   try {
-    execFileSync('docker', [...COMPOSE, 'kill', '--signal=KILL', 'app'], { cwd: ROOT, stdio: 'pipe' });
+    execFileSync('docker', [...COMPOSE, 'kill', '--signal=KILL', 'gateway'], { cwd: ROOT, stdio: 'pipe' });
     await waitDevice(false);
     paused = rows1(await latestOrder());
-    assert(paused?.status === 'charging', `应用停止期间订单应保持 charging，得到 ${paused?.status}`, fail);
-    assert(orderEndReceipt(id).length === 0, '应用停止期间订单应尚无结束回执', fail);
-    assert(sampleCount() >= samples, '应用停止前已写入的采样应继续保留', fail);
+    assert(paused?.status === 'charging', `Gateway 停止期间订单应保持 charging，得到 ${paused?.status}`, fail);
+    assert(orderEndReceipt(id).length === 0, 'Gateway 停止期间订单应尚无结束回执', fail);
+    assert(sampleCount() >= samples, 'Gateway 停止前已写入的采样应继续保留', fail);
   } finally {
-    execFileSync('docker', [...COMPOSE, 'start', '--wait', '--wait-timeout', '90', 'app'], { cwd: ROOT, stdio: 'pipe' });
+    execFileSync('docker', [...COMPOSE, 'up', '-d', '--no-deps', '--no-recreate', '--wait', '--wait-timeout', '90', 'gateway'], { cwd: ROOT, stdio: 'pipe' });
   }
 
   await waitDevice(true);
@@ -308,16 +311,21 @@ async function s7() {
     return { ok: count > samples, value: count };
   }, '重启后的订单采样写入', 45000);
   await call('POST', '/user/charge/stop', { order_no: o.order_no }, token);
-  const done = await waitOrder(x => x?.id === id && x.status === 'completed', '重启后订单转 completed', 120000);
+  const done = await waitOrder(x => x?.id === id && settled(x), '重启后订单结算', 120000);
   await waitJobDone(id);
   const events = (await orderEvents(id)).map(r => r[0]);
   const receipts = await orderEndReceipt(id);
   const meter = meterSummary(receipts[0]?.[0]);
   const fee = await orderFee(id);
+  const pay = await orderPayment(id);
+  const difference = Number(pay[0][0]) - Number(fee?.total_cents);
+  const refunds = difference > 0 ? await waitRefund(id) : orderRefunds(id);
   assert(events.includes('charge_ended'), '恢复后缺少 charge_ended 事件', fail);
   assert(receipts.length === 1 && meter !== null, '恢复后应有且仅有一条结束回执', fail);
   assert(fee, '恢复后缺少费用回执', fail);
-  return verdict('S7 单体中断恢复', done, fail, { paused, events, meter, fee });
+  assert(difference === 0 ? refunds.length === 0 : refunds.length === 1 && Number(refunds[0][0]) === difference,
+    '恢复后费用与退款合计应等于预付', fail);
+  return verdict('S7 Gateway 中断恢复', done, fail, { paused, events, meter, fee, refunds });
 }
 
 // S4 预算封顶：10 分金额套餐加高功率，预算耗尽自动停机。
@@ -356,7 +364,7 @@ async function s8() {
   const id = o.id;
   await sleep(45000);
   await call('POST', '/user/charge/stop', { order_no: o.order_no }, token);
-  const done = await waitOrder(x => x?.status === 'completed', '订单转 completed', 120000);
+  const done = await waitOrder(x => x?.id === id && settled(x), '断线恢复后订单结算', 120000);
   await waitJobDone(id);
   const cutoff = await orderCutoff(id);
   const job = await orderJob(id);

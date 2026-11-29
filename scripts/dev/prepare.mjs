@@ -1,4 +1,4 @@
-// 通过本地单体应用（127.0.0.1:8080）准备开发数据，保留已有修改。
+// 通过本地 Central（127.0.0.1:8080）准备开发数据，保留已有修改。
 // 先执行 node tasks.mjs dev-up，再在仓库根用 Node.js 24 或更高版本运行本脚本。
 const base=process.env.DEV_API_BASE_URL||'http://127.0.0.1:8080/api/v1';let token;
 // 数据库 ID 可超过 Number 的精确整数范围；保留响应原始整数，并按原数值写回请求。

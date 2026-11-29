@@ -1,0 +1,26 @@
+[package]
+name = "simulator"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+base64 = "0.22"
+clap.workspace = true
+crossterm = { version = "0.29", features = ["event-stream"] }
+futures-util.workspace = true
+protocol-dc589 = { workspace = true, features = ["serde", "tcp"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+thiserror.workspace = true
+time = { workspace = true, features = ["serde-well-known"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "sync", "time"] }
+tokio-util = { workspace = true, features = ["codec"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util"] }
+tower = { version = "0.5", features = ["util"] }

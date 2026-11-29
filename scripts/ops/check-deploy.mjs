@@ -1,12 +1,13 @@
-// 检查生产单体编排，不启动应用。--config-only 仅跳过凭据值检查。
+// 检查生产 Gateway 和 Central 编排，不启动应用。--config-only 仅跳过凭据值检查。
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { isIP } from 'node:net';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const databaseKeys = ['DATABASE_URL', 'DATABASE_URL_CENTRAL', 'DATABASE_URL_GATEWAY', 'DATABASE_URL_WORKER'];
+const caPath = '/run/wattharbor/mysql-ca.pem';
+const serverTls = '/run/wattharbor/mysql-tls';
 const publicPaths = ['/', '/admin', '/admin/*', '/h5', '/h5/*', '/api/v1/admin/*', '/api/v1/user/*', '/api/v1/public/*'];
 
 function requireValue(condition, message) {
@@ -34,7 +35,7 @@ function parseURL(raw, key, protocol) {
 
 function validatePorts(services) {
   for (const [name, service] of Object.entries(services)) {
-    const expected = name === 'caddy' ? [80, 443] : name === 'app' ? [9100] : [];
+    const expected = name === 'caddy' ? [80, 443] : name === 'gateway' ? [9100] : [];
     const ports = service.ports ?? [];
     requireValue(ports.length === expected.length && expected.every(expectedPort =>
       ports.some(port => Number(port.target) === expectedPort && Number(port.published) === expectedPort &&
@@ -42,16 +43,21 @@ function validatePorts(services) {
   }
 }
 
-function validateStartup({ app, cache, caddy, migrate, mysql, 'provision-runtime': provision, stream }) {
-  const env = app.environment ?? {};
-  requireValue(String(env.APP_UNIFIED_DATABASE) === 'true', 'app must use the unified database.');
-  requireValue(JSON.stringify(migrate.command) === JSON.stringify(['/usr/local/bin/migrate', '-schema', 'unified']),
+function validateStartup({ central, gateway, cache, caddy, migrate, mysql, 'provision-runtime': provision, stream }) {
+  const gatewayEnv = gateway.environment ?? {};
+  const centralEnv = central.environment ?? {};
+  requireValue(String(gatewayEnv.APP_UNIFIED_DATABASE) === 'true', 'Gateway must use the unified database.');
+  requireValue(JSON.stringify(migrate.command) === JSON.stringify(['central', 'migrate', '--schema', 'unified']),
     'migrate must initialize the unified database.');
-  requireValue(app.image && app.image === migrate.image, 'app and migrate must use the same application image.');
+  requireValue(JSON.stringify(gateway.command) === JSON.stringify(['gateway']) &&
+    JSON.stringify(central.command) === JSON.stringify(['central', 'serve']),
+  'Gateway and Central must use their Rust entrypoints.');
+  requireValue(central.image && central.image === gateway.image && central.image === migrate.image,
+    'Gateway, Central and migrate must use the same application image.');
   requireValue(migrate.depends_on?.mysql?.condition === 'service_healthy', 'migrate must wait for MySQL.');
   requireValue(provision.depends_on?.migrate?.condition === 'service_completed_successfully' &&
-    app.depends_on?.['provision-runtime']?.condition === 'service_completed_successfully',
-  'Provisioning must finish after migrations and before app starts.');
+    [central, gateway].every(service => service.depends_on?.['provision-runtime']?.condition === 'service_completed_successfully'),
+  'Provisioning must finish after migrations and before the backend starts.');
   requireValue(provision.network_mode === 'none' && provision.command?.length === 1 && provision.command[0] === '--unified',
     'provision-runtime must use unified mode without network access.');
   const mysqlSocket = mysql.volumes?.find(volume => volume.target === '/var/run/mysqld');
@@ -60,15 +66,20 @@ function validateStartup({ app, cache, caddy, migrate, mysql, 'provision-runtime
     mysqlSocket.source === provisionSocket.source && provisionSocket.read_only === true &&
     provision.environment?.MYSQL_SOCKET === '/var/run/mysqld/mysqld.sock',
   'provision-runtime must use the shared MySQL socket mounted read-only.');
-  requireValue(app.depends_on?.cache?.condition === 'service_healthy' &&
-    app.depends_on?.stream?.condition === 'service_healthy' && cache.healthcheck?.test && stream.healthcheck?.test,
-  'app must wait for both Redis services.');
-  requireValue(app.healthcheck?.test?.includes('http://127.0.0.1:8080/health/ready') &&
-    caddy.depends_on?.app?.condition === 'service_healthy', 'Caddy must wait for app readiness.');
+  requireValue(central.depends_on?.cache?.condition === 'service_healthy' && cache.healthcheck?.test &&
+    [central, gateway].every(service => service.depends_on?.stream?.condition === 'service_healthy') && stream.healthcheck?.test,
+  'Central must wait for the cache and both apps must wait for the stream.');
+  requireValue(central.depends_on?.gateway?.condition === 'service_started' &&
+    [central, gateway].every((service, i) => service.healthcheck?.test?.includes(`http://127.0.0.1:${i ? 8082 : 8080}/health/ready`)) &&
+    caddy.depends_on?.central?.condition === 'service_healthy', 'Caddy must wait for Central readiness.');
+  requireValue(centralEnv.GATEWAY_REMOTE_URL === 'http://gateway:8082' && centralEnv.CENTRAL_INTERNAL_ADDR === '0.0.0.0:8081' &&
+    gatewayEnv.CENTRAL_INTERNAL_URL === 'http://central:8081' && gatewayEnv.GATEWAY_INTERNAL_ADDR === '0.0.0.0:8082' &&
+    centralEnv.SERVICE_TOKEN && centralEnv.SERVICE_TOKEN === gatewayEnv.SERVICE_TOKEN,
+  'The two internal listeners and the shared service token must be configured.');
 }
 
 function validateDatabase(services, configOnly) {
-  const { app, mysql, migrate, 'provision-runtime': provision } = services;
+  const { central, gateway, mysql, migrate, 'provision-runtime': provision } = services;
   for (const [name, service] of Object.entries(services)) {
     if (name === 'mysql' || name === 'provision-runtime') continue;
     requireValue(!Object.hasOwn(service.environment ?? {}, 'MYSQL_ROOT_PASSWORD'), `${name} must not receive MySQL root credentials.`);
@@ -82,14 +93,31 @@ function validateDatabase(services, configOnly) {
   const maintenance = parseURL(migrate.environment?.DATABASE_URL, 'migrate.DATABASE_URL', 'mysql:');
   requireValue(maintenance.username === 'wattharbor' && maintenance.pathname === '/wattharbor' &&
     maintenance.host === 'mysql:3306', 'Migration must use the maintenance account for mysql/wattharbor.');
-  const env = app.environment ?? {};
-  requireValue(!Object.hasOwn(env, 'DB_PASSWORD') && !Object.hasOwn(env, 'MYSQL_PASSWORD'),
-    'app must not receive maintenance credentials.');
-  const runtime = parseURL(env.DATABASE_URL, 'DATABASE_URL', 'mysql:');
-  requireValue(runtime.username === 'wattharbor_app' && runtime.pathname === '/wattharbor' && runtime.host === maintenance.host,
-    'app must use the runtime account for mysql/wattharbor.');
-  for (const key of databaseKeys.slice(1)) {
-    requireValue(parseURL(env[key], key, 'mysql:').href === runtime.href, `${key} must match the app database URL.`);
+  const runtime = parseURL(central.environment?.DATABASE_URL_CENTRAL, 'DATABASE_URL_CENTRAL', 'mysql:');
+  for (const [name, service, keys] of [
+    ['central', central, ['DATABASE_URL_CENTRAL', 'DATABASE_URL_WORKER']],
+    ['gateway', gateway, ['DATABASE_URL_GATEWAY']],
+  ]) {
+    const env = service.environment ?? {};
+    requireValue(!Object.hasOwn(env, 'DB_PASSWORD') && !Object.hasOwn(env, 'MYSQL_PASSWORD'),
+      `${name} must not receive maintenance credentials.`);
+    requireValue(runtime.username === 'wattharbor_app' && runtime.pathname === '/wattharbor' && runtime.host === maintenance.host,
+      `${name} must use the runtime account for mysql/wattharbor.`);
+    for (const key of keys) {
+      requireValue(parseURL(env[key], key, 'mysql:').href === runtime.href, `${key} must match the Central database URL.`);
+    }
+  }
+  const certificateDir = mysql.volumes?.find(volume => volume.target === serverTls);
+  requireValue(certificateDir?.type === 'bind' && certificateDir.read_only === true &&
+    ['ssl-ca=ca.pem', 'ssl-cert=server-cert.pem', 'ssl-key=server-key.pem'].every(entry => {
+      const [option, file] = entry.split('=');
+      return mysql.command?.includes(`--${option}=${serverTls}/${file}`);
+    }), 'MySQL must mount the CA, server certificate and server key read-only.');
+  for (const [name, service] of [['migrate', migrate], ['central', central], ['gateway', gateway]]) {
+    const ca = service.volumes?.find(volume => volume.target === caPath);
+    requireValue(service.environment?.MYSQL_CA_PATH === caPath &&
+      ca?.type === 'bind' && ca.read_only === true && ca.source === join(certificateDir.source, 'ca.pem'),
+    `${name} must mount the same MySQL CA read-only.`);
   }
   if (!configOnly) {
     requireValue(decodeURIComponent(maintenance.password) === mysql.environment.MYSQL_PASSWORD,
@@ -109,32 +137,34 @@ function redisArgument(service, key) {
   return index < 0 ? undefined : service.command[index + 1];
 }
 
-function validateRedis({ app, cache, stream }, configOnly) {
+function validateRedis({ central, gateway, cache, stream }, configOnly) {
   for (const [name, service, key, policy, appendOnly] of [
     ['cache', cache, 'REDIS_CACHE_URL', 'allkeys-lru', 'no'],
     ['stream', stream, 'REDIS_STREAM_URL', 'noeviction', 'yes'],
   ]) {
-    const url = parseURL(app.environment?.[key], key, 'redis:');
+    const url = parseURL(central.environment?.[key], key, 'redis:');
     requireValue(url.host === `${name}:6379`, `${key} must use the ${name} service.`);
     requireValue(redisArgument(service, '--maxmemory-policy') === policy &&
       redisArgument(service, '--appendonly') === appendOnly, `${name} must use ${policy} and appendonly=${appendOnly}.`);
     if (!configOnly) {
       requireValue(decodeURIComponent(url.password) === redisArgument(service, '--requirepass') &&
         decodeURIComponent(url.password) === service.environment?.REDISCLI_AUTH,
-      `${name} password must match app and health check configuration.`);
+      `${name} password must match Central and health check configuration.`);
     }
   }
+  requireValue(gateway.environment?.REDIS_STREAM_URL === central.environment?.REDIS_STREAM_URL,
+    'Gateway and Central must use the same Redis stream.');
   requireValue(redisArgument(stream, '--appendfsync') === 'everysec' &&
     stream.volumes?.some(volume => volume.type === 'volume' && volume.target === '/data'),
   'stream must fsync every second and store its AOF on a named volume.');
 }
 
-function validateCredentials({ app, cache, mysql, 'provision-runtime': provision, stream }, configOnly) {
-  const env = app.environment ?? {};
+function validateCredentials({ central, cache, mysql, 'provision-runtime': provision, stream }, configOnly) {
+  const env = central.environment ?? {};
   const paymentMode = env.PAYMENT_MODE || 'disabled';
   const loginMode = env.LOGIN_MODE || 'wechat';
-  requireValue(['disabled', 'simulation', 'wechat_direct'].includes(paymentMode), 'app has invalid PAYMENT_MODE.');
-  requireValue(['wechat', 'development'].includes(loginMode), 'app has invalid LOGIN_MODE.');
+  requireValue(['disabled', 'simulation', 'wechat_direct'].includes(paymentMode), 'Central has invalid PAYMENT_MODE.');
+  requireValue(['wechat', 'development'].includes(loginMode), 'Central has invalid LOGIN_MODE.');
   requireValue(loginMode !== 'development' || paymentMode === 'simulation', 'Development login requires PAYMENT_MODE=simulation.');
   if (configOnly) return;
 
@@ -164,18 +194,40 @@ function validateCredentials({ app, cache, mysql, 'provision-runtime': provision
   }
 }
 
+function ipv4Number(address) {
+  return address.split('.').reduce((value, byte) => value * 256 + Number(byte), 0);
+}
+
+function ipv4Range(cidr) {
+  const [base, prefixValue, extra] = (cidr ?? '').split('/');
+  const prefix = Number(prefixValue);
+  if (extra !== undefined || isIP(base) !== 4 || !Number.isInteger(prefix) || prefix < 1 || prefix > 32) return null;
+  const size = 2 ** (32 - prefix);
+  const first = Math.floor(ipv4Number(base) / size) * size;
+  return { first, last: first + size - 1 };
+}
+
 function validateProxy({ networks, services }, caddyText) {
   const proxyIP = services.caddy.networks?.edge?.ipv4_address;
+  requireValue(services.caddy.environment?.NO_PROXY === 'central' && services.caddy.environment?.no_proxy === 'central',
+    'Caddy must connect directly to Central.');
   requireValue(networks?.edge?.internal === true && isIP(proxyIP ?? '') === 4,
     'Caddy requires the internal edge network and a fixed IPv4 address.');
-  requireValue(services.app.environment?.ADMIN_TRUSTED_PROXIES === proxyIP,
-    'app must trust only the fixed Caddy proxy address.');
-  requireValue(Object.hasOwn(services.app.networks ?? {}, 'edge') && Object.hasOwn(services.caddy.networks, 'public') &&
+  const allocations = networks.edge.ipam?.config ?? [];
+  const subnet = ipv4Range(allocations[0]?.subnet);
+  const dynamic = ipv4Range(allocations[0]?.ip_range);
+  const proxy = ipv4Number(proxyIP);
+  requireValue(allocations.length === 1 && subnet && dynamic && proxy > subnet.first && proxy < subnet.last &&
+    dynamic.first >= subnet.first && dynamic.last <= subnet.last && (proxy < dynamic.first || proxy > dynamic.last),
+  'The edge dynamic allocation range must exclude the fixed Caddy address.');
+  requireValue(services.central.environment?.ADMIN_TRUSTED_PROXIES === proxyIP,
+    'Central must trust only the fixed Caddy proxy address.');
+  requireValue(Object.hasOwn(services.central.networks ?? {}, 'edge') && Object.hasOwn(services.caddy.networks, 'public') &&
     Object.keys(services.caddy.networks).length === 2 && networks?.public && networks.public.internal !== true,
-  'Caddy needs separate edge and public networks; app must join edge.');
+  'Caddy needs separate edge and public networks; Central must join edge.');
   for (const [name, service] of Object.entries(services)) {
-    requireValue(!Object.hasOwn(service.networks ?? {}, 'edge') || name === 'app' || name === 'caddy',
-      'Only app and Caddy may join the edge network.');
+    requireValue(!Object.hasOwn(service.networks ?? {}, 'edge') || name === 'central' || name === 'caddy',
+      'Only Central and Caddy may join the edge network.');
     requireValue(!Object.hasOwn(service.networks ?? {}, 'public') || name === 'caddy',
       'Only Caddy may join the public network.');
   }
@@ -185,9 +237,9 @@ function validateProxy({ networks, services }, caddyText) {
   const fields = source.match(/^[ \t]*@public path ([^\r\n]+)$/m)?.[1]?.trim().split(/\s+/) ?? [];
   requireValue(fields.length === publicPaths.length && publicPaths.every(path => fields.includes(path)),
     'Caddy must expose only frontends and public API paths.');
-  requireValue(/^\s*handle @public \{\s*reverse_proxy app:8080\s*\}/m.test(source) &&
+  requireValue(/^\s*handle @public \{\s*reverse_proxy central:8080\s*\}/m.test(source) &&
     (source.match(/\breverse_proxy\b/g)?.length ?? 0) === 1,
-  'Caddy must proxy only the public handler to app:8080.');
+  'Caddy must proxy only the public handler to central:8080.');
   requireValue(/^\s*handle \{\s*respond 404\s*\}/m.test(source),
     'Caddy must reject internal APIs, metrics and other paths.');
 }
@@ -196,9 +248,9 @@ function validateProxy({ networks, services }, caddyText) {
 export function validateDeployment(config, { configOnly = false, caddyText } = {}) {
   const services = config?.services;
   requireValue(services && typeof services === 'object', 'Compose services are missing.');
-  const expected = ['app', 'cache', 'caddy', 'migrate', 'mysql', 'provision-runtime', 'stream'];
+  const expected = ['central', 'gateway', 'cache', 'caddy', 'migrate', 'mysql', 'provision-runtime', 'stream'];
   for (const name of expected) requireValue(services[name], `Missing service: ${name}.`);
-  requireValue(Object.keys(services).length === expected.length, 'Production may only include the single-process deployment services.');
+  requireValue(Object.keys(services).length === expected.length, 'Production may only include the Gateway and Central deployment services.');
   validatePorts(services);
   validateStartup(services);
   validateDatabase(services, configOnly);
@@ -207,12 +259,17 @@ export function validateDeployment(config, { configOnly = false, caddyText } = {
   validateProxy(config, caddyText);
 }
 
-function validatePaths(config) {
+function validatePaths(config, configOnly) {
   for (const [name, service] of Object.entries(config.services)) {
     for (const volume of service.volumes ?? []) {
       if (volume.type !== 'bind') continue;
+      if (configOnly && [caPath, serverTls].includes(volume.target)) continue;
       const info = statSync(volume.source);
       requireValue(info.isFile() || info.isDirectory(), `Invalid bind path on ${name}.`);
+      if (volume.target === serverTls) {
+        requireValue(['ca.pem', 'server-cert.pem', 'server-key.pem'].every(file => statSync(join(volume.source, file)).isFile()),
+          'MySQL TLS needs ca.pem, server-cert.pem and server-key.pem.');
+      }
     }
     if (service.build) statSync(resolve(service.build.context, service.build.dockerfile));
   }
@@ -231,8 +288,9 @@ export function main(args = process.argv.slice(2)) {
     let config;
     try { config = JSON.parse(output); } catch { throw new Error('Unable to read Compose configuration JSON.'); }
     const caddy = resolve(root, 'deploy/Caddyfile');
-    validateDeployment(config, { configOnly: args.includes('--config-only'), caddyText: readFileSync(caddy, 'utf8') });
-    validatePaths(config);
+    const configOnly = args.includes('--config-only');
+    validateDeployment(config, { configOnly, caddyText: readFileSync(caddy, 'utf8') });
+    validatePaths(config, configOnly);
     console.log('Compose and topology checks passed; validating Caddy configuration...');
     const proxy = config.services.caddy;
     docker(['run', '--rm', '--network', 'none', '-e', `PUBLIC_DOMAIN=${proxy.environment.PUBLIC_DOMAIN}`,

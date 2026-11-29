@@ -1,0 +1,73 @@
+//! 配置应答、远程控制结果及板端分档上报。
+
+use crate::{Frame, FrameError, POWER_CONTROL_FAILURE, PortMeter};
+
+pub const REMOTE_CONTROL_RESULT: u8 = 0xa3;
+pub const BAND_REPORT: u8 = 0xc2;
+const CONFIG_ACK: u8 = 0xc4;
+const CONFIG_REPORT: u8 = 0xc6;
+const POWER_REPLY: u8 = 0xe1;
+
+/// A3 第一字节为控制类别，业务结果使用第二字节。
+pub fn remote_result(frame: &Frame) -> Result<u8, FrameError> {
+    match frame.data.as_slice() {
+        [_, result] if frame.command == REMOTE_CONTROL_RESULT => Ok(*result),
+        _ => Err(FrameError::Payload("A3 远程控制回执")),
+    }
+}
+
+/// C2 只有剩余时间及当前功率，其他计量字段保留为协议转换的零值。
+pub fn band_meter(frame: &Frame) -> Result<PortMeter, FrameError> {
+    match frame.data.as_slice() {
+        [
+            port,
+            _,
+            _,
+            _,
+            minutes_low,
+            minutes_high,
+            _,
+            power_low,
+            power_high,
+        ] if frame.command == BAND_REPORT && *port != 0 => Ok(PortMeter {
+            port: *port,
+            remaining_seconds: u32::from(u16::from_le_bytes([*minutes_low, *minutes_high])) * 60,
+            power_deciwatts: u16::from_le_bytes([*power_low, *power_high]),
+            charged_seconds: 0,
+            remaining_wh: 0,
+            charged_wh: 0,
+        }),
+        _ => Err(FrameError::Payload("C2 充电分档上报")),
+    }
+}
+
+/// 已知配置回执即使载荷异常也记录原始报文，沿用 Go 的诊断结果码。
+pub fn config_result(frame: &Frame) -> Option<u8> {
+    let code = match frame.command {
+        super::HEARTBEAT_SETTING_REPLY => {
+            u8::from(!super::heartbeat_setting_accepted(frame).unwrap_or(true))
+        }
+        CONFIG_ACK => match frame.data.as_slice() {
+            [code] => *code,
+            _ => 0xff,
+        },
+        CONFIG_REPORT => {
+            if frame.data.len() == 33 {
+                0
+            } else {
+                0xff
+            }
+        }
+        POWER_REPLY => match frame.data.as_slice() {
+            [kind, _, low, high, _, _]
+                if *kind == 2 || u16::from_le_bytes([*low, *high]) == POWER_CONTROL_FAILURE =>
+            {
+                1
+            }
+            [0 | 1, 0, _, _, 0, 0] => 0,
+            _ => 0xff,
+        },
+        _ => return None,
+    };
+    Some(code)
+}

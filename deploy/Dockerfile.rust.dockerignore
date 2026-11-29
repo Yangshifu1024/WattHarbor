@@ -1,0 +1,14 @@
+.git
+**/node_modules
+**/dist
+**/.taro
+**/.swc
+**/target
+**/.env
+**/.env.*
+**/.tmp
+**/.secrets
+**/bin
+**/backups
+backend/internal/application/monolith/web/admin
+backend/internal/application/monolith/web/h5

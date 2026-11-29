@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/[\\/]$/, '');
 
-const up = spawnSync('docker', ['compose', '-f', `${ROOT}/deploy/compose.dev.yaml`, 'up', '-d', '--wait', '--remove-orphans'], { stdio: 'inherit' });
+const up = spawnSync('docker', ['compose', '-f', `${ROOT}/deploy/compose.dev.yaml`, 'up', '-d', '--build', '--wait', '--remove-orphans'], { stdio: 'inherit' });
 if (up.status !== 0) {
   console.error('Development stack did not start. Check Docker Desktop and compose logs.');
   process.exit(1);
