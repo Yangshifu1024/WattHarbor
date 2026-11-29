@@ -1,0 +1,52 @@
+FROM rust:1.100-bookworm AS backend
+RUN --mount=type=bind,source=.,target=/src \
+    --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/tmp/cargo-target \
+    --mount=type=secret,id=registry_ca \
+    apt-get update \
+    && apt-get install -y --no-install-recommends cmake \
+    && rm -rf /var/lib/apt/lists/* \
+    && if [ -s /run/secrets/registry_ca ]; then export CARGO_HTTP_CAINFO=/run/secrets/registry_ca; fi \
+    && cargo build --locked --release --workspace --bins \
+        --manifest-path /src/backend/rust/Cargo.toml --target-dir /tmp/cargo-target \
+    && install -D -m 0755 /tmp/cargo-target/release/central /out/central \
+    && install -D -m 0755 /tmp/cargo-target/release/gateway /out/gateway \
+    && install -D -m 0755 /tmp/cargo-target/release/simulator /out/simulator
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates tzdata wget \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin wattharbor \
+    && install -d -o wattharbor -g wattharbor /var/lib/wattharbor/exports
+ENV TZ=Asia/Shanghai
+WORKDIR /opt/wattharbor
+COPY --from=backend /out/ /usr/local/bin/
+USER 10001:10001
+CMD ["central", "serve"]
+
+FROM node:24-bookworm-slim AS admin-web
+WORKDIR /app
+RUN --mount=type=bind,source=frontend/admin-web,target=/src \
+    --mount=type=cache,target=/root/.npm \
+    --mount=type=secret,id=registry_ca \
+    cp -r /src/. /app \
+    && if [ -s /run/secrets/registry_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/registry_ca; fi \
+    && npm ci --no-audit --no-fund --registry=https://registry.npmjs.org/ --replace-registry-host=always \
+    && npm run build \
+    && rm -rf node_modules
+
+FROM node:24-bookworm-slim AS h5
+WORKDIR /app
+RUN --mount=type=bind,source=frontend/miniprogram,target=/src \
+    --mount=type=cache,target=/root/.npm \
+    --mount=type=secret,id=registry_ca \
+    cp -r /src/. /app \
+    && if [ -s /run/secrets/registry_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/registry_ca; fi \
+    && npm ci --no-audit --no-fund --registry=https://registry.npmjs.org/ --replace-registry-host=always \
+    && H5_BASE_PATH=/h5/ npm run build:h5 \
+    && rm -rf node_modules
+
+FROM runtime AS production
+COPY --from=admin-web /app/dist/ ./web/admin/
+COPY --from=h5 /app/dist/h5/ ./web/h5/

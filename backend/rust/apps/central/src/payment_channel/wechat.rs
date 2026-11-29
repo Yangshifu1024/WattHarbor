@@ -13,7 +13,10 @@ use aws_lc_rs::{
     signature::{RSA_PKCS1_SHA256, RsaKeyPair},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use clap::Args;
+use clap::{
+    Args,
+    builder::{OsStringValueParser, TypedValueParser},
+};
 use reqwest::{
     Method, StatusCode, Url,
     header::{HeaderMap, HeaderValue},
@@ -41,7 +44,7 @@ pub struct Config {
     serial: Option<String>,
     #[arg(long, env = "WECHAT_APIV3_KEY", hide = true, hide_env_values = true)]
     key: Option<String>,
-    #[arg(long, env = "WECHAT_PRIVATE_KEY_PATH")]
+    #[arg(long, env = "WECHAT_PRIVATE_KEY_PATH", value_parser = OsStringValueParser::new().map(PathBuf::from))]
     private_key: Option<PathBuf>,
     #[arg(long, env = "WECHAT_NOTIFY_URL")]
     notify_url: Option<String>,
@@ -186,6 +189,7 @@ impl Wechat {
         let key_file = config
             .private_key
             .as_deref()
+            .filter(|path| !path.as_os_str().is_empty())
             .context("微信商户私钥路径未配置")?;
         let app = app
             .filter(|value| alpha_digits(value))

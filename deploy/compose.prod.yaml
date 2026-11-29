@@ -1,11 +1,26 @@
-# 生产单体部署。环境变量由仓库根目录的 .env 提供。
+# 生产 Gateway 与 Central。保留现有项目名和数据卷。
 name: wattharbor-monolith
 
-x-app-build: &app-build
-  image: wattharbor:monolith
+x-rust: &rust
+  image: wattharbor:rust
   build:
     context: ..
-    dockerfile: deploy/Dockerfile.monolith
+    dockerfile: deploy/Dockerfile.rust
+    target: production
+  init: true
+
+x-mysql-ca: &mysql-ca
+  type: bind
+  source: ${MYSQL_TLS_DIR:?required}/ca.pem
+  target: /run/wattharbor/mysql-ca.pem
+  read_only: true
+  bind: { create_host_path: false }
+
+x-runtime-env: &runtime-env
+  MYSQL_CA_PATH: /run/wattharbor/mysql-ca.pem
+  REDIS_STREAM_URL: redis://:${REDIS_STREAM_PASSWORD:?required}@stream:6379/0
+  SERVICE_TOKEN: ${SERVICE_TOKEN:?required}
+  DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-20}
 
 services:
   mysql:
@@ -16,14 +31,23 @@ services:
       MYSQL_DATABASE: wattharbor
       MYSQL_USER: wattharbor
       MYSQL_PASSWORD: ${DB_PASSWORD:?required}
+    command:
+      - --ssl-ca=/run/wattharbor/mysql-tls/ca.pem
+      - --ssl-cert=/run/wattharbor/mysql-tls/server-cert.pem
+      - --ssl-key=/run/wattharbor/mysql-tls/server-key.pem
     healthcheck:
-      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql --protocol=TCP -h 127.0.0.1 -u wattharbor -e 'SELECT 1'"]
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql --protocol=TCP --ssl-mode=VERIFY_IDENTITY --ssl-ca=/run/wattharbor/mysql-tls/ca.pem -h mysql -u wattharbor -e 'SELECT 1'"]
       interval: 5s
       timeout: 5s
       retries: 24
     volumes:
       - monolith-mysql:/var/lib/mysql
       - mysql-socket:/var/run/mysqld
+      - type: bind
+        source: ${MYSQL_TLS_DIR:?required}
+        target: /run/wattharbor/mysql-tls
+        read_only: true
+        bind: { create_host_path: false }
     restart: unless-stopped
 
   cache:
@@ -49,10 +73,12 @@ services:
     restart: unless-stopped
 
   migrate:
-    <<: *app-build
-    command: ["/usr/local/bin/migrate", "-schema", "unified"]
+    <<: *rust
+    command: ["central", "migrate", "--schema", "unified"]
+    volumes: [*mysql-ca]
     environment:
       DATABASE_URL: mysql://wattharbor:${DB_PASSWORD:?required}@mysql:3306/wattharbor
+      MYSQL_CA_PATH: /run/wattharbor/mysql-ca.pem
     depends_on:
       mysql: { condition: service_healthy }
 
@@ -72,20 +98,40 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
 
-  app:
-    <<: *app-build
+  gateway:
+    <<: *rust
+    command: ["gateway"]
+    volumes: [*mysql-ca]
     environment:
+      <<: *runtime-env
       APP_UNIFIED_DATABASE: "true"
-      DATABASE_URL: &dsn mysql://wattharbor_app:${DB_APP_PASSWORD:?required}@mysql:3306/wattharbor
-      GATEWAY_REMOTE_URL: ${GATEWAY_REMOTE_URL:-}
-      CENTRAL_INTERNAL_ADDR: ${CENTRAL_INTERNAL_ADDR:-}
+      DATABASE_URL_GATEWAY: &dsn mysql://wattharbor_app:${DB_APP_PASSWORD:?required}@mysql:3306/wattharbor
+      CENTRAL_INTERNAL_URL: http://central:8081
+      GATEWAY_INTERNAL_ADDR: 0.0.0.0:8082
+    ports: ["9100:9100"]
+    depends_on:
+      provision-runtime: { condition: service_completed_successfully }
+      stream: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8082/health/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    stop_grace_period: 20s
+    restart: unless-stopped
+
+  central:
+    <<: *rust
+    command: ["central", "serve"]
+    environment:
+      <<: *runtime-env
       DATABASE_URL_CENTRAL: *dsn
-      DATABASE_URL_GATEWAY: *dsn
       DATABASE_URL_WORKER: *dsn
+      CENTRAL_INTERNAL_ADDR: 0.0.0.0:8081
+      GATEWAY_REMOTE_URL: http://gateway:8082
       REDIS_CACHE_URL: redis://:${REDIS_PASSWORD:?required}@cache:6379/0
-      REDIS_STREAM_URL: redis://:${REDIS_STREAM_PASSWORD:?required}@stream:6379/0
       JWT_SECRET: ${JWT_SECRET:?required}
-      SERVICE_TOKEN: ${SERVICE_TOKEN:?required}
       WECHAT_APPID: ${WECHAT_APPID:?required}
       WECHAT_SECRET: ${WECHAT_SECRET:?required}
       PAYMENT_MODE: ${PAYMENT_MODE:-disabled}
@@ -97,21 +143,19 @@ services:
       WECHAT_NOTIFY_URL: ${WECHAT_NOTIFY_URL:-}
       ADMIN_BOOTSTRAP_USER: ${ADMIN_BOOTSTRAP_USER:-}
       ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
-      EXPORT_DIR: /var/lib/wattharbor/exports
-      DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-20}
-      DB_MAX_IDLE_CONNS: ${DB_MAX_IDLE_CONNS:-5}
-      DB_CONN_MAX_LIFETIME: ${DB_CONN_MAX_LIFETIME:-30m}
-      DB_CONN_MAX_IDLE_TIME: ${DB_CONN_MAX_IDLE_TIME:-5m}
       ADMIN_TRUSTED_PROXIES: ${CADDY_ADMIN_PROXY_IP:-172.30.82.2}
+      WEB_ROOT: /opt/wattharbor/web
+      EXPORT_DIR: /var/lib/wattharbor/exports
     networks: [default, edge]
     expose: ["8080"]
-    ports: ["9100:9100"]
     volumes:
+      - *mysql-ca
       - monolith-exports:/var/lib/wattharbor/exports
     depends_on:
       provision-runtime: { condition: service_completed_successfully }
       cache: { condition: service_healthy }
       stream: { condition: service_healthy }
+      gateway: { condition: service_started }
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health/ready"]
       interval: 10s
@@ -125,6 +169,8 @@ services:
     image: caddy:2
     environment:
       PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:?required}
+      NO_PROXY: central
+      no_proxy: central
     ports: ["80:80", "443:443"]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
@@ -134,7 +180,7 @@ services:
       edge:
         ipv4_address: ${CADDY_ADMIN_PROXY_IP:-172.30.82.2}
     depends_on:
-      app: { condition: service_healthy }
+      central: { condition: service_healthy }
     restart: unless-stopped
 
 networks:
@@ -144,6 +190,7 @@ networks:
     ipam:
       config:
         - subnet: ${ADMIN_PROXY_SUBNET:-172.30.82.0/24}
+          ip_range: ${ADMIN_PROXY_DYNAMIC_RANGE:-172.30.82.128/25}
 
 volumes:
   monolith-mysql:

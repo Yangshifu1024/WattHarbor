@@ -73,10 +73,33 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use clap::CommandFactory;
+    use clap::{CommandFactory, Parser};
 
     #[test]
     fn cli_groups_and_flags_are_unique() {
         super::Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn simulation_accepts_empty_optional_merchant_key() {
+        super::Cli::try_parse_from([
+            "central",
+            "serve",
+            "--database-url",
+            "mysql://localhost/central_db",
+            "--redis-url",
+            "redis://localhost",
+            "--mysql-ca",
+            "ca.pem",
+            "--jwt-secret",
+            "fixture-session-secret-at-least-32-bytes",
+            "--service-token",
+            "fixture-token",
+            "--payment-mode",
+            "simulation",
+            "--private-key",
+            "",
+        ])
+        .unwrap();
     }
 }

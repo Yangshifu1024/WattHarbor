@@ -808,6 +808,12 @@ Central 可从同一部署目录提供后台与 H5，保留入口跳转、前端
 
 实际双进程与 MySQL 验证了旧采集路径、404 汇总、未授权请求、双库连接池标签，以及 TCP 连接建立与关闭时 Gateway 指标变化。
 
+### Compose 部署实施记录
+
+开发与生产改用 Rust 镜像，只有 Gateway 挂载设备公网端口，Caddy 经隔离网络代理 Central 的原路径。MySQL 使用校验主机身份的 TLS，运行账号由 socket 维护命令配置。生产保留原项目名、导出、MySQL、Redis Stream 和 Caddy 数据卷。[开发 Compose](../../../deploy/compose.dev.yaml) · [生产 Compose](../../../deploy/compose.prod.yaml) · [运行手册](../../operations.md#gateway-与-central-部署)
+
+隔离开发栈与生产拓扑通过就绪探测、三库和单库 Goose 版本、Caddy 路径白名单、后台与 H5、权限检查和重启后原导出文件下载。发布镜像中核对了三个程序及非 root 运行身份。演练修复了空微信私钥参数对模拟模式的影响，以及 Caddy 固定地址分配和容器代理环境对内网回源的影响。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |

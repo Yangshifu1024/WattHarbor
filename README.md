@@ -1,6 +1,6 @@
 # WattHarbor · 电港
 
-WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，支持扫码充电、钱包与在线卡、计费退款及运营管理。后端使用 Go，后台使用 React，用户端使用 Taro 构建 H5 和微信小程序，设备通过 DC589/TCP 接入。
+WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，支持扫码充电、钱包与在线卡、计费退款及运营管理。后端使用 Rust，后台使用 React，用户端使用 Taro 构建 H5 和微信小程序，设备通过 DC589/TCP 接入。
 
 ## 功能概览
 
@@ -16,11 +16,11 @@ WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，�
 
 这些能力按当前代码归纳；真实支付、实机与外部平台的接入边界见[当前边界](#当前边界)。
 
-阅读入口：[本地运行](#本地运行) · [服务与代码](#服务与代码) · [核心业务流程](#核心业务流程) · [接口与业务约定](#接口与业务约定) · [开发与验证](#开发与验证) · [生产部署与维护](#生产部署与维护)。
+阅读入口：[本地运行](#本地运行) · [应用与代码](#应用与代码) · [核心业务流程](#核心业务流程) · [接口与业务约定](#接口与业务约定) · [开发与验证](#开发与验证) · [生产部署与维护](#生产部署与维护)。
 
 ## 仓库结构
 
-- `backend/`：后端 Go 模块 `wattharbor`（`cmd/`、`internal/`、`migrations/`、`go.mod`），单体镜像定义为 [Dockerfile.monolith](deploy/Dockerfile.monolith)。后端路径约定见 [AGENTS.md](AGENTS.md)。
+- `backend/rust/`：由 Cargo 工作区交付 Gateway、Central 与 Simulator。迁移 SQL 在 `backend/migrations/`，发布镜像定义见 [Dockerfile.rust](deploy/Dockerfile.rust)。
 - `frontend/admin-web/`、`frontend/miniprogram/`：运营后台与用户端前端。
 - `deploy/`：Compose 编排（`compose.dev.yaml`、`compose.prod.yaml`）、生产 Caddyfile 与 MySQL 初始化 SQL。
 - 仓库根：`scripts/`（跨平台 Node 脚本）、`docs/` 与根 `tasks.mjs`。
@@ -35,23 +35,23 @@ node scripts/dev/start.mjs
 node scripts/dev/prepare.mjs
 ```
 
-也可直接使用 `docker compose -f deploy/compose.dev.yaml up -d --wait --remove-orphans`。首次启动会安装前端依赖、编译后端并初始化空库；启动和数据准备均保留已有数据及配置。
+也可直接使用 `docker compose -f deploy/compose.dev.yaml up -d --build --wait --remove-orphans`。首次启动会安装前端依赖、编译后端并初始化空库；启动和数据准备均保留已有数据及配置。
 
 | 入口 | 本地地址 |
 | --- | --- |
 | 运营后台 | http://127.0.0.1:5173/admin/ |
 | 用户 H5 | http://127.0.0.1:5174/ |
-| 单体 HTTP | `127.0.0.1:8080`（用户、后台、支付回调、健康检查） |
+| Central HTTP | `127.0.0.1:8080`（用户、后台、支付回调、健康检查） |
 | DC589/TCP | `127.0.0.1:9100` |
 | MySQL | `127.0.0.1:3306` |
 | Redis Cache / Stream | `127.0.0.1:6379` / `6380` |
 
 开发后台默认账号为 `admin / ChangeMe!Admin2026`，H5 测试账号为 `tester-1`。后台引导只在账号表为空时执行。准备脚本读取当前进程的 `ADMIN_BOOTSTRAP_USER`、`ADMIN_BOOTSTRAP_PASSWORD`，不自动加载 `.env`；已有账号改密后须传入有效凭证。
 
-开发栈使用开发登录和模拟支付，模拟支付仍走订单、设备、结算和退款流程。Go 服务启动时编译。修改源码后重新创建应用容器：
+开发栈使用开发登录和模拟支付，模拟支付仍走订单、设备、结算和退款流程。修改后端源码后重新构建应用容器：
 
 ```sh
-docker compose -f deploy/compose.dev.yaml up -d --wait --no-deps --force-recreate app
+docker compose -f deploy/compose.dev.yaml up -d --build --wait gateway central
 ```
 
 修改用户端 `app.config.ts` 后，须重启 `user-h5` 容器才能重建路由表：`docker compose -f deploy/compose.dev.yaml restart user-h5`。
@@ -71,29 +71,28 @@ node scripts/dev/simulator.mjs --number 2
 
 ## 应用与代码
 
-[wattharbor](backend/cmd/wattharbor/main.go) 是唯一业务入口。HTTP 8080 接收用户、后台与支付通知，DC589 TCP 9100 接收设备连接，任务循环在同一进程执行。
-
-| 模块 | 职责 |
+| 应用 | 职责 |
 | --- | --- |
-| `user` | 登录、扫码、订单、支付、钱包与卡券 |
-| `admin` | 站点、设备、订单、资金、审计与导出 |
-| `central` | 内部用例编排、授权、回执、计费与退款 |
-| `gateway` | 设备接入、指令、心跳与端口占用 |
-| `worker` | 持久任务扫描、回执同步及 Outbox 发布 |
+| [Gateway](backend/rust/apps/gateway/) | DC589/TCP 设备接入、会话、控制指令、计量、设备回执与设备事件发布 |
+| [Central](backend/rust/apps/central/) | 用户和后台 API、设备授权、方案、充电业务、资金、审计、导出及后台任务 |
+| [Simulator](backend/rust/apps/simulator/) | 通过真实 TCP 帧模拟 DC589，提供 TUI、HTTP 控制和状态恢复 |
 
-内部模块调用在进程内保留请求契约与服务令牌。生产通过 Caddy 提供公开 API、后台和 H5。应用内网提供 `/health/live`、`/health/ready` 和各模块的 `/metrics/{role}`。生产默认使用 `wattharbor` 单库，开发沿用同一个 MySQL 实例的三库。
+Central 与 Gateway 通过内网 HTTP 交换命令及事件。两个应用均有健康检查和 Prometheus 指标。生产使用 `wattharbor` 单库，开发沿用三库。
 
 ```mermaid
 flowchart LR
     HTTP["管理后台 / H5 / 小程序 / 支付通知"] --> Caddy["Caddy · HTTPS"]
-    Caddy -->|"HTTP 8080"| App["WattHarbor · API、设备、后台任务"]
-    Device["DC589 设备"] <-->|"TCP 9100"| App
-    App --> Database[("MySQL")]
-    App --> Cache[("Redis Cache")]
-    App --> Stream[("Redis Stream")]
+    Caddy -->|"HTTP 8080"| Central["Central"]
+    Device["DC589 设备／Simulator"] <-->|"TCP 9100"| Gateway["Gateway"]
+    Central <-->|"内网 HTTP"| Gateway
+    Central --> Database[("MySQL")]
+    Gateway --> Database
+    Central --> Cache[("Redis Cache")]
+    Central --> Stream[("Redis Stream")]
+    Gateway --> Stream
 ```
 
-业务用例位于 `backend/internal/`，应用装配位于 `internal/application/`，HTTP 适配位于 `internal/http/`，纯业务规则位于 `internal/domain/`。维护规则见 [AGENTS.md](AGENTS.md)。
+应用装配、业务用例和 HTTP 接口在各应用目录。共享 DC589 编解码位于 `backend/rust/crates/protocol-dc589/`，连接、事件投递及诊断基础设施位于 `backend/rust/crates/backend-infra/`。维护规则见 [AGENTS.md](AGENTS.md)。
 
 ## 核心业务流程
 
@@ -120,7 +119,7 @@ flowchart TD
     Snapshot --> History["订单结算使用原快照"]
 ```
 
-实现入口：[方案发布](backend/internal/pricing/publication.go)、[扫码支付准备](backend/internal/payment/checkout.go)。发布方案不下发充电指令；设备禁用阻止新购买和加时，已有订单仍可停止、结算及退款。
+实现入口：[方案发布](backend/rust/apps/central/src/admin/pricing/publication.rs)、[扫码支付准备](backend/internal/payment/checkout.go)。发布方案不下发充电指令；设备禁用阻止新购买和加时，已有订单仍可停止、结算及退款。
 
 ### 2. 用户扫码到完成
 
@@ -363,7 +362,7 @@ flowchart TD
     Mark -->|"提交成功"| Done["发布完成"]
 ```
 
-实现入口：[worker 装配](backend/internal/application/worker/app.go)、[轮询运行时](backend/internal/worker/runtime/runtime.go)、[Outbox 发布器](backend/internal/worker/outbox/publisher.go)。单体在付款确认或关键设备事件提交后立即唤醒同步，并保留每秒补扫。同步包括刷卡、待启动、启动及结束结果和 Outbox 发布；每 10 秒依次触发自动停止、计费及退款。Redis 已写入但发布标记未提交时可能重复发布，事件处理须按稳定 ID 去重。当前调度器处理器表为空，Webhook、通用 DLQ 和监管投递未装配；任务周期、Stream 用途与恢复边界见[异步任务](docs/business-contracts.md#异步任务)。
+Central 按业务用例处理刷卡、待启动、启动与结束回执、自动停机、计费和退款。Central 与 Gateway 分别发布各自的 Outbox，按稳定事件 ID 重放与去重。调度器登记表为空，Webhook、通用 DLQ 和监管投递为预留能力。[Central 装配](backend/rust/apps/central/src/server.rs) · [Gateway 装配](backend/rust/apps/gateway/src/main.rs) · [Outbox 发布](backend/rust/crates/backend-infra/src/outbox.rs) · [异步任务](docs/business-contracts.md#异步任务)
 
 ## 接口与业务约定
 
@@ -404,14 +403,14 @@ node scripts/db/test-integration.mjs
 
 ## 生产部署与维护
 
-[compose.prod.yaml](deploy/compose.prod.yaml) 构建单体镜像，内嵌后台 `/admin/` 和用户 H5 `/h5/`。复制 [.env.example](.env.example) 为 `.env`，填写凭据及域名：
+[compose.prod.yaml](deploy/compose.prod.yaml) 启动 Gateway 与 Central。Central 提供后台 `/admin/` 和用户 H5 `/h5/`。复制 [.env.example](.env.example) 为 `.env`，配置凭据、域名与 MySQL TLS 证书目录：
 
 ```sh
 node scripts/ops/check-deploy.mjs
 docker compose --env-file .env -f deploy/compose.prod.yaml up -d --build --wait
 ```
 
-首次启动会由 Goose 初始化 `wattharbor` 单库，并为业务进程配置运行账号。微信直连需设置有效商户参数，并为 `app` 容器挂载只读私钥。已有三库、运行维护及数据备份恢复见 [运行与数据维护](docs/operations.md#单体部署)。
+首次启动由 `central migrate` 初始化 `wattharbor` 并沿用 Goose 版本表。微信直连为 Central 挂载只读商户私钥。既有三库、切换回滚及备份恢复见 [运行与数据维护](docs/operations.md#gateway-与-central-部署)。
 
 首次发布微信小程序前，按[微信小程序与支付上线申请](docs/operations.md#微信小程序与支付上线申请)核对主体认证、备案、经营类目、商户进件、验签模式和实机验收。
 
