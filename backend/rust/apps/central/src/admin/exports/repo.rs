@@ -1,7 +1,7 @@
 //! 导出记录保留原筛选文本和时间，服务器路径不进入公开响应。
 
 use serde::Serialize;
-use sqlx::{MySql, MySqlPool, QueryBuilder, Row, mysql::MySqlRow};
+use sqlx::{Executor, MySql, MySqlPool, QueryBuilder, Row, Transaction, mysql::MySqlRow};
 use time::OffsetDateTime;
 
 use crate::paging::Page;
@@ -12,17 +12,17 @@ const COLUMNS: &str = "SELECT id,task_no,resource,CAST(file_format AS CHAR) AS f
 
 #[derive(Serialize)]
 pub(super) struct Task {
-    id: u64,
-    task_no: String,
-    resource: String,
-    file_format: String,
-    status: String,
-    requested_by: u64,
-    filter_json: Option<String>,
-    row_count: u32,
+    pub id: u64,
+    pub task_no: String,
+    pub resource: String,
+    pub file_format: String,
+    pub status: String,
+    pub requested_by: u64,
+    pub filter_json: Option<String>,
+    pub row_count: u32,
     error_msg: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
-    expires_at: Option<OffsetDateTime>,
+    pub expires_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -80,4 +80,31 @@ pub(super) async fn detail(db: &MySqlPool, id: u64) -> Result<Task, sqlx::Error>
         .try_map(task)
         .fetch_one(db)
         .await
+}
+
+pub(super) async fn by_number<'a>(
+    db: impl Executor<'a, Database = MySql>,
+    number: &str,
+    lock: bool,
+) -> Result<Task, sqlx::Error> {
+    let mut query = QueryBuilder::<MySql>::new(COLUMNS);
+    query.push(" WHERE task_no=").push_bind(number);
+    if lock {
+        query.push(" FOR UPDATE");
+    }
+    query.build().try_map(task).fetch_one(db).await
+}
+
+pub(super) async fn mask(
+    tx: &mut Transaction<'_, MySql>,
+    role: u64,
+    resource: &str,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT field FROM admin_field_mask WHERE role_id=? AND resource=? FOR SHARE",
+    )
+    .bind(role)
+    .bind(resource)
+    .fetch_all(&mut **tx)
+    .await
 }

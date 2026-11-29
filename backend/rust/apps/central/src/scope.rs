@@ -53,6 +53,10 @@ impl DataScope {
         restrict(query, column, &self.stations);
     }
 
+    pub(crate) fn station_ids(&self) -> &[u64] {
+        &self.stations
+    }
+
     pub(crate) fn vendor_ids(&self) -> &[u64] {
         &self.vendors
     }

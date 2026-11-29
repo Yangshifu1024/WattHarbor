@@ -81,6 +81,9 @@ pub struct Config {
     wechat_app_id: Option<String>,
     #[arg(long, env = "WECHAT_SECRET", hide = true, hide_env_values = true)]
     wechat_secret: Option<String>,
+    /// 导出文件目录，默认使用系统临时目录。
+    #[arg(long, env = "EXPORT_DIR")]
+    export_dir: Option<PathBuf>,
     /// 逗号分隔的受信代理 IP 或网段，默认忽略所有转发头。
     #[arg(long, env = "ADMIN_TRUSTED_PROXIES", value_delimiter = ',')]
     admin_trusted_proxies: Vec<String>,
@@ -255,15 +258,20 @@ pub async fn run(config: Config) -> Result<()> {
         .merge(catalogue.router())
         .merge(announcements::router(db.clone()))
         .merge(stations::router(db.clone(), gateway.clone()))
-        .merge(admin::router(
-            db.clone(),
-            cache,
-            jwt,
-            trusted,
-            operations.clone(),
-            gateway.clone(),
-            scanners.clone(),
-        ))
+        .merge(
+            admin::router(
+                db.clone(),
+                cache,
+                jwt,
+                trusted,
+                operations.clone(),
+                gateway.clone(),
+                scanners.clone(),
+            )
+            .layer(axum::Extension(admin::ExportDirectory::new(
+                config.export_dir,
+            ))),
+        )
         .layer(middleware::from_fn(trace));
     let alert_sync = crate::device_alerts::Sync::new(db.clone(), gateway.clone());
     let internal_routes = checks

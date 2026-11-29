@@ -1,6 +1,9 @@
 //! 导出任务的公开投影及资源白名单。
 
+mod artifact;
+mod generate;
 mod repo;
+mod source;
 
 use axum::{
     Extension, Router,
@@ -17,16 +20,11 @@ use super::{Service, bad_request, failure, require_permission, resource::path_id
 use crate::{paging, scope::DataScope};
 
 const MAX_ROWS: usize = 50_000;
-const RESOURCES: [(&str, &str); 4] = [
-    ("bills", "finance.read"),
-    ("devices", "device.read"),
-    ("orders", "order.read"),
-    ("stations", "station.read"),
-];
+pub(crate) use artifact::Directory;
 
 pub(super) fn routes() -> Router<Service> {
     Router::new()
-        .route("/api/v1/admin/exports", get(list))
+        .route("/api/v1/admin/exports", get(list).post(generate::create))
         .route("/api/v1/admin/exports/{id}", get(detail))
         .route("/api/v1/admin/exports/resources", get(resources))
 }
@@ -86,12 +84,10 @@ async fn resources(
         Err(cause) => return failure(&id, cause),
     };
     let result = DataScope::read(&service.db, profile.id).await.map(|scope| {
-        let items: Vec<_> = RESOURCES
+        let items: Vec<_> = source::RESOURCES
             .iter()
-            .filter(|(name, perm)| {
-                profile.permits(perm) && (*name != "bills" || scope.unrestricted)
-            })
-            .map(|(name, _)| *name)
+            .filter(|r| profile.permits(r.permission) && (r.name != "bills" || scope.unrestricted))
+            .map(|r| r.name)
             .collect();
         json!({"items":items,"formats":["csv","xlsx"],"max_rows":MAX_ROWS})
     });

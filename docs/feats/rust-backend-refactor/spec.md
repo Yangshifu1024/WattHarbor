@@ -772,6 +772,12 @@ Central 定时处理 Gateway 已持久化的故障，核对协议、设备和接
 
 实际 Central、MySQL 与 Redis 验证权限、厂商范围下的可用资源、分页、服务器路径隐藏和超过 JavaScript 安全整数的任务号。按资源名称排序后，Go 和 Rust 的列表、详情、可导出资源逐字段一致。
 
+### Central 导出文件生成实施记录
+
+导出受理沿用完整 UUID、原资源和筛选条件，生成本身持有任务、权限、范围与脱敏锁。CSV、XLSX 和校验文件写入受限目录，完成状态在两份文件发布后提交。受限订单按支付确认记录的站点筛选，因为现有订单表不含站点列。生成依赖错误使用公开提示。[生成事务](../../../backend/rust/apps/central/src/admin/exports/generate.rs) · [文件与凭据](../../../backend/rust/apps/central/src/admin/exports/artifact.rs)
+
+双 Central、目录与 MySQL 验证八路幂等、范围交集、精确整数和日期边界、表格公式防护、脱敏、完成状态写入失败后的补偿以及目录外符号链接拒绝。Go 下载器读取并核对 Rust 生成的 CSV 和 XLSX 摘要。
+
 ## 实施顺序
 
 | 阶段 | 工作及依赖 | 阶段验收 |
