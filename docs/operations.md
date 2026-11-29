@@ -216,6 +216,8 @@ node scripts/dev/prepare.mjs
 
 ## 备份与恢复
 
+指定 `MYSQL_CLIENT_CONTAINER` 时，备份和恢复通过目标容器的 MySQL socket 连接。
+
 [backup.mjs](../scripts/db/backup.mjs) 和 [restore.mjs](../scripts/db/restore.mjs) 使用 Node.js 24 与 MySQL CLI。先创建输出目录。指定 `MYSQL_CLIENT_CONTAINER` 时使用容器客户端，凭据通过 `MYSQL_PWD` 传入。直连可配置 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_USER` 和 `MYSQL_PWD`。生产数据库端口保持在 Docker 内网。
 
 ```bash

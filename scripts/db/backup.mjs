@@ -14,6 +14,7 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { mysqlConnectionArgs } from './mysql-client.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/[\\/]$/, '');
 const { values, positionals } = parseArgs({ options: { unified: { type: 'boolean' } }, allowPositionals: true });
@@ -22,9 +23,6 @@ const SCHEMAS = values.unified ? ['wattharbor'] : ['gateway_db', 'central_db', '
 
 const outDir = (positionals[0] ?? './backups').replace(/[\\/]+$/, '');
 const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
-const host = process.env.MYSQL_HOST ?? '127.0.0.1';
-const port = process.env.MYSQL_PORT ?? '3306';
-const user = process.env.MYSQL_USER ?? 'root';
 const password = process.env.MYSQL_PASSWORD ?? '';
 
 function fail(message) {
@@ -36,16 +34,16 @@ function fail(message) {
 const nativeEnv = { ...process.env };
 if (!nativeEnv.MYSQL_PWD && password) nativeEnv.MYSQL_PWD = password;
 
-// 显式指定容器时优先使用容器客户端；生产 MySQL 默认不发布端口。
+// 生产 MySQL 的 root@localhost 通过容器内 socket 访问。
 function resolveCli(tool) {
   const container = process.env.MYSQL_CLIENT_CONTAINER;
   if (container) {
-    return { cmd: 'docker', prefix: ['exec', '-e', 'MYSQL_PWD', container, tool, '-h127.0.0.1', '-u' + user] };
+    return { cmd: 'docker', prefix: ['exec', '-e', 'MYSQL_PWD', container, tool, ...mysqlConnectionArgs(nativeEnv, true)] };
   }
   if (spawnSync(tool, ['--version'], { stdio: 'ignore' }).status !== 0) {
     fail(`no ${tool} available; set MYSQL_CLIENT_CONTAINER to the database container`);
   }
-  return { cmd: tool, prefix: [`-h${host}`, `-P${port}`, `-u${user}`] };
+  return { cmd: tool, prefix: mysqlConnectionArgs(nativeEnv) };
 }
 
 function runCli(tool, args) {
@@ -61,7 +59,8 @@ if (!existsSync(outDir) || !statSync(outDir).isDirectory()) {
 // 任一数据库不存在时停止备份，避免生成缺库的归档。
 for (const schema of SCHEMAS) {
   const probe = runCli('mysql', ['-N', '-e', `SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='${schema}'`]);
-  if (probe.status !== 0 || probe.stdout.trim() === '') {
+  if (probe.status !== 0) fail(`unable to query schema ${schema}: ${probe.stderr?.trim() || probe.error?.message || `exit status ${probe.status}`}`);
+  if (probe.stdout.trim() === '') {
     fail(`schema ${schema} does not exist; refusing to produce a partial backup`);
   }
 }

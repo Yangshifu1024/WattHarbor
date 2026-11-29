@@ -11,6 +11,7 @@ import { pipeline } from 'node:stream/promises';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { mysqlConnectionArgs } from './mysql-client.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/[\\/]$/, '');
 const archive = process.argv[2] ?? '';
@@ -25,9 +26,6 @@ if (!archive) {
   process.exit(2);
 }
 
-const host = process.env.MYSQL_HOST ?? '127.0.0.1';
-const port = process.env.MYSQL_PORT ?? '3306';
-const user = process.env.MYSQL_USER ?? 'root';
 const password = process.env.MYSQL_PASSWORD ?? '';
 const nativeEnv = { ...process.env };
 if (!nativeEnv.MYSQL_PWD && password) nativeEnv.MYSQL_PWD = password;
@@ -35,12 +33,12 @@ if (!nativeEnv.MYSQL_PWD && password) nativeEnv.MYSQL_PWD = password;
 function resolveCli() {
   const container = process.env.MYSQL_CLIENT_CONTAINER;
   if (container) {
-    return { cmd: 'docker', prefix: ['exec', '-i', '-e', 'MYSQL_PWD', container, 'mysql', '-h127.0.0.1', '-u' + user] };
+    return { cmd: 'docker', prefix: ['exec', '-i', '-e', 'MYSQL_PWD', container, 'mysql', ...mysqlConnectionArgs(nativeEnv, true)] };
   }
   if (spawnSync('mysql', ['--version'], { stdio: 'ignore' }).status !== 0) {
     fail('no mysql client available; set MYSQL_CLIENT_CONTAINER to the database container');
   }
-  return { cmd: 'mysql', prefix: [`-h${host}`, `-P${port}`, `-u${user}`] };
+  return { cmd: 'mysql', prefix: mysqlConnectionArgs(nativeEnv) };
 }
 
 function runSql(sqlText) {
