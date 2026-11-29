@@ -103,6 +103,10 @@ impl Refunds {
                 repo::missing_reference(&self.pool, id).await?;
                 anyhow::bail!("退款依赖的支付单或钱包记录已不存在");
             }
+            Err(repo::Error::Conflict) => {
+                repo::defer_conflict(&self.pool, id).await?;
+                return Err(repo::Error::Conflict.into());
+            }
             Err(error) => return Err(error.into()),
         };
         let attempt = timeout(Duration::from_secs(10), async {
@@ -168,5 +172,35 @@ async fn dispatch(State(refunds): State<Refunds>, Extension(id): Extension<Reque
                 json!({"processed":processed}),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "需要隔离 Central MySQL"]
+    async fn conflicting_first_batch_yields_to_the_next_refund() -> Result<()> {
+        let pool = crate::test_db::single_connection().await?;
+        // 临时表仅存在于本连接，付款渠道标识与本轮执行渠道故意不一致。
+        sqlx::query("CREATE TEMPORARY TABLE refund_record AS SELECT * FROM central_db.refund_record LIMIT 0").execute(&pool).await?;
+        sqlx::query("CREATE TEMPORARY TABLE payment_order AS SELECT * FROM central_db.payment_order LIMIT 0").execute(&pool).await?;
+        sqlx::query("INSERT INTO payment_order (id,order_no,biz_type,biz_id,user_id,pay_method,total_cents,paid_cents,wechat_transaction_id,status,created_month)
+            VALUES (1,'fixture','charge',1,1,'wechat',100,100,'WX123','paid','2026-11-01')").execute(&pool).await?;
+        for id in 1..=21 {
+            sqlx::query("INSERT INTO refund_record (id,refund_no,payment_order_id,user_id,biz_type,biz_id,refund_cents,execution_policy,created_month)
+                VALUES (?,?,1,1,'charge',1,1,'automatic','2026-11-01')").bind(id).bind(format!("fixture-{id}")).execute(&pool).await?;
+        }
+        let service = Refunds::new(pool.clone(), Some(Provider::Simulation));
+        let (completed, result) = service.batch().await;
+        assert_eq!(completed, 0);
+        assert!(matches!(
+            result.unwrap_err().downcast_ref::<repo::Error>(),
+            Some(repo::Error::Conflict)
+        ));
+        assert_eq!(repo::due(&pool).await?, [21]);
+        let deferred: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM refund_record WHERE status='pending' AND retry_count=0 AND next_attempt_at>UTC_TIMESTAMP(3)").fetch_one(&pool).await?;
+        assert_eq!(deferred, 20);
+        Ok(())
     }
 }

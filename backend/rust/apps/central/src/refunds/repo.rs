@@ -72,6 +72,20 @@ pub(super) async fn due(pool: &MySqlPool) -> Result<Vec<u64>, sqlx::Error> {
     ).fetch_all(pool).await
 }
 
+/// 仅推迟仍待领取的自动退款，不改资金预占、渠道单号或其他实例已领取的记录。
+pub(super) async fn defer_conflict(pool: &MySqlPool, id: u64) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE refund_record SET next_attempt_at = UTC_TIMESTAMP(3) + INTERVAL 1 MINUTE,
+         failure_reason = '退款领取条件冲突，等待重新核对'
+         WHERE id = ? AND execution_policy = 'automatic' AND status IN ('pending','processing')
+         AND deleted_at IS NULL AND next_attempt_at <= UTC_TIMESTAMP(3)",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub(super) async fn missing_reference(pool: &MySqlPool, id: u64) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE refund_record SET status = 'failed', failure_reason = '退款依赖的支付单或钱包记录已不存在' \

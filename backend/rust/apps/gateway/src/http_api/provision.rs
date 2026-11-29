@@ -135,7 +135,9 @@ async fn provision_one(
     let vendor = sqlx::query_as::<_, (String,String)>(
         "SELECT CAST(status AS CHAR), adapter_class FROM vendor WHERE id = ? AND deleted_at IS NULL FOR SHARE",
     ).bind(device.vendor_id).fetch_one(&mut **tx).await?;
-    if vendor.0 != "enabled" || (vendor.1 == "dc589" && device.port_count > 20) {
+    if vendor.0 != "enabled"
+        || (vendor.1 == "dc589" && device.port_count > protocol_dc589::MAX_PORT_COUNT)
+    {
         return Err(ProvisionError::Conflict);
     }
     sqlx::query("INSERT INTO device_provision (device_id, request_json) VALUES (?, ?) ON DUPLICATE KEY UPDATE device_id = device_id")

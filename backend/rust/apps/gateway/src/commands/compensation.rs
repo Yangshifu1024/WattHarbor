@@ -8,7 +8,7 @@ use crate::device::Registry;
 
 use super::{
     CommandError,
-    start::{from_hex, mark_stop_sent},
+    start::{START_ACK_OVERDUE, from_hex, mark_stop_sent},
 };
 
 struct Job {
@@ -103,8 +103,11 @@ pub(super) async fn retry_batch(
     let mut query = QueryBuilder::<MySql>::new(
         "SELECT c.command_id, c.device_id, c.port_no, c.stop_session_id FROM charge_command c \
          JOIN device_port p ON p.id = c.port_id AND p.device_id = c.device_id AND p.port_no = c.port_no \
-            AND p.current_order_id = c.order_no WHERE c.status = 'stopping' AND p.status IN ('idle', 'charging') \
-         AND (c.stop_sent_at IS NULL OR c.stop_sent_at < TIMESTAMPADD(SECOND, -10, UTC_TIMESTAMP(3))) \
+            AND p.current_order_id = c.order_no WHERE p.status IN ('idle', 'charging') \
+         AND (",
+    );
+    query.push(START_ACK_OVERDUE).push(" OR (c.status = 'stopping' AND \
+              (c.stop_sent_at IS NULL OR c.stop_sent_at < TIMESTAMPADD(SECOND, -10, UTC_TIMESTAMP(3))))) \
          AND c.device_id IN (",
     );
     let mut ids = query.separated(", ");

@@ -179,3 +179,65 @@ mod tests {
         assert!(!registry.connected("board"));
     }
 }
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use crate::{commands::retry_stops, ops::Scanners};
+    use backend_infra::mysql::{self, Isolation, PoolLimits};
+
+    #[tokio::test]
+    #[ignore = "需要隔离 Gateway MySQL"]
+    async fn stale_start_recovers_with_original_stop_session() -> Result<()> {
+        let db = mysql::connect(
+            &std::env::var("TEST_MYSQL_URL")?,
+            std::path::Path::new(&std::env::var("TEST_MYSQL_CA")?),
+            PoolLimits {
+                max_connections: 1,
+                ..Default::default()
+            },
+            Isolation::ReadCommitted,
+        )
+        .await?;
+        sqlx::query("CREATE TEMPORARY TABLE charge_command (command_id VARCHAR(36), device_id VARCHAR(32), port_no TINYINT UNSIGNED, port_id BIGINT UNSIGNED, order_no VARCHAR(16), stop_session_id VARCHAR(12), status VARCHAR(12), sent_at DATETIME(3), updated_at DATETIME(3), stop_sent_at DATETIME(3), error VARCHAR(255))").execute(&db).await?;
+        sqlx::query("CREATE TEMPORARY TABLE device_port (id BIGINT UNSIGNED, device_id VARCHAR(32), port_no TINYINT UNSIGNED, current_order_id VARCHAR(16), status VARCHAR(12))").execute(&db).await?;
+        for (port, status, age, owner) in [
+            (1, "sent", 120, "orig"),
+            (2, "sent", 0, "orig"),
+            (3, "acked", 120, "orig"),
+            (4, "sent", 120, "other"),
+        ] {
+            sqlx::query("INSERT INTO charge_command VALUES (?,'fixture',?,?,'orig','010203040506',?,UTC_TIMESTAMP(3) - INTERVAL ? SECOND,UTC_TIMESTAMP(3),NULL,NULL)")
+                .bind(port.to_string()).bind(port).bind(port).bind(status).bind(age).execute(&db).await?;
+            sqlx::query("INSERT INTO device_port VALUES (?,'fixture',?,?,'idle')")
+                .bind(port)
+                .bind(port)
+                .bind(owner)
+                .execute(&db)
+                .await?;
+        }
+        let registry = Arc::new(Registry::default());
+        let stop = CancellationToken::new();
+        let mut receiver = registry.attach("fixture", [0; 6], stop.clone());
+        let task = tokio::spawn(retry_stops(
+            db.clone(),
+            registry,
+            Arc::new(Scanners::default()),
+            stop.clone(),
+        ));
+        let transmission = timeout(Duration::from_secs(12), receiver.recv())
+            .await?
+            .context("缺少补偿停止")?;
+        let frame = transmission.frame;
+        stop.cancel();
+        transmission.done.send(Ok(())).unwrap();
+        task.await??;
+        assert_eq!(
+            frame,
+            protocol_dc589::platform::stop_frame([1, 2, 3, 4, 5, 6], 1)?
+        );
+        let marked: Vec<String> = sqlx::query_scalar("SELECT command_id FROM charge_command WHERE status='stopping' AND stop_sent_at IS NOT NULL").fetch_all(&db).await?;
+        assert_eq!(marked, ["1"]);
+        Ok(())
+    }
+}

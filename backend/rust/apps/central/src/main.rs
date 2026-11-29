@@ -27,6 +27,8 @@ mod server;
 mod session;
 mod snowflake;
 mod stations;
+#[cfg(test)]
+mod test_db;
 mod user;
 mod wallet;
 mod web;

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use protocol_dc589::{Frame, StartCommand, platform};
 use serde::{Deserialize, Serialize};
-use sqlx::{MySqlPool, Row};
+use sqlx::{MySql, MySqlPool, QueryBuilder, Row};
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -221,18 +221,28 @@ async fn prepare_compensation(pool: &MySqlPool, id: &str) -> Result<(), sqlx::Er
     Ok(())
 }
 
-/// 记录补偿发送尝试前重新确认仍持有对应端口。SQL 事务结束后再写设备。
+// 留出一分钟等待 START 回执。进程中断和回执丢失均按结果未知处理。
+pub(super) const START_ACK_OVERDUE: &str = "(c.status = 'sent' AND COALESCE(c.sent_at,c.updated_at) <= UTC_TIMESTAMP(3) - INTERVAL 1 MINUTE)";
+
+/// 持久登记补偿并确认端口仍属于原订单。回执先到则不改变已确认的命令。
 pub(super) async fn mark_stop_sent(
     pool: &MySqlPool,
     id: &str,
     immediate: bool,
 ) -> Result<bool, sqlx::Error> {
-    let updated = sqlx::query(
-        "UPDATE charge_command c JOIN device_port p ON p.id = c.port_id AND p.device_id = c.device_id AND p.port_no = c.port_no \
-         SET c.stop_sent_at = UTC_TIMESTAMP(3) WHERE c.command_id = ? AND c.status = 'stopping' \
-         AND p.current_order_id = c.order_no AND p.status IN ('idle', 'charging') \
-         AND (? OR c.stop_sent_at IS NULL OR c.stop_sent_at < TIMESTAMPADD(SECOND, -10, UTC_TIMESTAMP(3)))",
-    ).bind(id).bind(immediate).execute(pool).await?;
+    let mut update = QueryBuilder::<MySql>::new(
+        "UPDATE charge_command c JOIN device_port p ON p.id = c.port_id AND p.device_id = c.device_id AND p.port_no = c.port_no
+         SET c.status = 'stopping', c.stop_sent_at = UTC_TIMESTAMP(3),
+             c.error = COALESCE(c.error, 'START acknowledgement timed out')
+         WHERE c.command_id = ",
+    );
+    update.push_bind(id)
+        .push(" AND p.current_order_id = c.order_no AND p.status IN ('idle', 'charging') AND (")
+        .push(START_ACK_OVERDUE)
+        .push(" OR (c.status = 'stopping' AND (")
+        .push_bind(immediate)
+        .push(" OR c.stop_sent_at IS NULL OR c.stop_sent_at < TIMESTAMPADD(SECOND, -10, UTC_TIMESTAMP(3)))))");
+    let updated = update.build().execute(pool).await?;
     Ok(updated.rows_affected() == 1)
 }
 

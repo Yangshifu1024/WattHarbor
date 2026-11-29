@@ -66,6 +66,15 @@ struct Device {
     reports_segmented_power: bool,
 }
 
+impl Device {
+    fn validate_ports(&self) -> Result<(), Error> {
+        if self.protocol_adapter == "dc589" && self.port_count > protocol_dc589::MAX_PORT_COUNT {
+            return Err(Error::Input("dc589 设备最多支持 20 路端口".into()));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize)]
 struct Job {
     import_id: String,
@@ -211,7 +220,7 @@ async fn retry(
     let Ok(Path(import_id)) = path else {
         return bad_request(&id, "导入编号无效");
     };
-    if import_id.len() != 36 || !valid_id(&import_id) {
+    if !valid_id(&import_id) {
         return bad_request(&id, "导入编号无效");
     }
     let ip = client_ip(peer, &headers, &service.trusted).to_string();
@@ -240,6 +249,7 @@ async fn fill_protocols(
             }
         };
         device.protocol_adapter.clone_from(adapter);
+        device.validate_ports()?;
         device.reports_energy = caps.reports_energy;
         device.reports_segmented_power = caps.reports_segmented_power;
     }
@@ -374,4 +384,69 @@ fn error_response(id: &RequestId, cause: Error) -> Response {
         }
     };
     respond(id, status, code, message, Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "需要隔离 Central MySQL"]
+    async fn legacy_identity_accepts_only_a_valid_port_count_correction() -> anyhow::Result<()> {
+        let db = crate::test_db::single_connection().await?;
+        sqlx::query(
+            "CREATE TEMPORARY TABLE device_import_identity (device_id VARCHAR(64) PRIMARY KEY, request_json JSON NOT NULL)",
+        )
+        .execute(&db)
+        .await?;
+        let mut tx = db.begin().await?;
+        let mut device = Device {
+            device_id: "fixture01".into(),
+            vendor_id: 1,
+            station_id: 1,
+            protocol_adapter: "dc589".into(),
+            port_count: 21,
+            ..Default::default()
+        };
+        assert!(matches!(
+            repo::identity(&mut tx, &device).await,
+            Err(Error::Input(_))
+        ));
+        sqlx::query("INSERT INTO device_import_identity VALUES (?,?)")
+            .bind(&device.device_id)
+            .bind(sqlx::types::Json(&device))
+            .execute(&mut *tx)
+            .await?;
+        device.port_count = 20;
+        device.station_id = 2;
+        assert!(matches!(
+            repo::identity(&mut tx, &device).await,
+            Err(Error::Conflict)
+        ));
+        device.station_id = 1;
+        assert!(repo::identity(&mut tx, &device).await.is_ok());
+        device.port_count = 19;
+        assert!(matches!(
+            repo::identity(&mut tx, &device).await,
+            Err(Error::Conflict)
+        ));
+        tx.rollback().await?;
+        Ok(())
+    }
+
+    #[test]
+    fn import_ids_and_resolved_port_limits() {
+        let id = Uuid::new_v4();
+        assert!(valid_id(&id.simple().to_string()));
+        assert!(valid_id(&id.hyphenated().to_string()));
+        assert!(!valid_id("invalid"));
+        let mut device = Device {
+            protocol_adapter: "dc589".into(),
+            port_count: 20,
+            ..Default::default()
+        };
+        assert!(device.validate_ports().is_ok());
+        device.port_count = 21;
+        assert!(matches!(device.validate_ports(), Err(Error::Input(_))));
+    }
 }

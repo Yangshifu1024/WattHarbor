@@ -1,5 +1,8 @@
 //! DC589 字节协议。TCP 分帧适配由 `tcp` feature 提供。
 
+/// DC589 设备支持的最大充电端口数。
+pub const MAX_PORT_COUNT: u8 = 20;
+
 mod cards;
 mod charge;
 mod config;

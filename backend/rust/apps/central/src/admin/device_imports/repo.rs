@@ -131,6 +131,7 @@ pub(super) async fn identity(
     tx: &mut Transaction<'_, MySql>,
     device: &Device,
 ) -> Result<(), Error> {
+    device.validate_ports()?;
     sqlx::query(
         "INSERT INTO device_import_identity(device_id,request_json) VALUES (?,?)
          ON DUPLICATE KEY UPDATE device_id=device_id",
@@ -145,7 +146,18 @@ pub(super) async fn identity(
     .bind(&device.device_id)
     .fetch_one(&mut **tx)
     .await?;
-    let original = serde_json::from_value::<Device>(stored.0).map_err(|_| Error::Conflict)?;
+    let mut original = serde_json::from_value::<Device>(stored.0).map_err(|_| Error::Conflict)?;
+    // 旧版本可能冻结网关必然拒绝的端口数。持锁时只允许纠正此字段。
+    if original.validate_ports().is_err() {
+        original.port_count = device.port_count;
+        if *device == original {
+            sqlx::query("UPDATE device_import_identity SET request_json=? WHERE device_id=?")
+                .bind(Json(device))
+                .bind(&device.device_id)
+                .execute(&mut **tx)
+                .await?;
+        }
+    }
     if *device != original {
         return Err(Error::Conflict);
     }

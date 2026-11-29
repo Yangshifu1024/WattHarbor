@@ -104,14 +104,19 @@ async fn load_page(
         .push(" OFFSET ")
         .push_bind(page.offset());
     let mut rows = query.build().try_map(read_row).fetch_all(db).await?;
+    load_marks(db, user, &mut rows).await;
+    Ok((rows.into_iter().map(|(_, bill)| bill).collect(), total))
+}
+
+async fn load_marks(db: &MySqlPool, user: u64, rows: &mut [(u64, Bill)]) {
     if rows.is_empty() {
-        return Ok((Vec::new(), total));
+        return;
     }
     let mut marks =
         QueryBuilder::<MySql>::new("SELECT bill_id FROM charge_bill_read WHERE user_id = ");
     marks.push_bind(user).push(" AND bill_id IN (");
     let mut ids = marks.separated(", ");
-    for (number, _) in &rows {
+    for (number, _) in rows.iter() {
         ids.push_bind(*number);
     }
     ids.push_unseparated(")");
@@ -119,13 +124,12 @@ async fn load_page(
     match marks.build_query_scalar::<u64>().fetch_all(db).await {
         Ok(read) => {
             let read: HashSet<_> = read.into_iter().collect();
-            for (number, bill) in &mut rows {
+            for (number, bill) in rows {
                 bill.read = read.contains(number);
             }
         }
         Err(cause) => tracing::warn!(%cause, "用户账单已读标记暂不可读"),
     }
-    Ok((rows.into_iter().map(|(_, bill)| bill).collect(), total))
 }
 
 pub(super) async fn detail(
@@ -141,6 +145,13 @@ pub(super) async fn detail(
     let Some(number) = bill_id(path) else {
         return bad_request(&id, "账单编号无效", &[]);
     };
+    match load_detail(&service.db, user, number).await {
+        Ok(bill) => respond(&id, StatusCode::OK, 0, "ok", bill),
+        Err(_) => missing(&id),
+    }
+}
+
+async fn load_detail(db: &MySqlPool, user: u64, number: u64) -> Result<Bill, sqlx::Error> {
     let mut query = QueryBuilder::<MySql>::new(FIELDS);
     query
         .push(" WHERE id = ")
@@ -148,11 +159,9 @@ pub(super) async fn detail(
         .push(" AND user_id = ")
         .push_bind(user)
         .push(" LIMIT 1");
-    let result = query.build().try_map(read_row).fetch_one(&service.db).await;
-    match result {
-        Ok((_, bill)) => respond(&id, StatusCode::OK, 0, "ok", bill),
-        Err(_) => missing(&id),
-    }
+    let mut row = query.build().try_map(read_row).fetch_one(db).await?;
+    load_marks(db, user, std::slice::from_mut(&mut row)).await;
+    Ok(row.1)
 }
 
 pub(super) async fn mark(
@@ -252,4 +261,50 @@ fn read_row(row: MySqlRow) -> Result<(u64, Bill), sqlx::Error> {
             read: false,
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "需要隔离 Central MySQL"]
+    async fn bill_detail_and_list_share_the_owners_read_mark() -> anyhow::Result<()> {
+        let db = crate::test_db::single_connection().await?;
+        sqlx::query(
+            "CREATE TEMPORARY TABLE charge_bill AS SELECT * FROM central_db.charge_bill LIMIT 0",
+        )
+        .execute(&db)
+        .await?;
+        sqlx::query("CREATE TEMPORARY TABLE charge_bill_read AS SELECT * FROM central_db.charge_bill_read LIMIT 0")
+            .execute(&db)
+            .await?;
+        sqlx::query(
+            "INSERT INTO charge_bill (id,bill_no,charge_order_id,user_id,device_id,created_month)
+            VALUES (1,'fixture',1,41,'fixture','2026-11-01')",
+        )
+        .execute(&db)
+        .await?;
+        assert!(!load_detail(&db, 41, 1).await?.read);
+        sqlx::query("INSERT INTO charge_bill_read (bill_id,user_id,created_month) VALUES (1,41,'2026-11-01')").execute(&db).await?;
+        assert!(load_detail(&db, 41, 1).await?.read);
+        assert!(
+            load_page(
+                &db,
+                41,
+                &paging::Page {
+                    number: 1,
+                    size: 10
+                }
+            )
+            .await?
+            .0[0]
+                .read
+        );
+        assert!(matches!(
+            load_detail(&db, 42, 1).await,
+            Err(sqlx::Error::RowNotFound)
+        ));
+        Ok(())
+    }
 }
