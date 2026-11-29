@@ -119,7 +119,7 @@ flowchart TD
     Snapshot --> History["订单结算使用原快照"]
 ```
 
-实现入口：[方案发布](backend/rust/apps/central/src/admin/pricing/publication.rs)、[扫码支付准备](backend/internal/payment/checkout.go)。发布方案不下发充电指令；设备禁用阻止新购买和加时，已有订单仍可停止、结算及退款。
+实现入口：[方案发布](backend/rust/apps/central/src/admin/pricing/publication.rs)、[扫码支付准备](backend/rust/apps/central/src/payments/checkout.rs)。发布方案不下发充电指令；设备禁用阻止新购买和加时，已有订单仍可停止、结算及退款。
 
 ### 2. 用户扫码到完成
 
@@ -195,7 +195,7 @@ sequenceDiagram
     end
 ```
 
-实现入口：[付款回调](backend/internal/payment/payment_callback_repo.go)、[付款后启动派发](backend/internal/worker/charge/paid_start.go)、[网关启动](backend/internal/gateway/control/start.go)、[启动结果](backend/internal/charging/start/result_repo.go)。启动受理及 TCP 写入成功均不代表设备已开始充电。
+实现入口：[付款回调](backend/rust/apps/central/src/payments.rs)、[付款后启动派发](backend/rust/apps/central/src/charging/start/automation.rs)、[网关启动](backend/rust/apps/gateway/src/http_api/start.rs)、[启动结果](backend/rust/apps/central/src/charging/start/repo.rs)。启动受理及 TCP 写入成功均不代表设备已开始充电。
 
 ### 4. 停止、结束同步与计费
 
@@ -241,7 +241,7 @@ sequenceDiagram
     Note over U,C: 用户查询订单，分别展示确认费用与退款进度
 ```
 
-实现入口：[自动停止](backend/internal/charging/stop/auto_stop.go)、[结束同步](backend/internal/worker/charge/end_sync.go)、[计费调度](backend/internal/settlement/billing.go)。持续零功率须至少 1 分钟且最新观测在 30 秒内，离线和缺失读数不作为停止证据。结束同步失败保留事件与占用；账单生成失败由补发任务恢复，已确认费用不重复入账。
+实现入口：[自动停止](backend/rust/apps/central/src/charging/stop/auto.rs)、[结束同步](backend/rust/apps/central/src/charging/end/delivery.rs)、[计费调度](backend/rust/apps/central/src/charging/billing.rs)。持续零功率须至少 1 分钟且最新观测在 30 秒内，离线和缺失读数不作为停止证据。结束同步失败保留事件与占用；账单生成失败由补发任务恢复，已确认费用不重复入账。
 
 ### 5. 差额退款与人工退款
 
@@ -271,7 +271,7 @@ flowchart TD
     Balance --> Done
 ```
 
-实现入口：[结算资金入账](backend/internal/settlement/billing_job_repo.go)、[余额退款](backend/internal/settlement/balance_refund_repo.go)、[人工审核](backend/internal/settlement/refund_review_repo.go)、[渠道退款执行](backend/internal/settlement/refund_executor_repo.go)。在途预留和已成功退款共同占用可退额度；请求受理、审核通过、`processing` 均不表示款项已退。渠道创建请求超时也进入未知结果恢复，继续查询同一退款号。
+实现入口：[结算资金入账](backend/rust/apps/central/src/charging/billing/delivery.rs)、[余额退款](backend/rust/apps/central/src/refunds.rs)、[人工审核](backend/rust/apps/central/src/admin/refunds.rs)、[渠道退款执行](backend/rust/apps/central/src/refunds.rs)。在途预留和已成功退款共同占用可退额度；请求受理、审核通过、`processing` 均不表示款项已退。渠道创建请求超时也进入未知结果恢复，继续查询同一退款号。
 
 ### 6. 在线卡刷卡与加时泳道
 
@@ -307,7 +307,7 @@ flowchart TB
     Session -->|"不满足"| Refuse --> Denied
 ```
 
-实现入口：[刷卡投递](backend/internal/worker/charge/cards.go)、[刷卡用例](backend/internal/card/swipe.go)、[加时判断](backend/internal/card/extension.go)。新事件超过 30 秒不再扣款，已处理事件可重放原结果。加时不下发新的 B7；原生报文无事件序号，实机须保证一次放卡只上报一次，移开重刷才产生新事件。
+实现入口：[刷卡投递](backend/rust/apps/central/src/card/swipe/delivery.rs)、[刷卡用例](backend/rust/apps/central/src/card/swipe.rs)、[加时判断](backend/rust/apps/central/src/card/swipe/repo.rs)。新事件超过 30 秒不再扣款，已处理事件可重放原结果。加时不下发新的 B7；原生报文无事件序号，实机须保证一次放卡只上报一次，移开重刷才产生新事件。
 
 ### 7. 钱包充值与原路退款
 
@@ -338,7 +338,7 @@ flowchart TD
     Keep --> Execute
 ```
 
-实现入口：[充值回调入账](backend/internal/payment/payment_callback_repo.go)、[钱包退款](backend/internal/wallet/refund.go)、[风控审核与解冻](backend/internal/wallet/risk.go)。可用余额为 `balance_cents - frozen_cents`；风控审核批准不自动解除钱包冻结，解除一项冻结不自动解除其他冻结。
+实现入口：[充值回调入账](backend/rust/apps/central/src/payments.rs)、[钱包退款](backend/rust/apps/central/src/wallet/refund.rs)、[风控审核与解冻](backend/rust/apps/central/src/admin/wallet_risk.rs)。可用余额为 `balance_cents - frozen_cents`；风控审核批准不自动解除钱包冻结，解除一项冻结不自动解除其他冻结。
 
 ### 8. 持久任务、Outbox 与故障恢复
 
@@ -367,7 +367,7 @@ Central 按业务用例处理刷卡、待启动、启动与结束回执、自动
 ## 接口与业务约定
 
 - 后台接口文档：`GET /api/docs/admin.openapi.json`，源文件为 [admin.openapi.json](backend/internal/http/auth/admin.openapi.json)。该文档端点未由生产 Caddy 对外代理。
-- 用户接口文档：[user.openapi.json](backend/internal/http/user/user.openapi.json)，目前是静态契约文件。两份 OpenAPI 随接口变更维护，测试核对文档中的路由是否注册；实际路由见 [user](backend/internal/application/user/routes.go)、[admin](backend/internal/application/admin/routes.go)、[central](backend/internal/application/central/routes.go)。
+- 用户接口文档：[user.openapi.json](backend/internal/http/user/user.openapi.json)，目前是静态契约文件。两份 OpenAPI 随接口变更维护，实际路由见 [用户](backend/rust/apps/central/src/user/mod.rs)、[后台](backend/rust/apps/central/src/admin/mod.rs)与 [Central 装配](backend/rust/apps/central/src/server.rs)。
 - 普通 JSON 响应的字段构成与 `code=0` 约定见[业务与接口契约](docs/business-contracts.md#接口与权限)；微信通知、文件、指标和 OpenAPI 使用各自格式。用户与后台会话分开，内部接口使用 `X-Service-Token`。
 - 金额使用整数分；用户 Snowflake ID 为十进制字符串，前端须保留精度。数据库时间按 UTC，计费日界及 DC589 本地时间按北京时间。
 - 下单冻结方案与价格；启动受理、设备启动、充电结束、结算及退款到账分别确认。未知设备结果保留占用，渠道结果未知复用原退款号查询。
@@ -376,21 +376,21 @@ Central 按业务用例处理刷卡、待启动、启动与结束回执、自动
 
 ## 开发与验证
 
-宿主机需要 Go 1.27、Node.js 24 和 npm。开发 Compose 提供运行环境；后端检查与构建：
+宿主机检查和构建使用 Rust 1.100、Node.js 24 和 npm。开发 Compose 提供运行环境：
 
 ```sh
 node scripts/git/install-hooks.mjs
 node tasks.mjs check
 node tasks.mjs build-all
-# 直连开发环境（3306/6379），迁移三库并执行集成测试
+# 启动隔离的 MySQL 和 Redis，迁移三库并执行集成测试
 node scripts/db/test-integration.mjs
 ```
 
-`node tasks.mjs check` 先运行规则层检查 `node tasks.mjs check-rules`（只读文档与迁移 schema），再依次运行 `go fmt ./...`、`go vet ./...` 和 `go test ./...`（go 命令由 tasks.mjs 进入 `backend/` 执行）；pre-commit 钩子依次运行规则层检查、vet 和默认测试（经 scripts/git/pre-commit.mjs，不依赖 Make），**钩子默认未启用，克隆后须先执行 `node scripts/git/install-hooks.mjs`**。任务路径以入口文件定位，可从任意工作目录调用其绝对路径；`node tasks.mjs --help` 查看全部任务。编译产物在 `bin/`，可用 `node tasks.mjs build wattharbor` 单独构建。
+正常门禁先检查规则文档和迁移 schema，再检查 Rust 格式，运行 Clippy 和默认测试。可选的 Git 钩子调用同一入口。构建产物为 `bin/gateway`、`bin/central`、`bin/simulator`。Windows 产物带 `.exe`。可运行 `node tasks.mjs build central` 单独构建。
 
-任务入口覆盖 `fmt`、`lint`、`test`、`test-integration`、`build`、`build-all`、`check-rules`、`check`、`clean`、`dev-up` 和 `dev-down`。`clean` 只清理 `bin/`，`dev-down` 停止开发容器并保留数据卷。任务编排与跨平台路径测试使用 `node --test scripts/tasks.test.mjs`。
+查看全部任务可运行 `node tasks.mjs --help`。`clean` 清理 `bin/`，`dev-down` 停止容器并保留开发数据卷。任务编排测试为 `node --test scripts/tasks.test.mjs`。
 
-真库测试由 `integration` tag 隔离，不包含在 `node tasks.mjs check` 中。按 2026-10-06 的决定，集成测试直接使用开发环境（3306/6379/6380）：`node scripts/db/test-integration.mjs` 会起依赖服务、补 [锁观测只读授权](deploy/mysql/test-lock-observer.sql)、迁移三库并注入连接串。注意集成测试的显式主键会抬高开发库自增序号，必要时用 reset-dev 重建；直接执行 `node tasks.mjs test-integration` 须自行配置 `TEST_MYSQL_URL` 和 `TEST_REDIS_URL`。
+真库脚本启动独立 MySQL 和 Redis，校验 TLS，执行 Gateway 持久化与 Central 的调度和微信签名夹具。签名夹具需要 Python 3 和 `cryptography`。自行指定连接时按 `node tasks.mjs --help` 设置测试变量。保留的 Go 模块用于历史契约对照。
 
 前端命令在对应目录执行：
 
@@ -399,7 +399,7 @@ node scripts/db/test-integration.mjs
 | `frontend/admin-web` | `npm ci`、`npm run dev` | `npm test`、`npm run lint`、`npm run build` |
 | `frontend/miniprogram` | `npm ci`、`npm run dev:h5` 或 `npm run dev:weapp` | `npm run typecheck`、`npm test`、`npm run build:h5`、`npm run build:weapp` |
 
-产物为 `frontend/admin-web/dist`、`frontend/miniprogram/dist/h5` 和 `frontend/miniprogram/dist/weapp`。微信开发工具导入 `dist/weapp` 并配置真实 AppID。CI workflow 已于 2026-10-06 移除：提交前在本地执行 `node tasks.mjs check`（pre-commit 钩子含规则层检查、vet 与默认测试）与 `node scripts/db/test-integration.mjs`，用户端检查需单独执行。用户端后续计划见[小程序后续工作](docs/feats/miniprogram-follow-up/spec.md)。
+产物为 `frontend/admin-web/dist`、`frontend/miniprogram/dist/h5` 和 `frontend/miniprogram/dist/weapp`。微信开发工具导入 `dist/weapp` 并配置真实 AppID。CI workflow 已于 2026-10-06 移除：提交前在本地执行 `node tasks.mjs check`（启用的 pre-commit 钩子会执行同一入口）与 `node scripts/db/test-integration.mjs`，用户端检查需单独执行。用户端后续计划见[小程序后续工作](docs/feats/miniprogram-follow-up/spec.md)。
 
 ## 生产部署与维护
 

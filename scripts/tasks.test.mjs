@@ -12,12 +12,14 @@ function fixture(t, overrides = {}) {
   const root = mkdtempSync(join(tmpdir(), 'wattharbor-tasks-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const calls = [];
+  const files = [];
   const options = {
     root, env: {}, platform: 'linux', log() {}, error() {},
+    copy(source, dest) { files.push({ source, dest }); },
     run(command, args, options) { calls.push({ command, args, options }); return { status: 0 }; },
     ...overrides,
   };
-  return { root, calls, options };
+  return { root, calls, files, options };
 }
 
 test('check 以规则检查开头，再顺序执行格式化、静态检查与测试', t => {
@@ -25,12 +27,14 @@ test('check 以规则检查开头，再顺序执行格式化、静态检查与�
   assert.equal(main(['check'], f.options), 0);
   assert.deepEqual(f.calls.map(c => c.args), [
     [join(f.root, 'scripts/rules/check-rules.mjs')],
-    ['fmt', './...'], ['vet', './...'], ['test', './...'],
+    ['fmt', '--all', '--', '--check'],
+    ['clippy', '--locked', '--workspace', '--all-targets', '--', '-D', 'warnings'],
+    ['test', '--locked', '--workspace'],
   ]);
   assert.equal(f.calls[0].command, process.execPath);
   assert.equal(f.calls[0].options.cwd, f.root);
   for (const c of f.calls.slice(1)) {
-    assert.equal(c.options.cwd, join(f.root, 'backend'));
+    assert.equal(c.options.cwd, join(f.root, 'backend', 'rust'));
     assert.equal(c.options.shell, false);
   }
 });
@@ -66,7 +70,7 @@ test('invalid tasks, extra arguments and invalid services have no side effects',
   assert.equal(existsSync(join(f.root, 'bin')), false);
 });
 
-test('integration refuses an absent or blank database URL before launching Go', t => {
+test('integration refuses an absent or blank database URL before launching Cargo', t => {
   for (const url of [undefined, '', '  ']) {
     const f = fixture(t, { env: { TEST_MYSQL_URL: url } });
     assert.equal(main(['test-integration'], f.options), 2);
@@ -74,34 +78,51 @@ test('integration refuses an absent or blank database URL before launching Go', 
   }
 });
 
-test('integration forwards both database and Redis environment with integration tag', t => {
-  const env = { TEST_MYSQL_URL: 'mysql://localhost/central_db', TEST_REDIS_URL: 'redis://localhost/0' };
+test('integration runs each package with its own data and certificate settings', t => {
+  const env = {
+    TEST_MYSQL_URL: 'mysql://localhost/central_db',
+    TEST_GATEWAY_MYSQL_URL: 'mysql://localhost/gateway_db',
+    TEST_WORKER_MYSQL_URL: 'mysql://localhost/worker_db',
+    TEST_MYSQL_CA: '/tmp/fixture-ca.pem',
+    TEST_MYSQL_WRONG_HOST_URL: 'mysql://localhost.invalid/central_db',
+    TEST_MYSQL_WRONG_CA: '/tmp/fixture-other-ca.pem',
+    TEST_REDIS_URL: 'redis://localhost/0',
+  };
   const f = fixture(t, { env });
   assert.equal(main(['test-integration'], f.options), 0);
-  assert.deepEqual(f.calls[0].args, ['test', '-tags=integration', '-count=1', './...']);
+  for (const [index, name] of ['backend-infra', 'gateway', 'central'].entries()) {
+    assert.deepEqual(f.calls[index].args, ['test', '--locked', '-p', name, '--', '--ignored']);
+  }
   assert.equal(f.calls[0].options.env, env);
+  assert.equal(f.calls[1].options.env.TEST_MYSQL_URL, env.TEST_GATEWAY_MYSQL_URL);
+  assert.equal(f.calls[2].options.env.MYSQL_CA_PATH, env.TEST_MYSQL_CA);
 });
 
-test('Windows build creates bin and explicitly uses .exe output', t => {
+test('Windows build puts the Rust executable in bin with the .exe suffix', t => {
   const f = fixture(t, { platform: 'win32' });
-  assert.equal(main(['build', 'wattharbor'], f.options), 0);
+  const target = join(f.root, 'backend', 'rust', 'target');
+  assert.equal(main(['build', 'gateway'], f.options), 0);
   assert.equal(existsSync(join(f.root, 'bin')), true);
-  assert.equal(f.calls[0].command, 'go.exe');
-  assert.deepEqual(f.calls[0].args, ['build', '-trimpath', '-o', join(f.root, 'bin/wattharbor.exe'), './cmd/wattharbor']);
+  assert.equal(f.calls[0].command, 'cargo.exe');
+  assert.deepEqual(f.calls[0].args, ['build', '--release', '--locked', '--bins', '--target-dir', target, '-p', 'gateway']);
+  assert.deepEqual(f.files, [{ source: join(target, 'release', 'gateway.exe'), dest: join(f.root, 'bin', 'gateway.exe') }]);
 });
 
 test('build accepts SERVICE and positional service takes priority', t => {
-  const f = fixture(t, { env: { SERVICE: 'migrate' } });
+  const f = fixture(t, { env: { SERVICE: 'central' } });
   assert.equal(main(['build'], f.options), 0);
-  assert.equal(f.calls[0].args.at(-1), './cmd/migrate');
-  assert.equal(main(['build', 'devseed'], f.options), 0);
-  assert.equal(f.calls[1].args.at(-1), './cmd/devseed');
+  assert.equal(f.calls[0].args.at(-1), 'central');
+  assert.equal(main(['build', 'simulator'], f.options), 0);
+  assert.equal(f.calls[1].args.at(-1), 'simulator');
 });
 
-test('build-all builds all deployment units into the root bin directory', t => {
+test('build-all copies only three release binaries to bin', t => {
   const f = fixture(t);
+  const target = join(f.root, 'backend', 'rust', 'target');
   assert.equal(main(['build-all'], f.options), 0);
-  assert.deepEqual(f.calls[0].args, ['build', '-trimpath', '-o', `${join(f.root, 'bin')}/`, './cmd/...']);
+  assert.deepEqual(f.calls[0].args, ['build', '--release', '--locked', '--bins', '--target-dir', target, '--workspace']);
+  assert.deepEqual(f.files.map(file => file.dest),
+    ['gateway', 'central', 'simulator'].map(name => join(f.root, 'bin', name)));
 });
 
 test('clean removes only bin and succeeds when bin is already absent', t => {
@@ -142,5 +163,5 @@ test('help documents the same check order that check actually runs', t => {
   const lines = [];
   f.options.log = line => lines.push(String(line));
   assert.equal(main(['help'], f.options), 0);
-  assert.match(lines.join('\n'), /check 顺序执行 check-rules、fmt、lint、test/);
+  assert.match(lines.join('\n'), /check 顺序执行 check-rules、格式检查、lint、test/);
 });

@@ -149,13 +149,14 @@ REGULATORY_* 当前仅为预留变量，Central 未消费，设置 http 也不�
 
 另有各库的 Goose 版本表。表和字段 COMMENT 描述职责、单位、状态、快照及幂等用途。部分表按月分区，查询、更新及唯一性检查须使用实际联合键。表存在不表示对应功能已在主程序接线。
 
-初始化空库需配置 `DATABASE_URL_GATEWAY`、`DATABASE_URL_CENTRAL`、`DATABASE_URL_WORKER`，然后执行：
+初始化空库需配置 `MYSQL_CA_PATH`、`DATABASE_URL_GATEWAY`、`DATABASE_URL_CENTRAL`、`DATABASE_URL_WORKER`，然后执行：
 
 ```sh
-go run ./cmd/migrate -schema all
+node tasks.mjs build central
+./bin/central migrate --schema all
 ```
 
-MySQL init 脚本仅在空数据卷创建三库和授权，表由 Goose 初始化。项目尚未发布，初始化定义和已登记的增量按现有版本顺序执行，发布前结构调整直接修改相应定义，不新增发布前递增迁移，也不自动建表。已执行版本不会因文件修改重新应用；既有数据需要兼容迁移，不能只删除 Goose 版本表。MySQL DDL 无事务回滚。
+MySQL init 脚本仅在空数据卷创建三库和授权，表由 `central migrate` 初始化，版本保存到原 Goose 表。项目尚未发布，初始化定义和已登记的增量按现有版本顺序执行，发布前结构调整直接修改相应定义，不新增发布前递增迁移，也不自动建表。已执行版本不会因文件修改重新应用；既有数据需要兼容迁移，不能只删除 Goose 版本表。MySQL DDL 无事务回滚。
 
 本次设计兼容更新使用 [upgrade-design.mjs](../scripts/db/upgrade-design.mjs)，仅连接本项目开发编排。先执行无参数预检，再停止业务写入，以 `--apply` 备份至 `.tmp/db-design-backups/` 并补字段、索引与约束。工具发现有效身份冲突、非法金额或月首归一后的唯一键碰撞即停止，不删除或合并数据，也不修改 Goose 版本。DDL 中断后可重复执行补齐缺项；生产数据先在恢复副本验证，再按变更窗口执行经过审核的同等 DDL。
 
@@ -251,7 +252,9 @@ Gateway 与 Central 提供 `/health/live`、`/health/ready` 和 `/metrics`。Gat
 
 ## 模拟器操作
 
-编号为 16 位十进制数字，须与后台 DC589 设备一致。默认两端口，`-Ports` 支持 1～20，须与后台端口数一致。各实例使用独立编号、控制端口和状态文件。
+运行 `node tasks.mjs build simulator` 构建模拟器，Windows 使用相应的 `.exe`。
+
+编号为 16 位十进制数字，须与后台 DC589 设备一致。默认两端口，`--ports` 支持 1～20，须与后台端口数一致。各实例使用独立编号、控制端口和状态文件。
 
 TUI 支持调功率、插拔、刷卡与移卡、余额查询、设备参数、故障、温度、电压、烟雾、校时、断线重连和重启。`Tab` 切页，`m` 打开操作菜单，方向键选择，`Enter` 提交，`Esc` 返回，`q` 退出。卡持续贴住只触发一次刷卡事件，再次刷卡前需移卡。状态文件保存进行中的充电和待确认报告，支持进程重启恢复。
 
@@ -260,24 +263,24 @@ TUI 的启动信息、控制服务日志与设备通信日志统一显示在“�
 无界面运行及控制示例：
 
 ```powershell
-go run ./cmd/simulator-dc589 -board-id 5348240514082652 -ports 2 -tui=false -control 127.0.0.1:9190 -state-file .tmp/simulator-headless.json
+./bin/simulator --board-id 5348240514082652 --ports 2 --control 127.0.0.1:9190 --state-file .tmp/simulator-headless.json
 Invoke-RestMethod http://127.0.0.1:9190/state
 Invoke-RestMethod http://127.0.0.1:9190/events -Method Post -ContentType application/json -Body '{"type":"power","port":1,"power_deciwatts":2500}'
 ```
 
-控制接口只允许 loopback 监听。`power_deciwatts=2500` 表示 250 W；刷卡使用 `{"type":"card","port":1,"card":100001}`，移卡使用 `{"type":"remove-card","port":1}`。完整事件字段见 [Input](../backend/internal/gateway/simulator/dc589/behavior.go)，场景和参数见 `go run ./cmd/simulator-dc589 -h`。
+控制接口只允许 loopback 监听。`power_deciwatts=2500` 表示 250 W；刷卡使用 `{"type":"card","port":1,"card":100001}`，移卡使用 `{"type":"remove-card","port":1}`。完整事件字段见 [Rust 模拟器](../backend/rust/apps/simulator/src/dc589/)，场景和参数见 `./bin/simulator --help`。
 
 充电心跳 15 秒，空闲心跳 60 秒，网关读超时为相应周期的三倍。模拟器每秒更新计量。当前使用通用五档参数，不支持特殊双口八档扩展、心跳分片合并和 OTA；完整协议规范仍保留这些内容。
 
 ## 全链路场景验收
 
-本节是把充电、计量、计费与退款主流程做成可重复验收的操作清单。验收对象是开发栈的单体应用和宿主机 TCP 模拟器；模拟支付与模拟器结果不构成真实微信商户、实机设备或监管投递的验收，这些仍须按 [上线验收](#上线验收) 的外部条件单独执行。
+本节是把充电、计量、计费与退款主流程做成可重复验收的操作清单。验收对象是开发栈的 Gateway、Central 和宿主机 TCP 模拟器；模拟支付与模拟器结果不构成真实微信商户、实机设备或监管投递的验收，这些仍须按 [上线验收](#上线验收) 的外部条件单独执行。
 
 ### 环境准备
 
-1. 一键启动：`node tasks.mjs dev-up` 启动开发栈（`deploy/compose.dev.yaml`），再执行 `node scripts/dev/prepare.mjs` 建立厂商、站点、两台设备与方案。单体 HTTP 8080 与设备 TCP 9100 映射到宿主机环回地址。
+1. 一键启动：`node tasks.mjs dev-up` 启动开发栈（`deploy/compose.dev.yaml`），再执行 `node scripts/dev/prepare.mjs` 建立厂商、站点、两台设备与方案。Central HTTP 8080 与 Gateway TCP 9100 映射到宿主机环回地址。
 2. 场景断言直接落在开发库，统一取库中最新一笔订单。注意集成测试的显式高位主键会把 `central_db.charge_order` 自增抬到超出 16 位十进制 BCD 编码的范围，gateway 启动受理随之持续返回 409（业务码 2000）；这不是业务缺陷，用 `node scripts/db/reset-dev.mjs --reset-development-data` 重建开发数据即消失。
-3. 模拟器经真实 TCP 9100 接入宿主机映射端口，场景用 `-scenario` 选择（`by-energy`、`by-time`、`stop-on-command`、`reject-start`、`fault`、`silent`、`reconnect`），运行中调功率、插拔、刷卡见上一节控制接口。注意 `-power` 等功率参数单位是分瓦：`1500` 是 150 W，不是 1500 W。
+3. 模拟器经真实 TCP 9100 接入宿主机映射端口，场景用 `-scenario` 选择（`by-energy`、`by-time`、`stop-on-command`、`reject-start`、`fault`、`silent`、`reconnect`），运行中调功率、插拔、刷卡见上一节控制接口。注意 `--power` 等功率参数单位是分瓦：`1500` 是 150 W，不是 1500 W。
 4. 部分场景需要把站点生效方案换成特定模式（如 s4 的 10 分金额套餐），`scenarios.mjs budget` 已自动化该步骤；其余模式切换经后台执行，应用走乐观锁，`expected_version` 须读站点当前生效版本。
 
 ### 场景矩阵
@@ -292,7 +295,7 @@ Invoke-RestMethod http://127.0.0.1:9190/events -Method Post -ContentType applica
 | 4 | 预算封顶 | 小额金额套餐加高功率持续充电 | `charge_billing_cutoff` 落 `budget_exhausted`；电费加服务费精确等于套餐价；无人工复核 |
 | 5 | 掉电零功率 | 拔出或 `fault` 后等待满一分钟 | 截止原因 `automatic_stop`；电量为零全额退；不把断线当零功率提前停机 |
 | 6 | 刷卡全流程 | 绑卡、刷卡首购、移卡重刷续购、**不移开重复上报**、用户停机 | 扣款、累计时长、操作凭据同事务；**不移开的第二次上报不产生第二笔扣款**；停机后结算与余额退款到账 |
-| 7 | 单体中断恢复 | 充电中停止应用，启动后等待设备重连并发起停机 | 中断期间订单和设备占用保留；重连后停机、回执与计费完成 |
+| 7 | Gateway 中断恢复 | 充电中停止应用，启动后等待设备重连并发起停机 | 中断期间订单和设备占用保留；重连后停机、回执与计费完成 |
 | 8 | 断线重连 | `reconnect` 场景断网后恢复 | 恢复后证据连续，不因缺口误判零功率停机 |
 
 **场景 6 含一票否决项**：[ADR-0001](adr/0001-card-swipe-duplicate-report.md) 记录平台有意不引入服务端去重，代价是「同一张卡不移开而被重复上报」只能由设备侧保证不发生。该条因此是上线前的阻断条件：向模拟器控制口连发两次 `{"type":"card","port":<端口>,"card":<同一卡号>}` 且中间不发 `remove-card`，**第二笔不得产生扣款**。该断言不通过即视为阻断上线，不接受「最终余额相符」这类近似豁免——重复扣款会先发生，再被别的路径掩盖。
@@ -326,15 +329,15 @@ SELECT event FROM central_db.charge_event_log ORDER BY id;         -- payment_co
 | 场景 | 模拟器启动命令 |
 | --- | --- |
 | budget | 无需启动模拟器，只经后台应用方案 |
-| s1 | `go run ./cmd/simulator-dc589 -scenario by-time -board-id 5348240514082652` |
-| s2 | `go run ./cmd/simulator-dc589 -scenario stop-on-command -board-id 5348240514082652` |
-| s3 | `go run ./cmd/simulator-dc589 -scenario reject-start -board-id 5348240514082652` |
-| s4 | `go run ./cmd/simulator-dc589 -scenario stop-on-command -board-id 5348240514082652` |
-| s5 | `go run ./cmd/simulator-dc589 -scenario stop-on-command -board-id 5348240514082652` |
-| s7 | `go run ./cmd/simulator-dc589 -scenario stop-on-command -board-id 5348240514082652` |
-| s8 | `go run ./cmd/simulator-dc589 -scenario reconnect -board-id 5348240514082652` |
+| s1 | `./bin/simulator --scenario by-time --board-id 5348240514082652` |
+| s2 | `./bin/simulator --scenario stop-on-command --board-id 5348240514082652` |
+| s3 | `./bin/simulator --scenario reject-start --board-id 5348240514082652` |
+| s4 | `./bin/simulator --scenario stop-on-command --board-id 5348240514082652` |
+| s5 | `./bin/simulator --scenario stop-on-command --board-id 5348240514082652` |
+| s7 | `./bin/simulator --scenario stop-on-command --board-id 5348240514082652` |
+| s8 | `./bin/simulator --scenario reconnect --board-id 5348240514082652` |
 
-s1、s2、s4、s5、s7 共用 `stop-on-command`，差异全在驱动步骤：s2 调用户端停机，s4 起充后把功率推到 1500 W（`power_deciwatts: 15000`）尽快耗尽 10 分预算，s5 发 `unplug`，s7 请求停机前先中断并重启单体，等待设备重连。`-power` 只决定起充前的初始功率，默认 150 W 通常无需覆盖。
+s2、s4、s5、s7 共用 `stop-on-command`，差异全在驱动步骤：s2 调用户端停机，s4 起充后把功率推到 1500 W（`power_deciwatts: 15000`）尽快耗尽 10 分预算，s5 发 `unplug`，s7 请求停机前先中断并重启 Gateway，等待设备重连。`--power` 只决定起充前的初始功率，默认 150 W 通常无需覆盖。
 
 s5 起充后由驱动向模拟器控制口发 `unplug`（即拔枪，端口不再连接）模拟掉电，模拟器保持会话，平台才会在连续一分钟零功率后执行自动停机并落 `automatic_stop` 截止点。这里不能用 `-scenario fault`：`fault` 在起充后按 `-fault-after`（默认 5 秒）主动上报故障，设备自行结束充电并上报 `charge_ended`，而 `AutoStopper` 只处理仍处于 `charging` 的订单，于是不会出现 `automatic_stop`，表现为 s5 断言失败。矩阵场景 5 的「拔出或 `fault` 后等待满一分钟」是手工验收口径，脚本化路径固定为「`stop-on-command` 加驱动发 `unplug`」；`fault` 用于验证设备主动报故障的另一条路径。
 

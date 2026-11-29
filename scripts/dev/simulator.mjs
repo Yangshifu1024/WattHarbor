@@ -1,6 +1,6 @@
 // 前台启动 DC589 模拟器实例。模拟器是交互进程，不在后台重复拉起；
-// 编译产物统一落 bin/（已在 .gitignore），.tmp 只留运行期状态文件。
-// 用法：node scripts/dev/simulator.mjs [--rust] [--number 1|2] [--ports 1-20] [--device-id 16位十进制]
+// Cargo 负责构建，.tmp 保存各实例运行状态。
+// 用法：node scripts/dev/simulator.mjs [--number 1|2] [--ports 1-20] [--device-id 16位十进制]
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,6 @@ import { parseArgs } from 'node:util';
 import { join } from 'node:path';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/[\\/]$/, '');
-const IS_WINDOWS = process.platform === 'win32';
 
 const { values } = parseArgs({
   options: {
@@ -41,42 +40,24 @@ if (!/^\d{16}$/.test(deviceId)) {
 
 mkdirSync(join(ROOT, '.tmp'), { recursive: true });
 
-// 控制口按实例错开，Go 与 Rust 各自使用独立状态文件。
+// 控制口按实例错开，首次启动可恢复旧模拟器的状态文件。
 const control = `127.0.0.1:${9189 + number}`;
-const state = join(ROOT, '.tmp', `simulator-${number}-${deviceId}.json`);
-if (values.rust) {
-  const rustState = join(ROOT, '.tmp', `simulator-rust-${number}-${deviceId}.json`);
-  const flags = [
-    '--board-id', deviceId, '--ports', String(ports), '--control', control, '--state-file', rustState,
-  ];
-  if (!existsSync(rustState) && existsSync(state)) {
-    flags.push('--import-go-state', state);
-  }
-  if (process.stdin.isTTY && process.stdout.isTTY) {
-    flags.push('--tui');
-  }
-  const run = spawnSync('cargo', ['run', '--release', '--locked', '-p', 'simulator', '--', ...flags], {
-    cwd: join(ROOT, 'backend', 'rust'),
-    stdio: 'inherit',
-  });
-  if (run.error) {
-    console.error(run.error.message);
-  }
-  process.exit(run.status ?? 1);
+const state = join(ROOT, '.tmp', `simulator-rust-${number}-${deviceId}.json`);
+const legacyState = join(ROOT, '.tmp', `simulator-${number}-${deviceId}.json`);
+const flags = [
+  '--board-id', deviceId, '--ports', String(ports), '--control', control, '--state-file', state,
+];
+if (!existsSync(state) && existsSync(legacyState)) {
+  flags.push('--import-go-state', legacyState);
 }
-
-mkdirSync(join(ROOT, 'bin'), { recursive: true });
-const binary = join(ROOT, 'bin', `simulator-dc589-${number}${IS_WINDOWS ? '.exe' : ''}`);
-
-// 编译在后端模块目录 backend/ 下执行，产物仍落仓库根 bin/。
-const build = spawnSync('go', ['build', '-o', binary, './cmd/simulator-dc589'], { cwd: join(ROOT, 'backend'), stdio: 'inherit' });
-if (build.status !== 0) {
-  console.error('Simulator build failed. Go 1.27 is required.');
-  process.exit(1);
+if (process.stdin.isTTY && process.stdout.isTTY) {
+  flags.push('--tui');
 }
-
-const run = spawnSync(binary, ['-board-id', deviceId, '-ports', String(ports), '-control', control, '-state-file', state], { stdio: 'inherit' });
-if (run.status !== 0) {
-  console.error('Simulator stopped with an error. Check the displayed message.');
-  process.exit(run.status ?? 1);
+const run = spawnSync('cargo', ['run', '--release', '--locked', '-p', 'simulator', '--', ...flags], {
+  cwd: join(ROOT, 'backend', 'rust'),
+  stdio: 'inherit',
+});
+if (run.error) {
+  console.error(run.error.message);
 }
+process.exitCode = run.status ?? 1;

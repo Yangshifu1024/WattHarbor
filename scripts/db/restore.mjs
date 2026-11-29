@@ -105,17 +105,17 @@ for (const schema of schemas) {
 
 // 归档包含 Goose 历史。按归档布局选择版本重放入口。
 const unified = layout === 'wattharbor';
-const hasGo = spawnSync('go', ['version'], { stdio: 'ignore' }).status === 0;
+const hasCargo = spawnSync('cargo', ['--version'], { stdio: 'ignore' }).status === 0;
 const hasURLs = unified ? !!process.env.DATABASE_URL
   : ['CENTRAL', 'GATEWAY', 'WORKER'].every(name => process.env[`DATABASE_URL_${name}`]);
-if (hasGo && hasURLs) {
+if (hasCargo && hasURLs && process.env.MYSQL_CA_PATH) {
   console.error('re-applying migrations after restore');
-  const migrated = spawnSync('go', ['run', './cmd/migrate', '--schema', unified ? 'unified' : 'all'], {
-    cwd: join(ROOT, 'backend'), stdio: 'inherit',
+  const migrated = spawnSync('cargo', ['run', '--locked', '-p', 'central', '--', 'migrate', '--schema', unified ? 'unified' : 'all'], {
+    cwd: join(ROOT, 'backend', 'rust'), stdio: 'inherit',
   });
   if (migrated.status !== 0) fail('migration replay failed after restore');
 } else {
-  console.error('skipping migration replay: run the deployment migration command before restarting the app');
+  console.error('skipping migration replay: run Central migration before restarting Gateway and Central');
 }
 
 for (const schema of schemas) {
@@ -125,5 +125,5 @@ for (const schema of schemas) {
 
 // 恢复后提示重启服务，使配置和管理员初始化流程重新执行。
 console.log('');
-console.log('restart the app after checking the restored data and migration version:');
-console.log(`  docker compose -f deploy/compose.${unified ? 'prod' : 'dev'}.yaml restart app`);
+console.log('restart Gateway and Central after checking the restored data and migration version:');
+console.log(`  docker compose -f deploy/compose.${unified ? 'prod' : 'dev'}.yaml restart gateway central`);
