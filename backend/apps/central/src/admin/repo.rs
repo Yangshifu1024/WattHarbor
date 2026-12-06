@@ -458,6 +458,8 @@ pub(crate) async fn has_finance_permission(
 }
 
 /// 修改口令、提升认证版本和写入审计同事务，写入时再次核对账号状态和版本。
+/// 账号停用或会话版本变化返回凭据失效（401）；当前密码校验失败返回 SettingsProof（400），
+/// 避免把密码输入错误当作登录态过期并强制清退当前会话。
 pub(super) async fn change_password(
     pool: &MySqlPool,
     passwords: &Passwords,
@@ -469,13 +471,14 @@ pub(super) async fn change_password(
     let hash = passwords.hash(new_password).await?;
     let mut tx = pool.begin().await?;
     let account = lock_account(&mut tx, profile.id).await?;
-    if account.status != "active"
-        || account.auth_version != profile.auth_version
-        || !passwords
-            .verify(old_password, account.password_hash.clone())
-            .await?
-    {
+    if account.status != "active" || account.auth_version != profile.auth_version {
         return Err(Error::Credentials);
+    }
+    if !passwords
+        .verify(old_password, account.password_hash.clone())
+        .await?
+    {
+        return Err(Error::SettingsProof);
     }
     sqlx::query(
         "UPDATE admin_user SET password_hash = ?, auth_version = auth_version + 1 WHERE id = ?",

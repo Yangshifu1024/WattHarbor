@@ -456,7 +456,7 @@ async fn change_password(
             "ok",
             json!({"changed":true,"sessions_revoked":true}),
         ),
-        Err(error) => failure(&id, error),
+        Err(error) => change_password_failure(&id, error),
     }
 }
 
@@ -516,8 +516,23 @@ fn bad_request(id: &RequestId, message: &str) -> Response {
     respond(id, StatusCode::BAD_REQUEST, 1005, message, Value::Null)
 }
 
-fn failure(id: &RequestId, error: Error) -> Response {
-    let (status, code, message) = match error {
+/// 自助修改密码专用错误映射：旧密码验证失败返回 400/1002，与会话失效的 401/1001 严格区分。
+fn change_password_failure_detail(error: &Error) -> Option<(StatusCode, u16, &'static str)> {
+    match error {
+        Error::SettingsProof => Some((StatusCode::BAD_REQUEST, 1002, "当前密码不正确")),
+        _ => None,
+    }
+}
+
+fn change_password_failure(id: &RequestId, error: Error) -> Response {
+    if let Some((status, code, message)) = change_password_failure_detail(&error) {
+        return respond(id, status, code, message, Value::Null);
+    }
+    failure(id, error)
+}
+
+fn failure_detail(error: &Error) -> (StatusCode, u16, &'static str) {
+    match error {
         Error::Credentials => (
             StatusCode::UNAUTHORIZED,
             1001,
@@ -538,7 +553,11 @@ fn failure(id: &RequestId, error: Error) -> Response {
         ),
         Error::Permission => (StatusCode::FORBIDDEN, 1003, "没有操作权限"),
         _ => (StatusCode::SERVICE_UNAVAILABLE, 5003, "登录服务暂不可用"),
-    };
+    }
+}
+
+fn failure(id: &RequestId, error: Error) -> Response {
+    let (status, code, message) = failure_detail(&error);
     let mut response = respond(id, status, code, message, Value::Null);
     if status == StatusCode::TOO_MANY_REQUESTS {
         response
@@ -604,6 +623,19 @@ mod tests {
         assert_eq!(
             client_ip(peer, &headers, &trusted).to_string(),
             "203.0.113.7"
+        );
+    }
+
+    #[test]
+    fn wrong_old_password_returns_400_instead_of_401() {
+        assert_eq!(
+            change_password_failure_detail(&Error::SettingsProof),
+            Some((StatusCode::BAD_REQUEST, 1002, "当前密码不正确"))
+        );
+        assert_eq!(change_password_failure_detail(&Error::Credentials), None);
+        assert_eq!(
+            failure_detail(&Error::Credentials).0,
+            StatusCode::UNAUTHORIZED
         );
     }
 }
