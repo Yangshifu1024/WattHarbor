@@ -6,7 +6,7 @@ import {
   ShoppingCartOutlined, PayCircleOutlined, EnvironmentOutlined, ToolOutlined, LayoutOutlined,
   TeamOutlined, CreditCardOutlined, TagOutlined, NotificationOutlined,
   FundOutlined, DownloadOutlined, ShopOutlined, WarningOutlined, CustomerServiceOutlined,
-  UserSwitchOutlined, AuditOutlined, MonitorOutlined,
+  UserSwitchOutlined, SafetyOutlined, AuditOutlined, MonitorOutlined,
 } from '@ant-design/icons';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { apiGet, apiPost, adminSession } from '../api/client';
@@ -44,6 +44,7 @@ const sections: NavSection[] = [
   ] },
   { key: 'system', icon: <SettingOutlined />, label: '系统管理', children: [
     { key: '/admin-users', icon: <UserSwitchOutlined />, label: '管理员', permission: 'admin_user.read' },
+    { key: '/roles', icon: <SafetyOutlined />, label: '角色权限', permission: 'admin_user.read' },
     { key: '/audit-logs', icon: <AuditOutlined />, label: '审计日志', permission: 'audit.read' },
     { key: '/diagnostics', icon: <MonitorOutlined />, label: '运行诊断', permission: 'audit.read' },
   ] },

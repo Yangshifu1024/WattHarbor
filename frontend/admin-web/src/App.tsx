@@ -11,6 +11,7 @@ import DevicesPage from './pages/Devices';
 import VendorsPage from './pages/Vendors';
 import StationsPage from './pages/Stations';
 import UsersPage from './pages/Users';
+import RolesPage from './pages/Roles';
 import AlertsPage from './pages/Alerts';
 import CouponsPage from './pages/Coupons';
 import BillingPage from './pages/Billing';
@@ -48,6 +49,7 @@ export default function App() {
         <Route path="package-templates" element={<Navigate to="/templates" replace />} />
 
         <Route path="admin-users" element={<UsersPage />} />
+        <Route path="roles" element={<RolesPage />} />
         <Route path="alerts" element={<AlertsPage />} />
         <Route path="exports" element={<ExportsPage />} />
         <Route path="audit-logs" element={<AuditLogsPage />} />
