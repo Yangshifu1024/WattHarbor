@@ -7,13 +7,13 @@ import controller from "./detail.controller";
 
 export default function PageView() {
 const { data, event } = useController(controller);
-const { order, loading, error, needsLogin, paying, paymentNotice, curve, curveLoading, curveError, feedbackRatingIndex, feedbackCategoryIndex, feedbackRatings, feedbackCategories, feedbackCategoryValues, feedbackContent, feedbackBusy, feedbackError, feedbackNotice } = data;
+const { order, loading, error, needsLogin, curve, curveLoading, curveError, feedbackRatingIndex, feedbackCategoryIndex, feedbackRatings, feedbackCategories, feedbackCategoryValues, feedbackContent, feedbackBusy, feedbackError, feedbackNotice } = data;
 return (<><View className="container account-page"><PageHeader title="订单详情" />{!!(needsLogin) && (<Button className="account-action" onClick={event("login", {})}>{"登录查看订单"}</Button>)}
 {!!(loading) && (<View className="card">{"正在加载…"}</View>)}
 {!!(error) && (<View className="card"><Text>{error}</Text>
 <Button className="account-action" onClick={event("load", {})} disabled={loading}>{"重试"}</Button></View>)}
-{!!(order) && (<Fragment>{!!(order?.status === 'pending_payment') && (<Button className="account-action" onClick={event("pay", {})} loading={paying} disabled={paying || loading}>{"继续付款"}</Button>)}
-{!!(paymentNotice) && (<View className="card">{paymentNotice}</View>)}
+{!!(order) && (<Fragment>{!!(order?.status === 'pending_payment') && (<View className="card">{"该订单仍为待支付，不能在此继续付款。请返回扫码，重新选择设备后发起充电。"}
+<Button className="account-action" onClick={event("goScan", {})}>{"去扫码充电"}</Button></View>)}
 <View className="card"><View className="text-secondary">{order?.order_no}</View>
 <View className="tag tag-blue">{order?.statusLabel}</View>
 <View>{order?.station_name || order?.device_id}

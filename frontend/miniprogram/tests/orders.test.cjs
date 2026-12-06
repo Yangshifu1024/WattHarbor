@@ -16,11 +16,21 @@ function page(name, app, wxOverride={}) {
   return instance;
 }
 const item = id => ({ order_id: id, order_no: 'ORDER_'+id, status: 'completed', total_fee_cents: 55, refund_status: 'none' });
-test('detail resumes original checkout and displays server amount before payment',async()=>{
- const calls=[],urls=[];let confirmation='',paid=0;
- const app={globalData:{token:'test'},request:async(method,url)=>{calls.push({method,url});return {order_no:'ORDER_1',amount_cents:123,hold_expires_at:new Date(Date.now()+60000).toISOString(),payment_params:{timeStamp:'123',nonceStr:'nonce',package:'prepay_id=saved',signType:'RSA',paySign:'signature'}};}};
- const p=page('detail',app,{showModal:o=>{confirmation=o.content;o.success({confirm:true});},requestPayment:o=>{paid++;o.success({});},navigateTo:o=>urls.push(o.url)});
- p.data.order={...item(1),status:'pending_payment'};await p.pay();assert.match(confirmation,/1.23/);assert.equal(calls[0].url,'/user/charge/ORDER_1/prepay');assert.equal(paid,1);assert.equal(urls[0],'/pages/charge/charging?order_no=ORDER_1');
+test('pending payment detail stays read-only and opens scan instead of prepay',()=>{
+ const controller=fs.readFileSync(controllerPath('pages/charge/detail.js'),'utf8');
+ const view=fs.readFileSync(path.join(path.dirname(controllerPath('pages/charge/detail.js')),'detail.tsx'),'utf8');
+ assert.equal(controller.includes('/prepay'),false);
+ assert.equal(typeof page('detail',{globalData:{token:'test'},request(){throw new Error('unexpected');}}).pay,'undefined');
+ assert.equal(view.includes('/prepay'),false);
+ assert.equal(view.includes('event("pay"'),false);
+ assert.equal(view.includes('{"继续付款"}'),false);
+ assert.match(view,/pending_payment/);
+ assert.match(view,/返回扫码/);
+ const urls=[];
+ const p=page('detail',{globalData:{token:'test'},request(){throw new Error('unexpected');}},{navigateTo:o=>urls.push(o.url)});
+ p.data.order={...item(1),status:'pending_payment'};
+ p.goScan();
+ assert.deepEqual(urls,['/pages/scan/scan']);
 });
 
 test('history paginates and retains previous page on a recoverable load error', async () => {
