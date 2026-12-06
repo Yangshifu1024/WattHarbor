@@ -43,6 +43,8 @@ export default defineController({
     this._session = invoiceApp._generation;
     syncOperations(this, invoiceApp, ['submitting']);
     if (changed) {
+      // 切换登录账号后丢弃前一个账号带来的路由 order_no，避免拿新账号查旧订单报错。
+      this._preferredOrderNo = '';
       this._invoiceRequest = null;
       this._invoiceRequestId = null;
       this._generation++;

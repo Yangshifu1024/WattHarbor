@@ -28,6 +28,7 @@ return (<><View className="container account-page"><PageHeader title="申请发�
 {!!(error) && (<View className="card error"><View>{error}</View>
 <Button className="account-action" onClick={event("loadOrders", {})} disabled={loading || submitting}>{"重试"}</Button></View>)}
 {!!(notice) && (<View className="card success">{notice}</View>)}
-{!!(!loading && !loadingMore && !error && !needsLogin && !orders?.length) && (<View className="card">{"没有可申请开票的已完成订单"}</View>)}</View>
+{!!(!loading && !loadingMore && !error && !needsLogin && !orders?.length && !hasMore) && (<View className="card">{"没有可申请开票的已完成订单"}</View>)}
+{!!(!loading && !loadingMore && !error && !needsLogin && !orders?.length && hasMore) && (<View className="card">{"当前页暂无可申请开票的订单，可点击“加载更多”继续查找"}</View>)}</View>
 </>);
 }

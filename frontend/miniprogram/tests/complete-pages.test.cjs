@@ -198,6 +198,60 @@ test('invoice apply leaves a non-invoiceable routed order unselected', async () 
   assert.match(page.data.error, /费用为零|尚未完成/);
 });
 
+test('invoice apply clears preferred route order when the signed-in session changes', async () => {
+  const calls = [];
+  const app = { globalData: { token: 'token' }, _generation: 1, request: async (method, url, query) => {
+    calls.push({ method, url, query });
+    if (url === '/user/charge/history') return { items: [], total: 0, page: 1, page_size: query.page_size };
+    if (url === '/user/charge/ORD-A') return { order_no: 'ORD-A', status: 'completed', total_cents: 200, device_id: 'D-A' };
+    throw new Error('unexpected ' + url);
+  } };
+  const page = loadPage('pages/invoice/apply.js', app);
+  await page.onLoad({ order_no: 'ORD-A' });
+  assert.equal(page.data.selected.order_no, 'ORD-A');
+  calls.length = 0;
+  page.onHide();
+  app._generation = 2;
+  page.onShow();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page._preferredOrderNo, '');
+  assert.equal(page.data.selected, null);
+  assert.equal(page.data.error, '');
+  assert.equal(calls.some(call => call.url === '/user/charge/history'), true);
+  assert.equal(calls.some(call => call.url.includes('ORD-A')), false);
+});
+
+test('invoice apply distinguishes empty page with more pages from truly empty order list', async () => {
+  const app = { globalData: { token: 'token' }, _generation: 1, request: async (method, url, query) => {
+    if (url === '/user/charge/history') {
+      if (query.page === 1) {
+        return {
+          items: Array.from({ length: 20 }, (_, index) => ({
+            order_id: index + 1, order_no: 'ZERO-' + (index + 1), device_id: 'D', status: 'completed', total_cents: 0,
+          })),
+          total: 25, page: 1, page_size: query.page_size,
+        };
+      }
+      return {
+        items: [{ order_id: 21, order_no: 'ORD-21', device_id: 'D-21', status: 'completed', total_cents: 320 }],
+        total: 25, page: 2, page_size: query.page_size,
+      };
+    }
+    throw new Error('unexpected ' + url);
+  } };
+  const page = loadPage('pages/invoice/apply.js', app);
+  await page.onLoad({});
+  assert.equal(page.data.orders.length, 0);
+  assert.equal(page.data.hasMore, true);
+  const view = fs.readFileSync(path.join(path.dirname(controllerPath('pages/invoice/apply.js')), 'apply.tsx'), 'utf8');
+  assert.match(view, /!orders\?\.length\s*&&\s*!hasMore/);
+  assert.match(view, /!orders\?\.length\s*&&\s*hasMore/);
+  assert.match(view, /当前页暂无可申请开票的订单，可点击“加载更多”继续查找/);
+  await page.loadMore();
+  assert.equal(page.data.orders.map(order => order.order_no).join(','), 'ORD-21');
+  assert.equal(page.data.hasMore, false);
+});
+
 test('invoice application blocks an order with zero settled fees', async () => {
   const app = { globalData: { token: 'token' }, _generation: 1, request: async () => ({ order_no: 'ORD-20', status: 'refunded', total_cents: 0, payment: {paid_cents:650,refunded_cents:650} }) };
   const page = loadPage('pages/invoice/apply.js', app);
