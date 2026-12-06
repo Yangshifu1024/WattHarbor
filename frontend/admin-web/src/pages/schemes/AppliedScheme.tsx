@@ -17,7 +17,7 @@ export default function AppliedScheme({ station, deviceId, onDeviceChange }: { s
   const [permissions, setPermissions] = useState<string[]>([]);
   const epoch = useRef(0);const loadedSession=useRef(adminSession.epoch());
   const assertSession=()=>{if(loadedSession.current!==adminSession.epoch())throw new Error('账号已变化，请重新打开页面');};
-  const intent = useRef<{ payload: string; request: string }>();
+  const intent = useRef<{ payload: string; request: string } | undefined>(undefined);
   const load = async () => {
     const current = ++epoch.current;
     setEffective(undefined); setError(''); setSelected(undefined);

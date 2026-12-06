@@ -1,13 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import ts from 'typescript';
+import { build } from 'vite';
 import dayjs from 'dayjs';
 
-const compiled = ts.transpileModule(readFileSync(new URL('../src/pages/Exports.tsx', import.meta.url), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
-}).outputText;
+const [{ output: [{ code: compiled }] }] = await build({
+  configFile: false,
+  logLevel: 'silent',
+  build: {
+    write: false,
+    minify: false,
+    lib: { entry: fileURLToPath(new URL('../src/pages/Exports.tsx', import.meta.url)), formats: ['cjs'] },
+    rolldownOptions: { external: () => true, output: { exports: 'named' } },
+  },
+});
 // 执行真实表单 validator 和 create 事件，轻量 JSX 宿主不复制导出提交逻辑。
 function harness(values) {
   let cursor = 0, tree; const hooks = [], effects = [], requests = [];

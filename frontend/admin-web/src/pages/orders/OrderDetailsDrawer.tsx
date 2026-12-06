@@ -125,7 +125,7 @@ function OrderDetailsContent({ orderID, onClose, onChanged, onUserSelect, childr
   const [expired, setExpired] = useState(false);
   const session = useRef(adminSession.epoch());
   const mounted = useRef(true);
-  const request = useRef<AbortController>();
+  const request = useRef<AbortController | undefined>(undefined);
   const closeRef = useRef(onClose);
   const changedRef = useRef(onChanged);
   closeRef.current = onClose;

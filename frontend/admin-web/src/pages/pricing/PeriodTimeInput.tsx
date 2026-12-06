@@ -33,7 +33,7 @@ export default function PeriodTimeInput({
   const [pickerOpen, setPickerOpen] = useState(false);
   const inputRef = useRef<InputRef>(null);
   const previousValue = useRef(value);
-  const lastEmittedValue = useRef<number>();
+  const lastEmittedValue = useRef<number | undefined>(undefined);
   const onChangeRef = useRef(onChange);
   const onValidityChangeRef = useRef(onValidityChange);
   const onDraftChangeRef = useRef(onDraftChange);

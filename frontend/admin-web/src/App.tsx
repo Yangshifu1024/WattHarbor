@@ -1,3 +1,4 @@
+import type { ReactElement } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import LoginPage from './pages/Login';
 import MainLayout from './layouts/MainLayout';
@@ -21,7 +22,7 @@ import DiagnosticsPage from './pages/Diagnostics';
 import TemplatesPage from './pages/Templates';
 import OnlineCards from './pages/OnlineCards';
 
-function RequireAuth({ children }: { children: JSX.Element }) {
+function RequireAuth({ children }: { children: ReactElement }) {
   const token = localStorage.getItem('cp_token');
   const location = useLocation();
   if (!token) return <Navigate to="/login" state={{ from: location }} replace />;

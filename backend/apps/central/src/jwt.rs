@@ -42,8 +42,8 @@ impl Jwt {
         validation.validate_aud = false;
         validation.validate_nbf = true;
         Ok(Self {
-            signing: EncodingKey::from_secret(secret.as_bytes()),
-            verifying: DecodingKey::from_secret(secret.as_bytes()),
+            signing: EncodingKey::from_secret(secret.as_bytes())?,
+            verifying: DecodingKey::from_secret(secret.as_bytes())?,
             validation,
         })
     }
@@ -114,5 +114,30 @@ impl Jwt {
         }
         let id = claims.sub.parse::<u64>().ok().filter(|id| *id != 0)?;
         Some((id, claims.sid))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signs_and_verifies_user_and_admin_tokens_separately() {
+        let jwt = Jwt::new("0123456789abcdef0123456789abcdef").expect("valid jwt secret");
+        let user_token = jwt
+            .sign_user(42, "openid-1", "sid-u")
+            .expect("sign user token");
+        assert_eq!(
+            jwt.verify(&user_token, Kind::User),
+            Some((42, "sid-u".into()))
+        );
+        assert_eq!(jwt.verify(&user_token, Kind::Admin), None);
+
+        let admin_token = jwt.sign_admin(7, 1, "sid-a").expect("sign admin token");
+        assert_eq!(
+            jwt.verify(&admin_token, Kind::Admin),
+            Some((7, "sid-a".into()))
+        );
+        assert_eq!(jwt.verify(&admin_token, Kind::User), None);
     }
 }
