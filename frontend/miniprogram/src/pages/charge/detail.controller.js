@@ -57,7 +57,8 @@ export default defineController({
     }catch(error){if(operationVisible(this,detailApp,operation))this.setData({feedbackError:error.message||'反馈提交失败，请重试'});}
     finally{finishOperation(this,operation);}
   },
-  invoice(){wx.navigateTo({url:'/pages/invoice/apply'});},
+  // invoice 打开发票申请并附带当前详情的 order_no。没有订单号时不跳转。
+  invoice(){const orderNo=this.data.order&&this.data.order.order_no;if(!orderNo)return;wx.navigateTo({url:'/pages/invoice/apply?order_no='+encodeURIComponent(orderNo)});},
   reportFault(){const order=this.data.order;if(order?.device_id)wx.navigateTo({url:'/pages/dev/fault?device_id='+encodeURIComponent(order.device_id)});},
   // 结算账单列表按时间分页，后端未提供按订单号筛选；此处只负责跳转，
   // 不在客户端猜测哪一条账单属于本订单。

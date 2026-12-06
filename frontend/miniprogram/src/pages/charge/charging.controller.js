@@ -79,6 +79,7 @@ export default defineController({
   finally{this._stopping=false;if(!this._gone)this.setData({stopping:false});}
  },
  history(){wx.navigateTo({url:'/pages/charge/history'});},
- invoice(){wx.navigateTo({url:'/pages/invoice/apply'});},
+ // invoice 打开发票申请并附带当前快照的 order_no，供申请页预选。没有订单号时不跳转。
+ invoice(){const orderNo=this.data.snapshot&&this.data.snapshot.order_no;if(!orderNo)return;wx.navigateTo({url:'/pages/invoice/apply?order_no='+encodeURIComponent(orderNo)});},
  detail(){if(this._orderId)wx.navigateTo({url:'/pages/charge/detail?order_id='+encodeURIComponent(this._orderId)});},
 });
