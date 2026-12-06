@@ -2,6 +2,7 @@ import { Table } from 'antd';
 import { useEffect, useState } from 'react';
 import { http, type ApiEnvelope } from '../../api/client';
 import { LoadError } from '../../components/LoadError';
+import { refundRecordStatusLabel } from './presentation';
 
 interface Refund {
   refund_no: string;
@@ -10,10 +11,6 @@ interface Refund {
   reason: string;
   created_at: string;
 }
-
-const statuses: Record<string, string> = {
-  pending: '待处理', processing: '处理中', succeeded: '成功', failed: '失败', rejected: '已驳回',
-};
 
 export default function OrderRefunds({ orderID }: { orderID: number }) {
   const [items, setItems] = useState<Refund[]>([]);
@@ -37,7 +34,7 @@ export default function OrderRefunds({ orderID }: { orderID: number }) {
     columns={[
       { title: '退款单号', dataIndex: 'refund_no' },
       { title: '金额', dataIndex: 'refund_cents', render: (cents: number) => `¥${(cents / 100).toFixed(2)}` },
-      { title: '状态', dataIndex: 'status', render: (status: string) => statuses[status] ?? status },
+      { title: '状态', dataIndex: 'status', render: (status: string) => refundRecordStatusLabel(status) },
       { title: '原因', dataIndex: 'reason' },
       { title: '申请时间', dataIndex: 'created_at' },
     ]}

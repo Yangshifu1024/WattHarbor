@@ -3,6 +3,7 @@ import { Alert, Button, Input, Modal, Select, Table } from 'antd';
 import { apiGet, apiPost } from '../api/client';
 import { LoadError } from '../components/LoadError';
 import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
+import { refundRecordStatuses, refundRecordStatusLabel } from './orders/presentation';
 
 interface Refund {
   id: string; refund_no: string; user_id: string; payment_order_id: string;
@@ -11,7 +12,6 @@ interface Refund {
   can_retry: boolean; task: null | { stage: string; attempts: number; last_error: string | null; scheduled_at: string };
   can_approve: boolean; can_reject: boolean; review?: { status: string; first_signer: string; second_signer: string | null; first_comment: string; second_comment: string | null };
 }
-const labels: Record<string, string> = { pending: '待处理', processing: '处理中', success: '已退款', failed: '退款异常', rejected: '审核已拒绝' };
 export default function Refunds() {
   const [query, setQuery] = useState({ page: 1, page_size: DEFAULT_PAGE_SIZE, status: '', refund_no: '' });
   const [items, setItems] = useState<Refund[]>([]);
@@ -51,7 +51,7 @@ export default function Refunds() {
     {notice && <Alert type="success" showIcon message={notice} style={{ marginBottom: 16 }} />}
     <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
       <Input.Search placeholder="完整退款单号" allowClear style={{ width: 320 }} onSearch={value => setQuery(q => ({ ...q, page: 1, refund_no: value.trim() }))} />
-      <Select aria-label="退款状态" style={{ width: 160 }} value={query.status} options={[{ value: '', label: '全部状态' }, ...Object.entries(labels).map(([value, label]) => ({ value, label }))]} onChange={status => setQuery(q => ({ ...q, page: 1, status }))} />
+      <Select aria-label="退款状态" style={{ width: 160 }} value={query.status} options={[{ value: '', label: '全部状态' }, ...Object.entries(refundRecordStatuses).map(([value, label]) => ({ value, label }))]} onChange={status => setQuery(q => ({ ...q, page: 1, status }))} />
       <Button loading={loading} onClick={() => setReload(v => v + 1)}>刷新</Button>
     </div>
     {error && <LoadError title="退款记录加载失败" detail={error} onRetry={() => setReload(v => v + 1)} />}
@@ -61,7 +61,7 @@ export default function Refunds() {
         { title: '退款单号', dataIndex: 'refund_no', width: 220 },
         { title: '用户 ID', dataIndex: 'user_id', width: 130 },
         { title: '退款金额', dataIndex: 'refund_cents', width: 110, render: (v: number) => `¥${(v / 100).toFixed(2)}` },
-        { title: '状态', dataIndex: 'status', width: 120, render: (v: string) => labels[v] || v },
+        { title: '状态', dataIndex: 'status', width: 120, render: (v: string) => refundRecordStatusLabel(v) },
         { title: '申请原因', dataIndex: 'reason', width: 200 },
         { title: '异常说明', dataIndex: 'failure_reason', width: 240 },
         { title: '任务异常', width: 220, render: (_, row) => row.task?.last_error || '—' },

@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { businessStatusInfo, paymentStatusInfo, chargingDuration, formatDuration, refundedAmount } from '../src/pages/orders/presentation.ts';
+import {
+  businessStatusInfo, paymentStatusInfo, chargingDuration, formatDuration, refundedAmount,
+  refundRecordStatuses, refundRecordStatusLabel,
+} from '../src/pages/orders/presentation.ts';
 
 const order = (values = {}) => ({
   business_status: 'completed', payment_status: 'paid', status: 'completed', refund_status: 'none',
@@ -73,3 +76,18 @@ test('duration and money preserve real zero while invalid or unknown readings ar
   assert.equal(refundedAmount(null), '—');
   assert.equal(refundedAmount(undefined), '—');
 });
+
+test('refund record status labels match central_db refund_record.status enum without typos', () => {
+  assert.deepEqual(
+    Object.keys(refundRecordStatuses),
+    ['pending', 'processing', 'success', 'failed', 'rejected'],
+  );
+  assert.equal(refundRecordStatusLabel('pending'), '待处理');
+  assert.equal(refundRecordStatusLabel('processing'), '处理中');
+  assert.equal(refundRecordStatusLabel('success'), '已退款');
+  assert.equal(refundRecordStatusLabel('failed'), '退款异常');
+  assert.equal(refundRecordStatusLabel('rejected'), '审核已拒绝');
+  assert.equal(refundRecordStatusLabel('succeeded'), 'succeeded');
+  assert.equal(refundRecordStatusLabel('unknown'), 'unknown');
+});
+

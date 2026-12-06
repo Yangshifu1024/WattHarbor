@@ -115,3 +115,18 @@ export function chargingDuration(row: DurationRow): DurationInfo {
 export function refundedAmount(cents: number | null | undefined): string {
   return cents == null || !Number.isFinite(cents) ? '—' : `¥${(cents / 100).toFixed(2)}`;
 }
+
+// 退款记录状态文案，键与 central_db.refund_record.status 枚举保持一致。
+export const refundRecordStatuses: Record<string, string> = {
+  pending: '待处理',
+  processing: '处理中',
+  success: '已退款',
+  failed: '退款异常',
+  rejected: '审核已拒绝',
+};
+
+// 将 refund_record.status 映射为运营后台统一中文标签，未识别状态原样回退。
+export function refundRecordStatusLabel(status: string): string {
+  return refundRecordStatuses[status] ?? status;
+}
+
