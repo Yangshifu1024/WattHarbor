@@ -458,6 +458,8 @@ pub(crate) async fn has_finance_permission(
 }
 
 /// 修改口令、提升认证版本和写入审计同事务，写入时再次核对账号状态和版本。
+/// 账号停用或会话版本变化返回凭据失效（401）；当前密码校验失败返回 SettingsProof（400），
+/// 避免把密码输入错误当作登录态过期并强制清退当前会话。
 pub(super) async fn change_password(
     pool: &MySqlPool,
     passwords: &Passwords,
@@ -469,13 +471,14 @@ pub(super) async fn change_password(
     let hash = passwords.hash(new_password).await?;
     let mut tx = pool.begin().await?;
     let account = lock_account(&mut tx, profile.id).await?;
-    if account.status != "active"
-        || account.auth_version != profile.auth_version
-        || !passwords
-            .verify(old_password, account.password_hash.clone())
-            .await?
-    {
+    if account.status != "active" || account.auth_version != profile.auth_version {
         return Err(Error::Credentials);
+    }
+    if !passwords
+        .verify(old_password, account.password_hash.clone())
+        .await?
+    {
+        return Err(Error::SettingsProof);
     }
     sqlx::query(
         "UPDATE admin_user SET password_hash = ?, auth_version = auth_version + 1 WHERE id = ?",
@@ -494,4 +497,197 @@ pub(super) async fn change_password(
     .await?;
     tx.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "需要隔离 Central MySQL"]
+    async fn change_password_distinguishes_wrong_old_password_from_revoked_session_and_audits()
+    -> anyhow::Result<()> {
+        let db = crate::test_db::single_connection().await?;
+        let passwords = Passwords::default();
+        let old_pw = "initial-password-123".to_string();
+        let new_pw = "updated-password-456".to_string();
+        let initial_hash = passwords.hash(old_pw.clone()).await?;
+        let username = format!("it_chpw_{}", uuid::Uuid::new_v4().simple());
+
+        let role_id: u64 =
+            sqlx::query_scalar("SELECT id FROM role WHERE deleted_at IS NULL ORDER BY id LIMIT 1")
+                .fetch_one(&db)
+                .await?;
+        let inserted = sqlx::query(
+            "INSERT INTO admin_user (username, display_name, password_hash, role_id, status, auth_version) \
+             VALUES (?, '集成测试账号', ?, ?, 'active', 1)",
+        )
+        .bind(&username)
+        .bind(&initial_hash)
+        .bind(role_id)
+        .execute(&db)
+        .await?;
+        let account_id = inserted.last_insert_id();
+
+        let outcome: anyhow::Result<()> = async {
+            let prof = profile(&db, account_id).await?;
+
+            // 1. 当前密码错误：返回 SettingsProof（对应 400），不提升 auth_version 且不写入成功审计。
+            let wrong_pw = change_password(
+                &db,
+                &passwords,
+                &prof,
+                "wrong-old-password".into(),
+                new_pw.clone(),
+                "203.0.113.10",
+            )
+            .await;
+            anyhow::ensure!(
+                matches!(wrong_pw, Err(Error::SettingsProof)),
+                "错误旧密码期望 SettingsProof，实际为: {wrong_pw:?}"
+            );
+            let (ver_after_fail, hash_after_fail): (u64, String) =
+                sqlx::query_as("SELECT auth_version, password_hash FROM admin_user WHERE id = ?")
+                    .bind(account_id)
+                    .fetch_one(&db)
+                    .await?;
+            assert_eq!(ver_after_fail, 1);
+            assert_eq!(hash_after_fail, initial_hash);
+            let audit_cnt_fail: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM audit_log WHERE actor_id = ? AND action = 'change_password'",
+            )
+            .bind(account_id)
+            .fetch_one(&db)
+            .await?;
+            assert_eq!(audit_cnt_fail, 0);
+
+            // 2. 会话版本过期：即使旧密码正确仍返回 Credentials（对应 401）。
+            let mut stale_prof = profile(&db, account_id).await?;
+            stale_prof.auth_version = 0;
+            let stale_res = change_password(
+                &db,
+                &passwords,
+                &stale_prof,
+                old_pw.clone(),
+                new_pw.clone(),
+                "203.0.113.10",
+            )
+            .await;
+            anyhow::ensure!(
+                matches!(stale_res, Err(Error::Credentials)),
+                "过期会话期望 Credentials，实际为: {stale_res:?}"
+            );
+
+            // 3. 凭据与会话有效：更新密码散列、auth_version 递增为 2，并同事务记录审计。
+            change_password(
+                &db,
+                &passwords,
+                &prof,
+                old_pw.clone(),
+                new_pw.clone(),
+                "203.0.113.10",
+            )
+            .await?;
+            let (ver_after_ok, hash_after_ok): (u64, String) =
+                sqlx::query_as("SELECT auth_version, password_hash FROM admin_user WHERE id = ?")
+                    .bind(account_id)
+                    .fetch_one(&db)
+                    .await?;
+            assert_eq!(ver_after_ok, 2);
+            assert!(
+                passwords
+                    .verify(new_pw.clone(), hash_after_ok.clone())
+                    .await?
+            );
+            assert!(!passwords.verify(old_pw, hash_after_ok).await?);
+
+            let audit_rows = sqlx::query(
+                "SELECT CAST(module AS CHAR) AS module, CAST(action AS CHAR) AS action, target_type, target_id, client_ip \
+                 FROM audit_log WHERE actor_id = ? AND action = 'change_password'",
+            )
+            .bind(account_id)
+            .fetch_all(&db)
+            .await?;
+            assert_eq!(audit_rows.len(), 1);
+            assert_eq!(audit_rows[0].try_get::<String, _>("module")?, "auth");
+            assert_eq!(
+                audit_rows[0].try_get::<String, _>("action")?,
+                "change_password"
+            );
+            assert_eq!(
+                audit_rows[0]
+                    .try_get::<Option<String>, _>("target_type")?
+                    .as_deref(),
+                Some("admin_user")
+            );
+            assert_eq!(
+                audit_rows[0]
+                    .try_get::<Option<String>, _>("target_id")?
+                    .as_deref(),
+                Some(account_id.to_string().as_str())
+            );
+            assert_eq!(
+                audit_rows[0]
+                    .try_get::<Option<String>, _>("client_ip")?
+                    .as_deref(),
+                Some("203.0.113.10")
+            );
+
+            // 4. 账号停用后即使携带新密码与最新 auth_version 仍拒绝改密并返 Credentials。
+            sqlx::query("UPDATE admin_user SET status = 'disabled' WHERE id = ?")
+                .bind(account_id)
+                .execute(&db)
+                .await?;
+            let mut disabled_prof = prof;
+            disabled_prof.auth_version = 2;
+            let disabled_res = change_password(
+                &db,
+                &passwords,
+                &disabled_prof,
+                new_pw,
+                "another-password-789".into(),
+                "203.0.113.10",
+            )
+            .await;
+            anyhow::ensure!(
+                matches!(disabled_res, Err(Error::Credentials)),
+                "停用账号期望 Credentials，实际为: {disabled_res:?}"
+            );
+
+            Ok(())
+        }
+        .await;
+
+        // 按完整主键（含 audit_log 分区键 created_month）清理夹具并确认无残留。
+        let audit_keys: Vec<(u64, time::Date)> =
+            sqlx::query_as("SELECT id, created_month FROM audit_log WHERE actor_id = ?")
+                .bind(account_id)
+                .fetch_all(&db)
+                .await?;
+        for (audit_id, month) in audit_keys {
+            sqlx::query("DELETE FROM audit_log WHERE id = ? AND created_month = ?")
+                .bind(audit_id)
+                .bind(month)
+                .execute(&db)
+                .await?;
+        }
+        sqlx::query("DELETE FROM admin_user WHERE id = ?")
+            .bind(account_id)
+            .execute(&db)
+            .await?;
+
+        let rem_user: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM admin_user WHERE id = ?")
+            .bind(account_id)
+            .fetch_one(&db)
+            .await?;
+        let rem_audit: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE actor_id = ?")
+                .bind(account_id)
+                .fetch_one(&db)
+                .await?;
+        assert_eq!(rem_user, 0);
+        assert_eq!(rem_audit, 0);
+
+        outcome
+    }
 }
