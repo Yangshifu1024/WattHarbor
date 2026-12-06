@@ -3,7 +3,17 @@ name: Windows 模拟器验收
 on:
   pull_request:
     paths:
-      - "backend/**"
+      - "backend/apps/simulator/**"
+      - "backend/crates/protocol-dc589/**"
+      - "scripts/dev/simulator.mjs"
+      - "scripts/dev/test-simulator-windows.py"
+      - "tasks.mjs"
+      - ".github/workflows/simulator-windows.yml"
+  push:
+    branches: [main]
+    paths:
+      - "backend/apps/simulator/**"
+      - "backend/crates/protocol-dc589/**"
       - "scripts/dev/simulator.mjs"
       - "scripts/dev/test-simulator-windows.py"
       - "tasks.mjs"
