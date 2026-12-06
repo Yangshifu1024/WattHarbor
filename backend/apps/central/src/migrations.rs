@@ -13,6 +13,14 @@ const GATEWAY_INIT: &str = include_str!("../../../migrations/gateway_db/0001_ini
 const WORKER_INIT: &str = include_str!("../../../migrations/worker_db/0001_init.sql");
 const INVOICE_INDEX: &str =
     include_str!("../../../migrations/central_db/0002_invoice_active_unique.sql");
+const COUPON_CHECKOUT: &str =
+    include_str!("../../../migrations/central_db/0005_coupon_checkout.sql");
+const USER_LIVE_PHONE: &str =
+    include_str!("../../../migrations/central_db/0004_live_unique_keys.sql");
+const DEVICE_PORT_LIVE_KEY: &str =
+    include_str!("../../../migrations/gateway_db/0002_live_unique_keys.sql");
+const COUPON_GRANT_RULE: &str =
+    include_str!("../../../migrations/central_db/0003_coupon_grant_activity_rule.sql");
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Selection {
@@ -37,6 +45,10 @@ enum Step {
     Init(&'static str),
     UnifiedGateway,
     InvoiceIndex,
+    CouponGrantRule,
+    UserLivePhone,
+    DevicePortLive,
+    CouponCheckout,
 }
 
 impl Selection {
@@ -44,12 +56,18 @@ impl Selection {
         const GATEWAY: Target = Target {
             schema: "gateway_db",
             variable: "DATABASE_URL_GATEWAY",
-            steps: &[Step::Init(GATEWAY_INIT)],
+            steps: &[Step::Init(GATEWAY_INIT), Step::DevicePortLive],
         };
         const CENTRAL: Target = Target {
             schema: "central_db",
             variable: "DATABASE_URL_CENTRAL",
-            steps: &[Step::Init(CENTRAL_INIT), Step::InvoiceIndex],
+            steps: &[
+                Step::Init(CENTRAL_INIT),
+                Step::InvoiceIndex,
+                Step::CouponGrantRule,
+                Step::UserLivePhone,
+                Step::CouponCheckout,
+            ],
         };
         const WORKER: Target = Target {
             schema: "worker_db",
@@ -64,6 +82,10 @@ impl Selection {
                 Step::UnifiedGateway,
                 Step::Init(WORKER_INIT),
                 Step::InvoiceIndex,
+                Step::CouponGrantRule,
+                Step::UserLivePhone,
+                Step::DevicePortLive,
+                Step::CouponCheckout,
             ],
         };
         match self {
@@ -83,6 +105,10 @@ impl Step {
             Self::Init(source) => source,
             Self::UnifiedGateway => GATEWAY_INIT,
             Self::InvoiceIndex => INVOICE_INDEX,
+            Self::CouponGrantRule => COUPON_GRANT_RULE,
+            Self::UserLivePhone => USER_LIVE_PHONE,
+            Self::DevicePortLive => DEVICE_PORT_LIVE_KEY,
+            Self::CouponCheckout => COUPON_CHECKOUT,
         };
         let (_, body) = source
             .split_once("-- +goose Up\n")
@@ -268,6 +294,59 @@ async fn verify_schema(
                 },
                 "发票唯一索引与 Goose 版本记录不一致"
             );
+        } else if matches!(step, Step::CouponGrantRule) {
+            let column: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM information_schema.columns \
+                 WHERE table_schema = DATABASE() AND table_name = 'coupon_grant' \
+                 AND column_name = 'activity_rule_id'",
+            )
+            .fetch_one(&mut *connection)
+            .await?;
+            let index: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM information_schema.statistics \
+                 WHERE table_schema = DATABASE() AND table_name = 'coupon_grant' \
+                 AND index_name = 'idx_coupon_grant_activity_rule'",
+            )
+            .fetch_one(&mut *connection)
+            .await?;
+            let present = column == 1 && index >= 1;
+            ensure!(present == applied, "活动发券规则列与 Goose 版本记录不一致");
+        } else if matches!(step, Step::UserLivePhone) {
+            verify_user_live_phone(connection, applied).await?;
+        } else if matches!(step, Step::DevicePortLive) {
+            verify_device_port_live_key(connection, applied).await?;
+        } else if matches!(step, Step::CouponCheckout) {
+            let reserved = column_present(connection, "coupon_grant", "reserved_intent_id").await?;
+            let active = index_columns(
+                connection,
+                "charge_payment_intent",
+                "uk_active_coupon_grant",
+            )
+            .await?;
+            let redemption =
+                index_columns(connection, "coupon_redemption", "uk_coupon_redemption_biz").await?;
+            let enum_type: Option<String> = sqlx::query_scalar(
+                "SELECT column_type FROM information_schema.columns \
+                 WHERE table_schema = DATABASE() AND table_name = 'coupon_grant' AND column_name = 'status'",
+            )
+            .fetch_optional(&mut *connection)
+            .await?;
+            let present = reserved
+                && !active.is_empty()
+                && !redemption.is_empty()
+                && enum_type
+                    .as_deref()
+                    .is_some_and(|kind| kind.contains("reserved"));
+            let absent = !reserved
+                && active.is_empty()
+                && redemption.is_empty()
+                && enum_type
+                    .as_deref()
+                    .is_none_or(|kind| !kind.contains("reserved"));
+            ensure!(
+                if applied { present } else { absent },
+                "优惠券下单预占与 Goose 版本记录不一致"
+            );
         } else {
             for name in sql.lines().filter_map(|line| {
                 line.trim_start()
@@ -280,6 +359,92 @@ async fn verify_schema(
         }
     }
     Ok(())
+}
+
+/// verify_user_live_phone 核对未删除手机号约束是否与 Goose 版本一致。
+/// applied 为真时必须已有 live_phone、唯一键 uk_live_phone 和查找索引 idx_phone，且旧的 uk_phone 已删除。
+/// 为假时这些新增列和索引必须尚未出现，避免对执行到一半的 DDL 继续重放。
+async fn verify_user_live_phone(connection: &mut MySqlConnection, applied: bool) -> Result<()> {
+    ensure!(
+        column_present(connection, "user", "live_phone").await? == applied,
+        "user.live_phone 与 Goose 版本记录不一致"
+    );
+    let live = index_columns(connection, "user", "uk_live_phone").await?;
+    let lookup = index_columns(connection, "user", "idx_phone").await?;
+    let legacy = index_columns(connection, "user", "uk_phone").await?;
+    let live_ok = matches!(live.as_slice(), [(Some(column), 0)] if column == "live_phone");
+    let lookup_ok = matches!(lookup.as_slice(), [(Some(column), 1)] if column == "phone");
+    ensure!(
+        if applied {
+            live_ok && lookup_ok && legacy.is_empty()
+        } else {
+            live.is_empty() && lookup.is_empty()
+        },
+        "用户手机号有效唯一键与 Goose 版本记录不一致"
+    );
+    Ok(())
+}
+
+/// verify_device_port_live_key 核对未删除设备端口约束是否与 Goose 版本一致。
+/// applied 为真时 device_port 必须有 live_device_id、live_port_no 及唯一键 uk_live_device_port，且旧的 uk_device_port 已删除。
+/// 为假时这些新增列和索引必须尚未出现。检查限定 device_port，不涉及其他表上的同名索引。
+async fn verify_device_port_live_key(
+    connection: &mut MySqlConnection,
+    applied: bool,
+) -> Result<()> {
+    ensure!(
+        column_present(connection, "device_port", "live_device_id").await? == applied
+            && column_present(connection, "device_port", "live_port_no").await? == applied,
+        "device_port 有效端口列与 Goose 版本记录不一致"
+    );
+    let live = index_columns(connection, "device_port", "uk_live_device_port").await?;
+    let legacy = index_columns(connection, "device_port", "uk_device_port").await?;
+    let live_ok = matches!(
+        live.as_slice(),
+        [(Some(device), 0), (Some(port), 0)] if device == "live_device_id" && port == "live_port_no"
+    );
+    ensure!(
+        if applied {
+            live_ok && legacy.is_empty()
+        } else {
+            live.is_empty()
+        },
+        "设备端口有效唯一键与 Goose 版本记录不一致"
+    );
+    Ok(())
+}
+
+/// column_present 判断当前库是否恰有一列使用该表名和列名。
+async fn column_present(
+    connection: &mut MySqlConnection,
+    table: &str,
+    column: &str,
+) -> Result<bool> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.columns \
+         WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?",
+    )
+    .bind(table)
+    .bind(column)
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok(count == 1)
+}
+
+/// index_columns 按顺序返回索引列名和 non_unique。索引不存在时为空。
+async fn index_columns(
+    connection: &mut MySqlConnection,
+    table: &str,
+    index: &str,
+) -> Result<Vec<(Option<String>, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT column_name, CAST(non_unique AS SIGNED) FROM information_schema.statistics \
+         WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ? ORDER BY seq_in_index",
+    )
+    .bind(table)
+    .bind(index)
+    .fetch_all(&mut *connection)
+    .await?)
 }
 
 /// DDL 可能隐式提交。先记录负版本，全部执行成功后以同一事务替换为正式版本。
@@ -331,6 +496,19 @@ mod tests {
         assert!(!plans[1].contains("`event_outbox`"));
         assert!(plans[2].contains("CREATE TABLE `scheduled_task`"));
         assert!(plans[3].contains("ADD UNIQUE KEY `uk_invoice_active`"));
+        assert!(plans[4].contains("activity_rule_id"));
+        assert!(plans[5].contains("uk_live_phone"));
+        assert!(plans[6].contains("uk_live_device_port"));
+        assert!(plans[7].contains("uk_active_coupon_grant"));
+        let central = Selection::Central.targets()[0]
+            .steps
+            .iter()
+            .map(|step| step.sql())
+            .collect::<Result<Vec<_>>>()?;
+        assert!(central[2].contains("activity_rule_id"));
+        assert_eq!(central[2], plans[4]);
+        assert!(central[4].contains("uk_active_coupon_grant"));
+        assert_eq!(central[4], plans[7]);
         assert!(plans.iter().all(|plan| !plan.contains("+goose Down")));
         Ok(())
     }

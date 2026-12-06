@@ -34,6 +34,8 @@
 .device-symbol > view,.device-symbol > taro-view-core { width:18Px; height:8Px; background:#44535a; border-bottom:2Px solid #a5d7e0 }
 .serial { overflow-wrap:anywhere }
 .metal-ports,.metal-offers { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6Px }
+.coupon-choices { display:flex; flex-direction:column; gap:6Px; margin-top:8Px }
+.coupon-choices .metal-option { text-align:left }
 .mobile-page .metal-option { width:100%; min-width:0; min-height:57Px; position:relative; margin:0; padding:5Px 3Px; border:1Px solid #c7d0d4; border-radius:7Px; font-size:14Px; line-height:1.35; overflow-wrap:anywhere }
 .mobile-page .metal-option[disabled]:not([disabled='false']) { background:#f1f3f4; color:#667278; border-color:transparent }
 .mobile-page .metal-option.chosen { border-color:#2a505d; background:#ecf8fb; box-shadow:inset 0 0 0 1Px #2a505d }

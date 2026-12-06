@@ -24,7 +24,7 @@ return (<><View className="container account-page"><PageHeader title="可用券�
 <View className="text-secondary">{"有效期至 "}{item?.expiresText}</View>
 </View>))}
 {!!(!loading && !error && !items?.length && !needsLogin) && (<View className="card">{"当前没有符合查询条件的优惠券"}</View>)}
-<View className="card"><Text className="text-secondary">{"当前页面仅展示优惠券，充电下单暂不支持使用优惠券。"}</Text>
+<View className="card">
 <Button className="account-action" onClick={event("goMine", {})}>{"查看我的全部优惠券"}</Button>
 <Button className="account-action" onClick={event("goScan", {})}>{"去扫码充电"}</Button></View>
 </View>

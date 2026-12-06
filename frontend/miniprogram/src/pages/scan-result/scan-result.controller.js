@@ -4,15 +4,18 @@ import {offerView} from '../../utils/scheme';
 import {normalizeCode,portView,deviceView} from '../../utils/scan';
 import {paymentParams,newRequestId} from '../../utils/payment';
 
+// 应付和优惠只展示报价接口返回的分值，页面不按券规则重算。
+const centsText = cents => '¥' + (Math.trunc(cents) / 100).toFixed(2);
+
 export default defineController({
- data:{stationName:'',number:'',singlePort:false,deviceId:'',deviceStatus:'',deviceStatusLabel:'',deviceNotice:'',ports:[],selected:null,offers:[],selectedOffer:null,offerMode:'amount',loading:false,error:'',paying:false,paymentNotice:'',paymentNo:'',startAttempted:false,canRetryPayment:false,feeText:'',display:{},stopWhenFull:false},
+ data:{stationName:'',number:'',singlePort:false,deviceId:'',deviceStatus:'',deviceStatusLabel:'',deviceNotice:'',ports:[],selected:null,offers:[],selectedOffer:null,offerMode:'amount',loading:false,error:'',paying:false,paymentNotice:'',paymentNo:'',startAttempted:false,canRetryPayment:false,feeText:'',display:{},stopWhenFull:false,coupons:[],couponGrantId:0,quote:null,quoteError:''},
  onLoad(query){
   try { this._code=decodeURIComponent(query.code || ''); } catch { this._code=''; }
   // 站点名称与序号只用于展示。设备与端口身份由解析接口核验。
   let stationName='';
   try { stationName=decodeURIComponent(query.station || ''); } catch { /* 编码异常时显示设备编号。 */ }
   this.setData({stationName,number:/^\d+$/.test(query.number) ? query.number : ''});
-  this._generation=0;this._gone=false;this._unloaded=false;
+  this._generation=0;this._gone=false;this._unloaded=false;this._quoteTicket=0;
  },
  onShow(){this._gone=false;if(this._openChargingOnShow){this._openChargingOnShow=false;this.charging();return;}if(this._paying || this.data.startAttempted)return;return this.load();},
  onHide(){this._gone=true;this._generation++;},
@@ -20,7 +23,7 @@ export default defineController({
  async load(){
   if(this._paying || this.data.startAttempted)return;
   const generation=++this._generation;
-  this.setData({deviceId:'',deviceStatus:'',deviceStatusLabel:'',deviceNotice:'',ports:[],selected:null,offers:[],selectedOffer:null,error:'',loading:true});
+  this.setData({deviceId:'',deviceStatus:'',deviceStatusLabel:'',deviceNotice:'',ports:[],selected:null,offers:[],selectedOffer:null,error:'',loading:true,coupons:[],couponGrantId:0,quote:null,quoteError:''});
   try{
    const code=normalizeCode(this._code);
    const result=await app.request('POST','/user/scan/resolve',{code},false);
@@ -39,7 +42,7 @@ export default defineController({
   const chosen=this.data.ports.find(p=>p.port_id===id);
   if(!chosen || !chosen.selectable || this.data.loading || this._paying || this.data.startAttempted)return;
   const generation=++this._generation;
-  this.setData({loading:true,error:'',selected:null,offers:[],selectedOffer:null});
+  this.setData({loading:true,error:'',selected:null,offers:[],selectedOffer:null,coupons:[],couponGrantId:0,quote:null,quoteError:''});
   try{
    const port=portView(await app.request('POST','/user/scan/port',{port_id:id},false));
    if(this._gone || generation!==this._generation)return;
@@ -56,20 +59,51 @@ export default defineController({
   if(!result || result.port_id!==portID || !Array.isArray(result.items))throw new Error('充电方案响应异常');
   const offers=result.items.map(offerView);
   const offerMode=['amount','duration','energy'].find(mode=>offers.some(offer=>offer.mode===mode)) || 'amount';
-  this.setData({offers,offerMode,selectedOffer:null,display:result.display||{},stopWhenFull:!!result.stop_when_full});
+  this.setData({offers,offerMode,selectedOffer:null,display:result.display||{},stopWhenFull:!!result.stop_when_full,coupons:[],couponGrantId:0,quote:null,quoteError:''});
  },
  // 模式切换清除旧选择；已提交的支付请求不可因切换而改变身份。
  selectMode(event){
   const mode=event.currentTarget.dataset.mode;
   if(this.data.loading || this._paying || this.data.startAttempted || !['amount','duration','energy'].includes(mode) || mode===this.data.offerMode)return;
   this._requestID=null;
-  this.setData({offerMode:mode,selectedOffer:null,error:''});
+  this.setData({offerMode:mode,selectedOffer:null,error:'',coupons:[],couponGrantId:0,quote:null,quoteError:''});
  },
- selectOffer(event){
+ async selectOffer(event){
   if(this.data.loading || this.data.startAttempted || this._paying)return;
   const id=Number(event.currentTarget.dataset.id);
   const selected=this.data.offers.find(item=>item.id===id && item.mode===this.data.offerMode);
-  if(selected){this._requestID=null;this.setData({selectedOffer:selected,error:''});}
+  if(!selected)return;
+  this._requestID=null;
+  this.setData({selectedOffer:selected,error:'',couponGrantId:0,coupons:[],quote:null,quoteError:''});
+  if(!app.globalData.token)return;
+  try{await this.loadQuote(this.data.selected.port_id,selected.id,0);}
+  catch(e){if(!this._gone)this.setData({quoteError:e.message || '优惠券报价失败',quote:null});}
+ },
+ async selectCoupon(event){
+  if(this.data.loading || this._paying || this.data.startAttempted || !this.data.selectedOffer)return;
+  const id=Number(event.currentTarget.dataset.id);
+  if(!Number.isSafeInteger(id) || id<0)return;
+  const item=id===0 ? null : this.data.coupons.find(coupon=>coupon.grant_id===id);
+  if(id!==0 && (!item || !item.usable))return;
+  this._requestID=null;
+  this.setData({couponGrantId:id,error:''});
+  try{await this.loadQuote(this.data.selected.port_id,this.data.selectedOffer.id,id);}
+  catch(e){if(!this._gone)this.setData({quoteError:e.message || '优惠券报价失败',quote:null,couponGrantId:0});}
+ },
+ // loadQuote 读取服务端报价。后发的请求覆盖先发结果，避免套餐切换后显示旧实付。
+ async loadQuote(portID,offerID,grantID){
+  const ticket=++this._quoteTicket;
+  const result=await app.request('POST','/user/scan/coupon-quote',{port_id:portID,offer_id:offerID,coupon_grant_id:grantID||0});
+  if(this._gone || ticket!==this._quoteTicket)return;
+  if(!result || !Array.isArray(result.items) || !Number.isSafeInteger(result.payable_cents) || !Number.isSafeInteger(result.discount_cents) || !Number.isSafeInteger(result.total_cents) || !Number.isSafeInteger(result.coupon_grant_id))throw new Error('优惠券报价响应异常');
+  const coupons=result.items.map(item=>({...item,discountText:centsText(item.discount_cents||0),payableText:centsText(item.payable_cents||0)}));
+  const applied=result.coupon_grant_id;
+  this.setData({
+   coupons,
+   couponGrantId:applied,
+   quote:{total_cents:result.total_cents,discount_cents:result.discount_cents,payable_cents:result.payable_cents,coupon_grant_id:applied,payableText:centsText(result.payable_cents),discountText:centsText(result.discount_cents)},
+   quoteError:grantID && applied!==grantID ? (result.selection_reason || '优惠券不可用') : '',
+  });
  },
  onPullDownRefresh(){return this.load().finally(()=>wx.stopPullDownRefresh());},
  async pay(){
@@ -88,17 +122,31 @@ export default defineController({
    }
    if(this._gone || this._unloaded)return;
    const session=app._generation;
-   const confirmed=await new Promise(resolve=>wx.showModal({title:'确认充电方案',content:(this.data.stationName ? this.data.stationName+'，' : '')+'设备 '+port.device_id+'，端口 '+port.port_no+'，'+offer.name+'，支付 '+offer.priceText+'。'+offer.ruleText,success:r=>resolve(r.confirm),fail:()=>resolve(false)}));
+   let payableText=offer.priceText;
+   let discountNote='';
+   if(!this._checkout && app.globalData.token){
+    try{
+     await this.loadQuote(port.port_id,offer.id,this.data.couponGrantId);
+     if(this.data.quote && Number.isSafeInteger(this.data.quote.payable_cents)){
+      payableText=this.data.quote.payableText;
+      if(this.data.quote.discount_cents>0)discountNote='优惠 '+this.data.quote.discountText+'，';
+     }
+    }catch(e){
+     if(this.data.couponGrantId)throw e;
+     this.setData({quoteError:e.message || '优惠券报价失败'});
+    }
+   }
+   const confirmed=await new Promise(resolve=>wx.showModal({title:'确认充电方案',content:(this.data.stationName ? this.data.stationName+'，' : '')+'设备 '+port.device_id+'，端口 '+port.port_no+'，'+offer.name+'，支付 '+payableText+'。'+discountNote+offer.ruleText,success:r=>resolve(r.confirm),fail:()=>resolve(false)}));
    if(!confirmed || this._gone || this._unloaded)return;
    if(session!==app._generation || (this._checkout && this._checkoutGeneration!==session))throw new Error('登录账号已变化，请重新核实');
    if(!this._checkout){
     if(!this._requestID)this._requestID=newRequestId();
     this.setData({startAttempted:true});
-    const checkout=await app.request('POST','/user/scan/start',{client_request_id:this._requestID,port_id:port.port_id,offer_id:offer.id});
+    const checkout=await app.request('POST','/user/scan/start',{client_request_id:this._requestID,port_id:port.port_id,offer_id:offer.id,coupon_grant_id:this.data.couponGrantId||0});
     if(session!==app._generation)throw new Error('登录账号已变化，请重新核实');
     if(!checkout || !checkout.merchant_order_no || !checkout.payment_params || !Number.isSafeInteger(checkout.payable_cents))throw new Error('支付意图响应异常，请核实支付状态');
     this._checkout=checkout;this._checkoutGeneration=session;
-    if(!this._unloaded)this.setData({paymentNo:checkout.merchant_order_no,feeText:'¥'+(checkout.payable_cents/100).toFixed(2)});
+    if(!this._unloaded)this.setData({paymentNo:checkout.merchant_order_no,feeText:centsText(checkout.payable_cents)});
    }
    if(Date.parse(this._checkout.expires_at)<=Date.now()){this.setData({canRetryPayment:false});throw new Error('支付意图已过期，请查看订单记录');}
    const params=paymentParams(this._checkout.payment_params);

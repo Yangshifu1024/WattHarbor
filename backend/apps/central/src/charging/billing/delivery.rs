@@ -119,9 +119,19 @@ async fn apply(pool: &MySqlPool, id: u64) -> Result<bool, Error> {
             return Err(Error::Conflict);
         }
     } else {
-        if job.as_deref() == Some("manual_review")
-            || frozen.fee.total_cents > payment.paid - payment.refunded
-        {
+        // 订单优惠在支付时冻结。用户应付现金是标价费用减去折扣，且不为负。
+        let discount: i64 =
+            sqlx::query_scalar("SELECT discount_cents FROM charge_order WHERE id = ?")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let surplus = cash_refund(
+            payment.paid,
+            payment.refunded,
+            frozen.fee.total_cents,
+            discount,
+        )?;
+        if job.as_deref() == Some("manual_review") {
             return Err(Error::Conflict);
         }
         let now = utc_now();
@@ -144,8 +154,16 @@ async fn apply(pool: &MySqlPool, id: u64) -> Result<bool, Error> {
             )
             .await?;
         }
-        refund_surplus(&mut tx, &source, &frozen, &payment, wallet.as_mut()).await?;
-        settled(&mut tx, &source, &frozen, payment.paid, now).await?;
+        refund_surplus(
+            &mut tx,
+            &source,
+            &frozen,
+            &payment,
+            surplus,
+            wallet.as_mut(),
+        )
+        .await?;
+        settled(&mut tx, &source, &frozen, surplus, now).await?;
     }
     sqlx::query("UPDATE charge_billing_job SET status = 'done', last_error = NULL WHERE charge_order_id = ?")
         .bind(id).execute(&mut *tx).await?;
@@ -196,11 +214,34 @@ async fn lock_payment(
     })
 }
 
+/// cash_due 是用户本单应承担的现金，单位分。折扣大于标价费用时为 0，不把优惠倒算成应付。
+fn cash_due(fee: i64, discount: i64) -> Result<i64, Error> {
+    if fee < 0 || discount < 0 {
+        return Err(Error::Conflict);
+    }
+    Ok(fee.saturating_sub(discount))
+}
+
+/// cash_refund 是相对剩余实付还应退回的现金，单位分。
+/// 应付现金高于剩余实付时返回冲突，调用方不得把差额做成退款。
+fn cash_refund(paid: i64, refunded: i64, fee: i64, discount: i64) -> Result<i64, Error> {
+    if paid < 0 || refunded < 0 || refunded > paid {
+        return Err(Error::Conflict);
+    }
+    let due = cash_due(fee, discount)?;
+    let remaining = paid - refunded;
+    if due > remaining {
+        return Err(Error::Conflict);
+    }
+    Ok(remaining - due)
+}
+
 async fn refund_surplus(
     tx: &mut Transaction<'_, MySql>,
     source: &source::Source,
     frozen: &Frozen,
     payment: &Payment,
+    surplus: i64,
     wallet: Option<&mut wallet::LockedWallet>,
 ) -> Result<(), Error> {
     let reserved: Vec<i64> = sqlx::query_scalar(
@@ -218,7 +259,9 @@ async fn refund_surplus(
                 .and_then(|()| sum.checked_add(amount))
         })
         .ok_or(Error::Conflict)?;
-    let surplus = payment.paid - payment.refunded - frozen.fee.total_cents;
+    if surplus < 0 || surplus > payment.paid - payment.refunded {
+        return Err(Error::Conflict);
+    }
     if surplus <= reserved {
         return Ok(());
     }
@@ -295,7 +338,7 @@ async fn settled(
     tx: &mut Transaction<'_, MySql>,
     source: &source::Source,
     frozen: &Frozen,
-    paid: i64,
+    refund_cents: i64,
     now: PrimitiveDateTime,
 ) -> Result<(), Error> {
     let fee = &frozen.fee;
@@ -315,7 +358,7 @@ async fn settled(
     });
     if display.show_fee_on_end {
         data["total_cents"] = json!(fee.total_cents);
-        data["refund_cents"] = json!(paid - fee.total_cents);
+        data["refund_cents"] = json!(refund_cents);
         if display.show_fee_split {
             data["electric_cents"] = json!(fee.electric_cents);
             data["service_cents"] = json!(fee.service_cents);
@@ -323,4 +366,21 @@ async fn settled(
     }
     outbox::append(tx, &event, "charge_settled_stream", data).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cash_due, cash_refund};
+
+    #[test]
+    fn settlement_refund_stays_within_cash_and_drops_the_discount() {
+        assert_eq!(cash_due(1_000, 200).unwrap(), 800);
+        assert_eq!(cash_due(100, 200).unwrap(), 0);
+        assert_eq!(cash_refund(800, 0, 1_000, 200).unwrap(), 0);
+        assert_eq!(cash_refund(800, 0, 600, 200).unwrap(), 400);
+        assert_eq!(cash_refund(800, 0, 100, 200).unwrap(), 800);
+        assert_eq!(cash_refund(800, 100, 600, 200).unwrap(), 300);
+        assert!(cash_refund(800, 0, 1_000, 0).is_err());
+        assert!(cash_due(-1, 0).is_err());
+    }
 }

@@ -8,7 +8,7 @@ import "./my.css";
 export default function PageView() {
 const { data, event } = useController(controller);
 const { items, total, page, pageSize, statusIndex, statusNames, loading, error, needsLogin } = data;
-return (<><View className="container account-page"><PageHeader title="我的优惠券" /><View className="page-footnote">充电下单暂不支持使用优惠券</View>{!!(needsLogin) && (<View className="card"><View>{"登录后查看优惠券"}</View>
+return (<><View className="container account-page"><PageHeader title="我的优惠券" />{!!(needsLogin) && (<View className="card"><View>{"登录后查看优惠券"}</View>
 <Button className="account-action" type="primary" onClick={event("login", {})}>{"微信登录"}</Button></View>)}
 {!!(!(needsLogin)) && (<Segments labels={statusNames} selected={statusIndex} onSelect={index => event('onStatus')({ detail: { value: index } })} />)}
 {(items || []).map((item: any, index: number) => (<View className="coupon card" key={String(item?.grant_id ?? index)}><View className="row"><View className="name">{item?.name}</View>

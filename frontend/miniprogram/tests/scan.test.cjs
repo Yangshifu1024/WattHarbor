@@ -20,10 +20,11 @@ function app(token='t'){
   if(url.endsWith('/resolve'))return {kind:'port',device_id:'DEV00001',device_status:'enabled',port:port(1)};
   if(url.endsWith('/offers'))return {port_id:'DEV00001:1',items:[offer]};
   if(url.endsWith('/port'))return port(1);
+  if(url.endsWith('/coupon-quote'))return {total_cents:600,discount_cents:0,payable_cents:600,coupon_grant_id:0,electric_cents:0,service_cents:0,selection_reason:'',items:[]};
   return checkout();
  }};return result;
 }
-async function selectedPage(application,wx={}){const p=page('scan-result',application,wx);await p.onShow();p.selectOffer({currentTarget:{dataset:{id:7}}});return p;}
+async function selectedPage(application,wx={}){const p=page('scan-result',application,wx);await p.onShow();await p.selectOffer({currentTarget:{dataset:{id:7}}});return p;}
 
 test('scanner forwards raw QR and anonymous device discovery does not log in',async()=>{
  const routes=[];const application=app('');let logins=0;application.login=async()=>{logins++;};
@@ -57,6 +58,7 @@ test('uncertain start reuses its request ID and cannot silently change the offer
  const application=app();const ids=[];application.request=async(method,url,body,auth)=>{
   if(url.endsWith('/resolve'))return {kind:'port',device_id:'DEV00001',device_status:'enabled',port:port(1)};
   if(url.endsWith('/offers'))return {port_id:'DEV00001:1',items:[offer]};
+  if(url.endsWith('/coupon-quote'))return {total_cents:600,discount_cents:0,payable_cents:600,coupon_grant_id:0,selection_reason:'',items:[]};
   ids.push(body.client_request_id);throw new Error('network timeout');
  };
  const p=await selectedPage(application,{showModal:options=>options.success({confirm:true})});await p.pay();await p.pay();
@@ -84,6 +86,28 @@ test('missing or inconsistent operating status cannot default to enabled',async(
   const application=app('');application.request=async()=>result;const p=page('scan-result',application);await p.onShow();
   assert.equal(p.data.selected,null);assert.equal(p.data.offers.length,0);assert.ok(p.data.error);
  }
+});
+
+test('selected coupon submits the server grant and shows the server payable',async()=>{
+ const quote={total_cents:600,electric_cents:0,service_cents:0,discount_cents:100,payable_cents:500,coupon_grant_id:5,selection_reason:'',items:[{grant_id:5,name:'立减',discount_type:'amount',discount_cents:100,payable_cents:500,usable:true,reason:''}]};
+ const application=app();let modal='';
+ application.request=async(_method,url,body)=>{
+  application.calls.push({url,body});
+  if(url.endsWith('/resolve'))return {kind:'port',device_id:'DEV00001',device_status:'enabled',port:port(1)};
+  if(url.endsWith('/offers'))return {port_id:'DEV00001:1',items:[offer]};
+  if(url.endsWith('/coupon-quote'))return body.coupon_grant_id===5?quote:{...quote,discount_cents:0,payable_cents:600,coupon_grant_id:0};
+  return checkout();
+ };
+ const p=await selectedPage(application,{showModal:options=>{modal=options.content;options.success({confirm:true});},requestPayment:options=>options.success({}),reLaunch(){}});
+ await p.selectCoupon({currentTarget:{dataset:{id:'5'}}});
+ assert.equal(p.data.quote.payable_cents,500);
+ assert.equal(p.data.quote.discount_cents,100);
+ assert.equal(p.data.coupons[0].payableText,'¥5.00');
+ await p.pay();
+ assert.match(modal,/支付 ¥5\.00/);
+ const start=application.calls.find(call=>call.url.endsWith('/start'));
+ assert.equal(start.body.coupon_grant_id,5);
+ assert.equal(start.body.discount_cents,undefined);
 });
 
 test('simulation payment parameters preserve new P Snowflake numbers and historical PAY numbers',()=>{

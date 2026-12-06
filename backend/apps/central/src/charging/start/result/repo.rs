@@ -191,6 +191,23 @@ async fn reject(
         .checked_sub(refunded)
         .filter(|cents| *cents >= 0)
         .ok_or(Error::Conflict)?;
+    // 启动失败退回全部实付现金时，券尚未形成消费，退回未使用并清掉订单折扣。部分退款不退券。
+    if refunded == 0 && remaining == paid && paid > 0 {
+        let restored =
+            crate::payments::restore_full_refund(tx, payment.id, payment.user, &result.order_no)
+                .await
+                .map_err(|error| match error {
+                    crate::payments::RestoreError::Conflict => Error::Conflict,
+                    crate::payments::RestoreError::Storage(cause) => Error::Storage(cause),
+                })?;
+        if restored {
+            sqlx::query("UPDATE charge_order SET discount_cents = 0 WHERE id = ? AND order_no = ?")
+                .bind(result.charge_order_id)
+                .bind(&result.order_no)
+                .execute(&mut **tx)
+                .await?;
+        }
+    }
     if let Some(wallet) = wallet {
         if remaining > 0 {
             let refund = format!("CSF{}", result.command_id);

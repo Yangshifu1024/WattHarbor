@@ -141,9 +141,9 @@ pub(super) async fn stats(pool: &MySqlPool, id: u64) -> Result<Stats, sqlx::Erro
             .await?;
     let (granted, unused, used, expired): (i64,i64,i64,i64) = sqlx::query_as(
         "SELECT COUNT(*),
-         CAST(COALESCE(SUM(status='unused' AND expired_at>UTC_TIMESTAMP(3)),0) AS SIGNED),
+         CAST(COALESCE(SUM(status IN ('unused','reserved') AND expired_at>UTC_TIMESTAMP(3)),0) AS SIGNED),
          CAST(COALESCE(SUM(status='used'),0) AS SIGNED),
-         CAST(COALESCE(SUM(status='expired' OR (status='unused' AND expired_at<=UTC_TIMESTAMP(3))),0) AS SIGNED)
+         CAST(COALESCE(SUM(status='expired' OR (status IN ('unused','reserved') AND expired_at<=UTC_TIMESTAMP(3))),0) AS SIGNED)
          FROM coupon_grant WHERE coupon_id=?",
     ).bind(id).fetch_one(pool).await?;
     Ok(Stats {

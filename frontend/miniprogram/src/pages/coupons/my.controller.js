@@ -2,6 +2,7 @@ import { defineController, getApp, wx } from "../../runtime";
 const couponApp = getApp();
 const statusValues = ['unused', 'used', 'expired'];
 const statusLabels = ['可使用', '已使用', '已过期'];
+const statusText = { unused: '可使用', used: '已使用', expired: '已过期', reserved: '支付占用' };
 const typeLabels = { amount: '立减券', percentage: '折扣券', time_free: '免费时长券' };
 function formatCoupon(item) {
   const discount = item.discount_type === 'percentage'
@@ -9,7 +10,7 @@ function formatCoupon(item) {
     : item.discount_type === 'time_free'
       ? '充电费用抵扣'
       : `立减 ¥${((item.discount_value_cents || 0) / 100).toFixed(2)}`;
-  return { ...item, statusText: statusLabels[statusValues.indexOf(item.status)] || item.status, typeText: typeLabels[item.discount_type] || item.discount_type, discountText: discount, minimumText: (item.min_charge_cents / 100).toFixed(2), expiresText: item.expired_at ? new Date(item.expired_at).toLocaleString() : '—' };
+  return { ...item, statusText: statusText[item.status] || item.status, typeText: typeLabels[item.discount_type] || item.discount_type, discountText: discount, minimumText: (item.min_charge_cents / 100).toFixed(2), expiresText: item.expired_at ? new Date(item.expired_at).toLocaleString() : '—' };
 }
 export default defineController({
   data: { items: [], total: 0, page: 0, pageSize: 20, statusIndex: 0, statusNames: statusLabels, loading: false, error: '', needsLogin: false },

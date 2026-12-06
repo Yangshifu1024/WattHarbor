@@ -39,6 +39,13 @@ struct Intent {
     snapshot: Json<Value>,
 }
 
+/// apply 把已验签的到账写入支付、业务单和幂等记录。
+/// 入参 `pool` 为 Central 库。`verified` 含商户、应用、商户单号、渠道交易号、openid、人民币分和支付时间。
+/// 商户号和应用由验签层核对，这里继续核对商户单、应付金额和付款身份，通过后才入账。
+/// 成功返回到账结果；已入账且内容一致时 `replayed` 为真，不重复记账。
+/// 金额、openid 或请求摘要与已保存意向永久不一致时返回 [`Error::Mismatch`]，事务回滚且不入账。
+/// 支付单或意向不存在、唯一键冲突、锁内状态变化返回 [`Error::Conflict`]。数据库错误返回 [`Error::Storage`]。
+/// 事务为 READ COMMITTED。充值先锁钱包再锁支付单；充电只锁支付单和意向。失败时释放事务并回滚。
 pub(super) async fn apply(pool: &MySqlPool, verified: &VerifiedPayment) -> Result<Reply, Error> {
     if !valid(verified) {
         return Err(Error::Conflict);
@@ -53,6 +60,7 @@ pub(super) async fn apply(pool: &MySqlPool, verified: &VerifiedPayment) -> Resul
     .bind(&verified.order_no)
     .fetch_optional(pool)
     .await?;
+    // 通知可能早于支付单提交到达。缺单保持可重试，不记成永久拒绝。
     let (payment_id, user, kind, status) = reference.ok_or(Error::Conflict)?;
     let mut tx = begin_read_committed(pool).await?;
     let mut wallet = if kind == "wallet_recharge" && status == "initiated" {
@@ -61,8 +69,12 @@ pub(super) async fn apply(pool: &MySqlPool, verified: &VerifiedPayment) -> Resul
         None
     };
     let payment = lock_payment(&mut tx, payment_id, &verified.order_no).await?;
-    if payment.user != user || payment.kind != kind || payment.total != verified.cents {
+    // 锁前后用户或用途变化属于状态竞争。金额与通知不一致时，同一报文永远不能入账。
+    if payment.user != user || payment.kind != kind {
         return Err(Error::Conflict);
+    }
+    if payment.total != verified.cents {
+        return Err(Error::Mismatch(super::MismatchKind::Amount));
     }
     let previous: Option<(Option<String>,)> = sqlx::query_as(
         "SELECT request_digest FROM payment_callback_idempotent WHERE wechat_transaction_id = ?",
@@ -70,22 +82,27 @@ pub(super) async fn apply(pool: &MySqlPool, verified: &VerifiedPayment) -> Resul
     .bind(&verified.transaction)
     .fetch_optional(&mut *tx)
     .await?;
-    if previous
-        .as_ref()
-        .is_some_and(|(saved,)| saved.as_deref() != Some(&digest))
-    {
-        return Err(Error::Conflict);
+    // 摘要含商户、应用、openid、单号、交易号和金额。已保存且不同才是永久不一致；空摘要仍可重试。
+    if let Some((saved,)) = &previous {
+        match saved.as_deref() {
+            Some(saved) if saved != digest => {
+                return Err(Error::Mismatch(super::MismatchKind::Digest));
+            }
+            None => return Err(Error::Conflict),
+            Some(_) => {}
+        }
     }
     let already = matches!(
         payment.status.as_str(),
         "paid" | "partial_refunded" | "refunded"
     );
     if already {
-        if previous.is_none()
-            || payment.transaction.as_deref() != Some(&verified.transaction)
-            || payment.paid != verified.cents
-        {
+        // 幂等记录或渠道交易号不完整时保留重试，避免把另一笔交易静默应答掉。
+        if previous.is_none() || payment.transaction.as_deref() != Some(&verified.transaction) {
             return Err(Error::Conflict);
+        }
+        if payment.paid != verified.cents {
+            return Err(Error::Mismatch(super::MismatchKind::Amount));
         }
     } else if payment.status != "initiated"
         || payment.biz != 0
@@ -146,10 +163,17 @@ async fn charge(
     already: bool,
 ) -> Result<Reply, Error> {
     let intent = lock_intent(tx, &verified.order_no).await?;
+    // openid 和意向应付金额与通知不一致时不入账。归属、端口或数量异常仍可重试。
+    if intent.openid.as_slice() != verified.openid.as_bytes() {
+        return Err(Error::Mismatch(super::MismatchKind::Openid));
+    }
+    // 渠道实收必须等于标价减去已保存折扣。标价本身可以高于实付，这不是金额冲突。
+    let payable = coupon::payable_cents(intent.total, intent.discount).ok_or(Error::Conflict)?;
+    if payable != payment.total || verified.cents != payable {
+        return Err(Error::Mismatch(super::MismatchKind::Amount));
+    }
     if intent.payment != payment.id
         || intent.user != payment.user
-        || intent.openid != verified.openid.as_bytes()
-        || intent.total != payment.total
         || intent.quantity == 0
         || intent.port == 0
         || payment.id > i64::MAX as u64
@@ -180,24 +204,31 @@ async fn charge(
     mark_paid(tx, payment, verified, digest, at).await?;
     if intent.status != "initiated" || at > intent.expires || super::payment_now() > intent.expires
     {
+        if let Some(grant) = intent.coupon.filter(|grant| *grant > 0) {
+            coupon::release_reservation(tx, grant, intent.user, &intent.id).await?;
+        }
         late_refund(tx, &intent, payment, digest, at).await?;
         return Ok(Reply {
             refund_required: true,
             ..Reply::default()
         });
     }
+    let (id, number) = create_order(tx, &intent, payment, at).await?;
     if let Some(grant) = intent.coupon.filter(|grant| *grant > 0) {
         coupon::redeem(
             tx,
-            grant,
-            intent.user,
-            payment.id,
-            intent.total,
-            intent.discount,
+            coupon::Redemption {
+                grant,
+                user: intent.user,
+                payment: payment.id,
+                intent: &intent.id,
+                total: intent.total,
+                discount: intent.discount,
+                order_no: &number,
+            },
         )
         .await?;
     }
-    let (id, number) = create_order(tx, &intent, payment, at).await?;
     let event = format!("P{}", &digest[..32]);
     sqlx::query(
         "INSERT INTO charge_event_log (charge_order_id, event_id, event, actor, detail, occurred_at) \
@@ -224,6 +255,7 @@ async fn mark_paid(
         "INSERT INTO payment_callback_idempotent (wechat_transaction_id, request_digest) VALUES (?, ?)",
     ).bind(&verified.transaction).bind(digest).execute(&mut **tx).await;
     match receipt {
+        // 同一渠道交易号并发插入时保持可重试。已提交的一方完成入账，失败方重放后按已支付返回。
         Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
             return Err(Error::Conflict);
         }
@@ -235,6 +267,7 @@ async fn mark_paid(
          WHERE id = ? AND order_no = ? AND status = 'initiated' AND total_cents = ? AND paid_cents = 0",
     ).bind(verified.cents).bind(&verified.transaction).bind(at).bind(payment.id).bind(&verified.order_no)
         .bind(verified.cents).execute(&mut **tx).await?;
+    // 条件更新未命中表示锁内状态已变化。回滚后由重试读取最新状态，不把本次记成永久拒绝。
     if updated.rows_affected() != 1 {
         return Err(Error::Conflict);
     }
@@ -268,14 +301,15 @@ async fn late_refund(
             payment: payment.id,
             user: intent.user,
             order: 0,
-            cents: intent.total,
+            cents: payment.total,
             reason: "payment arrived after intent expired",
             status: "pending",
         },
     )
     .await?;
+    // 迟到到账只退渠道实收。优惠从未入账，不能退成现金。
     outbox::append(tx, &event, "refund_required_stream", json!({
-        "event_id":event, "refund_no":refund, "payment_order_id":payment.id, "amount_cents":intent.total
+        "event_id":event, "refund_no":refund, "payment_order_id":payment.id, "amount_cents":payment.total
     })).await?;
     Ok(())
 }
@@ -348,10 +382,17 @@ async fn recharge(
             .bind(user)
             .fetch_optional(&mut **tx)
             .await?;
-    if payment.user != user
-        || openid.as_deref() != Some(verified.openid.as_bytes())
-        || cents != verified.cents
-    {
+    // 充值申请金额单位为分。用户行缺失按可重试冲突返回；openid 存在但不一致才永久拒绝。
+    if cents != verified.cents {
+        return Err(Error::Mismatch(super::MismatchKind::Amount));
+    }
+    let Some(saved_openid) = openid else {
+        return Err(Error::Conflict);
+    };
+    if saved_openid.as_slice() != verified.openid.as_bytes() {
+        return Err(Error::Mismatch(super::MismatchKind::Openid));
+    }
+    if payment.user != user {
         return Err(Error::Conflict);
     }
     if payment.status != "initiated" {
@@ -415,7 +456,7 @@ pub(super) fn utc_millis(at: OffsetDateTime) -> Option<PrimitiveDateTime> {
 }
 
 /// 与 Go 包含同样的七个字段，重放可使用不同查询时间。
-fn digest(verified: &VerifiedPayment) -> String {
+pub(super) fn digest(verified: &VerifiedPayment) -> String {
     let fields = [
         verified.provider,
         &verified.merchant,

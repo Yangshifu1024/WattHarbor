@@ -13,8 +13,9 @@ export default function PageView() {
   const locked = data.paying || data.startAttempted
   const canChoose = data.selected?.selectable
   const offers = data.offers.filter((offer: any) => offer.mode === data.offerMode)
+  const payableText = data.quote?.payableText || data.selectedOffer?.priceText
   const submitLabel = data.canRetryPayment ? '继续原支付单' : data.startAttempted ? '核实原操作'
-    : !canChoose ? '请选择端口' : !data.selectedOffer ? '请选择套餐' : '预付 ' + data.selectedOffer.priceText + ' 并充电'
+    : !canChoose ? '请选择端口' : !data.selectedOffer ? '请选择套餐' : '预付 ' + payableText + ' 并充电'
   return <View className='mobile-shell'><View className='mobile-page device-page'>
     <MobileHeader parent={data.stationName || '返回'} />
     <ChargingBanner compact />
@@ -35,6 +36,16 @@ export default function PageView() {
         </Button>)}</View>
         {!data.loading && !offers.length && <Notice>暂无可用套餐，请切换其他模式</Notice>}
         {data.selectedOffer && <View className='muted spaced-small'>{data.selectedOffer.ruleText}{data.display?.fee_split_inline && <View>{data.selectedOffer.mode === 'duration' ? '支付价格为时长套餐费' : '按冻结电费与服务费单价结算'}</View>}</View>}
+        {data.selectedOffer && data.quote && <>
+          <View className='section-subtitle spaced'>优惠券</View>
+          <View className='coupon-choices'>
+            <Button className={'metal-option' + (!data.couponGrantId ? ' chosen' : '')} disabled={data.loading || locked} onClick={event('selectCoupon', { id: 0 })}>不使用优惠券</Button>
+            {data.coupons.map((item: any) => item.usable ? <Button className={'metal-option' + (data.couponGrantId === item.grant_id ? ' chosen' : '')} key={item.grant_id} disabled={data.loading || locked} onClick={event('selectCoupon', { id: item.grant_id })}><Text>{item.name}</Text><Text className='muted'>优惠 {item.discountText}，实付 {item.payableText}</Text></Button> : <Text className='muted' key={item.grant_id}>{item.name}：{item.reason}</Text>)}
+          </View>
+          {!data.coupons.length && <Text className='muted'>当前没有可用优惠券</Text>}
+          {data.quote.discount_cents > 0 && <Text className='muted'>优惠 {data.quote.discountText}，实付 {data.quote.payableText}</Text>}
+        </>}
+        {data.quoteError && <Notice tone='error'>{data.quoteError}</Notice>}
         {data.stopWhenFull && <Text className='muted'>支持满充停止，按实际消费退款</Text>}
       </> : <Text className='muted'>{data.selected ? '此端口当前不可充电。' : '请先选择一个空闲端口。'}</Text>}
       <Button type='primary' loading={data.paying} onClick={event('pay')} disabled={data.loading || data.paying || !canChoose || !data.selectedOffer || (data.startAttempted && !!data.paymentNo && !data.canRetryPayment)}>{submitLabel}</Button>
