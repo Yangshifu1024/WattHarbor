@@ -16,8 +16,10 @@ const [{ output: [{ code: compiled }] }] = await build({
   },
 });
 // 执行真实表单 validator 和 create 事件，轻量 JSX 宿主不复制导出提交逻辑。
-function harness(values) {
-  let cursor = 0, tree; const hooks = [], effects = [], requests = [];
+function harness(values, options = {}) {
+  let cursor = 0, tree, markSaved = () => {};
+  const saved = new Promise(resolve => { markSaved = resolve; });
+  const hooks = [], effects = [], requests = [], downloads = [], errors = [];
   const react = {
     useState(initial) { const i = cursor++; hooks[i] ??= { value: initial }; return [hooks[i].value, value => { hooks[i].value = value; }]; },
     useCallback(fn) { return fn; },
@@ -31,25 +33,40 @@ function harness(values) {
       catch { throw { errorFields: [{ name: 'period' }] }; }
     }
     return values;
-  } };
+  }, resetFields() {} };
   const components = {
     Alert: 'Alert', Button: 'Button', Modal: 'Modal', Select: 'Select', Space: 'Space', Table: 'Table', Tag: 'Tag',
-    App: { useApp: () => ({ message: { success() {}, warning() {}, error() {} } }) },
+    App: { useApp: () => ({ message: { success() {}, warning() {}, error(text) { errors.push(String(text)); markSaved(); } } }) },
     Form: Object.assign(() => {}, { Item: 'Form.Item', useForm: () => [form], useWatch: () => values.resource }),
     DatePicker: { RangePicker: 'RangePicker' }, Typography: { Text: 'Text', Paragraph: 'Paragraph' },
   };
   const module = { exports: {} };
   vm.runInNewContext(compiled, {
     module, exports: module.exports, crypto: { randomUUID: () => '11111111-1111-4111-8111-111111111111' },
-    localStorage: { getItem: () => JSON.stringify({ permissions: ['export.create'] }) },
+    localStorage: { getItem: key => {
+      if (key === 'cp_token') throw new Error('下载不得读取 cp_token');
+      return JSON.stringify({ permissions: ['export.create'] });
+    } },
+    URL: { createObjectURL: () => 'blob:export', revokeObjectURL() {} },
+    document: {
+      body: { appendChild(node) { downloads.push(node); markSaved(); } },
+      createElement: () => ({ click() {}, remove() {} }),
+    },
+    setTimeout(fn) { fn(); },
     require(name) {
       if (name === 'react') return react;
       if (name === 'antd') return components;
       if (name === '@ant-design/icons') return {};
       if (name === 'react/jsx-runtime') return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
       if (name === '../api/client') return {
-        apiGet: async path => path.endsWith('/resources') ? { items: ['bills', 'devices'], max_rows: 100 } : { items: [], total: 0 },
+        apiGet: async path => path.endsWith('/resources')
+          ? { items: ['bills', 'devices'], formats: ['csv', 'xlsx'], max_rows: 100 }
+          : { items: options.rows || [], total: options.rows?.length || 0 },
         apiPost: async (path, body) => { requests.push({ path, body }); return { status: 'completed', row_count: 1 }; },
+        apiDownloadBlob: async path => {
+          requests.push({ path, body: null });
+          return { blob: { kind: 'file' }, filename: options.filename ?? null };
+        },
       };
       if (name === '../utils/time') return { formatTime: value => value };
       if (name === '../components/LoadError') return { LoadError: 'LoadError' };
@@ -69,7 +86,7 @@ function harness(values) {
     return walk(tree);
   }
   render();
-  return { render, find, requests, async submit() { await find('Modal').props.onOk(); } };
+  return { render, find, requests, downloads, errors, saved, async submit() { await find('Modal').props.onOk(); } };
 }
 for (const [from, to] of [['2026-10-01', '2026-10-01'], ['2026-10-01', '2026-10-31']]) {
   test(`账单 ${from} 至 ${to} 提交准确日期`, async () => {
@@ -87,5 +104,46 @@ test('从账单切到设备导出，不提交旧日期筛选', async () => {
   const values = { resource: 'bills', period: [dayjs('2026-10-01'), dayjs('2026-10-31')] }, f = harness(values);
   values.resource = 'devices'; f.render(); await f.submit();
   assert.equal(f.requests.length, 1); assert.equal(f.requests[0].body.resource, 'devices');
+  assert.equal(f.requests[0].body.format, 'csv');
   assert.deepEqual(JSON.parse(JSON.stringify(f.requests[0].body.filter)), {});
 });
+test('创建 xlsx 成功后关闭弹窗并提交格式', async () => {
+  const f = harness({ resource: 'devices', format: 'xlsx' });
+  f.find('Button', props => props.type === 'primary').props.onClick();
+  f.render();
+  assert.equal(f.find('Modal').props.open, true);
+  const format = f.find('Form.Item', props => props.name === 'format');
+  assert.equal(JSON.stringify(format.props.children.props.options.map(option => option.value)), JSON.stringify(['csv', 'xlsx']));
+  await f.submit();
+  f.render();
+  assert.equal(f.find('Modal').props.open, false);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].body.format, 'xlsx');
+  assert.deepEqual(JSON.parse(JSON.stringify(f.requests[0].body.filter)), {});
+});
+test('列表展示文件格式', () => {
+  const f = harness({ resource: 'devices' });
+  const column = f.find('Table').props.columns.find(item => item.title === '格式');
+  assert.equal(column.dataIndex, 'file_format');
+  assert.equal(column.render('xlsx'), 'XLSX');
+  assert.equal(column.render('csv'), 'CSV');
+  assert.equal(column.render(''), 'CSV');
+});
+for (const [filename, fileFormat, expected] of [
+  ['EXP1.xlsx', 'csv', 'EXP1.xlsx'],
+  [null, 'xlsx', 'EXPABC.xlsx'],
+  [null, 'csv', 'EXPABC.csv'],
+  [null, '', 'EXPABC.csv'],
+]) {
+  test(`下载文件名 ${filename || '无响应头'} / ${fileFormat || '空格式'}`, async () => {
+    const row = { id: 7, task_no: 'EXPABC', file_format: fileFormat, status: 'completed' };
+    const f = harness({ resource: 'devices' }, { filename });
+    const action = f.find('Table').props.columns.find(item => item.title === '操作');
+    const button = action.render(null, row);
+    button.props.onClick();
+    await f.saved;
+    assert.deepEqual(f.errors, []);
+    assert.equal(f.requests.at(-1).path, '/api/v1/admin/exports/7/download');
+    assert.equal(f.downloads[0].download, expected);
+  });
+}

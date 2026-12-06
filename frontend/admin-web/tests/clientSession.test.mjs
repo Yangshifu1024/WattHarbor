@@ -14,7 +14,7 @@ const storage={getItem:key=>values.get(key)??null,setItem:(key,value)=>values.se
 Object.defineProperty(globalThis,'localStorage',{value:storage,configurable:true});
 Object.defineProperty(globalThis,'navigator',{value:{},configurable:true});
 globalThis.window={dispatchEvent(){},location:{href:'/'}};
-const {http,adminSession,apiGet,apiPost}=await import(clientURL);
+const {http,adminSession,apiGet,apiPost,apiDownloadBlob}=await import(clientURL);
 
 const NOW=1_800_000_000_000;
 const jwt=expiresAt=>`${Buffer.from('{"alg":"HS256"}').toString('base64url')}.${Buffer.from(JSON.stringify({exp:expiresAt/1000})).toString('base64url')}.test-signature`;
@@ -138,6 +138,44 @@ test('a preflight response cannot overwrite credentials replaced by another acco
  const before=new Map(values);finish.resolve();
  await assert.rejects(request,/登录账号已变化/);
  assert.deepEqual(values,before);assert.deepEqual(calls,[refreshPath]);assert.equal(window.location.href,'/');
+});
+
+test('blob download keeps the file and reads a csv or xlsx content disposition name',async t=>{
+ const {calls,useAdapter}=await setup(t);
+ const payload=new Blob(['a,b\n'],{type:'text/csv'});
+ useAdapter(config=>({
+  config,status:200,statusText:'OK',
+  headers:{'content-disposition':'attachment; filename="EXP1.csv"'},
+  data:payload,
+ }));
+ const result=await apiDownloadBlob('/api/v1/admin/exports/1/download');
+ assert.equal(result.filename,'EXP1.csv');
+ assert.equal(await result.blob.text(),'a,b\n');
+ assert.deepEqual(calls,['/api/v1/admin/exports/1/download']);
+});
+
+test('blob error json is restored before the message is chosen',async t=>{
+ const {useAdapter}=await setup(t);
+ useAdapter(config=>{
+  const body=new Blob([JSON.stringify({code:1007,message:'导出文件已过期，请重新导出',data:null,request_id:'req'})],{type:'application/json'});
+  const result={config,status:410,statusText:'Gone',headers:{'content-type':'application/json'},data:body};
+  throw new AxiosError('HTTP failure',AxiosError.ERR_BAD_RESPONSE,config,undefined,result);
+ });
+ await assert.rejects(apiDownloadBlob('/api/v1/admin/exports/3/download'),/导出文件已过期/);
+});
+
+test('an unauthorized blob download refreshes once and retries with the same response type',async t=>{
+ const {calls,useAdapter}=await setup(t);let attempts=0;
+ const payload=new Blob(['sheet']);
+ useAdapter(config=>{
+  if(config.url===refreshPath)return response(config,session(NOW+9*60*60*1000));
+  assert.equal(config.responseType,'blob');
+  if(++attempts===1)return rejectHTTP(config,401);
+  return {config,status:200,statusText:'OK',headers:{'content-disposition':"attachment; filename*=UTF-8''EXP2.xlsx"},data:payload};
+ });
+ const result=await apiDownloadBlob('/api/v1/admin/exports/2/download');
+ assert.equal(result.filename,'EXP2.xlsx');
+ assert.deepEqual(calls,['/api/v1/admin/exports/2/download',refreshPath,'/api/v1/admin/exports/2/download']);
 });
 
 test('a late unauthorized response cannot refresh or clear a newer login',async t=>{
