@@ -243,3 +243,200 @@ fn utc(at: OffsetDateTime) -> PrimitiveDateTime {
     let at = at.to_offset(UtcOffset::UTC);
     PrimitiveDateTime::new(at.date(), at.time())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::Duration;
+
+    #[tokio::test]
+    #[ignore = "需要隔离 Central MySQL"]
+    async fn public_global_paging_excludes_station_and_inactive_rows_without_overlap()
+    -> anyhow::Result<()> {
+        let db = crate::test_db::single_connection().await?;
+        sqlx::query(
+            "CREATE TEMPORARY TABLE announcement AS SELECT * FROM central_db.announcement LIMIT 0",
+        )
+        .execute(&db)
+        .await?;
+
+        let now = OffsetDateTime::now_utc();
+        let insert_row = |id: u64,
+                          title: &'static str,
+                          scope: &'static str,
+                          targets: Option<Value>,
+                          status: &'static str,
+                          start: OffsetDateTime,
+                          end: Option<OffsetDateTime>,
+                          deleted: Option<OffsetDateTime>| {
+            let db = db.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO announcement (id, title, content, scope, target_ids, start_at, end_at, status, created_by, deleted_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                )
+                .bind(id)
+                .bind(title)
+                .bind("正文")
+                .bind(scope)
+                .bind(targets.map(Json))
+                .bind(utc(start))
+                .bind(end.map(utc))
+                .bind(status)
+                .bind(deleted.map(utc))
+                .execute(&db)
+                .await
+            }
+        };
+
+        let same_start = now - Duration::hours(3);
+        // 4 条有效全局公告（102 与 103 共享同一开始时间，检验 id DESC 次级排序）。
+        insert_row(
+            101,
+            "全局-最早",
+            "global",
+            None,
+            "published",
+            now - Duration::hours(4),
+            None,
+            None,
+        )
+        .await?;
+        insert_row(
+            102,
+            "全局-同刻低ID",
+            "global",
+            None,
+            "published",
+            same_start,
+            Some(now + Duration::hours(2)),
+            None,
+        )
+        .await?;
+        insert_row(
+            103,
+            "全局-同刻高ID",
+            "global",
+            None,
+            "published",
+            same_start,
+            None,
+            None,
+        )
+        .await?;
+        insert_row(
+            104,
+            "全局-最新",
+            "global",
+            None,
+            "published",
+            now - Duration::hours(2),
+            Some(now + Duration::hours(2)),
+            None,
+        )
+        .await?;
+
+        // 5 条更新的生效站点公告（故意排在全局公告之前，确认不会挤压或短缺全局分页窗口）。
+        for (id, targets) in [
+            (201, json!(["42"])),
+            (202, json!(["42", "7"])),
+            (203, json!(["99"])),
+            (204, json!(["99"])),
+            (205, json!(["99"])),
+        ] {
+            insert_row(
+                id,
+                "站点公告",
+                "station",
+                Some(targets),
+                "published",
+                now - Duration::hours(1),
+                None,
+                None,
+            )
+            .await?;
+        }
+
+        // 1 条城市公告及草稿、过期、未生效、软删除全局公告，均不得进入公开列表与总数。
+        insert_row(
+            301,
+            "城市公告",
+            "city",
+            Some(json!(["Beijing"])),
+            "published",
+            now - Duration::hours(1),
+            None,
+            None,
+        )
+        .await?;
+        insert_row(
+            401,
+            "草稿全局",
+            "global",
+            None,
+            "draft",
+            now - Duration::hours(1),
+            None,
+            None,
+        )
+        .await?;
+        insert_row(
+            402,
+            "过期全局",
+            "global",
+            None,
+            "published",
+            now - Duration::hours(5),
+            Some(now - Duration::hours(1)),
+            None,
+        )
+        .await?;
+        insert_row(
+            403,
+            "未来全局",
+            "global",
+            None,
+            "published",
+            now + Duration::hours(2),
+            None,
+            None,
+        )
+        .await?;
+        insert_row(
+            404,
+            "软删全局",
+            "global",
+            None,
+            "published",
+            now - Duration::hours(1),
+            None,
+            Some(now - Duration::minutes(10)),
+        )
+        .await?;
+
+        assert_eq!(count_global(&db).await?, 4);
+
+        let page1 = active(&db, 2, 0, None).await?;
+        let page2 = active(&db, 2, 2, None).await?;
+        let page3 = active(&db, 2, 4, None).await?;
+
+        assert_eq!(
+            page1.iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![104, 103]
+        );
+        assert_eq!(
+            page2.iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![102, 101]
+        );
+        assert!(page3.is_empty());
+
+        // 站点详情继续保留全局公告 + 命中该站点的站点公告。
+        let station42 = active(&db, 50, 0, Some(42)).await?;
+        assert_eq!(
+            station42.iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![202, 201, 104, 103, 102, 101]
+        );
+
+        Ok(())
+    }
+}
