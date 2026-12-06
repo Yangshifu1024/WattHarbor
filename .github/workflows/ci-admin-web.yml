@@ -1,0 +1,44 @@
+name: 运营后台持续集成
+
+on:
+  pull_request:
+    paths:
+      - 'frontend/admin-web/**'
+      - '.github/workflows/ci-admin-web.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/admin-web/**'
+      - '.github/workflows/ci-admin-web.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-admin-web-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  admin-web:
+    name: 测试并编译运营后台
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/admin-web/package-lock.json
+      - name: 安装依赖
+        working-directory: frontend/admin-web
+        run: npm ci
+      - name: 测试
+        working-directory: frontend/admin-web
+        run: npm test
+      - name: 类型检查
+        working-directory: frontend/admin-web
+        run: npm run lint
+      - name: 编译
+        working-directory: frontend/admin-web
+        run: npm run build

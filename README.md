@@ -389,6 +389,8 @@ node scripts/db/test-integration.mjs
 
 默认门禁依次执行规则检查、Rust 格式检查、Clippy 和 Cargo 工作区默认测试。可选的 Git 钩子调用同一入口。构建产物为 `bin/gateway`、`bin/central`、`bin/simulator`。Windows 产物带 `.exe`。可运行 `node tasks.mjs build central` 单独构建。
 
+拉取请求和推送到 `main` 只运行持续集成，不发布镜像。只改 `frontend/admin-web` 时运行运营后台的测试、类型检查和编译；只改 `frontend/miniprogram` 时运行小程序的测试、类型检查、H5 与微信小程序编译；只改 `backend`、`tasks.mjs` 或 `scripts/` 时运行后端门禁、契约测试和三个发布程序的编译。模拟器、DC589 协议或模拟器启动脚本的改动另在 Windows 上验收模拟器。文档等其余改动不启动这些工作流。[后端持续集成](.github/workflows/ci-backend.yml) · [运营后台持续集成](.github/workflows/ci-admin-web.yml) · [小程序持续集成](.github/workflows/ci-miniprogram.yml) · [Windows 模拟器验收](.github/workflows/simulator-windows.yml)
+
 查看全部任务可运行 `node tasks.mjs --help`。`clean` 清理 `bin/`，`dev-down` 停止容器并保留开发数据卷。任务编排测试为 `node --test scripts/tasks.test.mjs`。
 
 真库脚本启动隔离的 MySQL 和 Redis，执行三库迁移、Gateway 持久化、Central 调度与长订单结算用例。微信签名夹具需要 Python 3 和 `cryptography`。自备连接可按 `node tasks.mjs --help` 的用法运行 `test-integration`。DC589 契约测试使用历史 Go 实现生成的字节和状态夹具。
@@ -406,9 +408,7 @@ Dependabot 每周检查 Cargo 工作区、两个前端的 npm 依赖、GitHub Ac
 
 ## 镜像与版本发布
 
-推送到 `main` 后，GitHub Actions 构建、联调并发布五个 `linux/amd64` 镜像。GHCR 镜像名以 `ghcr.io/yangshifu1024/wattharbor-` 开头，后缀分别为 `central`、`gateway`、`simulator`、`admin-web` 和 `user-h5`。同一批镜像使用发布时的北京时间标签 `YYYYMMDDHHmm`（年、月、日、小时和分钟），整批回拉验证后更新各镜像的 `latest`。提交 SHA 写入镜像元数据。 [发布工作流](.github/workflows/publish-images.yml)
-
-在 `main` 历史上的提交推送 `v<主版本>.<次版本>.<修订版本>` Git 标签，会为五个通过验证的镜像追加同名版本标签。版本发布页附带该批次的时间标签、提交和 digest。 [GitHub Releases](https://github.com/Yangshifu1024/WattHarbor/releases)
+推送 `v<主版本>.<次版本>.<修订版本>` 标签后，GitHub Actions 才构建、联调并发布五个 `linux/amd64` 镜像。标签必须指向 `main` 的历史提交。GHCR 镜像名以 `ghcr.io/yangshifu1024/wattharbor-` 开头，后缀分别为 `central`、`gateway`、`simulator`、`admin-web` 和 `user-h5`。同一批镜像使用发布时的北京时间标签 `YYYYMMDDHHmm`（年、月、日、小时和分钟），整批回拉验证后更新各镜像的 `latest`，并追加同名版本标签。提交 SHA 写入镜像元数据。版本发布页附带该批次的时间标签、提交和 digest。分支推送不发布镜像。 [发布工作流](.github/workflows/publish-images.yml) · [GitHub Releases](https://github.com/Yangshifu1024/WattHarbor/releases)
 
 ## 生产部署与维护
 

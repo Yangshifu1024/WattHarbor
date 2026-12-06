@@ -1,0 +1,45 @@
+name: 小程序持续集成
+
+on:
+  pull_request:
+    paths:
+      - 'frontend/miniprogram/**'
+      - '.github/workflows/ci-miniprogram.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/miniprogram/**'
+      - '.github/workflows/ci-miniprogram.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-miniprogram-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  miniprogram:
+    name: 测试并编译小程序
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend/miniprogram
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/miniprogram/package-lock.json
+      - name: 安装依赖
+        run: npm ci
+      - name: 测试
+        run: npm test
+      - name: 类型检查
+        run: npm run typecheck
+      - name: 编译 H5
+        run: npm run build:h5
+      - name: 编译微信小程序
+        run: npm run build:weapp

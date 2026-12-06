@@ -2,11 +2,14 @@ name: 发布五个容器镜像
 
 on:
   push:
-    branches: [main]
     tags: ['v*']
 
 permissions:
   contents: read
+
+concurrency:
+  group: ghcr-publish
+  cancel-in-progress: false
 
 jobs:
   check:
@@ -32,6 +35,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
+      - uses: ./.github/actions/setup-rust
       - run: node tasks.mjs check
       - run: node --test 'scripts/**/*.test.mjs'
       - run: COMPOSE_ENV_FILES=.env.example node scripts/ops/check-deploy.mjs --config-only
@@ -41,10 +45,6 @@ jobs:
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    concurrency:
-      group: ghcr-publish
-      queue: max
-      cancel-in-progress: false
     outputs:
       image_notes: ${{ steps.push.outputs.image_notes }}
     permissions:
