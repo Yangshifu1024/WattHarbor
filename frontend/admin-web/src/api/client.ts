@@ -60,6 +60,9 @@ http.interceptors.response.use(
   (resp) => {
     const cfg = resp.config as SessionRequest;
     if (cfg.sessionEpoch !== adminSession.epoch()) throw new Error('登录账号已变化，请重新打开页面');
+    // 文件成功体是 Blob，没有业务信封的 code。按 code 判断会把文件当成失败。
+    // HTTP 错误仍进入下方错误拦截器，再把 Blob 里的 JSON 文本还原成信封。
+    if (cfg.responseType === 'blob' && resp.data instanceof Blob) return resp;
     const env = resp.data as ApiEnvelope;
     if (env && env.code !== 0) {
       const err = new Error(env.message || 'api error');
@@ -71,6 +74,9 @@ http.interceptors.response.use(
   },
   async (err: AxiosError) => {
     if (!axios.isAxiosError(err)) return Promise.reject(err);
+    if (err.response && err.config?.responseType === 'blob' && err.response.data instanceof Blob) {
+      err.response.data = await readBlobJson(err.response.data);
+    }
     err.message = apiErrorMessage(err.response?.status, err.response?.data, err.code);
     const isLogin = err.config?.url === '/api/v1/admin/auth/login';
     if (isLogin && err.response?.status === 401) err.message = '用户名或密码错误';
@@ -114,4 +120,74 @@ export async function apiPut<T>(path: string, body?: unknown): Promise<T> {
 export async function apiDelete<T>(path: string, body?: unknown): Promise<T> {
   const r = await http.delete<ApiEnvelope<T>>(path, { data: body });
   return (r.data.data ?? null) as T;
+}
+
+export interface DownloadBlob {
+  /** 文件字节。成功响应不按业务信封解读。 */
+  blob: Blob;
+  /** Content-Disposition 中以 .csv 或 .xlsx 结尾的文件名。没有合格文件名时为 null。 */
+  filename: string | null;
+}
+
+/** apiDownloadBlob 通过 http 下载文件，沿用请求拦截器的会话续期和 401 刷新重试。
+ * 入参 path 为站内相对路径。
+ * 出参 blob 为文件内容；filename 为响应头中的合格文件名，缺失时为 null，由调用方用任务格式补后缀。
+ * 非成功状态由错误拦截器拒绝。Blob 错误体会先还原为 JSON，再映射为可读文案。
+ */
+export async function apiDownloadBlob(path: string): Promise<DownloadBlob> {
+  const response = await http.get<Blob>(path, { responseType: 'blob' });
+  return {
+    blob: response.data,
+    filename: filenameFromContentDisposition(headerText(response.headers, 'content-disposition')),
+  };
+}
+
+/** readBlobJson 把 responseType 为 blob 的错误响应体还原为 JSON。
+ * 入参 data 为错误响应的 Blob。空内容或非 JSON 时返回 null，调用方再按 HTTP 状态给出文案。
+ */
+async function readBlobJson(data: Blob): Promise<unknown> {
+  try {
+    const text = (await data.text()).trim();
+    if (!text) return null;
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/** headerText 读取单个响应头。AxiosHeaders 与普通对象均可。缺失或空值返回 undefined。 */
+function headerText(headers: unknown, name: string): string | undefined {
+  if (!headers || typeof headers !== 'object') return undefined;
+  const record = headers as { get?: (headerName: string) => unknown } & Record<string, unknown>;
+  const value = typeof record.get === 'function' ? record.get(name) : record[name];
+  if (typeof value === 'string' && value.trim()) return value;
+  if (Array.isArray(value)) {
+    const first = value.find((item) => typeof item === 'string' && item.trim());
+    return typeof first === 'string' ? first : undefined;
+  }
+  return undefined;
+}
+
+/** filenameFromContentDisposition 从 Content-Disposition 取出下载文件名。
+ * 入参 header 为响应头原文。空值、没有 filename，或文件名不是 csv/xlsx 时返回 null。
+ * 优先 filename*，其次带引号或裸 filename；只保留不含路径的文件名。
+ */
+function filenameFromContentDisposition(header: string | undefined): string | null {
+  if (!header) return null;
+  const starred = /filename\*\s*=\s*(?:UTF-8''|utf-8'')?([^;]+)/i.exec(header);
+  const quoted = /filename\s*=\s*"([^"]*)"/i.exec(header);
+  const bare = /filename\s*=\s*([^;]+)/i.exec(header);
+  const raw = (starred?.[1] ?? quoted?.[1] ?? bare?.[1])?.trim();
+  if (!raw) return null;
+  let name = raw;
+  if (starred) {
+    try {
+      name = decodeURIComponent(raw);
+    } catch {
+      return null;
+    }
+  }
+  const base = name.split(/[/\\]/).pop()?.trim() ?? '';
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.(csv|xlsx)$/i.test(base)) return null;
+  return base;
 }

@@ -1,18 +1,28 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, App, Button, DatePicker, Form, Modal, Select, Space, Table, Tag, Typography } from 'antd';
 import { DownloadOutlined, ReloadOutlined } from '@ant-design/icons';
-import { apiGet, apiPost } from '../api/client';
+import { apiDownloadBlob, apiGet, apiPost } from '../api/client';
 import { formatTime } from '../utils/time';
 import { LoadError } from '../components/LoadError';
 import { useTablePagination } from '../utils/tablePagination';
 
 const { Text, Paragraph } = Typography;
 const endpoint = '/api/v1/admin/exports';
+const exportFormats = ['csv', 'xlsx'] as const;
+type ExportFormat = (typeof exportFormats)[number];
 
+/** 导出任务列表项，字段与 export_task 公开投影一致。
+ * id 为任务主键。task_no 是任务号，也是下载文件名的主干。
+ * resource 为 orders、stations、devices 或 bills。file_format 为 csv 或 xlsx，空值按 csv 处理。
+ * status 为 pending、running、completed、failed 或 expired。requested_by 为创建人管理员 ID。
+ * row_count 为导出行数。error_msg 无错误时为 null。
+ * expires_at、created_at、completed_at 为 RFC3339 时间；未设过期或尚未完成时对应字段为 null。
+ */
 interface ExportTask {
   id: number;
   task_no: string;
   resource: string;
+  file_format: string;
   status: string;
   requested_by: number;
   row_count: number;
@@ -20,6 +30,25 @@ interface ExportTask {
   expires_at: string | null;
   created_at: string;
   completed_at: string | null;
+}
+
+/** normalizeFormats 只保留后端资源入口声明且本页支持的 csv、xlsx。缺省或空列表时两种都可选。 */
+function normalizeFormats(values: unknown): ExportFormat[] {
+  if (!Array.isArray(values)) return [...exportFormats];
+  const allowed = values.filter((value): value is ExportFormat => value === 'csv' || value === 'xlsx');
+  return allowed.length > 0 ? allowed : [...exportFormats];
+}
+
+/** selectedFormat 把表单值收成创建请求的 format。缺省和未知值按后端一样落到 csv。 */
+function selectedFormat(value: unknown): ExportFormat {
+  return value === 'xlsx' ? 'xlsx' : 'csv';
+}
+
+/** formatLabel 把格式码显示为 CSV 或 XLSX。空值与 csv 相同。 */
+function formatLabel(format: string): string {
+  if (!format || format === 'csv') return 'CSV';
+  if (format === 'xlsx') return 'XLSX';
+  return format.toUpperCase();
 }
 
 const resourceLabel: Record<string, string> = {
@@ -39,6 +68,7 @@ export default function ExportsPage() {
   const [total, setTotal] = useState(0);
   const { pagination, tablePagination } = useTablePagination();
   const [allowed, setAllowed] = useState<string[]>([]);
+  const [formats, setFormats] = useState<ExportFormat[]>([...exportFormats]);
   const [maxRows, setMaxRows] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -60,7 +90,7 @@ export default function ExportsPage() {
     setError('');
     const [tasks, resources] = await Promise.allSettled([
       apiGet<{ items: ExportTask[]; total: number }>(`${endpoint}?page=${pagination.page}&page_size=${pagination.page_size}`),
-      apiGet<{ items: string[]; max_rows: number }>(`${endpoint}/resources`),
+      apiGet<{ items: string[]; formats?: string[]; max_rows: number }>(`${endpoint}/resources`),
     ]);
     if (tasks.status === 'fulfilled') {
       setRows(tasks.value.items || []);
@@ -68,9 +98,11 @@ export default function ExportsPage() {
     } else setError(tasks.reason?.message || '导出记录读取失败');
     if (resources.status === 'fulfilled') {
       setAllowed(resources.value.items || []);
+      setFormats(normalizeFormats(resources.value.formats));
       setMaxRows(resources.value.max_rows || 0);
     } else {
       setAllowed([]);
+      setFormats([...exportFormats]);
     }
     setLoading(false);
   }, [pagination.page, pagination.page_size]);
@@ -82,13 +114,15 @@ export default function ExportsPage() {
       const values = await form.validateFields();
       setSaving(true);
       const result = await apiPost<{ status: string; row_count: number }>(endpoint, {
-        request_id: crypto.randomUUID(), resource: values.resource,
+        request_id: crypto.randomUUID(), resource: values.resource, format: selectedFormat(values.format),
         filter: values.resource === 'bills'
           ? { from: values.period[0].format('YYYY-MM-DD'), to: values.period[1].format('YYYY-MM-DD') }
           : {},
       });
       if (result?.status === 'completed') message.success(`导出完成，共 ${result.row_count} 行`);
       else message.warning('导出未完成，请刷新查看详情');
+      setCreating(false);
+      form.resetFields();
       await load();
     } catch (e: any) {
       if (!e?.errorFields) message.error(e?.message || '导出失败');
@@ -99,16 +133,12 @@ export default function ExportsPage() {
 
   const download = async (row: ExportTask) => {
     try {
-      // 使用带会话令牌的客户端下载，再通过 Blob URL 保存文件。
-      const response = await fetch(`${endpoint}/${row.id}/download`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('cp_token') || ''}` },
-      });
-      if (!response.ok) throw new Error(response.status === 410 ? '文件已过期，请重新导出' : `下载失败（${response.status}）`);
-      const blob = await response.blob();
+      // 走 http 下载，临期或刚过期的访问令牌会先刷新再重试。文件名优先用响应头，否则用任务格式补后缀。
+      const { blob, filename } = await apiDownloadBlob(`${endpoint}/${row.id}/download`);
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `${row.task_no}.csv`;
+      link.download = filename || `${row.task_no}.${selectedFormat(row.file_format)}`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -134,10 +164,11 @@ export default function ExportsPage() {
         <Paragraph type="secondary">导出文件 24 小时后过期，下载时会再次校验权限。</Paragraph>
       )}
       <Table<ExportTask> size="middle"
-        rowKey="id" loading={loading} dataSource={rows} scroll={{ x: 900 }} pagination={{ ...tablePagination, total }}
+        rowKey="id" loading={loading} dataSource={rows} scroll={{ x: 990 }} pagination={{ ...tablePagination, total }}
         columns={[
           { title: '任务号', dataIndex: 'task_no', width: 220 },
           { title: '资源', dataIndex: 'resource', width: 120, render: (v: string) => resourceLabel[v] || v },
+          { title: '格式', dataIndex: 'file_format', width: 90, render: (v: string) => formatLabel(v) },
           { title: '行数', dataIndex: 'row_count', width: 90 },
           { title: '状态', dataIndex: 'status', width: 100, render: (v: string) => <Tag color={statusMeta[v]?.color}>{statusMeta[v]?.label || v}</Tag> },
           { title: '错误', dataIndex: 'error_msg', ellipsis: true, render: (v: string | null) => v || '—' },
@@ -152,7 +183,7 @@ export default function ExportsPage() {
         ]}
       />
       <ModalLazy open={creating} onCancel={() => setCreating(false)} onOk={() => create()}
-        saving={saving} form={form} options={allowed} maxRows={maxRows} />
+        saving={saving} form={form} options={allowed} formats={formats} maxRows={maxRows} />
     </div>
   );
 }
@@ -164,6 +195,7 @@ function ModalLazy(props: {
   saving: boolean;
   form: ReturnType<typeof Form.useForm>[0];
   options: string[];
+  formats: ExportFormat[];
   maxRows: number;
 }) {
   const resource = Form.useWatch('resource', props.form);
@@ -172,6 +204,9 @@ function ModalLazy(props: {
       <Form form={props.form} layout="vertical" preserve={false}>
         <Form.Item name="resource" label="导出资源" rules={[{ required: true, message: '请选择资源' }]}>
           <Select options={props.options.map((v) => ({ value: v, label: resourceLabel[v] || v }))} />
+        </Form.Item>
+        <Form.Item name="format" label="文件格式" initialValue="csv" rules={[{ required: true, message: '请选择文件格式' }]}>
+          <Select options={props.formats.map((value) => ({ value, label: formatLabel(value) }))} />
         </Form.Item>
         {resource === 'bills' && <Form.Item name="period" label="账单日期" rules={[
           { required: true, message: '请选择账单日期范围' },
