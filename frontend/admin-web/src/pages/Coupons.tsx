@@ -394,12 +394,16 @@ function ActivityRules({ coupons, reloadCoupons }: { coupons: Coupon[]; reloadCo
   };
 
   const setStatus = async (row: ActivityRule, status: string) => {
+    if (!row.end_at) {
+      message.error('该活动缺少结束时间，请先点击编辑补全后再切换状态');
+      return;
+    }
     try {
       await apiPut(`/api/v1/admin/coupon-activities/${row.id}`, {
         name: row.name, trigger_type: row.trigger_type, coupon_id: row.coupon_id,
         inviter_coupon_id: row.inviter_coupon_id ?? undefined, threshold_cents: row.threshold_cents,
         max_grants: row.max_grants, per_user_limit: row.per_user_limit, status,
-        start_at: new Date(row.start_at).toISOString(), end_at: new Date(row.end_at ?? 0).toISOString(),
+        start_at: new Date(row.start_at).toISOString(), end_at: new Date(row.end_at).toISOString(),
       });
       message.success(status === 'active' ? '已启用' : '已停用');
       void load();
@@ -434,7 +438,7 @@ function ActivityRules({ coupons, reloadCoupons }: { coupons: Coupon[]; reloadCo
             render: (_: unknown, r: ActivityRule) => `${r.max_grants || '不限'} / 每人 ${r.per_user_limit}` },
           { title: '已发放', dataIndex: 'granted_count', width: 90 },
           { title: '窗口', key: 'window', width: 200,
-            render: (_: unknown, r: ActivityRule) => `${new Date(r.start_at).toLocaleDateString()} → ${new Date(r.end_at ?? 0).toLocaleDateString()}` },
+            render: (_: unknown, r: ActivityRule) => `${new Date(r.start_at).toLocaleDateString()} → ${r.end_at ? new Date(r.end_at).toLocaleDateString() : '—'}` },
           { title: '状态', dataIndex: 'status', width: 90,
             render: (s: string) => <Tag color={s === 'active' ? 'green' : 'default'}>{s === 'active' ? '启用' : '停用'}</Tag> },
           { title: '操作', key: 'actions', width: 170, render: (_: unknown, r: ActivityRule) => <Space>
@@ -444,7 +448,9 @@ function ActivityRules({ coupons, reloadCoupons }: { coupons: Coupon[]; reloadCo
               : <Button size="small" onClick={() => void setStatus(r, 'active')}>启用</Button>}
           </Space> },
         ]} />
+      {/* forceRender 提前挂载表单，避免首次打开弹窗前 resetFields/setFieldsValue 触发未连接警告。 */}
       <Modal
+        forceRender
         title={editing ? '编辑活动' : '新建活动'}
         open={open}
         onCancel={closeActivity}
