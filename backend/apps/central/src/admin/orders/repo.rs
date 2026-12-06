@@ -76,8 +76,16 @@ pub(super) struct Order {
     refunded_cents: Option<i64>,
     failure_reason: Option<String>,
     refund_applicant_id: Option<String>,
-    billing: Option<()>,
+    /// 计费回执摘要，来源于 `charge_fee_receipt`；尚未生成回执或列表查询时为 `None`。
+    billing: Option<Billing>,
     selected_package: Option<Selected>,
+}
+
+/// 订单详情中的计费回执摘要，来源于 `charge_fee_receipt`。
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct Billing {
+    /// 计费单号；新 `C` 充电订单对应 `B` 前缀编号，历史 `FEE` 编号原样保留。
+    calculation_no: String,
 }
 
 #[derive(Serialize)]
@@ -347,7 +355,22 @@ pub(super) async fn detail(
     fill_names(&mut row, selected.as_ref());
     row.selected_package = selected;
     row.refund_applicant_id = applicant.map(|id| id.to_string());
+    row.billing = billing(db, order).await?;
     Ok(row)
+}
+
+/// 读取指定充电订单的计费回执摘要；无回执或编号为空白时返回 `None`，数据库错误向上传播。
+async fn billing(db: &MySqlPool, order: u64) -> Result<Option<Billing>, sqlx::Error> {
+    let calculation_no: Option<String> = sqlx::query_scalar(
+        "SELECT calculation_no FROM charge_fee_receipt WHERE charge_order_id=? LIMIT 1",
+    )
+    .bind(order)
+    .fetch_optional(db)
+    .await?;
+    Ok(calculation_no
+        .map(|no| no.trim().to_owned())
+        .filter(|no| !no.is_empty())
+        .map(|calculation_no| Billing { calculation_no }))
 }
 
 async fn selected(db: &MySqlPool, ids: &[u64]) -> Result<HashMap<u64, Selected>, sqlx::Error> {
@@ -379,4 +402,131 @@ fn fill_names(row: &mut Order, selected: Option<&Selected>) {
         .map(|selected| selected.offer.name.trim())
         .filter(|name| !name.is_empty())
         .map(str::to_owned);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_order(billing: Option<Billing>) -> Order {
+        Order {
+            live: None,
+            live_unavailable: "",
+            order_id: 101,
+            order_no: "C20261206120000DEV0101".into(),
+            user_id: "1001".into(),
+            device_id: "DEV01".into(),
+            port_no: 1,
+            station_id: None,
+            station_name: None,
+            status: "completed".into(),
+            business_status: "completed".into(),
+            payment_status: "paid".into(),
+            start_source: None,
+            selected_scheme_name: None,
+            selected_package_name: None,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            started_at: None,
+            ended_at: None,
+            duration_seconds: None,
+            meter_kwh: None,
+            electric_fee_cents: None,
+            service_fee_cents: None,
+            total_fee_cents: None,
+            refund_status: "none".into(),
+            payment_order_id: None,
+            payment_order_no: None,
+            payment_order_status: None,
+            paid_cents: None,
+            refunded_cents: None,
+            failure_reason: None,
+            refund_applicant_id: None,
+            billing,
+            selected_package: None,
+        }
+    }
+
+    #[test]
+    fn order_billing_serializes_calculation_no_or_null() -> serde_json::Result<()> {
+        let with_receipt = serde_json::to_value(sample_order(Some(Billing {
+            calculation_no: "B20261206120000DEV0101".into(),
+        })))?;
+        assert_eq!(
+            with_receipt["billing"],
+            json!({ "calculation_no": "B20261206120000DEV0101" })
+        );
+
+        let without_receipt = serde_json::to_value(sample_order(None))?;
+        assert!(without_receipt["billing"].is_null());
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "需要隔离 Central MySQL"]
+    async fn detail_reads_billing_calculation_no_from_fee_receipt() -> anyhow::Result<()> {
+        let db = crate::test_db::single_connection().await?;
+        for stmt in [
+            "CREATE TEMPORARY TABLE charge_order AS SELECT * FROM central_db.charge_order LIMIT 0",
+            "CREATE TEMPORARY TABLE payment_order AS SELECT * FROM central_db.payment_order LIMIT 0",
+            "CREATE TEMPORARY TABLE charge_payment_intent AS SELECT * FROM central_db.charge_payment_intent LIMIT 0",
+            "CREATE TEMPORARY TABLE station AS SELECT * FROM central_db.station LIMIT 0",
+            "CREATE TEMPORARY TABLE card_charge AS SELECT * FROM central_db.card_charge LIMIT 0",
+            "CREATE TEMPORARY TABLE refund_record AS SELECT * FROM central_db.refund_record LIMIT 0",
+            "CREATE TEMPORARY TABLE charge_order_pricing AS SELECT * FROM central_db.charge_order_pricing LIMIT 0",
+            "CREATE TEMPORARY TABLE charge_fee_receipt AS SELECT * FROM central_db.charge_fee_receipt LIMIT 0",
+        ] {
+            sqlx::query(stmt).execute(&db).await?;
+        }
+        sqlx::query(
+            "INSERT INTO charge_order (id, order_no, user_id, device_id, port_no, status, business_status, payment_status, created_month, created_at, updated_at, discount_cents) \
+             VALUES (101, 'C20261206120000DEV0101', 1001, 'DEV01', 1, 'completed', 'completed', 'paid', '2026-12-01', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), 0)",
+        )
+        .execute(&db)
+        .await?;
+
+        let before = detail(&db, 101, None).await?;
+        assert_eq!(before.billing, None);
+
+        sqlx::query(
+            "INSERT INTO charge_fee_receipt (charge_order_id, calculation_no, result_json, shortfall_cents, created_at) \
+             VALUES (?, ?, JSON_OBJECT(), 0, UTC_TIMESTAMP(3))",
+        )
+        .bind(101_u64)
+        .bind("B20261206120000DEV0101")
+        .execute(&db)
+        .await?;
+
+        let after = detail(&db, 101, None).await?;
+        assert_eq!(
+            after.billing,
+            Some(Billing {
+                calculation_no: "B20261206120000DEV0101".into(),
+            })
+        );
+
+        let empty_filters = Filters {
+            status: Cow::Borrowed(""),
+            business: Cow::Borrowed(""),
+            payment: Cow::Borrowed(""),
+            source: Cow::Borrowed(""),
+            order: Cow::Borrowed(""),
+            device: Cow::Borrowed(""),
+            station: None,
+            from: None,
+            to: None,
+        };
+        let (items, total) = list(
+            &db,
+            &Page {
+                number: 1,
+                size: 10,
+            },
+            &empty_filters,
+        )
+        .await?;
+        assert_eq!(total, 1);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].billing, None);
+        Ok(())
+    }
 }
