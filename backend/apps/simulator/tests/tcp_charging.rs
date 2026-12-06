@@ -462,7 +462,8 @@ async fn fault_reports_replay_in_order_and_keep_port_power_consistent() {
     // 同一整机端口的烟感等待高温确认，1 号端口仍可独立发送。
     assert_eq!(receive(&mut stream, 0xc0).await, output_fault);
     let faulted = receive(&mut stream, 0xa4).await;
-    assert_eq!(&faulted.data[17..26], &[2, 231, 0, 130, 2, 3, 0, 1, 1]);
+    // 温度达到默认阈值且烟感置位时，整机状态同时带高温位和烟感位，值为 3。
+    assert_eq!(&faulted.data[17..26], &[3, 231, 0, 130, 2, 3, 0, 1, 1]);
     assert_eq!(&faulted.data[faulted.data.len() - 2..], &[0, 0]);
     drop(simulator);
     drop(stream);

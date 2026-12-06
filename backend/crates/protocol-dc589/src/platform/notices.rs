@@ -52,7 +52,9 @@ pub fn config_result(frame: &Frame) -> Option<u8> {
             _ => 0xff,
         },
         CONFIG_REPORT => {
-            if frame.data.len() == 33 {
+            // 附件一前 22 项为 33 字节五档表。双口八档插座再追加 9 字节，完整表为 42 字节。
+            // 两种长度都表示参数已上报；其他长度沿用诊断码 0xff，不解析表内字段。
+            if matches!(frame.data.len(), 33 | 42) {
                 0
             } else {
                 0xff

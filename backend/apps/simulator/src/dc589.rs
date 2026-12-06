@@ -221,11 +221,12 @@ impl Board {
             .context("注册应答超时")??;
         let reply = register_reply(&response)?;
         ensure!(reply.status == 0, "网关拒绝注册，状态码 {}", reply.status);
-        self.clock = Some((reply.server_time, Instant::now()));
+        let server_time = reply.server_time.context("在线注册应答缺少平台时间")?;
+        self.clock = Some((server_time, Instant::now()));
         if !self.tui {
-            println!("DC589 已注册，平台时间 {}", reply.server_time);
+            println!("DC589 已注册，平台时间 {server_time}");
         } else {
-            self.log_event(format!("已注册 · 平台时间 {}", reply.server_time));
+            self.log_event(format!("已注册 · 平台时间 {server_time}"));
         }
         send(&mut wire, time_request()).await?;
         if !once && self.charging.scenario == Scenario::Silent {
@@ -535,11 +536,8 @@ impl Board {
             Event::Fault { .. } => Err("端口故障码必须为 0、3 或 4".to_owned()),
             Event::Temperature { temperature_c } if (-50..=205).contains(&temperature_c) => {
                 self.health.sensors.temperature_c = temperature_c;
-                let code = if self.health.sensors.telemetry().status == 1 {
-                    0xaa
-                } else {
-                    0
-                };
+                // 清除故障不发 C0，只由后续 A4 的高温位为 0 表示恢复。
+                let code = self.health.sensors.temperature_fault_code();
                 self.queue_fault(0xff, code)
                     .map(|()| ControlEffect::Changed { finished: false })
             }

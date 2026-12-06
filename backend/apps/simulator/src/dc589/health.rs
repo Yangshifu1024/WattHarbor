@@ -45,20 +45,31 @@ impl Sensors {
             && matches!(self.temperature_guard, 50..=100 | 0xff)
     }
 
-    /// 获取 A4 使用的整机读数，烟感优先，其次检查高温阈值。
+    /// 合成 A4 整机状态。位 0 为高温，位 1 为烟感，两位独立，可同时为 1。
+    /// 高温在阈值不是 0xff 且当前温度达到阈值时置位。温度单位为 °C，阈值 0xff 表示关闭保护。
     pub(super) fn telemetry(self) -> DeviceTelemetry {
-        let status = if self.smoke {
-            2
-        } else {
-            u8::from(
-                self.temperature_guard != 0xff
-                    && self.temperature_c >= i16::from(self.temperature_guard),
-            )
-        };
+        let mut status = 0;
+        if self.temperature_guard != 0xff && self.temperature_c >= i16::from(self.temperature_guard)
+        {
+            status |= DeviceTelemetry::HIGH_TEMPERATURE;
+        }
+        if self.smoke {
+            status |= DeviceTelemetry::SMOKE;
+        }
         DeviceTelemetry {
             status,
             voltage_v: self.voltage_v,
             temperature_c: self.temperature_c,
+        }
+    }
+
+    /// 返回高温 C0 的故障码。达到保护阈值时为 0xAA，否则为 0，表示不入队。
+    /// 只看高温位。烟感同时置位时整机状态不再等于 1，不能因此漏报 0xAA。
+    pub(super) fn temperature_fault_code(self) -> u8 {
+        if (self.telemetry().status & DeviceTelemetry::HIGH_TEMPERATURE) != 0 {
+            0xaa
+        } else {
+            0
         }
     }
 }
@@ -112,5 +123,46 @@ impl FaultReports {
                 .sent_at
                 .is_some_and(|sent| now.duration_since(sent) >= limit)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sensors(temperature_c: i16, smoke: bool, temperature_guard: u8) -> Sensors {
+        Sensors {
+            temperature_c,
+            smoke,
+            temperature_guard,
+            ..Sensors::default()
+        }
+    }
+
+    #[test]
+    fn smoke_and_high_temperature_share_the_status_byte() {
+        let both = sensors(80, true, 80);
+        assert_eq!(
+            both.telemetry().status,
+            DeviceTelemetry::HIGH_TEMPERATURE | DeviceTelemetry::SMOKE
+        );
+        assert_eq!(both.temperature_fault_code(), 0xaa);
+
+        let hot = sensors(80, false, 80);
+        assert_eq!(hot.telemetry().status, DeviceTelemetry::HIGH_TEMPERATURE);
+        assert_eq!(hot.temperature_fault_code(), 0xaa);
+
+        let smoke_only = sensors(79, true, 80);
+        assert_eq!(smoke_only.telemetry().status, DeviceTelemetry::SMOKE);
+        assert_eq!(smoke_only.temperature_fault_code(), 0);
+
+        // 0xff 关闭高温保护，高温读数不再占位，烟感位仍保留。
+        let guard_off = sensors(200, true, 0xff);
+        assert_eq!(guard_off.telemetry().status, DeviceTelemetry::SMOKE);
+        assert_eq!(guard_off.temperature_fault_code(), 0);
+
+        let clear = sensors(25, false, 80);
+        assert_eq!(clear.telemetry().status, 0);
+        assert_eq!(clear.temperature_fault_code(), 0);
     }
 }

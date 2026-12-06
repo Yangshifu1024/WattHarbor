@@ -318,7 +318,8 @@ pub struct EndReport {
     pub consumer: u8,
 }
 
-/// 解码现有 44 字节 BB。金额等设备诊断数据由调用方保留原始载荷。
+/// 解码 44 字节 BB。金额等设备诊断数据由调用方保留原始载荷。
+/// `data[41]` 为充电档位：1 至 5 为原五档，6 至 8 为双口八档插座的扩展档。0 沿用既有结束帧，大于 8 返回载荷错误。
 pub fn parse_end_report(frame: &Frame) -> Result<EndReport, FrameError> {
     let Ok(data) = <&[u8; 44]>::try_from(frame.data.as_slice()) else {
         return Err(FrameError::Payload("BB 结束上报"));
@@ -327,7 +328,7 @@ pub fn parse_end_report(frame: &Frame) -> Result<EndReport, FrameError> {
         || data[1] == 0
         || data[24] > 59
         || data[28] > 59
-        || data[41] > 5
+        || data[41] > 8
     {
         return Err(FrameError::Payload("BB 结束上报"));
     }
