@@ -21,6 +21,11 @@ export default defineController({
     } catch (e) { if (!this._gone && generation === this._generation) this.setData({ error: e.message || '订单详情加载失败', needsLogin: !detailApp.globalData.token }); }
     finally { if (!this._gone && generation === this._generation) this.setData({ loading: false }); }
   },
+  // goScan 打开扫码页，供用户重新选择设备并发起充电。
+  // 入参：无。出参：无。
+  // 副作用：只导航到扫码页，不请求支付接口。Central 用户充电路由没有续付入口；
+  // 历史 pending_payment 订单在详情页只读，新的付款从扫码下单开始。
+  goScan(){wx.navigateTo({url:'/pages/scan/scan'});},
   async loadCurve(){
     const order=this.data.order;
     if(this.data.curveLoading||!order||!['completed','refunding','refunded'].includes(order.status))return;
@@ -53,11 +58,6 @@ export default defineController({
     finally{finishOperation(this,operation);}
   },
   invoice(){wx.navigateTo({url:'/pages/invoice/apply'});},
-  // goScan 打开扫码页，供用户重新选择设备并发起充电。
-  // 入参：无。出参：无。
-  // 副作用：只导航到扫码页，不请求支付接口。Central 用户充电路由没有续付入口；
-  // 历史 pending_payment 订单在详情页只读，新的付款从扫码下单开始。
-  goScan(){wx.navigateTo({url:'/pages/scan/scan'});},
   reportFault(){const order=this.data.order;if(order?.device_id)wx.navigateTo({url:'/pages/dev/fault?device_id='+encodeURIComponent(order.device_id)});},
   // 结算账单列表按时间分页，后端未提供按订单号筛选；此处只负责跳转，
   // 不在客户端猜测哪一条账单属于本订单。
