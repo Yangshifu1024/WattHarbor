@@ -359,3 +359,32 @@ test('announcement page paginates with deduplication, retains existing rows on l
   assert.equal(racePage.data.hasMore, false);
 });
 
+test('announcement onShow after hide restarts an in-flight load instead of sticking', async () => {
+  const pending = [];
+  const app = {
+    globalData: { token: '' },
+    request: () => new Promise((resolve) => pending.push(resolve)),
+  };
+  const page = loadPage('pages/announcement/list.js', app);
+  const first = page.onShow();
+  assert.equal(page.data.loading, true);
+  assert.equal(pending.length, 1);
+
+  page.onHide();
+  const second = page.onShow();
+  assert.equal(pending.length, 2);
+  assert.equal(page.data.loading, true);
+
+  pending[0]({ items: [{ id: 1, title: '过期', content: 'old', start_at: '2026-10-01T00:00:00Z' }], total: 1 });
+  await first;
+  assert.equal(page.data.loading, true);
+  assert.equal(page.data.items.length, 0);
+
+  pending[1]({ items: [{ id: 2, title: '新公告', content: 'new', start_at: '2026-10-02T00:00:00Z' }], total: 1 });
+  await second;
+  assert.equal(page.data.loading, false);
+  assert.equal(page.data.error, '');
+  assert.deepEqual(Array.from(page.data.items, (item) => item.id), [2]);
+  assert.equal(page.data.hasMore, false);
+});
+

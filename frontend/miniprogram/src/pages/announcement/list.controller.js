@@ -14,6 +14,8 @@ function formatAnnouncement(item) {
  * 公开公告分页控制器。
  * 支持首屏加载、下拉刷新重置、触底/点击加载更多及按 id 去重；
  * 刷新前发起的过期响应会被 _generation 拦截，避免污染新页面状态。
+ * 离开页面再进入时必须重新请求：onShow/onHide 会先推进 _generation，
+ * 若刷新因 loading 直接返回，进行中的响应被丢弃后不会再发请求，页面会停在“正在读取”。
  */
 export default defineController({
   _pageSize: PAGE_SIZE,
@@ -28,7 +30,7 @@ export default defineController({
     loadMoreError: '',
     needsLogin: false,
   },
-  onShow() { this._gone = false; this._generation = (this._generation || 0) + 1; this.load(true); },
+  onShow() { this._gone = false; this._generation = (this._generation || 0) + 1; return this.load(true); },
   onHide() { this._gone = true; this._generation++; },
   onUnload() { this.onHide(); },
   onPullDownRefresh() { return this.load(true).finally(() => wx.stopPullDownRefresh()); },
@@ -42,11 +44,8 @@ export default defineController({
   async load(reset = true) {
     // Taro 事件绑定会向方法传事件对象，仅显式传入 false 时视为加载下一页。
     const isReset = reset !== false;
-    if (isReset) {
-      if (this.data.loading) return;
-    } else {
-      if (this.data.loading || this.data.loadingMore || !this.data.hasMore) return;
-    }
+    // 刷新覆盖进行中的首屏或翻页请求；只有加载下一页时才拒绝重入。
+    if (!isReset && (this.data.loading || this.data.loadingMore || !this.data.hasMore)) return;
     const generation = isReset ? ++this._generation : this._generation;
     const nextPage = isReset ? 1 : this.data.page + 1;
     const pageSize = this._pageSize;
