@@ -1,14 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import ts from 'typescript';
+import { build } from 'vite';
 
 // 执行真实组件的事件处理器；轻量 hook/JSX 宿主只保存状态、依赖与卸载清理，不模拟退款业务。
 // 这覆盖组件逻辑，不替代浏览器布局、键盘或真实支付验收。
-const compiled = ts.transpileModule(readFileSync(new URL('../src/pages/ManualRefund.tsx', import.meta.url), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
-}).outputText;
+const [{ output: [{ code: compiled }] }] = await build({
+  configFile: false,
+  logLevel: 'silent',
+  build: {
+    write: false,
+    minify: false,
+    lib: { entry: fileURLToPath(new URL('../src/pages/ManualRefund.tsx', import.meta.url)), formats: ['cjs'] },
+    rolldownOptions: { external: () => true, output: { exports: 'named' } },
+  },
+});
 function harness(storage, requests, props) {
   const hooks = [], effects = []; let cursor = 0, writes = 0, tree;
   const react = {
@@ -23,7 +30,7 @@ function harness(storage, requests, props) {
     require(name) {
       if (name === 'react') return react;
       if (name === 'antd') return components;
-      if (name === 'axios') return { default: { isAxiosError: value => !!value?.response } };
+      if (name === 'axios') return { isAxiosError: value => !!value?.response };
       if (name === 'react/jsx-runtime') return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'Fragment' };
       if (name === '../api/client') return { apiPost: (path, body) => new Promise((resolve, reject) => requests.push({ path, body, resolve, reject })) };
       throw Error(name);

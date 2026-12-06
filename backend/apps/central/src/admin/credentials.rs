@@ -5,7 +5,7 @@ use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use time::OffsetDateTime;
 use tokio::sync::Semaphore;
-use totp_rs::{Algorithm, Secret, TOTP};
+use totp_rs::{Algorithm, Builder, Secret, Totp};
 
 use super::Error;
 
@@ -69,7 +69,7 @@ pub(super) fn totp_step(secret: &str, code: &str, now: OffsetDateTime) -> Option
     let mut matched = None;
     for candidate in (current - 1)..=(current + 1) {
         let seconds = u64::try_from(candidate * 30).ok()?;
-        let expected = generator.generate(seconds);
+        let expected = generator.generate(seconds).to_string();
         if bool::from(expected.as_bytes().ct_eq(code.as_bytes())) {
             matched = Some(candidate);
         }
@@ -80,15 +80,15 @@ pub(super) fn totp_step(secret: &str, code: &str, now: OffsetDateTime) -> Option
 pub(super) fn new_totp_secret() -> Result<String, Error> {
     let mut bytes = [0; 20];
     getrandom::fill(&mut bytes).map_err(|_| Error::SettingsUnavailable)?;
-    Ok(Secret::Raw(bytes.to_vec()).to_encoded().to_string())
+    Ok(Secret::from(bytes).to_base32())
 }
 
 pub(super) fn totp_code(secret: &str, now: OffsetDateTime) -> Option<String> {
     let seconds = u64::try_from(now.unix_timestamp()).ok()?;
-    Some(totp_generator(secret)?.generate(seconds))
+    Some(totp_generator(secret)?.generate(seconds).to_string())
 }
 
-fn totp_generator(secret: &str) -> Option<TOTP> {
+fn totp_generator(secret: &str) -> Option<Totp> {
     let secret = secret.trim().replace(' ', "").to_ascii_uppercase();
     if !secret
         .bytes()
@@ -96,11 +96,18 @@ fn totp_generator(secret: &str) -> Option<TOTP> {
     {
         return None;
     }
-    let key = Secret::Encoded(secret)
-        .to_bytes()
+    let key = Secret::try_from_base32(&secret)
         .ok()
-        .filter(|key| !key.is_empty())?;
-    Some(TOTP::new_unchecked(Algorithm::SHA1, 6, 1, 30, key))
+        .filter(|key| !key.as_bytes().is_empty())?;
+    Some(
+        Builder::new()
+            .with_algorithm(Algorithm::SHA1)
+            .with_digits(6)
+            .with_skew(1)
+            .with_step_duration(30)
+            .with_secret(key)
+            .build_noncompliant(),
+    )
 }
 
 pub(super) fn otp_uri(username: &str, secret: &str) -> Result<String, Error> {
@@ -113,4 +120,27 @@ pub(super) fn otp_uri(username: &str, secret: &str) -> Result<String, Error> {
         .append_pair("period", "30")
         .append_pair("secret", secret);
     Ok(uri.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn totp_matches_rfc6238_vector_and_skew_window() {
+        // RFC 6238 SHA1 测试密钥 "12345678901234567890" 的 Base32 编码，t = 59 时应为 287082。
+        let rfc_secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        let at_59 = OffsetDateTime::from_unix_timestamp(59).expect("valid timestamp");
+        assert_eq!(totp_code(rfc_secret, at_59).as_deref(), Some("287082"));
+        assert_eq!(totp_step(rfc_secret, "287082", at_59), Some(1));
+
+        let at_89 = OffsetDateTime::from_unix_timestamp(89).expect("valid timestamp");
+        assert_eq!(totp_step(rfc_secret, "287082", at_89), Some(1));
+        assert_eq!(totp_step(rfc_secret, "000000", at_59), None);
+
+        let generated = new_totp_secret().expect("generate totp secret");
+        assert_eq!(generated.len(), 32);
+        let code = totp_code(&generated, at_59).expect("generate code for new secret");
+        assert_eq!(totp_step(&generated, &code, at_59), Some(1));
+    }
 }

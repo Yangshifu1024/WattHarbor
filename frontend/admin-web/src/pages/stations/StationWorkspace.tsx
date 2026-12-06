@@ -35,7 +35,7 @@ export default function StationWorkspace({ station, permissions, revision = 0, i
   const [tab, setTab] = useState(permissions.includes('pricing.read') ? 'pricing' : 'devices');
   const [deviceID, setDeviceID] = useState<string | null>(initialDeviceId);
   const generation = useRef(0);
-  const loadRequest = useRef<AbortController>();
+  const loadRequest = useRef<AbortController | undefined>(undefined);
 
   const load = async () => {
     const current = ++generation.current;

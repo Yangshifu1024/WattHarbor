@@ -28,6 +28,19 @@ updates:
       miniprogram-minor-and-patch:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      # @tarojs/react@4.3 要求 react ^18，升级到 React 19 须随 Taro 大版本一起评估。
+      - dependency-name: react
+        update-types: ["version-update:semver-major"]
+      - dependency-name: react-dom
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/react"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/react-dom"
+        update-types: ["version-update:semver-major"]
+      # babel-preset-taro@4.3 绑定 @babel/core ^7，不兼容 Babel 8 插件与预设。
+      - dependency-name: "@babel/*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /

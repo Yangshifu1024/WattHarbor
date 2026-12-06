@@ -34,12 +34,12 @@ export default function DeviceCreate({ onComplete, canReadStations, station }: {
   const [stationsError, setStationsError] = useState('');
   const stationGeneration = useRef(0);
   const stationKeyword = useRef('');
-  const stationSearchTimer = useRef<ReturnType<typeof setTimeout>>();
+  const stationSearchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const vendorGeneration = useRef(0);
   const vendorKeyword = useRef('');
-  const vendorSearchTimer = useRef<ReturnType<typeof setTimeout>>();
+  const vendorSearchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const submitting = useRef(false);
-  const request = useRef<{ signature: string; id: string }>();
+  const request = useRef<{ signature: string; id: string } | undefined>(undefined);
   const vendorID = Form.useWatch('vendor_id', form);
   const selectedVendor = vendors.find(vendor => vendor.id === vendorID);
   const maxPorts = selectedVendor?.adapter_class === 'dc589' ? 20 : 255;
