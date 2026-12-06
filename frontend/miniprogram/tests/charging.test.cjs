@@ -38,6 +38,15 @@ test('snapshot errors pause polling and allow retry; logout clears private state
  const {p,timers}=setup(app);await p.onShow();fail=true;await p.load();assert.equal(p.data.snapshot,null);assert.equal(p.data.error,'连接失败');assert.equal(timers.size,0);
  fail=false;await p.load();assert.equal(timers.size,1);app.globalData.token='';await p.load();assert.equal(p.data.needsLogin,true);assert.equal(p.data.snapshot,null);assert.equal(timers.size,0);
 });
+test('completed charging opens invoice apply with the current order number',async()=>{
+ const {p,navigations}=setup({globalData:{token:'t'},request:async()=>snap('completed')});
+ await p.onShow();
+ p.invoice();
+ assert.equal(navigations.at(-1),'/pages/invoice/apply?order_no=ORD%3A1');
+ p.data.snapshot=null;p.invoice();
+ assert.equal(navigations.length,1);
+ p.onUnload();
+});
 test('stop acceptance does not claim physical completion and repeated clicks submit once',async()=>{
  let resolveStop,calls=0;const {p}=setup({globalData:{token:'t'},request:async method=>{
   if(method==='POST'){calls++;return new Promise(resolve=>resolveStop=resolve);}return snap('charging');

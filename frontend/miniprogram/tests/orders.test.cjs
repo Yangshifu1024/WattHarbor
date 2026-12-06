@@ -43,6 +43,15 @@ test('a stale response cannot replace a newer status filter', async () => {
   pending[0]({items:[item(1)],total:1}); await first;
   assert.equal(p.data.items[0].order_id,2);
 });
+test('detail invoice entry forwards the current order number', () => {
+  const urls = [];
+  const p = page('detail', { globalData: { token: 'test' }, request: async () => item(1) }, { navigateTo: options => urls.push(options.url) });
+  p.invoice();
+  assert.equal(urls.length, 0);
+  p.data.order = { ...item(1), order_no: 'ORD/9' };
+  p.invoice();
+  assert.deepEqual(urls, ['/pages/invoice/apply?order_no=ORD%2F9']);
+});
 test('logged out history does not request protected orders', async () => {
   const p=page('history',{globalData:{token:''},request:()=>{throw new Error('unexpected request');}});
   await p.load(true); assert.equal(p.data.needsLogin,true); assert.equal(p.data.items.length,0);

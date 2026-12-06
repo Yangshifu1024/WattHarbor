@@ -8,11 +8,12 @@ import "./apply.css";
 
 export default function PageView() {
 const { data, event } = useController(controller);
-const { orders, orderLabels, orderIndex, selected, invoiceTypeIndex, invoiceTypes, title, taxNo, email, loading, loadingDetail, submitting, needsLogin, error, notice } = data;
+const { orders, orderLabels, orderIndex, selected, invoiceTypeIndex, invoiceTypes, title, taxNo, email, loading, loadingMore, loadingDetail, submitting, needsLogin, error, notice, hasMore } = data;
 return (<><View className="container account-page"><PageHeader title="申请发票" />{!!(needsLogin) && (<View className="card"><View>{"登录后申请发票"}</View>
 <Button className="account-action" type="primary" onClick={event("login", {})}>{"微信登录"}</Button></View>)}
 {!!(!(needsLogin)) && (<View className="card"><View className="heading">{"申请充电订单发票"}</View>
-<View className="page-footnote">仅展示最近 100 笔订单中可申请开票的订单</View><Picker range={orderLabels} value={orderIndex} onChange={event("onOrderSelect", {})}><View className="field">{orderIndex >= 0 ? orderLabels?.[orderIndex] : '选择已完成的充电订单'}</View></Picker>
+<View className="page-footnote">仅列出已完成且费用大于零的订单，可继续加载更早的订单</View><Picker range={orderLabels} value={orderIndex} onChange={event("onOrderSelect", {})}><View className="field">{orderIndex >= 0 ? orderLabels?.[orderIndex] : '选择已完成的充电订单'}</View></Picker>
+{!!(hasMore) && (<Button className="account-action" onClick={event("loadMore", {})} loading={loadingMore} disabled={loading || loadingMore || loadingDetail || submitting}>{"加载更多"}</Button>)}
 {!!(loadingDetail) && (<View className="text-secondary">{"正在核对实付金额…"}</View>)}
 {!!(selected) && (<View className="invoice-amount">{"订单实付金额：¥"}
 {selected?.amountText}</View>)}
@@ -27,6 +28,6 @@ return (<><View className="container account-page"><PageHeader title="申请发�
 {!!(error) && (<View className="card error"><View>{error}</View>
 <Button className="account-action" onClick={event("loadOrders", {})} disabled={loading || submitting}>{"重试"}</Button></View>)}
 {!!(notice) && (<View className="card success">{notice}</View>)}
-{!!(!loading && !error && !needsLogin && !orders?.length) && (<View className="card">{"没有可申请开票的已完成订单"}</View>)}</View>
+{!!(!loading && !loadingMore && !error && !needsLogin && !orders?.length) && (<View className="card">{"没有可申请开票的已完成订单"}</View>)}</View>
 </>);
 }
