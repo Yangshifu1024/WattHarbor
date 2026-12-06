@@ -11,11 +11,12 @@ import {
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { apiGet, apiPost, adminSession } from '../api/client';
 import type { SessionProfile } from '../api/session';
+import { holdsPermission } from '../utils/adminPermissions';
 
 const { Header, Content } = Layout;
 const { Text } = Typography;
 
-type NavLink = { key: string; icon?: ReactNode; label: string; permission: string };
+type NavLink = { key: string; icon?: ReactNode; label: string; permission: string | readonly string[] };
 type NavSection = { key: string; icon: ReactNode; label: string; children: NavLink[] };
 
 const dashboard: NavLink = { key: '/', icon: <DashboardOutlined />, label: '仪表盘', permission: 'dashboard.read' };
@@ -30,17 +31,19 @@ const sections: NavSection[] = [
   { key: 'users', icon: <GiftOutlined />, label: '用户运营', children: [
     { key: '/users', icon: <TeamOutlined />, label: '充电用户', permission: 'user.read' },
     { key: '/online-cards', icon: <CreditCardOutlined />, label: '在线卡', permission: 'user.read' },
-    { key: '/coupons', icon: <TagOutlined />, label: '优惠券', permission: 'coupon.read' },
+    // 优惠券与活动规则是两项权限。持有任一项即可进入，页面再按页签请求。
+    { key: '/coupons', icon: <TagOutlined />, label: '优惠券', permission: ['coupon.read', 'coupon.activity.read'] },
     { key: '/announcements', icon: <NotificationOutlined />, label: '公告', permission: 'announcement.read' },
   ] },
   { key: 'finance', icon: <AccountBookOutlined />, label: '财务管理', children: [
-    { key: '/billing', icon: <FundOutlined />, label: '财务', permission: 'finance.read' },
+    // 钱包风控、退款队列和财务只读分属不同权限，入口按并集显示。
+    { key: '/billing', icon: <FundOutlined />, label: '财务', permission: ['finance.read', 'finance.wallet_risk.review', 'finance.refund.read'] },
     { key: '/exports', icon: <DownloadOutlined />, label: '数据导出', permission: 'finance.read' },
   ] },
   { key: 'device-ops', icon: <AlertOutlined />, label: '设备运维', children: [
     { key: '/vendors', icon: <ShopOutlined />, label: '厂商', permission: 'vendor.read' },
     { key: '/alerts', icon: <WarningOutlined />, label: '告警', permission: 'alert.read' },
-    { key: '/casework', icon: <CustomerServiceOutlined />, label: '反馈报修', permission: 'feedback.read' },
+    { key: '/casework', icon: <CustomerServiceOutlined />, label: '反馈报修', permission: ['feedback.read', 'fault.read'] },
   ] },
   { key: 'system', icon: <SettingOutlined />, label: '系统管理', children: [
     { key: '/admin-users', icon: <UserSwitchOutlined />, label: '管理员', permission: 'admin_user.read' },
@@ -61,6 +64,10 @@ export default function MainLayout() {
   }, [sessionEpoch]);
   const navigate = useNavigate();
   const { pathname } = useLocation();
+  useEffect(() => {
+    // 其他标签页清掉令牌后，storage 会更新 sessionEpoch，此处立即离开后台。
+    if (!localStorage.getItem('cp_token')) navigate('/login', { replace: true });
+  }, [sessionEpoch, navigate]);
 
   const onLogout = async () => {
     const epoch = adminSession.epoch();
@@ -72,16 +79,17 @@ export default function MainLayout() {
     try { return JSON.parse(localStorage.getItem('cp_admin') || 'null'); } catch { return null; }
   })();
   const permissions = new Set<string>(Array.isArray(adminInfo?.permissions) ? adminInfo.permissions : []);
-  const visibleSections = sections.map(section => ({ ...section, children: section.children.filter(link => permissions.has(link.permission)) }))
+  const allowed = (required: string | readonly string[]) => holdsPermission(permissions, required);
+  const visibleSections = sections.map(section => ({ ...section, children: section.children.filter(link => allowed(link.permission)) }))
     .filter(section => section.children.length > 0);
   const selectedLink = links.find(link => pathname === link.key || link.key !== '/' && pathname.startsWith(link.key + '/'));
   const pageTitle = pathname === '/security' ? '账号安全' : selectedLink?.label;
   const activeSection = visibleSections.find(section => section.children.some(link => link.key === selectedLink?.key));
   const primaryItems: MenuProps['items'] = [
-    ...(permissions.has(dashboard.permission) ? [{ key: dashboard.key, icon: dashboard.icon, label: dashboard.label }] : []),
+    ...(allowed(dashboard.permission) ? [{ key: dashboard.key, icon: dashboard.icon, label: dashboard.label }] : []),
     ...visibleSections.map(section => ({ key: section.key, icon: section.icon, label: section.label })),
   ];
-  const primarySelected = activeSection?.key ?? (selectedLink?.key === dashboard.key && permissions.has(dashboard.permission) ? dashboard.key : '');
+  const primarySelected = activeSection?.key ?? (selectedLink?.key === dashboard.key && allowed(dashboard.permission) ? dashboard.key : '');
   const secondaryItems: MenuProps['items'] = (activeSection?.children ?? []).map(link => ({ key: link.key, icon: link.icon, label: link.label }));
 
   const openPrimary = (key: string) => {
@@ -155,7 +163,7 @@ export default function MainLayout() {
                 disabledOverflow
                 className="layout-navigation layout-navigation-secondary"
                 aria-label={activeSection ? `${activeSection.label}子菜单` : '子菜单'}
-                selectedKeys={selectedLink && permissions.has(selectedLink.permission) ? [selectedLink.key] : []}
+                selectedKeys={selectedLink && allowed(selectedLink.permission) ? [selectedLink.key] : []}
                 items={secondaryItems}
                 onClick={({ key }) => navigate(key)}
               />
@@ -164,7 +172,8 @@ export default function MainLayout() {
         </div>
       </Header>
       <Content>
-        <Outlet />
+        {/* 会话代际变化表示其他标签页已登出或换号，更换 key 卸掉上一账号挂载的页面数据。 */}
+        <Outlet key={sessionEpoch ?? 'anon'} />
       </Content>
     </Layout>
   );

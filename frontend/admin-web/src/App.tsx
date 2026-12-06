@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import { useEffect, useState, type ReactElement } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import LoginPage from './pages/Login';
 import MainLayout from './layouts/MainLayout';
@@ -24,8 +24,18 @@ import TemplatesPage from './pages/Templates';
 import OnlineCards from './pages/OnlineCards';
 
 function RequireAuth({ children }: { children: ReactElement }) {
-  const token = localStorage.getItem('cp_token');
   const location = useLocation();
+  const [token, setToken] = useState(() => localStorage.getItem('cp_token'));
+  useEffect(() => {
+    // 其他标签页登出或换号只投递 storage；本页登出发 cp-session。两处都要重读令牌。
+    const sync = () => setToken(localStorage.getItem('cp_token'));
+    window.addEventListener('storage', sync);
+    window.addEventListener('cp-session', sync);
+    return () => {
+      window.removeEventListener('storage', sync);
+      window.removeEventListener('cp-session', sync);
+    };
+  }, []);
   if (!token) return <Navigate to="/login" state={{ from: location }} replace />;
   return children;
 }

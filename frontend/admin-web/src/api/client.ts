@@ -102,8 +102,12 @@ http.interceptors.response.use(
   }
 );
 
-export async function apiGet<T>(path: string, params?: Record<string, unknown>): Promise<T> {
-  const r = await http.get<ApiEnvelope<T>>(path, { params });
+/** apiGet 读取业务信封中的 data。
+ * 入参 path 为站内相对路径；params 为查询参数，可空；signal 用于取消仍在途的请求，可空。
+ * 取消后由 Axios 拒绝，调用方需忽略该失败，不能把它写成加载错误。
+ */
+export async function apiGet<T>(path: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+  const r = await http.get<ApiEnvelope<T>>(path, { params, signal });
   return (r.data.data ?? null) as T;
 }
 

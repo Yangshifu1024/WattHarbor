@@ -82,10 +82,13 @@ export default function DeviceEdit({ deviceID, onClose, onComplete }: {
         onCloseRef.current();
       }
     };
+    // cp-session 只在本页派发。其他标签页登出或换号改的是 localStorage，本页只能从 storage 收到。
     window.addEventListener('cp-session', closeExpiredEditor);
+    window.addEventListener('storage', closeExpiredEditor);
     return () => {
       generation.current++;
       window.removeEventListener('cp-session', closeExpiredEditor);
+      window.removeEventListener('storage', closeExpiredEditor);
     };
   }, [deviceID]);
 

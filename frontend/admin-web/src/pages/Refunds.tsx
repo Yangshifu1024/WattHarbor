@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Input, Modal, Select, Table } from 'antd';
-import { apiGet, apiPost } from '../api/client';
+import { adminSession, apiGet, apiPost } from '../api/client';
 import { LoadError } from '../components/LoadError';
 import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
 import { refundRecordStatuses, refundRecordStatusLabel } from './orders/presentation';
@@ -25,15 +25,31 @@ export default function Refunds() {
   const [retryError, setRetryError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState('');
+  const [epoch, setEpoch] = useState<string | null>(null);
+  const flight = useRef(false);
+  function openAction(row: Refund, next: 'retry' | 'approve' | 'reject') {
+    setEpoch(adminSession.epoch());
+    setSelected(row);
+    setAction(next);
+    setReason('');
+    setRetryError('');
+    setNotice('');
+  }
   async function retry() {
-    if (!selected || submitting) return;
+    if (!selected || flight.current) return;
     if (!reason.trim()) { setRetryError(action === 'reject' ? '请填写拒绝原因' : action === 'approve' ? '请填写审核意见' : '请填写重试原因'); return; }
+    if (epoch !== adminSession.epoch()) { setRetryError('登录账号已变化，请重新打开记录'); return; }
+    flight.current = true;
     setSubmitting(true); setRetryError('');
     try {
       const result = await apiPost<{ review_status?: string }>('/api/v1/admin/billing/refunds/' + encodeURIComponent(selected.refund_no) + '/' + action, action === 'approve' ? { approve_comment: reason.trim() } : { reason: reason.trim() });
+      if (epoch !== adminSession.epoch()) return;
       setSelected(null); setNotice(action === 'reject' ? '已拒绝退款申请，并保存审核原因。' : action === 'retry' ? '已安排重试原退款任务，请刷新查看处理结果。' : result.review_status === 'approved' ? '双签审核通过，已交由退款任务处理。' : '第一签已记录，等待另一名财务人员审核。'); setReload(v => v + 1);
-    } catch (e: unknown) { setRetryError(e instanceof Error ? e.message : '重试失败，请稍后再试'); }
-    finally { setSubmitting(false); }
+    } catch (e: unknown) {
+      if (epoch !== adminSession.epoch()) return;
+      setRetryError(e instanceof Error ? e.message : '重试失败，请稍后再试');
+    }
+    finally { flight.current = false; setSubmitting(false); }
   }
   useEffect(() => {
     let active = true;
@@ -67,15 +83,15 @@ export default function Refunds() {
         { title: '任务异常', width: 220, render: (_, row) => row.task?.last_error || '—' },
         { title: '审核状态', width: 120, render: (_, row) => row.review ? (row.review.status === 'rejected' ? '已拒绝' : row.review.status === 'approved' ? '双签已通过' : '等待第二签') : '未人工审核' },
         { title: '操作', width: 200, fixed: 'right', render: (_, row) => <>
-          {row.can_approve && <Button onClick={() => { setSelected(row); setAction('approve'); setReason(''); setRetryError(''); setNotice(''); }}>审核通过</Button>}
-          {row.can_reject && <Button danger onClick={() => { setSelected(row); setAction('reject'); setReason(''); setRetryError(''); setNotice(''); }}>拒绝申请</Button>}
-          {row.can_retry && <Button onClick={() => { setSelected(row); setAction('retry'); setReason(''); setRetryError(''); setNotice(''); }}>重试任务</Button>}
+          {row.can_approve && <Button onClick={() => openAction(row, 'approve')}>审核通过</Button>}
+          {row.can_reject && <Button danger onClick={() => openAction(row, 'reject')}>拒绝申请</Button>}
+          {row.can_retry && <Button onClick={() => openAction(row, 'retry')}>重试任务</Button>}
           {!row.can_approve && !row.can_retry && !row.can_reject && '—'}
         </> },
         { title: '创建时间', dataIndex: 'created_at', width: 180, render: (v: string) => new Date(v).toLocaleString() },
         { title: '完成时间', dataIndex: 'completed_at', width: 180, render: (v: string | null) => v ? new Date(v).toLocaleString() : '—' },
       ]} />
-    <Modal title={action === 'reject' ? '拒绝退款申请' : action === 'approve' ? '退款审核' : '重试退款任务'} open={!!selected} onOk={retry} onCancel={() => { if (!submitting) setSelected(null); }} confirmLoading={submitting} cancelButtonProps={{ disabled: submitting }} closable={!submitting} maskClosable={!submitting} okButtonProps={{ danger: action === 'reject' }} okText={action === 'reject' ? '确认拒绝' : action === 'approve' ? '同意退款' : '确认重试'} cancelText="取消">
+    <Modal title={action === 'reject' ? '拒绝退款申请' : action === 'approve' ? '退款审核' : '重试退款任务'} open={!!selected} onOk={retry} onCancel={() => { if (!submitting && !flight.current) setSelected(null); }} confirmLoading={submitting} cancelButtonProps={{ disabled: submitting }} closable={!submitting} maskClosable={!submitting} keyboard={!submitting} okButtonProps={{ danger: action === 'reject' }} okText={action === 'reject' ? '确认拒绝' : action === 'approve' ? '同意退款' : '确认重试'} cancelText="取消">
       <p>退款单号：{selected?.refund_no}</p>
       <p>退款金额：¥{((selected?.refund_cents || 0) / 100).toFixed(2)}</p>
       {action === 'reject' ? <p>拒绝后此申请不再执行退款，请填写具体原因。</p> : action === 'approve' ? <>
