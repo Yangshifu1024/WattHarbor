@@ -2,7 +2,7 @@ import { PageHeader } from "../../runtime/ui";
 import { Fragment } from "react";
 import { Button, Picker, Text, Textarea, View } from "@tarojs/components";
 import { useController } from "../../runtime";
-import { inlineStyle, StationMap } from "../../runtime/components";
+import { PowerCurve } from "../../runtime/PowerCurve";
 import controller from "./detail.controller";
 
 export default function PageView() {
@@ -56,12 +56,14 @@ return (<><View className="container account-page"><PageHeader title="订单详�
 {!!(['completed','refunding','refunded'].includes(order?.status)) && (<View className="card"><Button className="account-action" onClick={event("loadCurve", {})} loading={curveLoading} disabled={curveLoading}>{curve ? '刷新历史曲线' : '查看历史曲线'}</Button>
 {!!(curveError) && (<View className="error">{curveError}</View>)}
 {!!(curve) && (<View>{!!(!curve?.series?.length) && (<View className="text-secondary">{"没有可显示的聚合遥测。"}</View>)}
-{(curve?.series || []).map((item: any, index: number) => (<View className="curve-row" key={String(item?.bucket_start ?? index)}><View>{item?.bucketText}</View>
+{!!(order?.display?.show_power && curve?.series?.length) && (<PowerCurve series={curve.series} hideUnit={order?.display?.hide_unit} samplingIntervalSeconds={curve?.sampling_interval_seconds} />)}
+{!!(curve?.sampling_interval_seconds) && (<View className="text-secondary">{"采样间隔 "}{curve.sampling_interval_seconds}{" 秒"}</View>)}
+{(curve?.series || []).map((item: any, index: number) => (<View className="curve-row" key={String(item?.bucket_start ?? item?.ts ?? index)}><View>{item?.bucketText}</View>
 <View>{!!(order?.display?.show_power) && (<Text>{"功率 "}
 {item?.power_w_avg ?? '暂无数据'}
 {" "}
 {order?.display?.hide_unit ? '' : 'W'}
-{" ·"}</Text>)}
+{" · "}</Text>)}
 {"温度 "}
 {item?.temperature_c_avg ?? '暂无数据'}
 {" °C"}</View>
@@ -72,7 +74,7 @@ return (<><View className="container account-page"><PageHeader title="订单详�
 {" A"}</View></View>))}
 {!!(order?.display?.show_energy && curve?.summary?.total_kwh != null) && (<View>{"总电量："}
 {curve?.summary?.total_kwh}
-{" kWh"}</View>)}</View>)}</View>)}
+{order?.display?.hide_unit ? '' : ' kWh'}</View>)}</View>)}</View>)}
 {!!(['completed','refunding','refunded'].includes(order?.status) && !order?.feedback_submitted) && (<View className="card"><View>{"订单评价与反馈"}</View>
 <Picker range={feedbackRatings} value={feedbackRatingIndex} onChange={event("onFeedbackRating", {})}><View className="field">{"评分："}
 {feedbackRatings?.[feedbackRatingIndex]}

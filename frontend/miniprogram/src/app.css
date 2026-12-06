@@ -64,8 +64,6 @@ textarea, taro-textarea-core { width: 100%; min-height: 180rpx; }
 .charging-ring { width: 204rpx; height: 204rpx; margin: 28rpx auto; border: 8rpx solid #b9dce6; border-top-color: #13191c; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #13191c; }
 .danger-button { border-color: #d94747; color: #d94747; }
 .curve-row { padding: 20rpx 0; border-bottom: 2rpx solid #edf1ee; font-size: 26rpx; }
-.map-summary text { display: block; margin-bottom: 16rpx; }
-.map-summary { background: #eef7f2; padding: 24rpx; border-radius: 24rpx; }
 .profile-head { display: flex; align-items: center; gap: 24rpx; margin: 12rpx 0 32rpx; }
 .profile-avatar { width: 112rpx; height: 112rpx; border-radius: 50%; background: #e5ece7; display: flex; align-items: center; justify-content: center; }
 .profile-name { font-size: 40rpx; font-weight: 600; }

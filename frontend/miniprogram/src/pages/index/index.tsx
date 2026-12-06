@@ -12,7 +12,13 @@ export default function PageView() {
   return <View className='mobile-shell'><View className='mobile-page home-page'>
     <MobileHeader />
     <ChargingBanner />
-    <View className='section-line'><Text className='section-title'>充电站</Text><Text className='muted'>{data.moreStations ? '已加载' : '共'} {data.stations.length} 个站点</Text></View>
+    <View className='section-line'>
+      <View className='section-title-group'>
+        <Text className='section-title'>充电站</Text>
+        <Text className='muted'>{data.moreStations ? '已加载' : '共'} {data.stations.length} 个站点</Text>
+      </View>
+      <Button className='plain-action' onClick={event('goNearby')}>按定位找桩 ›</Button>
+    </View>
     {data.stations.map((station: any) => <Button key={station.id} className='list-entry' onClick={event('goStation', { id: station.id })}>
       <View className='station-cover'><Image className={'cover-strip cover-' + station.coverIndex} src={cover} mode='scaleToFill' /></View>
       <View className='entry-copy'><Text className='entry-title'>{station.name || '未命名电站'}</Text><Text className='muted'>{station.address || '地址未填写'}</Text></View>

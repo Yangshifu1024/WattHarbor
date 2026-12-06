@@ -186,3 +186,42 @@ test('从券包查询可用券后返回原券包，从独立查询入口可打�
  mine.p.goScan();
  assert.deepEqual(mine.routes, ['/pages/scan/scan']);
 });
+
+test('首页提供按定位找桩入口跳转附近电站，且源码不再残留未使用的 StationMap 组件', () => {
+ const fs = require('node:fs');
+ const path = require('node:path');
+ const { p, routes } = page('pages/index/index.js', { globalData: {}, request: async () => ({ items: [] }) });
+ p.goNearby();
+ assert.deepEqual(routes, ['/pages/stations/nearby']);
+
+ const srcRoot = path.join(__dirname, '..', 'src');
+ const indexView = fs.readFileSync(path.join(srcRoot, 'pages', 'index', 'index.tsx'), 'utf8');
+ assert.match(indexView, /event\('goNearby'\)/);
+ assert.equal(fs.existsSync(path.join(srcRoot, 'runtime', 'components.tsx')), false);
+
+ const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+  const full = path.join(dir, entry.name);
+  return entry.isDirectory() ? walk(full) : [full];
+ });
+ for (const file of walk(srcRoot)) {
+  const text = fs.readFileSync(file, 'utf8');
+  assert.equal(/StationMap|runtime\/components/.test(text), false, `残留未使用引用: ${file}`);
+ }
+});
+
+test('历史聚合曲线按采样步长识别断线，兼容 bucket_start 与 power_w_avg 并保留真实零值', () => {
+ const { curveMaxGapMs, powerSegments } = require('../src/utils/curve');
+ assert.equal(curveMaxGapMs(undefined), 180000);
+ assert.equal(curveMaxGapMs(900), 2250000);
+
+ // 15 分钟聚合步长连续两桶不断开，间隔 60 分钟（> 37.5 分钟阈值）时断开
+ const groups = powerSegments([
+  { bucket_start: '2026-10-08T00:00:00Z', power_w_avg: 0 },
+  { bucket_start: '2026-10-08T00:15:00Z', power_w_avg: 1800 },
+  { bucket_start: '2026-10-08T01:15:00Z', power_w_avg: 1200 },
+ ], curveMaxGapMs(900));
+ assert.equal(groups.length, 2);
+ assert.deepEqual(groups[0].map(p => p.value), [0, 1800]);
+ assert.deepEqual(groups[1].map(p => p.value), [1200]);
+});
+

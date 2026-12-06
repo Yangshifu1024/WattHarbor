@@ -2,7 +2,6 @@ import { PageHeader } from "../../runtime/ui";
 import { Fragment } from "react";
 import { Button, Input, View } from "@tarojs/components";
 import { useController, developmentLogin, isH5 } from "../../runtime";
-import { inlineStyle, StationMap } from "../../runtime/components";
 import controller from "./phone.controller";
 import "./phone.css";
 

@@ -2,7 +2,6 @@ import { PageHeader, Segments } from "../../runtime/ui";
 import { Fragment } from "react";
 import { Button, Picker, Text, View } from "@tarojs/components";
 import { useController } from "../../runtime";
-import { inlineStyle, StationMap } from "../../runtime/components";
 import controller from "./txns.controller";
 
 export default function PageView() {

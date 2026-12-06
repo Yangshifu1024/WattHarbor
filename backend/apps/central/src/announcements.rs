@@ -48,6 +48,9 @@ pub(crate) struct Publish {
     end_at: Option<OffsetDateTime>,
 }
 
+const ACTIVE_FILTER: &str = "deleted_at IS NULL AND status = 'published' \
+     AND start_at <= UTC_TIMESTAMP(3) AND (end_at IS NULL OR end_at >= UTC_TIMESTAMP(3))";
+
 pub(crate) fn router(db: MySqlPool) -> Router {
     Router::new()
         .route("/api/v1/user/announcement/list", get(public))
@@ -63,13 +66,16 @@ async fn public(
         Ok(page) => page,
         Err(message) => return bad_request(&id, message, &[]),
     };
-    match active(&db, page.size * 3, page.offset(), None).await {
-        Ok(items) => respond(
+    match tokio::try_join!(
+        active(&db, page.size, page.offset(), None),
+        count_global(&db),
+    ) {
+        Ok((items, total)) => respond(
             &id,
             StatusCode::OK,
             0,
             "ok",
-            json!({"items": items, "page": page.number, "page_size": page.size}),
+            json!({"items": items, "page": page.number, "page_size": page.size, "total": total}),
         ),
         Err(cause) => {
             tracing::warn!(%cause, "公开公告查询未完成");
@@ -84,7 +90,15 @@ async fn public(
     }
 }
 
-/// 先取原始候选范围，再按全局或指定站点筛选。
+/// 统计当前有效的全局公告总数，与公开分页查询共用同一生效过滤条件。
+async fn count_global(db: &MySqlPool) -> Result<i64, sqlx::Error> {
+    let mut query = QueryBuilder::<MySql>::new("SELECT COUNT(*) FROM announcement WHERE ");
+    query.push(ACTIVE_FILTER).push(" AND scope = 'global'");
+    query.build().fetch_one(db).await?.try_get(0)
+}
+
+/// 按全局或指定站点范围筛选有效公告并分页。
+/// 公开列表（station 为 None）直接在 SQL 过滤全局公告，避免混入站点公告导致 LIMIT/OFFSET 分页偏移。
 pub(crate) async fn active(
     db: &MySqlPool,
     limit: u32,
@@ -92,12 +106,13 @@ pub(crate) async fn active(
     station: Option<u64>,
 ) -> Result<Vec<Public>, sqlx::Error> {
     let mut query = QueryBuilder::<MySql>::new(
-        "SELECT id, title, content, CAST(scope AS CHAR) AS scope, target_ids, start_at, end_at
-         FROM announcement WHERE deleted_at IS NULL AND status = 'published'
-         AND start_at <= UTC_TIMESTAMP(3) AND (end_at IS NULL OR end_at >= UTC_TIMESTAMP(3))",
+        "SELECT id, title, content, CAST(scope AS CHAR) AS scope, target_ids, start_at, end_at FROM announcement WHERE ",
     );
+    query.push(ACTIVE_FILTER);
     if station.is_some() {
         query.push(" AND scope IN ('global', 'station')");
+    } else {
+        query.push(" AND scope = 'global'");
     }
     query
         .push(" ORDER BY start_at DESC, id DESC LIMIT ")

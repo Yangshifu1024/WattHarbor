@@ -76,3 +76,32 @@ test('detail clears old data on errors and ignores results after unload', async 
   const third=p.load(); p.onUnload(); pending[2].resolve(item(123)); await third;
   assert.equal(p.data.order,null);
 });
+
+test('detail loads historical curve series and renders PowerCurve component', async () => {
+  const view = fs.readFileSync(path.join(path.dirname(controllerPath('pages/charge/detail.js')), 'detail.tsx'), 'utf8');
+  assert.match(view, /import \{ PowerCurve \} from "\.\.\/\.\.\/runtime\/PowerCurve"/);
+  assert.match(view, /<PowerCurve\b[^>]*samplingIntervalSeconds=\{curve\?\.sampling_interval_seconds\}/);
+
+  const p = page('detail', {
+    globalData: { token: 'test' },
+    request: async (_method, url, query) => {
+      assert.equal(url, '/user/charge/ORDER_9/curve');
+      assert.deepEqual(JSON.parse(JSON.stringify(query)), { granularity: 'auto' });
+      return {
+        granularity: '15min',
+        sampling_interval_seconds: 900,
+        series: [
+          { ts: '2026-10-08T00:00:00Z', power_w: 1500, temperature_c: 32, voltage_v: 221, current_a: 6.8 },
+        ],
+        summary: { total_kwh: 1.25 },
+      };
+    },
+  });
+  p.data.order = { ...item(9), order_no: 'ORDER_9', status: 'completed' };
+  await p.loadCurve();
+  assert.equal(p.data.curveError, '');
+  assert.equal(p.data.curve.sampling_interval_seconds, 900);
+  assert.equal(p.data.curve.series[0].power_w_avg, 1500);
+  assert.equal(p.data.curve.summary.total_kwh, 1.25);
+});
+

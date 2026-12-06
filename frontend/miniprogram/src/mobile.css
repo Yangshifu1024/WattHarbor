@@ -79,6 +79,7 @@
 .mobile-page .parent-link { display:flex; align-items:center; font-weight:400 }
 
 .home-page .section-line { margin-bottom:12Px }
+.home-page .section-title-group { display:flex; align-items:baseline; gap:8Px; flex-wrap:wrap; min-width:0 }
 .station-page .section-line.spaced { margin-bottom:16Px }
 .device-page .section-line.spaced { margin-bottom:12Px }
 
