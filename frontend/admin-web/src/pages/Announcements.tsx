@@ -59,14 +59,16 @@ export default function AnnouncementsPage() {
         <Form form={form} layout="vertical">
           <Form.Item name="title" label="标题" rules={[{ required: true }]}><Input /></Form.Item>
           <Form.Item name="content" label="内容" rules={[{ required: true }]}><Input.TextArea rows={4} /></Form.Item>
-          <Form.Item name="scope" label="范围" initialValue="global" rules={[{ required: true }]}>
+          <Form.Item name="scope" label="范围" initialValue="global" rules={[{ required: true }]}
+            extra="城市定向尚未启用。公告列表只返回全局公告，站点详情另包含本站生效公告。">
             <Select options={[
               { value: 'global', label: '全局' },
               { value: 'station', label: '站点' },
-              { value: 'city', label: '城市' },
+              // 发布校验接受 city 并会入库，公开列表与站点详情都不返回该范围。
+              { value: 'city', label: '城市（未启用）', disabled: true },
             ]} />
           </Form.Item>
-          <Form.Item name="target_ids" label="目标站点 ID / 城市编码（逗号分隔；全局可留空）"><Input /></Form.Item>
+          <Form.Item name="target_ids" label="目标站点 ID（逗号分隔；全局可留空）"><Input /></Form.Item>
           <Form.Item name="start_at" label="开始时间" rules={[{ required: true }]}>
             <DatePicker showTime />
           </Form.Item>
