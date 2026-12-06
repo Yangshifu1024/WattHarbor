@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Space, Table, Tag } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { apiGet } from '../api/client';
@@ -42,19 +42,28 @@ export default function DiagnosticsPage() {
   const [data, setData] = useState<Diagnostics>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const generation = useRef(0);
+  // 刷新连点时只保留最后一次诊断结果，避免较慢的旧响应覆盖新数据。
   const load = useCallback(async () => {
+    const current = ++generation.current;
     setLoading(true);
     setError('');
     try {
-      setData(await apiGet<Diagnostics>('/api/v1/admin/diagnostics'));
+      const next = await apiGet<Diagnostics>('/api/v1/admin/diagnostics');
+      if (current !== generation.current) return;
+      setData(next);
     } catch (err) {
+      if (current !== generation.current) return;
       setData(undefined);
       setError(err instanceof Error ? err.message : '诊断读取失败');
     } finally {
-      setLoading(false);
+      if (current === generation.current) setLoading(false);
     }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => { generation.current += 1; };
+  }, [load]);
 
   const scanners = Object.entries(data?.scanners ?? {}).sort(([a], [b]) => a.localeCompare(b))
     .map(([name, status]) => ({ name, ...status }));

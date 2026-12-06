@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Card, Col, Row, Space, Spin, Statistic, Typography } from 'antd';
 import { ReloadOutlined, ThunderboltOutlined, DollarOutlined, UserOutlined, AlertOutlined, ShoppingCartOutlined, TeamOutlined, UserAddOutlined, EnvironmentOutlined, ToolOutlined } from '@ant-design/icons';
 import { apiGet } from '../api/client';
@@ -66,16 +66,30 @@ export default function DashboardPage() {
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const generation = useRef(0);
 
+  // 后发请求覆盖先发结果；离开页面后不再写入已过期的响应。
   const load = async () => {
+    const current = ++generation.current;
     setLoading(true);
     setError('');
-    try { setMetrics(await apiGet<DashboardMetrics>('/api/v1/admin/dashboard')); }
-    catch (failure: any) { setMetrics(null); setError(failure?.message || '仪表盘数据读取失败'); }
-    finally { setLoading(false); }
+    try {
+      const next = await apiGet<DashboardMetrics>('/api/v1/admin/dashboard');
+      if (current !== generation.current) return;
+      setMetrics(next);
+    } catch (failure: any) {
+      if (current !== generation.current) return;
+      setMetrics(null);
+      setError(failure?.message || '仪表盘数据读取失败');
+    } finally {
+      if (current === generation.current) setLoading(false);
+    }
   };
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    void load();
+    return () => { generation.current += 1; };
+  }, []);
   const trend = metrics?.daily_trend || [];
   const updated = metrics?.updated_at ? new Date(metrics.updated_at).toLocaleString() : '';
 

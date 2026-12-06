@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Table, Space, Button, Modal, Form, Input, InputNumber, Select, Tag, Typography, message } from 'antd';
+import { App, Table, Space, Button, Modal, Form, Input, InputNumber, Select, Tag, Typography } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { apiGet, apiPost } from '../api/client';
 import { LoadError } from '../components/LoadError';
@@ -9,6 +9,7 @@ import StationDetailsDrawer from './stations/StationDetailsDrawer';
 import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
 
 export default function StationsPage() {
+  const { message } = App.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const [data, setData] = useState<Station[]>([]);
   const [loading, setLoading] = useState(false);

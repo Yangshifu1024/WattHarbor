@@ -34,7 +34,7 @@ function loadCouponsModule({ apiGet, apiPost, apiPut, message, useStateImpl, use
     InputNumber: 'InputNumber',
     Select: 'Select',
     DatePicker: 'DatePicker',
-    message,
+    App: { useApp: () => ({ message }) },
   };
   const react = {
     useState: (...args) => useStateImpl(...args),

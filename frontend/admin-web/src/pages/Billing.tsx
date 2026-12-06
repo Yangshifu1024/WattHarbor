@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Button, Form, Input, Modal, Space, Table, Tabs, Tag, Typography, message } from 'antd';
+import { App, Button, Form, Input, Modal, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { apiGet, apiPost } from '../api/client';
 import Refunds from './Refunds';
@@ -35,6 +35,7 @@ interface Invoice {
 const statusLabel: Record<string, string> = { pending: '待首次审核', awaiting_second: '待第二人复核', approved: '已复核并开具', rejected: '已拒绝', issued: '已开具' };
 
 export default function BillingPage() {
+  const { message } = App.useApp();
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [loadingInvoices, setLoadingInvoices] = useState(false);
   const [invoiceError, setInvoiceError] = useState('');

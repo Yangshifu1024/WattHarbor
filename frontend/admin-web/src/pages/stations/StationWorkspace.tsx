@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Col, Descriptions, Form, Input, InputNumber, Row, Select, Space, Spin, Tabs, Tag, Typography, message } from 'antd';
+import { Alert, App, Button, Card, Col, Descriptions, Form, Input, InputNumber, Row, Select, Space, Spin, Tabs, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { adminSession, http, type ApiEnvelope } from '../../api/client';
 import { LoadError } from '../../components/LoadError';
@@ -24,6 +24,7 @@ export default function StationWorkspace({ station, permissions, revision = 0, i
   initialDeviceId?: string | null;
   onSaved: (station: StationRecord) => void;
 }) {
+  const { message } = App.useApp();
   const [detail, setDetail] = useState<StationRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');

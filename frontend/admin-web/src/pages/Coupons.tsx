@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Tabs, Table, Typography, Tag, Space, Button, Modal, Form, Input, InputNumber, Select, DatePicker, message } from 'antd';
+import { App, Tabs, Table, Typography, Tag, Space, Button, Modal, Form, Input, InputNumber, Select, DatePicker } from 'antd';
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
 import { apiGet, apiPost, apiPut } from '../api/client';
@@ -14,6 +14,7 @@ interface Coupon { id: number; name: string; discount_type: string;
   min_charge_cents: number; total_quota: number; per_user_quota: number; status: string; }
 
 export default function CouponsPage() {
+  const { message } = App.useApp();
   const [data, setData] = useState<Coupon[]>([]);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState(false);
@@ -277,6 +278,7 @@ const activeCoupon = (coupons: Coupon[], id: unknown) =>
 
 // 通过页面配置活动时间和预算，无需直接修改数据库。
 function ActivityRules({ coupons, reloadCoupons }: { coupons: Coupon[]; reloadCoupons: () => void }) {
+  const { message } = App.useApp();
   const [rows, setRows] = useState<ActivityRule[]>([]);
   const [total, setTotal] = useState(0);
   const { pagination, tablePagination } = useTablePagination();

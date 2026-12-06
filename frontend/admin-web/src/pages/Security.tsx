@@ -1,4 +1,4 @@
-import { Alert, Button, Card, Form, Input, QRCode, Space, Spin, Tag, Typography, message } from 'antd';
+import { Alert, App, Button, Card, Form, Input, QRCode, Space, Spin, Tag, Typography } from 'antd';
 import axios from 'axios';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -34,6 +34,7 @@ function errorMessage(cause: unknown, fallback = '账号安全设置失败，请
  * 包含两项互斥且成功即失效全部会话的自保操作：自助修改密码与双因素认证（MFA）。
  */
 export default function SecurityPage() {
+  const { message } = App.useApp();
   const navigate = useNavigate();
   const [profile, setProfile] = useState<SessionProfile | null>(null);
   const [loading, setLoading] = useState(true);
