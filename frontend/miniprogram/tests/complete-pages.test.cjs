@@ -290,3 +290,101 @@ test('announcement upstream failures remain visible and never become an empty su
   assert.equal(page.data.items.length, 0);
   assert.equal(page.data.error, 'admin service unavailable');
 });
+
+test('announcement page paginates with deduplication, retains existing rows on loadMore errors, and drops stale page results on refresh', async () => {
+  const queries = [];
+  let failSecondPage = false;
+  const app = {
+    globalData: { token: '' },
+    request: async (_method, url, query, auth) => {
+      queries.push({ url, query, auth });
+      if (query.page === 1) {
+        return {
+          items: [
+            { id: 3, title: '公告三', content: 'C3', start_at: '2026-10-03T00:00:00Z' },
+            { id: 2, title: '公告二', content: 'C2', start_at: '2026-10-02T00:00:00Z' },
+          ],
+          total: 3,
+        };
+      }
+      if (failSecondPage) throw new Error('翻页超时');
+      return {
+        items: [
+          { id: 2, title: '公告二（重叠）', content: 'C2', start_at: '2026-10-02T00:00:00Z' },
+          { id: 1, title: '公告一', content: 'C1', start_at: '2026-10-01T00:00:00Z' },
+        ],
+        total: 3,
+      };
+    },
+  };
+  const page = loadPage('pages/announcement/list.js', app);
+  await page.load(true);
+  assert.deepEqual(JSON.parse(JSON.stringify(queries[0])), { url: '/user/announcement/list', query: { page: 1, page_size: 20 }, auth: false });
+  assert.equal(page.data.items.length, 2);
+  assert.equal(page.data.page, 1);
+  assert.equal(page.data.hasMore, true);
+
+  failSecondPage = true;
+  await page.onReachBottom();
+  assert.equal(page.data.items.length, 2);
+  assert.equal(page.data.page, 1);
+  assert.equal(page.data.loadMoreError, '翻页超时');
+  assert.equal(page.data.error, '');
+  assert.equal(page.onReachBottom(), undefined);
+
+  failSecondPage = false;
+  await page.loadMore();
+  assert.equal(page.data.loadMoreError, '');
+  assert.deepEqual(Array.from(page.data.items, i => i.id), [3, 2, 1]);
+  assert.equal(page.data.page, 2);
+  assert.equal(page.data.hasMore, false);
+
+  const pending = [];
+  const raceApp = {
+    globalData: { token: '' },
+    request: (_m, _u, query) => new Promise((resolve) => pending.push({ page: query.page, resolve })),
+  };
+  const racePage = loadPage('pages/announcement/list.js', raceApp);
+  const firstLoad = racePage.load(true);
+  pending.shift().resolve({ items: [{ id: 10, title: '十', content: 'x', start_at: '2026-10-03T00:00:00Z' }], total: 2 });
+  await firstLoad;
+
+  const stalePage2 = racePage.loadMore();
+  const refresh = racePage.load(true);
+  pending[1].resolve({ items: [{ id: 20, title: '最新', content: 'new', start_at: '2026-10-04T00:00:00Z' }], total: 1 });
+  await refresh;
+  pending[0].resolve({ items: [{ id: 9, title: '过期第二页', content: 'old', start_at: '2026-10-01T00:00:00Z' }], total: 2 });
+  await stalePage2;
+  assert.deepEqual(Array.from(racePage.data.items, i => i.id), [20]);
+  assert.equal(racePage.data.hasMore, false);
+});
+
+test('announcement onShow after hide restarts an in-flight load instead of sticking', async () => {
+  const pending = [];
+  const app = {
+    globalData: { token: '' },
+    request: () => new Promise((resolve) => pending.push(resolve)),
+  };
+  const page = loadPage('pages/announcement/list.js', app);
+  const first = page.onShow();
+  assert.equal(page.data.loading, true);
+  assert.equal(pending.length, 1);
+
+  page.onHide();
+  const second = page.onShow();
+  assert.equal(pending.length, 2);
+  assert.equal(page.data.loading, true);
+
+  pending[0]({ items: [{ id: 1, title: '过期', content: 'old', start_at: '2026-10-01T00:00:00Z' }], total: 1 });
+  await first;
+  assert.equal(page.data.loading, true);
+  assert.equal(page.data.items.length, 0);
+
+  pending[1]({ items: [{ id: 2, title: '新公告', content: 'new', start_at: '2026-10-02T00:00:00Z' }], total: 1 });
+  await second;
+  assert.equal(page.data.loading, false);
+  assert.equal(page.data.error, '');
+  assert.deepEqual(Array.from(page.data.items, (item) => item.id), [2]);
+  assert.equal(page.data.hasMore, false);
+});
+

@@ -2,7 +2,6 @@ import { PageHeader, Segments } from "../../runtime/ui";
 import { Fragment } from "react";
 import { Button, Picker, View } from "@tarojs/components";
 import { useController } from "../../runtime";
-import { inlineStyle, StationMap } from "../../runtime/components";
 import controller from "./my.controller";
 import "./my.css";
 

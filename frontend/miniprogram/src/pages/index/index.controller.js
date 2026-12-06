@@ -75,6 +75,7 @@ export default defineController({
   },
 
   goAnnouncements() { wx.navigateTo({ url: '/pages/announcement/list' }); },
+  goNearby() { wx.navigateTo({ url: '/pages/stations/nearby' }); },
   goOrders() { wx.navigateTo({ url: '/pages/charge/history' }); },
   goProfile() { wx.reLaunch({ url: '/pages/profile/profile' }); },
   goOngoing() {
