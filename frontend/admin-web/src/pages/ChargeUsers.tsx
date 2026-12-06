@@ -45,7 +45,7 @@ export default function ChargeUsersPage() {
     <Form form={form} layout="inline" initialValues={filters} style={{ rowGap: 12, marginBottom: 20 }}
       onFinish={values => { setFilters(values); setQuery(value => ({ ...value, page: 1, ...values })); }}>
       <Form.Item name="keyword" label="关键词">
-        <Input allowClear maxLength={128} style={{ width: 300 }} placeholder="昵称、openid 或完整手机号" />
+        <Input allowClear maxLength={128} style={{ width: 300 }} placeholder="昵称、openid 或手机号（完整或片段）" />
       </Form.Item>
       <Form.Item name="status" label="状态">
         <Select allowClear style={{ width: 130 }} placeholder="全部状态"

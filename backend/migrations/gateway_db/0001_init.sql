@@ -294,6 +294,7 @@ DROP TABLE IF EXISTS `device_port`;
 DROP TABLE IF EXISTS `device_event`;
 DROP TABLE IF EXISTS `device`;
 DROP TABLE IF EXISTS `charge_stop_command`;
+DROP TABLE IF EXISTS `charge_process`;
 DROP TABLE IF EXISTS `charge_end_delivery`;
 DROP TABLE IF EXISTS `charge_command`;
 DROP TABLE IF EXISTS `card_event_delivery`;

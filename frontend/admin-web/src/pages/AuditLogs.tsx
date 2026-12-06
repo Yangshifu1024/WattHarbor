@@ -73,13 +73,13 @@ export default function AuditLogsPage() {
         <Select aria-label="模块" placeholder="全部模块" style={{ width: 160 }} value={module || undefined}
           onChange={v => { setModule(v || ''); setPage(1); }}
           options={['auth', 'coupon', 'coupon_activity', 'station', 'device', 'admin_user', 'refund',
-            'invoice', 'wallet_risk', 'export_task', 'alert_rule', 'ota', 'pricing']
+            'invoice', 'wallet_risk', 'export_task', 'alert', 'pricing_template', 'pricing_rule']
             .map(v => ({ value: v, label: v }))} allowClear />
         <DatePicker.RangePicker onChange={v => { setRange(v as any); setPage(1); }} />
       </Space>
       {error && <LoadError title="审计日志加载失败" detail={error} onRetry={() => void load()} />}
       <Paragraph type="secondary">
-        记录只追加不可修改。退款、提现、钱包放款、发票复核等资金操作与账号权限变更均在此留痕，可按操作前后快照核对。
+        记录只追加不可修改。退款、发票复核、钱包风险审核等资金与风控操作，以及账号权限变更，均在此留痕，可按操作前后快照核对。
       </Paragraph>
       <Table<AuditRow> size="middle" rowKey="id" loading={loading} dataSource={rows} scroll={{ x: 1000 }}
         pagination={{ ...TABLE_PAGINATION, current: page, pageSize, total, onChange: (p, s) => { setPage(s === pageSize ? p : 1); setPageSize(s); } }}
