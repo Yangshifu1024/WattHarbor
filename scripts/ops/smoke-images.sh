@@ -48,6 +48,15 @@ docker run --rm --network none -v "$MYSQL_TLS_DIR:/tls" \
 
 "${compose[@]}" exec -T central wget -qO- http://127.0.0.1:8080/health/ready
 "${compose[@]}" exec -T gateway wget -qO- http://127.0.0.1:8082/health/ready
+"${compose[@]}" exec -T central sh -ec '
+    for url in http://127.0.0.1:8080/metrics http://127.0.0.1:8080/metrics/gateway http://127.0.0.1:8081/metrics/gateway; do
+        wget -S -q -O /dev/null "$url" 2>&1 | grep -Eq "^[[:space:]]*HTTP/[0-9.]+ 404([[:space:]]|$)"
+    done
+    wget -qO- http://127.0.0.1:8081/metrics | grep -Fq "wattharbor_service_info{service=\"central\"}"
+'
+"${compose[@]}" exec -T gateway sh -ec '
+    wget -qO- http://127.0.0.1:8082/metrics | grep -Fq "wattharbor_service_info{service=\"gateway\"}"
+'
 "${compose[@]}" exec -T mysql sh -ec 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -uwattharbor -D wattharbor' <<'SQL'
 INSERT INTO vendor (vendor_code, vendor_name, adapter_class) VALUES ('CI_DC589', 'CI DC589', 'dc589');
 INSERT INTO device (device_id, vendor_id) VALUES ('5348240514082652', LAST_INSERT_ID());

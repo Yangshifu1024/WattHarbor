@@ -245,7 +245,7 @@ RESTORE_CONFIRM=wattharbor node scripts/db/restore.mjs "$BACKUP_ARCHIVE"
 
 ## 监控与故障定位
 
-Gateway 与 Central 提供 `/health/live`、`/health/ready` 和 `/metrics`。Gateway 的 TCP 连接指标包含尚未注册的连接。Central 的旧角色指标路径复用同一采集器。每个应用采集一次以避免重复系列。
+Gateway 与 Central 提供 `/health/live` 和 `/health/ready`。Prometheus `/metrics` 仅在各自受控内网 HTTP 端口暴露：Central 使用 `CENTRAL_INTERNAL_ADDR`（默认 `127.0.0.1:8081`，部署使用 `8081`），Gateway 使用 `GATEWAY_INTERNAL_ADDR`（默认 `127.0.0.1:8082`，部署使用 `8082`）。Central 公开 HTTP 端口（`8080`）不暴露指标路由，也不再代理转发 Gateway 指标。Gateway 的 TCP 连接指标包含尚未注册的连接。
 
 连接池指标包括 `wattharbor_db_open_connections`、`wattharbor_db_in_use_connections`、`wattharbor_db_idle_connections` 和 `wattharbor_db_max_open_connections`。HTTP 指标使用注册的路由模板。所有新 MySQL 会话设置 UTC 和严格 SQL 模式。
 
