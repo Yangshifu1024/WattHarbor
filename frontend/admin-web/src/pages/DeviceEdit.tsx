@@ -1,4 +1,4 @@
-import { Alert, Button, DatePicker, Descriptions, Form, Input, Modal, Select, Spin, message } from 'antd';
+import { Alert, App, Button, DatePicker, Descriptions, Form, Input, Modal, Select, Spin } from 'antd';
 import axios from 'axios';
 import dayjs, { type Dayjs } from 'dayjs';
 import { useEffect, useRef, useState } from 'react';
@@ -33,6 +33,7 @@ export default function DeviceEdit({ deviceID, onClose, onComplete }: {
   onClose: () => void;
   onComplete: () => void;
 }) {
+  const { message } = App.useApp();
   const [form] = Form.useForm<DeviceForm>();
   const [device, setDevice] = useState<DeviceDetails>();
   const [loading, setLoading] = useState(false);

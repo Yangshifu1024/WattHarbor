@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Button, Form, Image, Input, Modal, Select, Space, Table, Tabs, Tag, Typography, message } from 'antd';
+import { useEffect, useRef, useState } from 'react';
+import { App, Button, Form, Image, Input, Modal, Select, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { apiGet, apiPost } from '../api/client';
 import { formatTime } from '../utils/time';
@@ -63,6 +63,8 @@ function imageLinks(urls: string[]) {
 }
 
 export default function CaseworkPage() {
+  const { message, modal } = App.useApp();
+  const historyGeneration = useRef(0);
   const [feedback, setFeedback] = useState<Feedback[]>([]);
   const [faults, setFaults] = useState<Fault[]>([]);
   const [feedbackStatusFilter, setFeedbackStatusFilter] = useState<string>();
@@ -147,11 +149,17 @@ export default function CaseworkPage() {
     finally { setSaving(false); }
   };
 
-  const closeFeedback = (item: Feedback) => Modal.confirm({
+  const closeFeedback = (item: Feedback) => modal.confirm({
     title: '关闭反馈', content: `关闭用户 ${item.user_id} 的这条反馈？`, okText: '关闭',
     onOk: async () => {
-      await apiPost(`${feedbackEndpoint}/${item.id}/reply`, { action: 'close' });
-      message.success('反馈已关闭'); await loadFeedback();
+      try {
+        await apiPost(`${feedbackEndpoint}/${item.id}/reply`, { action: 'close' });
+        message.success('反馈已关闭');
+        await loadFeedback();
+      } catch (error: any) {
+        message.error(error?.message || '关闭失败');
+        throw error;
+      }
     },
   });
 
@@ -202,12 +210,19 @@ export default function CaseworkPage() {
   };
 
   const openFaultHistory = async (fault: Fault) => {
+    // 连续打开不同报修时，只采纳最后一次处理记录，避免旧响应覆盖新选择。
+    const current = ++historyGeneration.current;
     setHistoryFault(fault); setHistory([]); setHistoryError(null); setHistoryLoading(true);
     try {
       const result = await apiGet<ListResult<FaultEvent>>(`${faultsEndpoint}/${fault.id}/history`, { page: 1, page_size: 100 });
+      if (current !== historyGeneration.current) return;
       setHistory(Array.isArray(result?.items) ? result.items : []);
-    } catch (error: any) { setHistoryError(error?.message || '处理记录读取失败'); }
-    finally { setHistoryLoading(false); }
+    } catch (error: any) {
+      if (current !== historyGeneration.current) return;
+      setHistoryError(error?.message || '处理记录读取失败');
+    } finally {
+      if (current === historyGeneration.current) setHistoryLoading(false);
+    }
   };
 
   const feedbackColumns = [
@@ -246,7 +261,7 @@ export default function CaseworkPage() {
     <Modal title={resolving?.status === 'fixed' ? '记录现场修复' : '关闭报修'} open={!!resolving} onCancel={() => setResolving(null)} onOk={() => void submitResolution()} confirmLoading={saving} destroyOnHidden>
       {resolving && <><Text type="secondary">设备 {resolving.fault.device_id} · 处理备注会显示给报修人</Text><Form form={resolveForm} layout="vertical" style={{ marginTop: 16 }}><Form.Item name="note" label={resolving.status === 'fixed' ? '修复说明' : '关闭说明'} rules={[{ required: resolving.status === 'fixed', whitespace: true, max: 2000 }]}><Input.TextArea rows={4} maxLength={2000} showCount /></Form.Item></Form></>}
     </Modal>
-    <Modal title={`报修 ${historyFault?.id || ''} 的处理记录`} open={!!historyFault} onCancel={() => setHistoryFault(null)} footer={null} width={720}>
+    <Modal title={`报修 ${historyFault?.id || ''} 的处理记录`} open={!!historyFault} onCancel={() => { historyGeneration.current += 1; setHistoryFault(null); }} footer={null} width={720}>
       {historyError ? (
         <LoadError title="处理记录加载失败" detail={historyError}
           onRetry={() => { if (historyFault) void openFaultHistory(historyFault); }} />

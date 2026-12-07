@@ -103,6 +103,7 @@ test('财务页只挂载当前有权限的页签，发票在打开该页签后�
       if (name === 'react') return react;
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
       if (name === 'antd') return {
+        App: { useApp: () => ({ message: { error(text) { posts.push({ error: String(text) }); }, success() {} } }) },
         Button: 'Button', Form: Object.assign(() => {}, { Item: 'Form.Item', useForm: () => [{ resetFields() {}, setFieldsValue() {}, async validateFields() { return { invoice_url: 'https://example.test/a', reason: 'no' }; } }] }),
         Input: Object.assign('Input', { TextArea: 'TextArea' }), Modal: 'Modal', Space: 'Space', Table: 'Table', Tabs: 'Tabs', Tag: 'Tag',
         Typography: { Text: 'Text' }, message: { error(text) { posts.push({ error: String(text) }); }, success() {} },
@@ -138,6 +139,7 @@ test('财务页只挂载当前有权限的页签，发票在打开该页签后�
       if (name === 'react') return react;
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
       if (name === 'antd') return {
+        App: { useApp: () => ({ message: { error() {}, success() {} } }) },
         Button: 'Button', Form: Object.assign(() => {}, { Item: 'Form.Item', useForm: () => [{ resetFields() {}, setFieldsValue() {}, async validateFields() { return {}; } }] }),
         Input: Object.assign('Input', { TextArea: 'TextArea' }), Modal: 'Modal', Space: 'Space', Table: 'Table', Tabs: 'Tabs', Tag: 'Tag',
         Typography: { Text: 'Text' }, message: { error() {}, success() {} },
@@ -167,6 +169,7 @@ test('反馈报修只请求当前页签对应权限的列表', async () => {
       if (name === 'react') return react;
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'Fragment' };
       if (name === 'antd') return {
+        App: { useApp: () => ({ message: { success() {}, error() {} }, modal: { confirm() {} } }) },
         Button: 'Button', Form: Object.assign(() => {}, { Item: 'Form.Item', useForm: () => [{ resetFields() {}, setFieldsValue() {} }] }),
         Image: 'Image', Input: Object.assign('Input', { TextArea: 'TextArea' }), Modal: Object.assign('Modal', { confirm() {} }),
         Select: 'Select', Space: 'Space', Table: 'Table', Tabs: 'Tabs', Tag: 'Tag', Typography: { Text: 'Text' }, message: { success() {}, error() {} },
@@ -385,7 +388,7 @@ test('在线卡保存失败显示在弹窗内，连点只发一次请求', async
       if (name === 'react') return react;
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'Fragment' };
       if (name === 'antd') return {
-        Alert: 'Alert', Button: 'Button', Form: Object.assign(() => {}, {
+        Alert: 'Alert', App: { useApp: () => ({ message: { success() {}, error() {} } }) }, Button: 'Button', Form: Object.assign(() => {}, {
           Item: 'Form.Item',
           useForm: () => [{ resetFields() {}, setFieldsValue() {}, async validateFields() { return { card_no: 'C1', user_id: '1', reason: '核对' }; } }],
         }),
@@ -500,7 +503,7 @@ test('设备编辑监听其他标签页的 storage 并关闭过期会话', async
       if (name === 'react') return react;
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
       if (name === 'antd') return {
-        Alert: 'Alert', Button: 'Button', DatePicker: 'DatePicker', Descriptions: 'Descriptions',
+        Alert: 'Alert', App: { useApp: () => ({ message: { success() {}, error() {} } }) }, Button: 'Button', DatePicker: 'DatePicker', Descriptions: 'Descriptions',
         Form: Object.assign(() => {}, { Item: 'Form.Item', useForm: () => [{ resetFields() {}, setFieldsValue() {}, async validateFields() { return { tags: [] }; } }] }),
         Input: 'Input', Modal: 'Modal', Select: 'Select', Spin: 'Spin', message: { success() {} },
       };

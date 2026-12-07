@@ -94,6 +94,25 @@ test('simulation payment parameters preserve new P Snowflake numbers and histori
  }
 });
 
+test('non-finite payment expiry is treated as expired and does not call WeChat pay', async () => {
+ const application = app();
+ application.request = async (method, url, body, auth) => {
+  application.calls.push({ method, url, body, auth });
+  if (url.endsWith('/resolve')) return { kind: 'port', device_id: 'DEV00001', device_status: 'enabled', port: port(1) };
+  if (url.endsWith('/offers')) return { port_id: 'DEV00001:1', items: [offer] };
+  return { ...checkout(), expires_at: 'not-a-date' };
+ };
+ let paid = 0;
+ const p = await selectedPage(application, {
+  showModal: options => options.success({ confirm: true }),
+  requestPayment: () => { paid++; },
+ });
+ await p.pay();
+ assert.equal(paid, 0);
+ assert.equal(p.data.canRetryPayment, false);
+ assert.match(p.data.paymentNotice, /过期/);
+});
+
 test('simulation payment parameters reject malformed P numbers rather than returning a different order',()=>{
  const {paymentParams}=require('../src/utils/payment');
  for(const prepay_id of ['SIMP0','SIMP1234','SIMP012345','SIMP12345suffix','SIMP12345678901234567890','SIMP1e19']){

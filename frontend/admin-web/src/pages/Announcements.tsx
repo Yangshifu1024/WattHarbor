@@ -1,6 +1,6 @@
 import { TABLE_PAGINATION } from '../utils/tablePagination';
 import { useEffect, useState } from 'react';
-import { Table, Space, Button, Modal, Form, Input, DatePicker, Select, message } from 'antd';
+import { App, Table, Space, Button, Modal, Form, Input, DatePicker, Select } from 'antd';
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { apiGet, apiPost } from '../api/client';
 import { LoadError } from '../components/LoadError';
@@ -8,6 +8,7 @@ import { LoadError } from '../components/LoadError';
 interface Announcement { id: number; title: string; content: string; scope: string; status: string; }
 
 export default function AnnouncementsPage() {
+  const { message } = App.useApp();
   const [data, setData] = useState<Announcement[]>([]);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState(false);

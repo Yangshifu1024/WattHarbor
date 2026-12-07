@@ -130,7 +130,7 @@ function createHarness({ postImpl, meResult = { admin_user_id: 1, username: 'adm
     Tag: 'Tag',
     Input: Object.assign(() => {}, { Password: 'Input.Password' }),
     Typography: { Text: 'Text', Paragraph: 'Paragraph' },
-    message: { success: (m) => messages.success.push(m), error: (m) => messages.error.push(m) },
+    App: { useApp: () => ({ message: { success: (m) => messages.success.push(m), error: (m) => messages.error.push(m) } }) },
     Form: FormComponent,
   };
 
