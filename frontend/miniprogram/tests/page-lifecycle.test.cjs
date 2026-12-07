@@ -14,7 +14,7 @@ function setup(kind, { autoConfirm = true } = {}) {
     if (url.endsWith('/history')) return Promise.resolve({ items: [] });
     return Promise.resolve({ order_no: 'C-1', status: 'completed', total_cents: 100, feedback_submitted: false });
   } };
-  const paths = { invoice: 'pages/invoice/apply.js', phone: 'pages/profile/phone.js', cards: 'pages/wallet/cards.js', feedback: 'pages/charge/detail.js' };
+  const paths = { invoice: 'pages/invoice/apply.js', phone: 'pages/profile/phone.js', cards: 'pages/wallet/cards.js', feedback: 'pages/charge/detail.js', fault: 'pages/dev/fault.js' };
   const filename = controllerPath(paths[kind]); let definition;
   vm.runInNewContext(controllerSource(filename), {
     getApp: () => app, Page: value => definition = value, require: createRequire(filename),
@@ -28,22 +28,26 @@ function setup(kind, { autoConfirm = true } = {}) {
     if (kind === 'phone') page.setData({ phone: '13800000001' });
     if (kind === 'cards') page.setData({ cards: [{ card_no: '123', status: 'active' }] });
     if (kind === 'feedback') page.setData({ order: { order_no: 'C-1', status: 'completed' }, feedbackContent: '已完成充电' });
+    if (kind === 'fault') { page._deviceId = 'DEV_01'; page.setData({ description: '插座松动' }); }
   }
   function submit() {
     if (kind === 'invoice') return page.submit();
     if (kind === 'phone') return page.bindDevelopment();
     if (kind === 'cards') return page.change({ currentTarget: { dataset: { card: '123', status: 'lost' } } });
+    if (kind === 'fault') return page.submit();
     return page.submitFeedback();
   }
-  const success = { invoice_no: 'INV-1', bound: true, unbound: true, submitted: true };
-  return { page, app, requests, dialogs, navigations, prepare, submit, success, field: kind === 'invoice' ? 'submitting' : kind === 'feedback' ? 'feedbackBusy' : 'busy', get writes() { return writes; } };
+  const success = kind === 'fault'
+    ? { id: '8996759476100806145', status: 'open' }
+    : { invoice_no: 'INV-1', bound: true, unbound: true, submitted: true };
+  return { page, app, requests, dialogs, navigations, prepare, submit, success, field: kind === 'invoice' || kind === 'fault' ? 'submitting' : kind === 'feedback' ? 'feedbackBusy' : 'busy', get writes() { return writes; } };
 }
 async function started(f) {
   f.prepare(); const pending = f.submit(); await Promise.resolve();
   assert.equal(f.requests.length, 1);
   return { pending };
 }
-for (const kind of ['invoice', 'phone', 'cards', 'feedback']) {
+for (const kind of ['invoice', 'phone', 'cards', 'feedback', 'fault']) {
   for (const outcome of ['success', 'failure']) test(`${kind}: 请求在隐藏时${outcome}后解除忙碌，返回可操作`, async () => {
     const f = setup(kind), { pending } = await started(f);
     f.page.onHide();

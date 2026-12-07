@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { App, Button, Form, Input, Modal, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
-import { apiGet, apiPost } from '../api/client';
+import { adminSession, apiGet, apiPost } from '../api/client';
+import { holdsPermission, readAdminPermissions } from '../utils/adminPermissions';
 import Refunds from './Refunds';
 import MeterReviews from './MeterReviews';
 import WalletRisks from './WalletRisks';
@@ -42,7 +43,10 @@ export default function BillingPage() {
   const [selected, setSelected] = useState<Invoice | null>(null);
   const [decision, setDecision] = useState<'approve' | 'reject' | null>(null);
   const [saving, setSaving] = useState(false);
+  const [tab, setTab] = useState('');
   const [form] = Form.useForm();
+  const decisionEpoch = useRef<string | null>(null);
+  const submitting = useRef(false);
   let currentRole = '';
   let currentAdminId = '';
   try { const profile = JSON.parse(localStorage.getItem('cp_admin') || 'null'); currentAdminId = String(profile?.admin_user_id || ''); currentRole = profile?.role || ''; } catch { currentAdminId = ''; }
@@ -60,21 +64,53 @@ export default function BillingPage() {
     }
   };
 
+  const permissions = readAdminPermissions();
+  const canReadFinance = holdsPermission(permissions, 'finance.read');
+  const canReviewWallet = holdsPermission(permissions, 'finance.wallet_risk.review');
+  const canReadRefunds = holdsPermission(permissions, 'finance.refund.read');
+  const activeTab = (
+    (tab === 'wallet-risks' && canReviewWallet)
+    || (tab === 'refunds' && canReadRefunds)
+    || ((tab === 'meter-reviews' || tab === 'invoices') && canReadFinance)
+  ) ? tab
+    : canReviewWallet ? 'wallet-risks'
+    : canReadRefunds ? 'refunds'
+    : canReadFinance ? 'meter-reviews'
+    : '';
+
   useEffect(() => {
+    // 发票列表要求 finance.read。只在打开发票页签时请求，避免进入财务页就拉取无关队列。
+    if (activeTab !== 'invoices' || !holdsPermission(readAdminPermissions(), 'finance.read')) return;
     void loadInvoices();
-  }, []);
+  }, [activeTab]);
 
   const openDecision = (invoice: Invoice, next: 'approve' | 'reject') => {
+    decisionEpoch.current = adminSession.epoch();
     setSelected(invoice);
     setDecision(next);
     form.resetFields();
     if (next === 'approve' && invoice.invoice_url) form.setFieldsValue({ invoice_url: invoice.invoice_url });
   };
 
+  const closeDecision = () => {
+    if (submitting.current) return;
+    setSelected(null);
+    setDecision(null);
+  };
+
   const submitDecision = async () => {
-    if (!selected || !decision || saving) return;
+    if (!selected || !decision || submitting.current) return;
+    if (decisionEpoch.current !== adminSession.epoch()) {
+      message.error('登录账号已变化，请重新打开记录');
+      return;
+    }
+    submitting.current = true;
     try {
       const values = await form.validateFields();
+      if (decisionEpoch.current !== adminSession.epoch()) {
+        message.error('登录账号已变化，请重新打开记录');
+        return;
+      }
       setSaving(true);
       let result: { review_status?: string } | null = null;
       if (decision === 'approve') {
@@ -85,23 +121,24 @@ export default function BillingPage() {
       if (decision === 'approve') {
         message.success(result?.review_status === 'awaiting_second' ? '首次审核已保存，等待另一名财务复核' : '第二人复核完成，发票已登记开具');
       } else message.success('已拒绝发票申请');
+      if (decisionEpoch.current !== adminSession.epoch()) return;
       setSelected(null);
       setDecision(null);
       await loadInvoices();
     } catch (error: any) {
+      if (decisionEpoch.current !== adminSession.epoch()) return;
       if (!error?.errorFields) message.error(error?.message || '审核失败');
     } finally {
+      submitting.current = false;
       setSaving(false);
     }
   };
 
-  return (
-    <div className="page-container">
-      <Tabs items={[
-        { key: 'wallet-risks', label: '钱包风控审核', children: <WalletRisks /> },
-        { key: 'refunds', label: '退款审核', children: <Refunds /> },
-        { key: 'meter-reviews', label: '计量核实', children: <MeterReviews /> },
-        {
+  const tabs = [
+    ...(canReviewWallet ? [{ key: 'wallet-risks', label: '钱包风控审核', children: <WalletRisks /> }] : []),
+    ...(canReadRefunds ? [{ key: 'refunds', label: '退款审核', children: <Refunds /> }] : []),
+    ...(canReadFinance ? [{ key: 'meter-reviews', label: '计量核实', children: <MeterReviews /> }] : []),
+    ...(canReadFinance ? [{
           key: 'invoices', label: '发票审核', children: (
             <>
               <Space style={{ marginBottom: 12 }}>
@@ -129,14 +166,24 @@ export default function BillingPage() {
               ]} />
             </>
           ),
-        },
-      ]} />
+        }] : []),
+  ];
+
+  return (
+    <div className="page-container">
+      {tabs.length === 0
+        ? <Typography.Text type="secondary">当前账号没有财务队列的查看权限。</Typography.Text>
+        : <Tabs activeKey={activeTab} onChange={setTab} destroyOnHidden items={tabs} />}
       <Modal
         title={decision === 'approve' ? (selected?.queue_review_status === 'awaiting_second' ? '第二人复核' : '发票首次审核') : '拒绝发票申请'}
         open={!!selected && !!decision}
-        onCancel={() => { setSelected(null); setDecision(null); }}
+        onCancel={closeDecision}
         onOk={() => void submitDecision()}
         confirmLoading={saving}
+        closable={!saving}
+        maskClosable={!saving}
+        keyboard={!saving}
+        cancelButtonProps={{ disabled: saving }}
         destroyOnHidden
       >
         {selected && <div style={{ marginBottom: 16 }}>

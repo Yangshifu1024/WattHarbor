@@ -3,6 +3,8 @@ import { App, Tabs, Table, Typography, Tag, Space, Button, Modal, Form, Input, I
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
 import { apiGet, apiPost, apiPut } from '../api/client';
+import { isClientError } from '../api/errorMessage';
+import { holdsPermission, readAdminPermissions } from '../utils/adminPermissions';
 import { LoadError } from '../components/LoadError';
 import { TABLE_PAGINATION, useTablePagination } from '../utils/tablePagination';
 import { isChargeUserID } from '../utils/chargeUserID';
@@ -10,8 +12,19 @@ import { isChargeUserID } from '../utils/chargeUserID';
 const { Title } = Typography;
 
 interface Coupon { id: number; name: string; discount_type: string;
-  discount_value_cents?: number; discount_percent?: number;
+  discount_value_cents?: number; discount_percent?: number; free_minutes?: number;
   min_charge_cents: number; total_quota: number; per_user_quota: number; status: string; }
+
+/** formatCouponBenefit 把券模板的优惠参数显示成可读文本。
+ * 入参 row 为列表行。time_free 使用 free_minutes，单位为分钟；满减使用分；百分比使用百分数。
+ * 当前券型对应字段缺失时返回破折号，不用另一种券型的数值冒充。
+ */
+function formatCouponBenefit(row: Coupon): string {
+  if (row.discount_type === 'time_free') return row.free_minutes != null ? `${row.free_minutes} 分钟` : '—';
+  if (row.discount_value_cents != null) return `${row.discount_value_cents} 分`;
+  if (row.discount_percent != null) return `${row.discount_percent}%`;
+  return '—';
+}
 
 export default function CouponsPage() {
   const { message } = App.useApp();
@@ -28,15 +41,32 @@ export default function CouponsPage() {
   const [grantForm] = Form.useForm<{ user_id: string }>();
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editForm] = Form.useForm();
+  const permissions = readAdminPermissions();
+  const canReadCoupons = holdsPermission(permissions, 'coupon.read');
+  const canReadActivities = holdsPermission(permissions, 'coupon.activity.read');
+  const [tab, setTab] = useState('');
+  const activeTab = (tab === 'coupons' && canReadCoupons) || (tab === 'activities' && canReadActivities)
+    ? tab
+    : canReadCoupons ? 'coupons' : canReadActivities ? 'activities' : '';
+  const discountType = Form.useWatch('discount_type', form);
+  const grantLock = useRef(false);
+  const grantCouponRef = useRef<Coupon | null>(null);
+  const [granting, setGranting] = useState(false);
+  const statsGeneration = useRef(0);
+  grantCouponRef.current = grantCoupon;
 
   const load = async () => {
+    if (!holdsPermission(readAdminPermissions(), 'coupon.read')) return;
     setLoading(true);
     setLoadError(null);
     try { setData((await apiGet<{ items: Coupon[] }>('/api/v1/admin/coupons')).items || []); }
     catch (error: any) { setLoadError(error?.message || '优惠券读取失败'); } finally { setLoading(false); }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    if (activeTab !== 'coupons') return;
+    void load();
+  }, [activeTab]);
 
   const onCreate = async () => {
     try {
@@ -51,15 +81,31 @@ export default function CouponsPage() {
   };
 
   const onGrant = async () => {
+    const coupon = grantCouponRef.current;
+    if (grantLock.current || !coupon) return;
+    // 锁在第一次 await 之前占用，连点不会各生成一个请求编号。
+    grantLock.current = true;
+    let storageKey = '';
     try {
       const values = await grantForm.validateFields();
-      const storageKey = `cp_coupon_grant:${grantCoupon!.id}:${values.user_id}`;
+      if (grantCouponRef.current?.id !== coupon.id) return;
+      setGranting(true);
+      storageKey = `cp_coupon_grant:${coupon.id}:${values.user_id}`;
       const requestId = localStorage.getItem(storageKey) || crypto.randomUUID();
       localStorage.setItem(storageKey, requestId);
-      await apiPost(`/api/v1/admin/coupons/${grantCoupon!.id}/grants`, { request_id: requestId, user_id: values.user_id });
+      await apiPost(`/api/v1/admin/coupons/${coupon.id}/grants`, { request_id: requestId, user_id: values.user_id });
       localStorage.removeItem(storageKey);
-      message.success('优惠券已发放'); setGrantCoupon(null); grantForm.resetFields(); load();
-    } catch (error: any) { if (error?.errorFields) return; message.error(error?.message || '发券失败；可用相同请求重试'); }
+      message.success('优惠券已发放'); setGrantCoupon(null); grantForm.resetFields(); void load();
+    } catch (error: any) {
+      if (error?.errorFields) return;
+      // 4xx 表示服务端已拒绝且发放事务未提交。保留该幂等键只会重复同一次失败。
+      const rejected = isClientError(error);
+      if (storageKey && rejected) localStorage.removeItem(storageKey);
+      message.error(error?.message || (rejected ? '发券失败' : '发券失败；网络结果未确认，请保持此窗口用相同请求重试'));
+    } finally {
+      grantLock.current = false;
+      setGranting(false);
+    }
   };
 
   const onUpdate = async () => {
@@ -71,16 +117,26 @@ export default function CouponsPage() {
   };
 
   const showStats = async (coupon: Coupon) => {
-    setStatsError(null);
+    const current = ++statsGeneration.current;
     setStatsTarget(coupon);
-    try { setCouponStats(await apiGet(`/api/v1/admin/coupons/${coupon.id}/stats`)); }
-    catch (error: any) { setStatsError(error?.message || '统计读取失败'); }
+    setCouponStats(null);
+    setStatsError(null);
+    try {
+      const stats = await apiGet(`/api/v1/admin/coupons/${coupon.id}/stats`);
+      if (current !== statsGeneration.current) return;
+      setCouponStats(stats);
+    } catch (error: any) {
+      if (current !== statsGeneration.current) return;
+      setStatsError(error?.message || '统计读取失败');
+    }
   };
 
   return (
     <div className="page-container">
-      <Tabs items={[
-        { key: 'coupons', label: '优惠券', children: (
+      {!canReadCoupons && !canReadActivities
+        ? <Typography.Text type="secondary">当前账号没有优惠券或活动规则的查看权限。</Typography.Text>
+        : <Tabs activeKey={activeTab} onChange={setTab} destroyOnHidden items={[
+        ...(canReadCoupons ? [{ key: 'coupons', label: '优惠券', children: (
       <>
       <Space style={{ marginBottom: 12 }}>
         <Button icon={<ReloadOutlined />} onClick={load}>刷新</Button>
@@ -91,8 +147,7 @@ export default function CouponsPage() {
         columns={[
           { title: '名称', dataIndex: 'name' },
           { title: '类型', dataIndex: 'discount_type', width: 100 },
-          { title: '优惠', dataIndex: 'discount_value_cents',
-            render: (v: number | undefined, r: Coupon) => v != null ? `${v} 分` : (r.discount_percent != null ? `${r.discount_percent}%` : '-') },
+          { title: '优惠', key: 'benefit', render: (_: unknown, row: Coupon) => formatCouponBenefit(row) },
           { title: '门槛', dataIndex: 'min_charge_cents', width: 100,
             render: (v: number) => `${v / 100} 元` },
           { title: '额度', key: 'quota', width: 120, render: (_: unknown, r: Coupon) => `${r.total_quota || '不限'} / 每人 ${r.per_user_quota}` },
@@ -107,26 +162,26 @@ export default function CouponsPage() {
       />
       <Modal title="新建优惠券" open={open} onCancel={() => setOpen(false)} onOk={onCreate}>
         <Form name="coupon_create" form={form} layout="vertical">
-          <Form.Item name="name" label="名称" rules={[{ required: true }]}><Input /></Form.Item>
-          <Form.Item name="discount_type" label="类型" rules={[{ required: true }]}>
+          <Form.Item name="name" label="名称" rules={[{ required: true, whitespace: true, max: 128, message: '请填写不超过 128 字的名称' }]}><Input maxLength={128} /></Form.Item>
+          <Form.Item name="discount_type" label="类型" rules={[{ required: true, message: '请选择优惠类型' }]}>
             <Select options={[
               { value: 'amount', label: '满减' },
               { value: 'percentage', label: '百分比折扣' },
               { value: 'time_free', label: '免费时长' },
             ]} />
           </Form.Item>
-          <Form.Item name="discount_value_cents" label="满减值(分)"><InputNumber style={{ width: '100%' }} /></Form.Item>
-          <Form.Item name="discount_percent" label="折扣百分比"><InputNumber style={{ width: '100%' }} step="0.1" /></Form.Item>
-          <Form.Item name="free_minutes" label="免费时长（分钟，仅免费时长类型）"><InputNumber min={1} max={1440} precision={0} /></Form.Item>
-          <Form.Item name="min_charge_cents" label="最低消费(分)" initialValue={0}><InputNumber style={{ width: '100%' }} /></Form.Item>
-          <Form.Item name="valid_hours" label="有效小时" initialValue={24}><InputNumber style={{ width: '100%' }} /></Form.Item>
-          <Form.Item name="total_quota" label="总发放量（0 表示不限）" initialValue={0}><InputNumber min={0} style={{ width: '100%' }} /></Form.Item>
-          <Form.Item name="per_user_quota" label="每位用户最多领取" initialValue={1}><InputNumber min={1} style={{ width: '100%' }} /></Form.Item>
+          {discountType === 'amount' && <Form.Item name="discount_value_cents" label="满减值（分）" rules={[{ required: true, type: 'number', min: 1, message: '满减分值须为大于 0 的整数分' }]}><InputNumber min={1} precision={0} style={{ width: '100%' }} /></Form.Item>}
+          {discountType === 'percentage' && <Form.Item name="discount_percent" label="折扣百分比" rules={[{ required: true, type: 'number', min: 0.01, max: 99.99, message: '折扣须大于 0 且小于 100，最多两位小数' }]}><InputNumber min={0.01} max={99.99} precision={2} step={0.1} style={{ width: '100%' }} /></Form.Item>}
+          {discountType === 'time_free' && <Form.Item name="free_minutes" label="免费时长（分钟）" rules={[{ required: true, type: 'number', min: 1, max: 1440, message: '免费时长为 1–1440 的整数分钟' }]}><InputNumber min={1} max={1440} precision={0} style={{ width: '100%' }} /></Form.Item>}
+          <Form.Item name="min_charge_cents" label="最低消费（分）" initialValue={0} rules={[{ required: true, type: 'number', min: 0, message: '最低消费须为不小于 0 的整数分' }]}><InputNumber min={0} precision={0} style={{ width: '100%' }} /></Form.Item>
+          <Form.Item name="valid_hours" label="有效小时" initialValue={24} rules={[{ required: true, type: 'number', min: 1, max: 87600, message: '有效小时为 1–87600 的整数' }]}><InputNumber min={1} max={87600} precision={0} style={{ width: '100%' }} /></Form.Item>
+          <Form.Item name="total_quota" label="总发放量（0 表示不限）" initialValue={0} rules={[{ required: true, type: 'number', min: 0, message: '总发放量须为不小于 0 的整数' }]}><InputNumber min={0} precision={0} style={{ width: '100%' }} /></Form.Item>
+          <Form.Item name="per_user_quota" label="每位用户最多领取" initialValue={1} rules={[{ required: true, type: 'number', min: 1, message: '每人额度至少为 1' }]}><InputNumber min={1} precision={0} style={{ width: '100%' }} /></Form.Item>
           <Form.Item name="start_at" label="开始时间（可选，ISO 8601）"><Input placeholder="2026-10-01T00:00:00Z" /></Form.Item>
           <Form.Item name="end_at" label="结束时间（可选，ISO 8601）"><Input placeholder="2026-12-31T23:59:59Z" /></Form.Item>
         </Form>
       </Modal>
-      <Modal title={`发放优惠券${grantCoupon ? `：${grantCoupon.name}` : ''}`} open={!!grantCoupon} onCancel={() => { setGrantCoupon(null); grantForm.resetFields(); }} onOk={onGrant}>
+      <Modal title={`发放优惠券${grantCoupon ? `：${grantCoupon.name}` : ''}`} open={!!grantCoupon} confirmLoading={granting} closable={!granting} maskClosable={!granting} keyboard={!granting} cancelButtonProps={{ disabled: granting }} onCancel={() => { if (grantLock.current) return; setGrantCoupon(null); grantForm.resetFields(); }} onOk={() => void onGrant()}>
         <Form name="coupon_grant" form={grantForm} layout="vertical">
           <Form.Item name="user_id" label="用户编号" normalize={(value: string) => value.trim()}
             rules={[{ required: true, message: '请输入用户编号' }, { validator: (_: unknown, value?: string) =>
@@ -142,8 +197,9 @@ export default function CouponsPage() {
           <Form.Item name="status" label="状态" rules={[{ required: true }]}><Select options={[{ value: 'active', label: '启用' }, { value: 'disabled', label: '停用' }]} /></Form.Item>
         </Form>
       </Modal>
-      <Modal title="优惠券发放统计" open={couponStats !== null || statsError !== null} onCancel={() => { setCouponStats(null); setStatsError(null); setStatsTarget(null); }} footer={null}>
+      <Modal title="优惠券发放统计" open={statsTarget !== null} onCancel={() => { statsGeneration.current += 1; setCouponStats(null); setStatsError(null); setStatsTarget(null); }} footer={null}>
         {statsError && <LoadError title="发放统计加载失败" detail={statsError} onRetry={() => statsTarget && void showStats(statsTarget)} />}
+        {!statsError && !couponStats && statsTarget && <Typography.Text>正在读取…</Typography.Text>}
         {couponStats && <Space direction="vertical">
           <Typography.Text>总额度：{couponStats.total_quota || '不限'}</Typography.Text>
           <Typography.Text>已发放：{couponStats.granted_count}</Typography.Text>
@@ -154,9 +210,9 @@ export default function CouponsPage() {
         </Space>}
       </Modal>
       </>
-        ) },
-        { key: 'activities', label: '活动规则', children: <ActivityRules coupons={data} reloadCoupons={load} /> },
-      ]} />
+        ) }] : []),
+        ...(canReadActivities ? [{ key: 'activities', label: '活动规则', children: <ActivityRules coupons={data} reloadCoupons={load} /> }] : []),
+      ]} />}
     </div>
   );
 }

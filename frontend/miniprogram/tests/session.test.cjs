@@ -48,6 +48,32 @@ test('business errors do not refresh and logout waits for refresh before revokin
   const refresh=app.refreshSession(); const logout=app.logout();
   release(); await refresh; await logout;
   assert.equal(revoked,'Bearer new-refresh'); assert.equal(app.globalData.token,'');
+  assert.equal(app._generation,1); assert.equal(app._loggingOut,false);
+});
+
+test('logout clears the local session when revoke is rejected or the network fails',async()=>{
+  const failures=[
+    request=>reject(request,401),
+    request=>request.fail({errMsg:'request:fail timeout'}),
+  ];
+  for(const fail of failures){
+    const {app,storage}=setup(request=>{
+      if(request.url.endsWith('/auth/logout'))fail(request);
+      else ok(request,{token:'new-access',refresh_token:'new-refresh'});
+    });
+    app.globalData.userInfo={user_id:'7'};
+    storage.set('cp_user',{user_id:'7'});
+    const generation=app._generation;
+    await app.logout();
+    assert.equal(app._generation,generation+1);
+    assert.equal(app._loggingOut,false);
+    assert.equal(app.globalData.token,'');
+    assert.equal(app.globalData.refreshToken,'');
+    assert.equal(app.globalData.userInfo,null);
+    assert.equal(storage.has('cp_token'),false);
+    assert.equal(storage.has('cp_refresh_token'),false);
+    assert.equal(storage.has('cp_user'),false);
+  }
 });
 
 test('login preserves legacy and full Snowflake user IDs as decimal strings',async()=>{

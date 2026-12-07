@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Table, Typography, Tag, Space, Button, Input, Select, DatePicker, Drawer, Descriptions } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { apiGet } from '../api/client';
+import { isAbortError } from '../api/errorMessage';
 import { LoadError } from '../components/LoadError';
 import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
 
@@ -22,6 +23,9 @@ interface AuditRow {
   created_at: string;
 }
 
+/** 操作人关键字提交前的等待。与页码重置放在同一次更新里，避免旧页码的响应覆盖新条件。 */
+const ACTOR_SEARCH_DELAY_MS = 300;
+
 // 审计日志记录资金、优惠券、设备和权限变更；查看日志与执行变更使用不同权限。
 export default function AuditLogsPage() {
   const [rows, setRows] = useState<AuditRow[]>([]);
@@ -31,11 +35,29 @@ export default function AuditLogsPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [module, setModule] = useState('');
+  const [actorInput, setActorInput] = useState('');
   const [actor, setActor] = useState('');
   const [range, setRange] = useState<[any, any] | null>(null);
   const [detail, setDetail] = useState<AuditRow | null>(null);
+  const [reload, setReload] = useState(0);
+  const actorQuery = useRef('');
 
-  const load = useCallback(async () => {
+  const commitActor = (raw: string) => {
+    const next = raw.trim();
+    if (actorQuery.current === next) return;
+    actorQuery.current = next;
+    setActor(next);
+    setPage(1);
+  };
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => commitActor(actorInput), ACTOR_SEARCH_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [actorInput]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
     setLoading(true);
     setError('');
     const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
@@ -45,18 +67,24 @@ export default function AuditLogsPage() {
       params.set('from', range[0].toISOString());
       params.set('to', range[1].toISOString());
     }
-    try {
-      const data = await apiGet<{ items: AuditRow[]; total: number }>(`/api/v1/admin/audit-logs?${params}`);
-      setRows(data.items || []);
-      setTotal(data.total || 0);
-    } catch (e: any) {
-      setError(e?.message || '审计日志读取失败');
-    } finally {
-      setLoading(false);
-    }
-  }, [page, pageSize, module, actor, range]);
-
-  useEffect(() => { void load(); }, [load]);
+    apiGet<{ items: AuditRow[]; total: number }>(`/api/v1/admin/audit-logs?${params}`, undefined, controller.signal)
+      .then((data) => {
+        if (!active) return;
+        setRows(data?.items || []);
+        setTotal(data?.total || 0);
+      })
+      .catch((cause: unknown) => {
+        if (!active || isAbortError(cause)) return;
+        setError(cause instanceof Error && cause.message ? cause.message : '审计日志读取失败');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [page, pageSize, module, actor, range, reload]);
 
   const renderJSON = (raw: string | null) => {
     if (!raw) return '—';
@@ -66,10 +94,10 @@ export default function AuditLogsPage() {
   return (
     <div className="page-container">
       <Space style={{ marginBottom: 12 }} wrap>
-        <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>刷新</Button>
+        <Button icon={<ReloadOutlined />} onClick={() => setReload((value) => value + 1)} loading={loading}>刷新</Button>
         <Input aria-label="操作人" placeholder="按操作人筛选" style={{ width: 200 }} maxLength={64}
-          value={actor} onChange={e => setActor(e.target.value)}
-          onPressEnter={() => { setPage(1); void load(); }} allowClear />
+          value={actorInput} onChange={(e) => setActorInput(e.target.value)}
+          onPressEnter={() => commitActor(actorInput)} allowClear />
         <Select aria-label="模块" placeholder="全部模块" style={{ width: 160 }} value={module || undefined}
           onChange={v => { setModule(v || ''); setPage(1); }}
           options={['auth', 'coupon', 'coupon_activity', 'station', 'device', 'admin_user', 'refund',
@@ -77,7 +105,7 @@ export default function AuditLogsPage() {
             .map(v => ({ value: v, label: v }))} allowClear />
         <DatePicker.RangePicker onChange={v => { setRange(v as any); setPage(1); }} />
       </Space>
-      {error && <LoadError title="审计日志加载失败" detail={error} onRetry={() => void load()} />}
+      {error && <LoadError title="审计日志加载失败" detail={error} onRetry={() => setReload((value) => value + 1)} />}
       <Paragraph type="secondary">
         记录只追加不可修改。退款、发票复核、钱包风险审核等资金与风控操作，以及账号权限变更，均在此留痕，可按操作前后快照核对。
       </Paragraph>

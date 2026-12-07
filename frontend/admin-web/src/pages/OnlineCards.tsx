@@ -11,71 +11,85 @@ const labels: Record<string, string> = {
   disabled: '禁用',
   unbound: '已解绑',
 };
+
 export default function OnlineCards() {
   const { message } = App.useApp();
-  const [rows, setRows] = useState<Card[]>([]),
-    [permissions, setPermissions] = useState<string[]>([]),
-    [error, setError] = useState(''),
-    [busy, setBusy] = useState(false),
-    [open, setOpen] = useState(false),
-    [selected, setSelected] = useState<Card>();
+  const [rows, setRows] = useState<Card[]>([]);
+  const [permissions, setPermissions] = useState<string[]>([]);
+  const [error, setError] = useState('');
+  const [formError, setFormError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [selected, setSelected] = useState<Card>();
   const [form] = Form.useForm<{
     card_no?: string;
     user_id?: string;
     status?: string;
     reason: string;
   }>();
-  const generation = useRef(0),
-    session = useRef<string | null>(null);
+  const generation = useRef(0);
+  const session = useRef<string | null>(null);
+  // busy 要等下一次渲染才挡住按钮。flight 在进入保存时同步占用，避免连点发出两次写入。
+  const flight = useRef(false);
+
   async function load() {
     const current = ++generation.current;
     try {
-      const d = await apiGet<{ items: Card[]; permissions: string[] }>(
+      const data = await apiGet<{ items: Card[]; permissions: string[] }>(
         '/api/v1/admin/online-cards',
       );
       if (current === generation.current) {
-        setRows(d.items);
-        setPermissions(d.permissions);
+        setRows(data.items);
+        setPermissions(data.permissions);
         setError('');
       }
-    } catch (e: any) {
-      if (current === generation.current) setError(e.message);
+    } catch (cause: any) {
+      if (current === generation.current) setError(cause.message);
     }
   }
+
   useEffect(() => {
     void load();
     return () => {
       generation.current++;
     };
   }, []);
+
   function edit(card?: Card) {
     setSelected(card);
     session.current = adminSession.epoch();
+    setFormError('');
     form.resetFields();
     form.setFieldsValue(card ? { status: card.status } : {});
     setOpen(true);
   }
+
   async function save() {
-    if (busy) return;
+    if (flight.current) return;
+    flight.current = true;
+    setBusy(true);
+    setFormError('');
     try {
-      const v = await form.validateFields();
+      const values = await form.validateFields();
       if (session.current !== adminSession.epoch()) throw new Error('账号已变化，请重新打开');
-      setBusy(true);
       await apiPost(
         selected
           ? `/api/v1/admin/online-cards/${selected.id}/status`
           : '/api/v1/admin/online-cards/bind',
-        v,
+        values,
       );
       message.success('卡信息已保存');
       setOpen(false);
       await load();
-    } catch (e: any) {
-      if (!e.errorFields) setError(e.message);
+    } catch (cause: any) {
+      // 校验失败留在表单上。保存失败写在弹窗内，避免被遮罩挡住。
+      if (!cause?.errorFields) setFormError(cause?.message || '保存失败');
     } finally {
+      flight.current = false;
       setBusy(false);
     }
   }
+
   return (
     <div className="page-container">
       <Alert
@@ -99,12 +113,12 @@ export default function OnlineCards() {
         columns={[
           { title: '卡号', dataIndex: 'card_no' },
           { title: '用户 ID', dataIndex: 'user_id' },
-          { title: '状态', render: (_, r) => <Tag>{labels[r.status]}</Tag> },
+          { title: '状态', render: (_: unknown, row: Card) => <Tag>{labels[row.status]}</Tag> },
           {
             title: '操作',
-            render: (_, r) =>
-              permissions.includes('online_card.manage') && r.status !== 'unbound' ? (
-                <Button onClick={() => edit(r)}>修改状态</Button>
+            render: (_: unknown, row: Card) =>
+              permissions.includes('online_card.manage') && row.status !== 'unbound' ? (
+                <Button onClick={() => edit(row)}>修改状态</Button>
               ) : null,
           },
         ]}
@@ -115,9 +129,16 @@ export default function OnlineCards() {
         confirmLoading={busy}
         onOk={() => void save()}
         onCancel={() => {
-          if (!busy) setOpen(false);
+          if (!flight.current) setOpen(false);
         }}
+        closable={!busy}
+        maskClosable={!busy}
+        keyboard={!busy}
+        cancelButtonProps={{ disabled: busy }}
       >
+        {formError && (
+          <Alert type="error" showIcon message={formError} style={{ marginBottom: 12 }} />
+        )}
         <Form form={form} layout="vertical">
           {selected ? (
             <>

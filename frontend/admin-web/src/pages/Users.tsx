@@ -48,8 +48,9 @@ export default function UsersPage() {
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<AdminUser | null>(null);
   const [resetting, setResetting] = useState<AdminUser | null>(null);
-  const [mfa, setMfa] = useState<{ user: AdminUser; secret: string; uri: string; code: string } | null>(null);
+  const [mfa, setMfa] = useState<{ user: AdminUser; secret: string; uri: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [rowBusy, setRowBusy] = useState<{ id: number; action: 'unlock' | 'mfa' | 'disable' } | null>(null);
   const [createForm] = Form.useForm();
   const [editForm] = Form.useForm();
   const [resetForm] = Form.useForm();
@@ -87,9 +88,10 @@ export default function UsersPage() {
   useEffect(() => { void loadRoles(); }, [loadRoles]);
 
   const create = async () => {
-    const values = await createForm.validateFields();
-    setSaving(true);
+    if (saving || rowBusy) return;
     try {
+      const values = await createForm.validateFields();
+      setSaving(true);
       await apiPost('/api/v1/admin/admin-users', values);
       message.success('账号已创建');
       setCreating(false);
@@ -103,10 +105,10 @@ export default function UsersPage() {
   };
 
   const update = async () => {
-    if (!editing) return;
-    const values = await editForm.validateFields();
-    setSaving(true);
+    if (!editing || saving || rowBusy) return;
     try {
+      const values = await editForm.validateFields();
+      setSaving(true);
       const result = await apiPut<{ sessions_revoked: boolean }>(`/api/v1/admin/admin-users/${editing.id}`, values);
       message.success(result.sessions_revoked ? '账号已更新，原有会话已失效' : '账号已更新');
       setEditing(null);
@@ -133,7 +135,8 @@ export default function UsersPage() {
   };
 
   const unlock = async (row: AdminUser) => {
-    setSaving(true);
+    if (saving || rowBusy) return;
+    setRowBusy({ id: row.id, action: 'unlock' });
     try {
       await apiPost(`/api/v1/admin/admin-users/${row.id}/unlock`, {});
       message.success('账号已解锁');
@@ -141,15 +144,15 @@ export default function UsersPage() {
     } catch (e: any) {
       message.error(e?.message || '解锁失败');
     } finally {
-      setSaving(false);
+      setRowBusy(null);
     }
   };
 
   const resetPassword = async () => {
-    if (!resetting) return;
-    const values = await resetForm.validateFields();
-    setSaving(true);
+    if (!resetting || saving || rowBusy) return;
     try {
+      const values = await resetForm.validateFields();
+      setSaving(true);
       await apiPost(`/api/v1/admin/admin-users/${resetting.id}/reset-password`, { new_password: values.new_password });
       message.success('密码已重置，该账号所有会话已失效');
       setResetting(null);
@@ -162,25 +165,27 @@ export default function UsersPage() {
     }
   };
 
+  // 服务端可能随登记结果返回当前验证码。确认框不能预填它，否则第二步不能证明操作者持有验证器。
   const enrolMFA = async (row: AdminUser) => {
-    setSaving(true);
+    if (saving || rowBusy) return;
+    setRowBusy({ id: row.id, action: 'mfa' });
     try {
-      const result = await apiPost<{ secret: string; otpauth_uri: string; code: string }>(`/api/v1/admin/admin-users/${row.id}/mfa`, { action: 'enrol' });
-      setMfa({ user: row, secret: result.secret, uri: result.otpauth_uri, code: result.code });
+      const result = await apiPost<{ secret: string; otpauth_uri: string }>(`/api/v1/admin/admin-users/${row.id}/mfa`, { action: 'enrol' });
+      setMfa({ user: row, secret: result.secret, uri: result.otpauth_uri });
       mfaForm.resetFields();
-      mfaForm.setFieldsValue({ secret: result.secret, code: result.code });
+      mfaForm.setFieldsValue({ secret: result.secret });
     } catch (e: any) {
       message.error(e?.message || '生成密钥失败');
     } finally {
-      setSaving(false);
+      setRowBusy(null);
     }
   };
 
   const confirmMFA = async () => {
-    if (!mfa) return;
-    const values = await mfaForm.validateFields();
-    setSaving(true);
+    if (!mfa || saving || rowBusy) return;
     try {
+      const values = await mfaForm.validateFields();
+      setSaving(true);
       await apiPost(`/api/v1/admin/admin-users/${mfa.user.id}/mfa`, { action: 'confirm', secret: values.secret, code: values.code });
       message.success('双因素认证已启用');
       setMfa(null);
@@ -193,7 +198,8 @@ export default function UsersPage() {
   };
 
   const disableMFA = async (row: AdminUser) => {
-    setSaving(true);
+    if (saving || rowBusy) return;
+    setRowBusy({ id: row.id, action: 'disable' });
     try {
       await apiPost(`/api/v1/admin/admin-users/${row.id}/mfa`, { action: 'disable' });
       message.success('双因素认证已关闭');
@@ -201,7 +207,7 @@ export default function UsersPage() {
     } catch (e: any) {
       message.error(e?.message || '关闭失败');
     } finally {
-      setSaving(false);
+      setRowBusy(null);
     }
   };
 
@@ -229,9 +235,9 @@ export default function UsersPage() {
               <Button type="link" onClick={() => { setEditing(row); editForm.setFieldsValue(row); }}>编辑</Button>
               <Button type="link" onClick={() => { setResetting(row); resetForm.resetFields(); }}>重置密码</Button>
               {row.status === 'locked'
-                ? <Button type="link" onClick={() => void unlock(row)} loading={saving}>解锁</Button>
-                : <Button type="link" icon={<KeyOutlined />} onClick={() => isSelf(row) ? navigate('/security') : void enrolMFA(row)} loading={saving}>MFA</Button>}
-              {row.mfa_enabled && <Button type="link" danger onClick={() => isSelf(row) ? navigate('/security') : void disableMFA(row)} loading={saving}>关闭 MFA</Button>}
+                ? <Button type="link" onClick={() => void unlock(row)} loading={rowBusy?.id === row.id && rowBusy.action === 'unlock'}>解锁</Button>
+                : <Button type="link" icon={<KeyOutlined />} onClick={() => isSelf(row) ? navigate('/security') : void enrolMFA(row)} loading={rowBusy?.id === row.id && rowBusy.action === 'mfa'}>MFA</Button>}
+              {row.mfa_enabled && <Button type="link" danger onClick={() => isSelf(row) ? navigate('/security') : void disableMFA(row)} loading={rowBusy?.id === row.id && rowBusy.action === 'disable'}>关闭 MFA</Button>}
               <Popconfirm title={`删除账号 ${row.username}？`} description="该账号将立即失效且无法登录。" onConfirm={() => void remove(row)}>
                 <Button type="link" danger>删除</Button>
               </Popconfirm>
@@ -294,7 +300,7 @@ export default function UsersPage() {
           </Form.Item>
           <Form.Item name="secret" label="提交的密钥" rules={[{ required: true }]}><Input /></Form.Item>
           <Form.Item name="code" label="验证器当前验证码" rules={[{ required: true }, { len: 6, message: '6 位数字' }]}>
-            <Input maxLength={6} placeholder={mfa?.code} />
+            <Input maxLength={6} placeholder="6 位数字" />
           </Form.Item>
         </Form>
       </Modal>

@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Input, Modal, Select, Table } from 'antd';
-import { apiGet, apiPost } from '../api/client';
+import { adminSession, apiGet, apiPost } from '../api/client';
 import { LoadError } from '../components/LoadError';
 import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
 import { refundRecordStatuses, refundRecordStatusLabel } from './orders/presentation';
@@ -46,8 +46,18 @@ export default function Refunds() {
   const [retryError, setRetryError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState('');
+  const [epoch, setEpoch] = useState<string | null>(null);
+  const flight = useRef(false);
+  function openAction(row: Refund, next: 'retry' | 'approve' | 'reject') {
+    setEpoch(adminSession.epoch());
+    setSelected(row);
+    setAction(next);
+    setReason('');
+    setRetryError('');
+    setNotice('');
+  }
   async function retry() {
-    if (!selected || submitting) return;
+    if (!selected || flight.current) return;
     if (!reason.trim()) {
       setRetryError(
         action === 'reject'
@@ -58,6 +68,11 @@ export default function Refunds() {
       );
       return;
     }
+    if (epoch !== adminSession.epoch()) {
+      setRetryError('登录账号已变化，请重新打开记录');
+      return;
+    }
+    flight.current = true;
     setSubmitting(true);
     setRetryError('');
     try {
@@ -65,6 +80,7 @@ export default function Refunds() {
         '/api/v1/admin/billing/refunds/' + encodeURIComponent(selected.refund_no) + '/' + action,
         action === 'approve' ? { approve_comment: reason.trim() } : { reason: reason.trim() },
       );
+      if (epoch !== adminSession.epoch()) return;
       setSelected(null);
       setNotice(
         action === 'reject'
@@ -77,8 +93,10 @@ export default function Refunds() {
       );
       setReload((v) => v + 1);
     } catch (e: unknown) {
+      if (epoch !== adminSession.epoch()) return;
       setRetryError(e instanceof Error ? e.message : '重试失败，请稍后再试');
     } finally {
+      flight.current = false;
       setSubmitting(false);
     }
   }
@@ -193,44 +211,15 @@ export default function Refunds() {
             render: (_, row) => (
               <>
                 {row.can_approve && (
-                  <Button
-                    onClick={() => {
-                      setSelected(row);
-                      setAction('approve');
-                      setReason('');
-                      setRetryError('');
-                      setNotice('');
-                    }}
-                  >
-                    审核通过
-                  </Button>
+                  <Button onClick={() => openAction(row, 'approve')}>审核通过</Button>
                 )}
                 {row.can_reject && (
-                  <Button
-                    danger
-                    onClick={() => {
-                      setSelected(row);
-                      setAction('reject');
-                      setReason('');
-                      setRetryError('');
-                      setNotice('');
-                    }}
-                  >
+                  <Button danger onClick={() => openAction(row, 'reject')}>
                     拒绝申请
                   </Button>
                 )}
                 {row.can_retry && (
-                  <Button
-                    onClick={() => {
-                      setSelected(row);
-                      setAction('retry');
-                      setReason('');
-                      setRetryError('');
-                      setNotice('');
-                    }}
-                  >
-                    重试任务
-                  </Button>
+                  <Button onClick={() => openAction(row, 'retry')}>重试任务</Button>
                 )}
                 {!row.can_approve && !row.can_retry && !row.can_reject && '—'}
               </>
@@ -257,12 +246,13 @@ export default function Refunds() {
         open={!!selected}
         onOk={retry}
         onCancel={() => {
-          if (!submitting) setSelected(null);
+          if (!submitting && !flight.current) setSelected(null);
         }}
         confirmLoading={submitting}
         cancelButtonProps={{ disabled: submitting }}
         closable={!submitting}
         maskClosable={!submitting}
+        keyboard={!submitting}
         okButtonProps={{ danger: action === 'reject' }}
         okText={action === 'reject' ? '确认拒绝' : action === 'approve' ? '同意退款' : '确认重试'}
         cancelText="取消"

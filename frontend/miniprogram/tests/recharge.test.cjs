@@ -59,3 +59,39 @@ test('recharge rejects numeric user IDs before accessing private retry storage',
  rows=[{request_id:'original',amount_cents:1000,status:'partially_refunded'}];await p.load();
  assert.equal(p.data.pending,false);assert.equal(p.data.amount,'');assert.equal(f.storage.size,0);
  });
+
+test('definitive recharge rejection releases the pending lock; uncertain failures keep the same request',async()=>{
+ const httpError=status=>Object.assign(Error('充值被拒绝'),{status});
+ for(const status of [400,403,409,422]){
+  const f=fixture(),p=f.create();await p.onShow();p.data.amount='10';let payments=0;
+  f.wx.requestPayment=opts=>{payments++;opts.fail({errMsg:'requestPayment:fail cancel'});};
+  const original=f.app.request;
+  f.app.request=async(method,path,body)=>{
+   if(method==='GET')return original(method,path,body);
+   f.posts.push({...body});throw httpError(status);
+  };
+  await p.submit();
+  assert.equal(payments,0);assert.equal(p.data.pending,false);assert.equal(p.data.paying,false);
+  assert.equal(p._pending,null);assert.equal(f.storage.size,0);assert.equal(p.data.error,'充值被拒绝');
+  p.inputAmount({detail:{value:'20'}});assert.equal(p.data.amount,'20');
+  const again=f.create();await again.onShow();assert.equal(again.data.pending,false);assert.equal(again._pending,null);
+  f.app.request=original;await p.submit();
+  assert.equal(f.posts.length,2);assert.equal(f.posts[1].amount_cents,2000);assert.notEqual(f.posts[1].request_id,f.posts[0].request_id);
+ }
+ for(const failure of [httpError(401),httpError(408),httpError(429),httpError(404),httpError(500),Error('offline')]){
+  const f=fixture(),p=f.create();await p.onShow();p.data.amount='10';
+  const original=f.app.request;
+  f.app.request=async(method,path,body)=>{
+   if(method==='GET')return original(method,path,body);
+   f.posts.push({...body});throw failure;
+  };
+  await p.submit();
+  assert.equal(p.data.pending,true);assert.equal(p.data.paying,false);
+  assert.equal(p._pending.request_id,f.posts[0].request_id);assert.equal(f.storage.size,1);
+  p.inputAmount({detail:{value:'99'}});assert.equal(p.data.amount,'10.00');
+  const again=f.create();await again.onShow();
+  assert.equal(again.data.pending,true);assert.equal(again._pending.request_id,f.posts[0].request_id);assert.equal(again.data.amount,'10.00');
+  f.app.request=original;await p.submit();
+  assert.equal(f.posts[1].request_id,f.posts[0].request_id);assert.equal(f.posts[1].amount_cents,1000);
+ }
+});

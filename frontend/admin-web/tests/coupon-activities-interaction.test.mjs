@@ -53,6 +53,19 @@ function loadCouponsModule({ apiGet, apiPost, apiPut, message, useStateImpl, use
       if (name === 'dayjs') return dayjs;
       if (name === 'react/jsx-runtime') return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'Fragment' };
       if (name === '../api/client') return { apiGet, apiPost, apiPut };
+      if (name === '../api/errorMessage') return {
+        isClientError: (cause) => {
+          const status = cause?.response?.status;
+          return typeof status === 'number' && status >= 400 && status < 500;
+        },
+      };
+      if (name === '../utils/adminPermissions') return {
+        readAdminPermissions: () => new Set(['coupon.read', 'coupon.activity.read']),
+        holdsPermission: (granted, required) => {
+          const codes = typeof required === 'string' ? [required] : required;
+          return codes.some((code) => granted.has(code));
+        },
+      };
       if (name === '../components/LoadError') return { LoadError: 'LoadError' };
       if (name === '../utils/tablePagination') return { TABLE_PAGINATION: {}, useTablePagination: () => ({ pagination: { page: 1, page_size: 10 }, tablePagination: {} }) };
       if (name === '../utils/chargeUserID') return { isChargeUserID: () => true };
