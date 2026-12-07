@@ -1,4 +1,4 @@
-use crate::{Frame, FrameError, connection::encode_temperature};
+use crate::{DeviceTelemetry, Frame, FrameError, connection::encode_temperature};
 
 /// 设备主动上报本地故障的 C0。
 pub const FAULT: u8 = 0xc0;
@@ -67,17 +67,27 @@ pub fn alert_description(port: u8, code: u8) -> (String, &'static str, String) {
     }
 }
 
-/// 设备级和端口级恢复均要求收到端口状态，设备级另需明确的正常状态。
+/// 判断告警是否可以销警。
+/// `metric` 来自 `alert_description`。设备级指标只看 `device_status` 的对应位：高温为位 0，烟雾为位 1，
+/// 输入电压异常（`device_fault`，含 0xCC）为位 2。该位为 0 即恢复，其他故障位和预留位不阻挡。
+/// `device_status` 为 `None` 时设备级告警不恢复。
+/// 端口指标取 `port_fault_` 后的端口号，解析失败时再把整个指标当作端口号。端口从 1 计，对应 `ports` 下标减一。
+/// 端口状态小于等于 2 视为已恢复；端口缺失或无法解析时返回 false。
 pub fn alert_recovered(metric: &str, device_status: Option<u8>, ports: &[u8]) -> bool {
-    if matches!(metric, "smoke" | "high_temperature" | "device_fault") {
-        return device_status == Some(0);
-    }
-    metric
-        .strip_prefix("port_fault_")
-        .unwrap_or(metric)
-        .parse::<usize>()
-        .ok()
-        .and_then(|port| port.checked_sub(1))
-        .and_then(|index| ports.get(index))
-        .is_some_and(|state| *state <= 2)
+    let bit = match metric {
+        "high_temperature" => DeviceTelemetry::HIGH_TEMPERATURE,
+        "smoke" => DeviceTelemetry::SMOKE,
+        "device_fault" => DeviceTelemetry::INPUT_VOLTAGE,
+        _ => {
+            return metric
+                .strip_prefix("port_fault_")
+                .unwrap_or(metric)
+                .parse::<usize>()
+                .ok()
+                .and_then(|port| port.checked_sub(1))
+                .and_then(|index| ports.get(index))
+                .is_some_and(|state| *state <= 2);
+        }
+    };
+    device_status.is_some_and(|status| (status & bit) == 0)
 }
