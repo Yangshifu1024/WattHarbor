@@ -64,18 +64,20 @@ export default defineController({
   }catch(error){if(!this._gone&&generation===this._curveGeneration && view===this._viewVersion && session===chargingApp._generation)this.setData({curveError:error.message||'曲线读取失败，请重试'});}
   finally{if(!this._gone&&generation===this._curveGeneration && view===this._viewVersion && session===chargingApp._generation)this.setData({curveLoading:false});}
  },
+ // stopCharge 向当前快照中的订单提交停止请求。确认框关闭时若登录会话已变，不再提交，也不把上一账号的结果写回页面。
+ // 入参：无。订单号取自当前快照 order_no。出参：无。设备是否已停止以随后的快照为准，本方法只表示停止请求已受理。
  async stopCharge(){
   if(this._stopping || this.data.snapshot?.status!=='charging')return;
   this._stopping=true;
-  const viewVersion=this._viewVersion;
+  const viewVersion=this._viewVersion,session=chargingApp._generation;
   const orderNo=this.data.snapshot.order_no;
   this.setData({stopping:true,stopNotice:''});
   try{
    const confirmed=await new Promise(resolve=>wx.showModal({title:'确认停止充电？',content:'将向设备提交停止请求，请等待设备确认。',success:r=>resolve(r.confirm),fail:()=>resolve(false)}));
-   if(!confirmed || this._gone || viewVersion!==this._viewVersion)return;
+   if(!confirmed || this._gone || viewVersion!==this._viewVersion || session!==chargingApp._generation)return;
    await chargingApp.request('POST','/user/charge/stop',{order_no:orderNo});
-   if(!this._gone && viewVersion===this._viewVersion){this.setData({stopNotice:'停止请求已提交，等待设备确认。'});await this.load();}
-  }catch(e){if(!this._gone && viewVersion===this._viewVersion)this.setData({stopNotice:e.message || '停止请求失败，请重试'});}
+   if(!this._gone && viewVersion===this._viewVersion && session===chargingApp._generation){this.setData({stopNotice:'停止请求已提交，等待设备确认。'});await this.load();}
+  }catch(e){if(!this._gone && viewVersion===this._viewVersion && session===chargingApp._generation)this.setData({stopNotice:e.message || '停止请求失败，请重试'});}
   finally{this._stopping=false;if(!this._gone)this.setData({stopping:false});}
  },
  history(){wx.navigateTo({url:'/pages/charge/history'});},
