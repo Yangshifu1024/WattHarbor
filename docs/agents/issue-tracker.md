@@ -1,33 +1,18 @@
-# Issue tracker: Local Markdown
+# Issue tracker: GitHub Issues
 
-Issues and specs for this repo live as markdown files in `docs/feats/`.
-
-The Git remote is [Yangshifu1024/WattHarbor](https://github.com/Yangshifu1024/WattHarbor).
-Issue-tracking operations use the files in `docs/feats/`.
+All issues for this repo live on GitHub: [Yangshifu1024/WattHarbor](https://github.com/Yangshifu1024/WattHarbor/issues).
+Do not create or maintain new issue markdown files locally; historical files under `docs/feats/` are kept for archive reference only.
 
 ## Conventions
 
-- One feature per directory: `docs/feats/<feature-slug>/`
-- The spec is `docs/feats/<feature-slug>/spec.md`
-- Implementation issues are one file per ticket at `docs/feats/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`, never a single combined tickets file
-- Triage state is recorded as a `Status:` line near the top of each issue file (see `triage-labels.md` for the role strings)
-- Comments and conversation history append to the bottom of the file under a `## Comments` heading
+- Query and manage issues via GitHub CLI (`gh issue list`, `gh issue view <number> --comments`, `gh issue create`, `gh issue comment`, `gh issue edit`).
+- Record goals, dependencies, acceptance criteria, and verification evidence directly on the corresponding GitHub Issue.
+- Triage state uses GitHub issue labels defined in [triage-labels.md](triage-labels.md).
 
 ## When a skill says "publish to the issue tracker"
 
-Create a new file under `docs/feats/<feature-slug>/` (creating the directory if needed).
+Create or update a GitHub Issue on `Yangshifu1024/WattHarbor` via `gh` (with user approval before mutating remote state).
 
 ## When a skill says "fetch the relevant ticket"
 
-Read the file at the referenced path. The user will normally pass the path or the issue number directly.
-
-## Wayfinding operations
-
-Used by `/wayfinder`. The **map** is a file with one **child** file per ticket.
-
-- **Map**: `docs/feats/<effort>/map.md` (the Notes / Decisions-so-far / Fog body).
-- **Child ticket**: `docs/feats/<effort>/issues/NN-<slug>.md`, numbered from `01`, with the question in the body. A `Type:` line records the ticket type (`research`/`prototype`/`grilling`/`task`); a `Status:` line records `claimed`/`resolved`.
-- **Blocking**: a `Blocked by: NN, NN` line near the top. A ticket is unblocked when every file it lists is `resolved`.
-- **Frontier**: scan `docs/feats/<effort>/issues/` for files that are open, unblocked, and unclaimed; first by number wins.
-- **Claim**: set `Status: claimed` and save before any work.
-- **Resolve**: append the answer under an `## Answer` heading, set `Status: resolved`, then append a context pointer (gist + link) to the map's Decisions-so-far in `map.md`.
+Run `gh issue view <number> --comments` to fetch the issue body and discussion directly from GitHub.

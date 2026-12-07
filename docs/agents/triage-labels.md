@@ -1,11 +1,8 @@
 # Triage Labels
 
-The skills speak in terms of five canonical triage roles. This file maps those roles to the actual label strings used in this repo's issue tracker.
+The skills speak in terms of five canonical triage roles. This file maps those roles to the actual GitHub Issue label strings used in [Yangshifu1024/WattHarbor](https://github.com/Yangshifu1024/WattHarbor/issues).
 
-Because issues here are **local markdown files** rather than GitLab/GitHub issues, these
-strings are not server-side labels — they are written into the `Status:` line of each file
-under `docs/feats/<feature-slug>/issues/`. Keep them exactly as written so the skills'
-matching stays predictable.
+Keep them aligned with the repository's GitHub labels so the skills' matching stays predictable.
 
 | Label in mattpocock/skills | Label in our tracker | Meaning                                  |
 | -------------------------- | -------------------- | ---------------------------------------- |
@@ -15,6 +12,6 @@ matching stays predictable.
 | `ready-for-human`          | `ready-for-human`    | Requires human implementation            |
 | `wontfix`                  | `wontfix`            | Will not be actioned                     |
 
-When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
+When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding GitHub label string from this table.
 
 Edit the "Label in our tracker" column to match whatever vocabulary you actually use.
