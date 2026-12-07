@@ -88,26 +88,34 @@ export default function ExportsPage() {
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
-    const [tasks, resources] = await Promise.allSettled([
-      apiGet<{ items: ExportTask[]; total: number }>(`${endpoint}?page=${pagination.page}&page_size=${pagination.page_size}`),
-      apiGet<{ items: string[]; formats?: string[]; max_rows: number }>(`${endpoint}/resources`),
-    ]);
-    if (tasks.status === 'fulfilled') {
-      setRows(tasks.value.items || []);
-      setTotal(tasks.value.total || 0);
-    } else setError(tasks.reason?.message || '导出记录读取失败');
-    if (resources.status === 'fulfilled') {
-      setAllowed(resources.value.items || []);
-      setFormats(normalizeFormats(resources.value.formats));
-      setMaxRows(resources.value.max_rows || 0);
-    } else {
-      setAllowed([]);
-      setFormats([...exportFormats]);
+    try {
+      const tasks = await apiGet<{ items: ExportTask[]; total: number }>(`${endpoint}?page=${pagination.page}&page_size=${pagination.page_size}`);
+      setRows(tasks.items || []);
+      setTotal(tasks.total || 0);
+    } catch (cause: any) {
+      setError(cause?.message || '导出记录读取失败');
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   }, [pagination.page, pagination.page_size]);
 
+  // 资源清单只用于创建导出，接口要求 export.create。查看列表的账号没有该权限时不请求。
+  const loadResources = useCallback(async () => {
+    if (!canCreate) return;
+    try {
+      const resources = await apiGet<{ items: string[]; formats?: string[]; max_rows: number }>(`${endpoint}/resources`);
+      setAllowed(resources.items || []);
+      setFormats(normalizeFormats(resources.formats));
+      setMaxRows(resources.max_rows || 0);
+    } catch {
+      setAllowed([]);
+      setFormats([...exportFormats]);
+      setMaxRows(0);
+    }
+  }, [canCreate]);
+
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void loadResources(); }, [loadResources]);
 
   const create = async () => {
     try {
@@ -152,7 +160,7 @@ export default function ExportsPage() {
   return (
     <div className="page-container">
       <Space style={{ marginBottom: 12 }} wrap>
-        <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>刷新</Button>
+        <Button icon={<ReloadOutlined />} onClick={() => { void load(); void loadResources(); }} loading={loading}>刷新</Button>
         <Button type="primary" disabled={!canCreate || allowed.length === 0} onClick={() => setCreating(true)}>创建导出</Button>
         {error && <LoadError title="导出记录加载失败" detail={error} onRetry={() => void load()} />}
       </Space>

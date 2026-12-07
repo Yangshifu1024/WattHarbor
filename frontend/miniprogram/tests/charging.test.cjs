@@ -2,11 +2,11 @@ const { controllerPath, controllerSource, sessionSource } = require('./source.cj
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');const path=require('node:path');const vm=require('node:vm');const {createRequire}=require('node:module');
-function setup(app){
- let definition;const timers=new Map();let id=0;const navigations=[];
+function setup(app, options = {}){
+ let definition;const timers=new Map();let id=0;const navigations=[];const dialogs=[];
  const filename=controllerPath('pages/charge/charging.ts');
- vm.runInNewContext(controllerSource(filename),{getApp:()=>app,Page:v=>definition=v,require:createRequire(filename),setTimeout:(fn,ms)=>{timers.set(++id,{fn,ms});return id;},clearTimeout:key=>timers.delete(key),wx:{stopPullDownRefresh(){},showModal:opts=>opts.success({confirm:true}),navigateTo:v=>navigations.push(v.url)}},{filename});
- const p={...definition,data:structuredClone(definition.data)};p.setData=v=>Object.assign(p.data,v);p.onLoad({order_no:'ORD:1'});return {p,timers,navigations};
+ vm.runInNewContext(controllerSource(filename),{getApp:()=>app,Page:v=>definition=v,require:createRequire(filename),setTimeout:(fn,ms)=>{timers.set(++id,{fn,ms});return id;},clearTimeout:key=>timers.delete(key),wx:{stopPullDownRefresh(){},showModal:opts=>{dialogs.push(opts);if(options.confirm!==false)opts.success({confirm:true});},navigateTo:v=>navigations.push(v.url)}},{filename});
+ const p={...definition,data:structuredClone(definition.data)};p.setData=v=>Object.assign(p.data,v);p.onLoad({order_no:'ORD:1'});return {p,timers,navigations,dialogs};
 }
 const snap=status=>({order_id:1,order_no:'ORD:1',status,poll_continue:['paid','charging','pending_payment'].includes(status),next_poll_after_ms:5000,current_power_w:null,current_fee_cents:null,elapsed_seconds:null});
 test('charging fees distinguish live estimates, stale readings, confirmed zero and unavailable prices',async()=>{
@@ -48,9 +48,29 @@ test('completed charging opens invoice apply with the current order number',asyn
  p.onUnload();
 });
 test('stop acceptance does not claim physical completion and repeated clicks submit once',async()=>{
- let resolveStop,calls=0;const {p}=setup({globalData:{token:'t'},request:async method=>{
+ let resolveStop,calls=0;const {p}=setup({globalData:{token:'t'},_generation:1,request:async method=>{
   if(method==='POST'){calls++;return new Promise(resolve=>resolveStop=resolve);}return snap('charging');
  }});
  await p.onShow();const first=p.stopCharge();await Promise.resolve();await p.stopCharge();assert.equal(calls,1);resolveStop({stopped:true});await first;
  assert.equal(p.data.snapshot.status,'charging');assert.equal(p.data.stopNotice,'停止请求已提交，等待设备确认。');assert.equal(p.data.stopping,false);
+});
+test('确认停止时登录会话已变，不再提交上一账号的订单',async()=>{
+ let posts=0;const app={globalData:{token:'t'},_generation:1,request:async method=>{
+  if(method==='POST'){posts++;return {stopped:true};}return snap('charging');
+ }};
+ const {p,dialogs}=setup(app,{confirm:false});
+ await p.onShow();const pending=p.stopCharge();await Promise.resolve();
+ assert.equal(dialogs.length,1);app._generation++;dialogs[0].success({confirm:true});await pending;
+ assert.equal(posts,0);assert.equal(p.data.stopNotice,'');assert.equal(p.data.stopping,false);
+});
+test('停止请求返回时会话已变，不写入上一账号的停止结果',async()=>{
+ let resolveStop;const calls=[];const app={globalData:{token:'t'},_generation:1,request:async(method,url)=>{
+  calls.push(method+' '+url);
+  if(method==='POST')return new Promise(resolve=>{resolveStop=resolve;});
+  return snap('charging');
+ }};
+ const {p}=setup(app);await p.onShow();const before=calls.length;const pending=p.stopCharge();
+ await Promise.resolve();assert.equal(typeof resolveStop,'function');
+ app._generation=2;resolveStop({stopped:true});await pending;
+ assert.equal(p.data.stopNotice,'');assert.equal(calls.length,before+1);assert.equal(p.data.stopping,false);
 });

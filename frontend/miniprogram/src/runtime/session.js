@@ -59,8 +59,13 @@ export const application = {
     this._loggingOut = true;
     try {
       if (this._refreshPromise) await this._refreshPromise.catch(()=>{});
-      if (this.globalData.refreshToken) await this.rawRequest('POST','/user/auth/logout',undefined,this.globalData.refreshToken);
-      this._generation++; this.clearSession();
+      // refresh 失效或网络超时会使注销请求失败。finally 仍递增 _generation 并清除本地会话，调用方按已退出更新界面。
+      try {
+        if (this.globalData.refreshToken) await this.rawRequest('POST','/user/auth/logout',undefined,this.globalData.refreshToken).catch(()=>{});
+      } finally {
+        this._generation++;
+        this.clearSession();
+      }
     } finally { this._loggingOut = false; }
   },
   async request   (method        ,path        ,data          ,auth = true)             {
