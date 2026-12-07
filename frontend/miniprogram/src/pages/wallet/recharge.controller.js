@@ -41,20 +41,26 @@ export default defineController({
    req=existing&&typeof existing.request_id==='string'?existing:{request_id:requestId(),amount_cents:amount};
    if(req.amount_cents<100||req.amount_cents>5000000){this.setData({error:'请输入 1 元至 50000 元的金额，最多两位小数'});return;}
   }
-  this._busy=true;const session=app._generation;
+  this._busy=true;const session=app._generation,key=this._key;
   const current=()=>!this._unloaded&&session===app._generation;
   this.setData({paying:true,error:'',notice:''});
   try{
-   wx.setStorageSync(this._key,req);this._pending=req;this.setData({pending:true,amount:(req.amount_cents/100).toFixed(2)});
+   wx.setStorageSync(key,req);this._pending=req;this.setData({pending:true,amount:(req.amount_cents/100).toFixed(2)});
    const result=await app.request('POST','/user/wallet/recharge',req);
    if(!current())return;
    if(result.request_id!==req.request_id||result.amount_cents!==req.amount_cents)throw Error('充值响应不一致，请刷新核实');
    if(!result.can_pay){
-    wx.removeStorageSync(this._key);this._pending=null;this.setData({pending:false,amount:'',notice:['paid','partially_refunded','refunded'].includes(result.status)?'充值已到账，最新余额请返回钱包查看':'该支付窗口已结束，请核实充值记录及资金流水'});return;
+    wx.removeStorageSync(key);this._pending=null;this.setData({pending:false,amount:'',notice:['paid','partially_refunded','refunded'].includes(result.status)?'充值已到账，最新余额请返回钱包查看':'该支付窗口已结束，请核实充值记录及资金流水'});return;
    }
    await new Promise((resolve,reject)=>wx.requestPayment({...paymentParams(result.payment_params),success:resolve,fail:reject}));
    if(current())this.setData({notice:'支付操作已完成，到账以服务端记录为准。请刷新记录核实。'});
-  }catch(e){if(current())this.setData({error:String(e.errMsg||'').includes('cancel')?'已取消支付，可继续原充值单':e.message||e.errMsg||'支付未完成，可重试原充值单'});}
+  }catch(e){
+   // 400、403、409、422 表示本次 POST 充值申请未被受理。删掉提交前写入的本地待支付缓存并解除 pending，避免金额输入一直锁定。
+   // 401 留给登录刷新；408、429 以及没有 status 的网络错误或支付取消不证明申请未落库，保留同一 request_id 重试。
+   const rejected=!!(e&&[400,403,409,422].includes(e.status));
+   if(rejected){wx.removeStorageSync(key);if(this._key===key)this._pending=null;}
+   if(current())this.setData({...(rejected&&this._key===key?{pending:false}:{}),error:String(e.errMsg||'').includes('cancel')?'已取消支付，可继续原充值单':e.message||e.errMsg||'支付未完成，可重试原充值单'});
+  }
   finally{this._busy=false;if(current()){const error=this.data.error;this.setData({paying:false});await this.load();if(current()&&error)this.setData({error});}}
  },
 });
