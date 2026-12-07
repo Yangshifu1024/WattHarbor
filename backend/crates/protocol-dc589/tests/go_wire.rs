@@ -362,8 +362,11 @@ fn platform_notice_result_codes_match_go_adapter() {
     assert!(platform::remote_result(&remote).is_err());
 
     let cases: &[(u8, &[u8], u8)] = &[
-        (0xa7, &[], 0),
+        (0xa7, &[0], 0),
         (0xa7, &[1], 1),
+        (0xa7, &[2], 1),
+        (0xa7, &[], 255),
+        (0xa7, &[0, 0], 255),
         (0xc4, &[7], 7),
         (0xc4, &[], 255),
         (0xc6, &[0; 33], 0),

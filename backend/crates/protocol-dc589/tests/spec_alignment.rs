@@ -1,4 +1,4 @@
-//! 对照 DC589 规范的解析向量：整机状态销警、八档结束帧、C6 长度、音量上限和离线 A1。
+//! 对照 DC589 规范的解析向量：整机状态销警、八档结束帧、A7 畸形回执、C6 长度、音量上限和离线 A1。
 
 use protocol_dc589::platform;
 use protocol_dc589::{
@@ -74,6 +74,28 @@ fn end_report_accepts_bands_six_through_eight() {
     legacy.data[41] = 8;
     legacy.data[24] = 60;
     assert!(platform::parse_end_report(&legacy).is_err());
+}
+
+#[test]
+fn heartbeat_setting_reply_maps_malformed_payload_to_diagnostic_code() {
+    assert_eq!(
+        platform::config_result(&frame(platform::HEARTBEAT_SETTING_REPLY, vec![0])),
+        Some(0)
+    );
+    for rejected in [1_u8, 2, 0xff] {
+        assert_eq!(
+            platform::config_result(&frame(platform::HEARTBEAT_SETTING_REPLY, vec![rejected])),
+            Some(1),
+            "A7 非零单字节 {rejected:#x} 应判定为失败"
+        );
+    }
+    for malformed in [vec![], vec![0, 0], vec![1, 0, 0]] {
+        assert_eq!(
+            platform::config_result(&frame(platform::HEARTBEAT_SETTING_REPLY, malformed.clone())),
+            Some(0xff),
+            "A7 畸形载荷 {malformed:?} 应返回诊断码 0xff"
+        );
+    }
 }
 
 #[test]
