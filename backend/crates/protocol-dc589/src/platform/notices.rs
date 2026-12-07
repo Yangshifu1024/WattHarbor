@@ -41,12 +41,20 @@ pub fn band_meter(frame: &Frame) -> Result<PortMeter, FrameError> {
     }
 }
 
-/// 已知配置回执即使载荷异常也记录原始报文，沿用 Go 的诊断结果码。
+/// 提取已知配置回执（A7/C4/C6/E1）的诊断结果码；非配置指令返回 `None`。
+///
+/// 即使载荷异常也返回 `Some(0xff)` 以保留原始报文供排查：
+/// - `0xA7`：载荷为单字节时 `0` 表示成功、非零统一记为 `1`；其他长度返回 `0xff`。
+/// - `0xC4`：载荷为单字节时透传协议结果码；其他长度返回 `0xff`。
+/// - `0xC6`：载荷为 33 或 42 字节参数表时返回 `0`；其他长度返回 `0xff`。
+/// - `0xE1`：成功返回 `0`，业务失败返回 `1`，其余畸形载荷返回 `0xff`。
 pub fn config_result(frame: &Frame) -> Option<u8> {
     let code = match frame.command {
-        super::HEARTBEAT_SETTING_REPLY => {
-            u8::from(!super::heartbeat_setting_accepted(frame).unwrap_or(true))
-        }
+        super::HEARTBEAT_SETTING_REPLY => match super::heartbeat_setting_accepted(frame) {
+            Ok(true) => 0,
+            Ok(false) => 1,
+            Err(_) => 0xff,
+        },
         CONFIG_ACK => match frame.data.as_slice() {
             [code] => *code,
             _ => 0xff,
