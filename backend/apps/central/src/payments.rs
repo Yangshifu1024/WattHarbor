@@ -1,4 +1,6 @@
 //! 付款成功入口。已验证的渠道身份和已保存的意图是唯一到账依据。
+//! 微信通知中金额、openid 或请求摘要与意向永久不一致时返回 204 且不入账。
+//! 支付单缺失、状态竞争和存储失败返回 503，以便微信重试。
 
 mod checkout;
 mod coupon;
@@ -8,6 +10,7 @@ mod repo;
 pub(crate) mod view;
 
 pub(crate) use checkout::occupied_port;
+pub(crate) use coupon::{RestoreError, restore_full_refund};
 pub(crate) use repo::charge_number;
 
 use std::sync::Arc;
@@ -94,6 +97,7 @@ impl Payments {
         let router = Router::new()
             .route("/api/v1/user/wallet/recharge", post(recharge::create))
             .route("/api/v1/user/scan/start", post(checkout::start))
+            .route("/api/v1/user/scan/coupon-quote", post(checkout::quote))
             .layer(DefaultBodyLimit::max(16 << 10));
         let router = match self.provider.as_ref().map(Provider::name) {
             Some("wechat_direct") => router.route(
@@ -126,6 +130,11 @@ impl Payments {
     }
 }
 
+/// notified 处理微信支付成功通知。先验签和解密，再按到账事务决定应答。
+/// 入参正文是渠道原始报文。验签或报文无效时返回 400，不入账。
+/// 永久不一致返回 204 空正文，表示通知已接收且不会入账，微信不再重试。
+/// 记录缺失、状态竞争和存储失败返回 503，微信按失败应答重试。成功入账同样返回 204。
+/// 响应不包含金额、openid 或内部单号。商户、应用、订单、渠道交易号和金额的入账前提不变。
 async fn notified(
     State(service): State<Payments>,
     Extension(id): Extension<RequestId>,
@@ -203,7 +212,7 @@ async fn confirm_intent(
         );
     };
     let lookup = sqlx::query_as::<_, (String, Vec<u8>, i64, Option<String>)>(
-        "SELECT i.intent_id, i.openid, i.total_cents, JSON_UNQUOTE(JSON_EXTRACT(p.params_json, '$.provider')) \
+        "SELECT i.intent_id, i.openid, i.total_cents - i.discount_cents, JSON_UNQUOTE(JSON_EXTRACT(p.params_json, '$.provider')) \
          FROM charge_payment_intent i LEFT JOIN charge_prepay p ON p.payment_order_id = i.payment_order_id \
          WHERE i.merchant_order_no = ?",
     ).bind(&order).fetch_optional(&service.pool).await;

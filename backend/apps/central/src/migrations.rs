@@ -13,6 +13,8 @@ const GATEWAY_INIT: &str = include_str!("../../../migrations/gateway_db/0001_ini
 const WORKER_INIT: &str = include_str!("../../../migrations/worker_db/0001_init.sql");
 const INVOICE_INDEX: &str =
     include_str!("../../../migrations/central_db/0002_invoice_active_unique.sql");
+const COUPON_CHECKOUT: &str =
+    include_str!("../../../migrations/central_db/0003_coupon_checkout.sql");
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Selection {
@@ -37,6 +39,7 @@ enum Step {
     Init(&'static str),
     UnifiedGateway,
     InvoiceIndex,
+    CouponCheckout,
 }
 
 impl Selection {
@@ -49,7 +52,11 @@ impl Selection {
         const CENTRAL: Target = Target {
             schema: "central_db",
             variable: "DATABASE_URL_CENTRAL",
-            steps: &[Step::Init(CENTRAL_INIT), Step::InvoiceIndex],
+            steps: &[
+                Step::Init(CENTRAL_INIT),
+                Step::InvoiceIndex,
+                Step::CouponCheckout,
+            ],
         };
         const WORKER: Target = Target {
             schema: "worker_db",
@@ -64,6 +71,7 @@ impl Selection {
                 Step::UnifiedGateway,
                 Step::Init(WORKER_INIT),
                 Step::InvoiceIndex,
+                Step::CouponCheckout,
             ],
         };
         match self {
@@ -83,6 +91,7 @@ impl Step {
             Self::Init(source) => source,
             Self::UnifiedGateway => GATEWAY_INIT,
             Self::InvoiceIndex => INVOICE_INDEX,
+            Self::CouponCheckout => COUPON_CHECKOUT,
         };
         let (_, body) = source
             .split_once("-- +goose Up\n")
@@ -268,6 +277,38 @@ async fn verify_schema(
                 },
                 "发票唯一索引与 Goose 版本记录不一致"
             );
+        } else if matches!(step, Step::CouponCheckout) {
+            let reserved = column_present(connection, "coupon_grant", "reserved_intent_id").await?;
+            let active = index_columns(
+                connection,
+                "charge_payment_intent",
+                "uk_active_coupon_grant",
+            )
+            .await?;
+            let redemption =
+                index_columns(connection, "coupon_redemption", "uk_coupon_redemption_biz").await?;
+            let enum_type: Option<String> = sqlx::query_scalar(
+                "SELECT column_type FROM information_schema.columns \
+                 WHERE table_schema = DATABASE() AND table_name = 'coupon_grant' AND column_name = 'status'",
+            )
+            .fetch_optional(&mut *connection)
+            .await?;
+            let present = reserved
+                && !active.is_empty()
+                && !redemption.is_empty()
+                && enum_type
+                    .as_deref()
+                    .is_some_and(|kind| kind.contains("reserved"));
+            let absent = !reserved
+                && active.is_empty()
+                && redemption.is_empty()
+                && enum_type
+                    .as_deref()
+                    .is_none_or(|kind| !kind.contains("reserved"));
+            ensure!(
+                if applied { present } else { absent },
+                "优惠券下单预占与 Goose 版本记录不一致"
+            );
         } else {
             for name in sql.lines().filter_map(|line| {
                 line.trim_start()
@@ -280,6 +321,39 @@ async fn verify_schema(
         }
     }
     Ok(())
+}
+
+/// column_present 判断当前库是否恰有一列使用该表名和列名。
+async fn column_present(
+    connection: &mut MySqlConnection,
+    table: &str,
+    column: &str,
+) -> Result<bool> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.columns \
+         WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?",
+    )
+    .bind(table)
+    .bind(column)
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok(count == 1)
+}
+
+/// index_columns 按顺序返回索引列名和 non_unique。索引不存在时为空。
+async fn index_columns(
+    connection: &mut MySqlConnection,
+    table: &str,
+    index: &str,
+) -> Result<Vec<(Option<String>, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT column_name, CAST(non_unique AS SIGNED) FROM information_schema.statistics \
+         WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ? ORDER BY seq_in_index",
+    )
+    .bind(table)
+    .bind(index)
+    .fetch_all(&mut *connection)
+    .await?)
 }
 
 /// DDL 可能隐式提交。先记录负版本，全部执行成功后以同一事务替换为正式版本。
@@ -331,6 +405,14 @@ mod tests {
         assert!(!plans[1].contains("`event_outbox`"));
         assert!(plans[2].contains("CREATE TABLE `scheduled_task`"));
         assert!(plans[3].contains("ADD UNIQUE KEY `uk_invoice_active`"));
+        assert!(plans[4].contains("uk_active_coupon_grant"));
+        let central = Selection::Central.targets()[0]
+            .steps
+            .iter()
+            .map(|step| step.sql())
+            .collect::<Result<Vec<_>>>()?;
+        assert!(central[2].contains("uk_active_coupon_grant"));
+        assert_eq!(central[2], plans[4]);
         assert!(plans.iter().all(|plan| !plan.contains("+goose Down")));
         Ok(())
     }

@@ -141,7 +141,9 @@ async fn filtered(
         .try_map(|row: MySqlRow| {
             let available = read_available(&row)?;
             let mut status: String = row.try_get("stored_status")?;
-            if status == "unused" && available.expires_at <= filter.now.assume_utc() {
+            if matches!(status.as_str(), "unused" | "reserved")
+                && available.expires_at <= filter.now.assume_utc()
+            {
                 status = "expired".into();
             }
             Ok(Owned {
@@ -165,9 +167,9 @@ impl Filter<'_> {
         query.push(ACTIVE_COUPONS).push_bind(self.user);
         if !self.status.is_empty() {
             query
-                .push(" AND (CASE WHEN g.status = 'unused' AND g.expired_at <= ")
+                .push(" AND (CASE WHEN g.status IN ('unused', 'reserved') AND g.expired_at <= ")
                 .push_bind(self.now)
-                .push(" THEN 'expired' ELSE CAST(g.status AS CHAR) END) = ")
+                .push(" THEN 'expired' WHEN g.status = 'reserved' THEN 'unused' ELSE CAST(g.status AS CHAR) END) = ")
                 .push_bind(self.status);
         }
         if self.usable {

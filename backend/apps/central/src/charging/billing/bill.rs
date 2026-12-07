@@ -16,6 +16,7 @@ struct Order {
     energy: Option<String>,
     seconds: Option<u32>,
     started: Option<PrimitiveDateTime>,
+    discount: i64,
 }
 
 /// 每轮最多恢复 50 份。费用已入账时，补账单不改动支付和退款。
@@ -43,7 +44,8 @@ async fn issue(pool: &MySqlPool, id: u64) -> Result<(), Error> {
     .fetch_one(pool)
     .await?;
     let mut tx = begin_read_committed(pool).await?;
-    // 先锁支付再锁订单，与退款同步顺序一致，账单使用已提交的同一笔实付与已退款。
+    // 先锁支付再锁订单，与退款同步顺序一致。refund_cents 记下当时的 refunded_cents，单位分。
+    // 微信差额在渠道成功前常为 0。成功入账事务把已签发账单对齐到累计已退，不在这里等待退款终态。
     let (paid, refunded): (i64, i64) = if let Some(payment) = payment {
         sqlx::query_as(
             "SELECT paid_cents, refunded_cents FROM payment_order WHERE id = ? FOR SHARE",
@@ -55,15 +57,17 @@ async fn issue(pool: &MySqlPool, id: u64) -> Result<(), Error> {
         (0, 0)
     };
     let order = sqlx::query(
-        "SELECT user_id, device_id, port_no, payment_order_id, CAST(charged_kwh AS CHAR) AS energy, charged_seconds, started_at \
+        "SELECT user_id, device_id, port_no, payment_order_id, CAST(charged_kwh AS CHAR) AS energy, charged_seconds, started_at, discount_cents \
          FROM charge_order WHERE id = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE",
     ).bind(id).try_map(|row: MySqlRow| Ok(Order {
         user: row.try_get("user_id")?,
         device: row.try_get("device_id")?, port: row.try_get("port_no")?,
         payment: row.try_get("payment_order_id")?, energy: row.try_get("energy")?,
         seconds: row.try_get("charged_seconds")?, started: row.try_get("started_at")?,
+        discount: row.try_get("discount_cents")?,
     })).fetch_one(&mut *tx).await?;
-    if order.payment != payment || paid < 0 || refunded < 0 || refunded > paid {
+    if order.payment != payment || paid < 0 || refunded < 0 || refunded > paid || order.discount < 0
+    {
         return Err(Error::Conflict);
     }
     let exists: bool =
@@ -86,8 +90,10 @@ async fn issue(pool: &MySqlPool, id: u64) -> Result<(), Error> {
     let Some((electric, service, total)) = fees(&result) else {
         return Ok(());
     };
-    let shortfall = if shortfall <= 0 && total > paid {
-        total - paid
+    // 欠款按优惠后的现金应付比较实付。标价高于实付但已被券覆盖时，不把优惠记成用户欠款。
+    let due = total.saturating_sub(order.discount).max(0);
+    let shortfall = if shortfall <= 0 && due > paid {
+        due - paid
     } else {
         shortfall
     };
