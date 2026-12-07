@@ -208,12 +208,48 @@ fn write_checkpoint(path: &Path, state: &SavedBoard) -> Result<()> {
         .as_file()
         .sync_all()
         .context("同步临时状态文件失败")?;
-    temporary.persist(path).context("替换模拟器状态文件失败")?;
+    persist_checkpoint(temporary, path)?;
     #[cfg(unix)]
     File::open(directory)?
         .sync_all()
         .context("同步状态目录失败")?;
     Ok(())
+}
+
+/// 将已刷盘的临时状态文件替换到目标路径。
+///
+/// Windows 上其他进程（如监控、备份或并发测试读取）短暂打开目标文件句柄时，
+/// `MoveFileExW` 会返回 `ERROR_ACCESS_DENIED (5)` 或 `ERROR_SHARING_VIOLATION (32)`。
+/// 仅在目标不是目录且属于此类瞬态共享冲突时短退避重试，避免误终止模拟器进程。
+fn persist_checkpoint(mut temporary: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    const MAX_ATTEMPTS: usize = 10;
+    const RETRY_DELAY: Duration = Duration::from_millis(10);
+
+    for attempt in 0..MAX_ATTEMPTS {
+        match temporary.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(err)
+                if attempt + 1 < MAX_ATTEMPTS
+                    && is_transient_persist_conflict(&err.error, path) =>
+            {
+                temporary = err.file;
+                std::thread::sleep(RETRY_DELAY);
+            }
+            Err(err) => return Err(err).context("替换模拟器状态文件失败"),
+        }
+    }
+    unreachable!("MAX_ATTEMPTS 恒大于 0")
+}
+
+/// 判定 `persist` 错误是否属于可短退避恢复的瞬态文件句柄共享冲突。
+fn is_transient_persist_conflict(error: &io::Error, path: &Path) -> bool {
+    if path.is_dir() {
+        return false;
+    }
+    matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::WouldBlock
+    ) || matches!(error.raw_os_error(), Some(5 | 32 | 33))
 }
 
 impl SavedBoard {

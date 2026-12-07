@@ -468,6 +468,7 @@ async fn fault_reports_replay_in_order_and_keep_port_power_consistent() {
     drop(simulator);
     drop(stream);
 
+    let address = control_address();
     let _simulator = Simulator::with_control(&listener, Some(&path), 1500, &address);
     let mut stream = register(&listener).await;
     assert_eq!(receive(&mut stream, 0xc0).await, output_fault);
@@ -590,6 +591,7 @@ async fn online_card_is_sent_once_per_placement_and_status_survives_restart() {
     drop(simulator);
     drop(stream);
 
+    let address = control_address();
     let _simulator = Simulator::with_control(&listener, Some(&path), 1500, &address);
     let mut stream = register(&listener).await;
     let (code, snapshot) = event(&address, placement.clone()).await;
@@ -843,6 +845,7 @@ async fn local_start_replays_original_report_until_valid_ack() {
     drop(simulator);
     drop(stream);
 
+    let address = control_address();
     let _simulator = Simulator::with_control(&listener, Some(&path), 0x05dc, &address);
     let mut stream = register(&listener).await;
     assert_eq!(receive(&mut stream, 0xb4).await, original);
