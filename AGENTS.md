@@ -13,7 +13,7 @@
 - 实现以 Rust 源码、路由注册、迁移 SQL、Compose 和测试为准。调整模块边界或业务行为时，对照对应应用的源码及测试，查阅历史 [架构边界](docs/architecture-boundaries.md) 和 [业务契约](docs/business-contracts.md)。启动见 [README](README.md#本地运行)，部署、配置和数据维护见 [运行手册](docs/operations.md)。（本条无对应检查）
 - [冻结清单](scripts/rules/check-rules.mjs) 中的旧文档只读。新增规则按本文件的主题归类；可验证的约束写成断言，本文件只留执行指引。（检查：check-rules）
 - 依赖方向、数据归属等无法自动判定的约束由评审核对。（本条无对应检查）
-- 行为或运行契约变化时更新对应文档和受影响的链接。完成任务后更新对应[议题](docs/feats/README.md)的状态与证据。（本条无对应检查）
+- 行为或运行契约变化时更新对应文档和受影响的链接。完成任务后更新对应 GitHub Issue 的状态与验证证据。（本条无对应检查）
 - 本文件每条列表项结尾标明对应的检查任务，或标明没有自动检查；写法见 [执行层标记](docs/adr/README.md#执行层标记)。（检查：check-rules）
 
 ## 架构与编码
@@ -58,7 +58,7 @@
 
 ### Issue tracker
 
-- 议题和规格使用 `docs/feats/` 内的 Markdown 文件，计划写明目标、依赖与验收标准。验收后在对应议题记录结果，将历史证据与待办、现行规则区分。见 [议题跟踪约定](docs/agents/issue-tracker.md)。（本条无对应检查）
+- 所有议题统一保存在 GitHub Issues（通过 `gh` 查询与维护），本地不再保存议题文件；计划写明目标、依赖与验收标准，验收后在对应 Issue 记录结果。见 [议题跟踪约定](docs/agents/issue-tracker.md)。（本条无对应检查）
 
 ### Triage labels
 
