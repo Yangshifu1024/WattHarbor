@@ -2,6 +2,8 @@ import { defineController, getApp, wx } from "../../runtime";
 const scanApp=getApp();
 import {normalizeCode,resolveFaultDevice} from '../../utils/scan';
 export default defineController({
+ // 报修入口在 onLoad 按 query.report_fault 写入；先给 false，避免首屏把缺省当成已进入报修。
+ _reportFault: false,
  data:{busy:false,error:'',manualCode:''},
  onLoad(query={}){this._reportFault=query.report_fault==='1';this._gone=false;this._unloaded=false;},
  onShow(){this._gone=false;},

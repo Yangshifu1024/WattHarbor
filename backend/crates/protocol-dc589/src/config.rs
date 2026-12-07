@@ -104,12 +104,13 @@ impl Parameters {
         Self::decode(&bytes)
     }
 
-    /// 校验五档表。检查顺序和范围沿用现有 Go 模拟板的 C4 行为。
+    /// 校验五档表。运行模式须为 0 至 4，音量须为 0 至 8（0 表示关闭喇叭）。
+    /// 其余字段的检查顺序和范围沿用现有 Go 模拟板的 C4 行为，首个越界字段返回对应错误码。
     pub fn decode(data: &[u8]) -> Result<Self, ConfigRejected> {
         let bytes = <[u8; 33]>::try_from(data).map_err(|_| ConfigRejected(1))?;
         let code = match &bytes {
             d if d[0] > 4 => 1,
-            d if d[1] > 4 => 2,
+            d if d[1] > 8 => 2,
             d if word(d, 2) > 999 => 3,
             d if word(d, 4) > 999 => 4,
             d if d[6] > 250 => 5,

@@ -1,8 +1,8 @@
-import { defineController, getApp, wx } from "../../runtime";
-const app=getApp();
-import {offerView} from '../../utils/scheme';
-import {normalizeCode,portView,deviceView} from '../../utils/scan';
-import {paymentParams,newRequestId} from '../../utils/payment';
+import { defineController, getApp, wx } from '../../runtime';
+const app = getApp();
+import { offerView } from '../../utils/scheme';
+import { normalizeCode, portView, deviceView } from '../../utils/scan';
+import { paymentParams, newRequestId } from '../../utils/payment';
 
 // 应付和优惠只展示报价接口返回的分值，页面不按券规则重算。
 const centsText = cents => '¥' + (Math.trunc(cents) / 100).toFixed(2);
@@ -148,7 +148,8 @@ export default defineController({
     this._checkout=checkout;this._checkoutGeneration=session;
     if(!this._unloaded)this.setData({paymentNo:checkout.merchant_order_no,feeText:centsText(checkout.payable_cents)});
    }
-   if(Date.parse(this._checkout.expires_at)<=Date.now()){this.setData({canRetryPayment:false});throw new Error('支付意图已过期，请查看订单记录');}
+   const expiresAt=Date.parse(this._checkout.expires_at);
+   if(!Number.isFinite(expiresAt)||expiresAt<=Date.now()){this.setData({canRetryPayment:false});throw new Error('支付意图已过期，请查看订单记录');}
    const params=paymentParams(this._checkout.payment_params);
    this.setData({canRetryPayment:true});
    await new Promise((resolve,reject)=>wx.requestPayment({...params,success:resolve,fail:reject}));

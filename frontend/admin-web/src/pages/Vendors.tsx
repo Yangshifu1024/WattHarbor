@@ -1,4 +1,4 @@
-import { Alert, Button, Form, Input, Modal, Select, Space, Table, Tag, Typography, message } from 'antd';
+import { Alert, App, Button, Form, Input, Modal, Select, Space, Table, Tag, Typography } from 'antd';
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPost, apiPut } from '../api/client';
@@ -12,6 +12,7 @@ const statusOptions = [{ value: 'enabled', label: '已启用' }, { value: 'disab
 const errorMessage = (cause: unknown) => cause instanceof Error ? cause.message : '厂商保存失败，请稍后重试';
 
 export default function VendorsPage() {
+  const { message, modal } = App.useApp();
   const [data, setData] = useState<Vendor[]>([]);
   const [total, setTotal] = useState(0);
   const [permissions, setPermissions] = useState<string[]>([]);
@@ -128,7 +129,7 @@ export default function VendorsPage() {
           <Button type="link" danger={vendor.status === 'enabled'} loading={pendingID === vendor.id} disabled={pendingID !== null && pendingID !== vendor.id}
             onClick={() => {
               if (vendor.status === 'disabled') { void changeStatus(vendor, 'enabled'); return; }
-              Modal.confirm({ title: `停用厂商「${vendor.vendor_name}」？`, content: '停用后，该厂商的设备将无法注册和新增。', okText: '停用', cancelText: '取消', okButtonProps: { danger: true },
+              modal.confirm({ title: `停用厂商「${vendor.vendor_name}」？`, content: '停用后，该厂商的设备将无法注册和新增。', okText: '停用', cancelText: '取消', okButtonProps: { danger: true },
                 onOk: () => changeStatus(vendor, 'disabled') });
             }}>{vendor.status === 'enabled' ? '停用' : '启用'}</Button>
         </Space> },

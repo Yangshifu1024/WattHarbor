@@ -1,4 +1,4 @@
-import { Table, Tag, Space, Button, Input, Select, Popconfirm, Alert, Tooltip, message } from 'antd';
+import { App, Table, Tag, Space, Button, Input, Select, Popconfirm, Alert, Tooltip } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiGet, apiPut, adminSession } from '../api/client';
@@ -48,6 +48,7 @@ export default function DevicesPage({ station, embedded = false, onConfigure }: 
   embedded?: boolean;
   onConfigure?: (deviceID: string) => void;
 } = {}) {
+  const { message } = App.useApp();
   const navigate = useNavigate();
   const [data,setData]=useState<Device[]>([]);
   const [now,setNow]=useState(Date.now);

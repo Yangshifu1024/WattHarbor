@@ -46,10 +46,11 @@ pub struct DeviceIdentity<'a> {
 /// 平台 A1 注册响应中的结果和校时数据。
 #[derive(Debug)]
 pub struct RegisterReply {
-    /// 零表示已连接，其他值是平台返回的拒绝码。
+    /// 0 表示已联网，1 表示离线，其他非零值是平台返回的拒绝码。
     pub status: u8,
-    /// 平台下发的北京时间，精度为秒。
-    pub server_time: OffsetDateTime,
+    /// 已联网时为平台下发的北京时间，精度为秒。
+    /// 离线且时间六字节全零时没有校时，此时为 `None`。
+    pub server_time: Option<OffsetDateTime>,
 }
 
 /// 平台 A6 指定的心跳周期与端口遥测开关。
@@ -64,12 +65,22 @@ pub struct HeartbeatSetting {
 /// 扩展 A4 中的整机传感器读数。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DeviceTelemetry {
-    /// 整机状态位，位 0 为高温、位 1 为烟雾、位 2 为输入电压异常。
+    /// 整机状态位。位 0 为高温、位 1 为烟雾、位 2 为输入电压异常，可同时为 1。
+    /// 位掩码见 `HIGH_TEMPERATURE`、`SMOKE` 和 `INPUT_VOLTAGE`。位 3 至 7 为预留。
     pub status: u8,
     /// 输入电压，单位 V。
     pub voltage_v: u16,
     /// 温度，范围 -50 至 205 °C，线路编码为摄氏度加 50。
     pub temperature_c: i16,
+}
+
+impl DeviceTelemetry {
+    /// 位 0：高温。该位为 0 表示高温已恢复。
+    pub const HIGH_TEMPERATURE: u8 = 0b0000_0001;
+    /// 位 1：烟雾报警。该位为 0 表示烟雾已恢复。
+    pub const SMOKE: u8 = 0b0000_0010;
+    /// 位 2：输入电压异常。该位为 0 表示电压异常已恢复。
+    pub const INPUT_VOLTAGE: u8 = 0b0000_0100;
 }
 
 impl Default for DeviceTelemetry {
@@ -102,7 +113,10 @@ pub fn register(identity: &DeviceIdentity<'_>) -> Result<Frame, FrameError> {
     })
 }
 
-/// 解码 A1 的结果和平台时间。调用方可从帧头读取平台分配的会话号。
+/// 解码 A1 的联网结果和平台时间。调用方可从帧头读取平台分配的会话号。
+/// 载荷须为 1 字节结果加 6 字节时间，命令不是 A1 时返回 `Payload`。
+/// 已联网时校验北京时间，月份 0 或非法 BCD 返回错误。
+/// 结果为 1 且时间六字节全零时表示离线、没有校时，不把月份 0 当成失败；时间不是全零时仍校验。
 pub fn register_reply(frame: &Frame) -> Result<RegisterReply, FrameError> {
     let [status, clock @ ..] = frame.data.as_slice() else {
         return Err(FrameError::Payload("A1 注册应答"));
@@ -110,9 +124,15 @@ pub fn register_reply(frame: &Frame) -> Result<RegisterReply, FrameError> {
     if frame.command != 0xa1 {
         return Err(FrameError::Payload("A1 注册应答"));
     }
+    // 协议规定离线态时间发全零。全零的月份是 0，不能走在线校时解析。
+    let server_time = if *status == 1 && clock == [0; 6].as_slice() {
+        None
+    } else {
+        Some(parse_time(clock)?)
+    };
     Ok(RegisterReply {
         status: *status,
-        server_time: parse_time(clock)?,
+        server_time,
     })
 }
 

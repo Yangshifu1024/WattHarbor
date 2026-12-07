@@ -39,7 +39,10 @@ export default function OrdersPage() {
     + Number(Boolean(paymentStatusFilter)) + Number(Boolean(startSourceFilter));
   const [filters, setFilters] = useState<Filters>(() => initialFilters(linkedOrderNo));
   const [pagination, setPagination] = useState({ page: 1, page_size: DEFAULT_PAGE_SIZE });
-  const [reload, setReload] = useState(0);
+  // silent 只属于充电中订单的轮询。翻页、筛选和手动刷新必须展示 loading。
+  const [reload, setReload] = useState({ n: 0, silent: false });
+  const requestScope = useRef({ filters, pagination });
+  const loadGeneration = useRef(0);
   const [page, setPage] = useState<OrderPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -71,13 +74,19 @@ export default function OrdersPage() {
 
   useEffect(() => {
     if (!page?.items.some(row => row.status === 'charging')) return;
-    const timer = window.setInterval(() => setReload(value => value + 1), 5000);
+    const timer = window.setInterval(() => setReload(value => ({ n: value.n + 1, silent: true })), 5000);
     return () => window.clearInterval(timer);
   }, [page?.items]);
 
   useEffect(() => {
     const controller = new AbortController();
-    if (!page) setLoading(true); setError(null);
+    const current = ++loadGeneration.current;
+    const scopeChanged = requestScope.current.filters !== filters || requestScope.current.pagination !== pagination;
+    requestScope.current = { filters, pagination };
+    // 轮询替换尚未结束的可见请求时，loading 保持到最新一次请求结束。
+    const quiet = reload.silent && !scopeChanged;
+    if (!quiet) setLoading(true);
+    setError(null);
     const { period, ...values } = filters;
     http.get<ApiEnvelope<OrderPage>>('/api/v1/admin/orders', {
       signal: controller.signal,
@@ -88,9 +97,9 @@ export default function OrdersPage() {
         device_id: values.device_id?.trim() || undefined,
         started_from: period?.[0]?.toISOString(), started_to: period?.[1]?.toISOString(),
       },
-    }).then(response => { if (!controller.signal.aborted) setPage(response.data.data); })
-      .catch(error => { if (!controller.signal.aborted) setError(errorMessage(error)); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    }).then(response => { if (!controller.signal.aborted && current === loadGeneration.current) setPage(response.data.data); })
+      .catch(error => { if (!controller.signal.aborted && current === loadGeneration.current) setError(errorMessage(error)); })
+      .finally(() => { if (!controller.signal.aborted && current === loadGeneration.current) setLoading(false); });
     return () => controller.abort();
   }, [filters, pagination, reload]);
 
@@ -103,7 +112,7 @@ export default function OrdersPage() {
   };
   const stationSaved = (updated: StationRecord) => {
     setListStation(current => current?.id === updated.id ? updated : current);
-    setReload(value => value + 1);
+    setReload(value => ({ n: value.n + 1, silent: false }));
   };
 
   return <div className="page-container">
@@ -132,7 +141,7 @@ export default function OrdersPage() {
           options={Object.entries(startSources).map(([value, label]) => ({ value, label }))} /></Form.Item>
       </div>
     </Form>
-    {error && <LoadError title="订单加载失败" detail={error} onRetry={() => setReload(value => value + 1)} />}
+    {error && <LoadError title="订单加载失败" detail={error} onRetry={() => setReload(value => ({ n: value.n + 1, silent: false }))} />}
     <Table<Order> size="middle" rowKey="order_id" loading={loading} dataSource={page?.items || []} tableLayout="auto" scroll={{ x: 'max-content' }}
       locale={{ emptyText: error ? '暂时无法获取订单' : '当前条件下没有订单' }}
       pagination={{ ...TABLE_PAGINATION, current: pagination.page, pageSize: pagination.page_size, total: page?.total || 0,
@@ -158,7 +167,7 @@ export default function OrdersPage() {
         { title: '开始时间', dataIndex: 'started_at', width: 180, render: time },
         { title: '结束时间', dataIndex: 'ended_at', width: 180, render: time },
       ]} />
-    <OrderDetailsDrawer orderID={selected} onClose={() => setSelected(null)} onChanged={() => setReload(value => value + 1)}
+    <OrderDetailsDrawer orderID={selected} onClose={() => setSelected(null)} onChanged={() => setReload(value => ({ n: value.n + 1, silent: false }))}
       onUserSelect={userID => { if (selected != null) setProfileUser({ orderID: selected, userID }); }}>
       <ChargeUserProfileDrawer userID={canReadChargeUsers && profileUser?.orderID === selected ? profileUser.userID : null}
         onClose={() => setProfileUser(null)} />

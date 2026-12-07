@@ -462,11 +462,13 @@ async fn fault_reports_replay_in_order_and_keep_port_power_consistent() {
     // 同一整机端口的烟感等待高温确认，1 号端口仍可独立发送。
     assert_eq!(receive(&mut stream, 0xc0).await, output_fault);
     let faulted = receive(&mut stream, 0xa4).await;
-    assert_eq!(&faulted.data[17..26], &[2, 231, 0, 130, 2, 3, 0, 1, 1]);
+    // 温度达到默认阈值且烟感置位时，整机状态同时带高温位和烟感位，值为 3。
+    assert_eq!(&faulted.data[17..26], &[3, 231, 0, 130, 2, 3, 0, 1, 1]);
     assert_eq!(&faulted.data[faulted.data.len() - 2..], &[0, 0]);
     drop(simulator);
     drop(stream);
 
+    let address = control_address();
     let _simulator = Simulator::with_control(&listener, Some(&path), 1500, &address);
     let mut stream = register(&listener).await;
     assert_eq!(receive(&mut stream, 0xc0).await, output_fault);
@@ -589,6 +591,7 @@ async fn online_card_is_sent_once_per_placement_and_status_survives_restart() {
     drop(simulator);
     drop(stream);
 
+    let address = control_address();
     let _simulator = Simulator::with_control(&listener, Some(&path), 1500, &address);
     let mut stream = register(&listener).await;
     let (code, snapshot) = event(&address, placement.clone()).await;
@@ -842,6 +845,7 @@ async fn local_start_replays_original_report_until_valid_ack() {
     drop(simulator);
     drop(stream);
 
+    let address = control_address();
     let _simulator = Simulator::with_control(&listener, Some(&path), 0x05dc, &address);
     let mut stream = register(&listener).await;
     assert_eq!(receive(&mut stream, 0xb4).await, original);

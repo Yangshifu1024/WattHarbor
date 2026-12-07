@@ -1,4 +1,4 @@
-import { Alert, Button, Form, Input, InputNumber, Modal, Select, Spin, message } from 'antd';
+import { Alert, App, Button, Form, Input, InputNumber, Modal, Select, Spin } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPost } from '../api/client';
@@ -22,6 +22,7 @@ export default function DeviceCreate({ onComplete, canReadStations, station }: {
   canReadStations: boolean;
   station?: StationChoice;
 }) {
+  const { message } = App.useApp();
   const [form] = Form.useForm<DeviceForm>();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);

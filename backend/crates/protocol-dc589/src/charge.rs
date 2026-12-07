@@ -65,7 +65,7 @@ pub struct ChargeEndReport {
     pub reason: u8,
     /// 投币或离线卡的本地金额，单位分。
     pub amount_cents: u16,
-    /// 设备充电档位，范围 1 至 5。
+    /// 设备充电档位。1 至 5 为第一至第五档，6 至 8 为双口八档插座的扩展档。
     pub band: u8,
 }
 
@@ -118,10 +118,12 @@ pub fn stop_reply(session: [u8; 6], result: u8, port: u8) -> Frame {
 }
 
 /// 编码固定 44 字节的 BB。设备主动上报使用零会话号，扫码或在线卡的金额字段填零。
+/// 档位须为 1 至 8，其中 6 至 8 供双口八档插座使用。
+/// 端口为 0、结束时间早于开始时间、订单号不是 BCD 或档位超出范围时返回 `Payload`。
 pub fn charge_end(report: &ChargeEndReport) -> Result<Frame, FrameError> {
     let meter = &report.meter;
     if meter.port == 0
-        || !(1..=5).contains(&report.band)
+        || !(1..=8).contains(&report.band)
         || report.ended_at < report.started_at
         || !is_bcd_order(report.order)
     {

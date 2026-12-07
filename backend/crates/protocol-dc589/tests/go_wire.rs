@@ -482,15 +482,16 @@ fn parses_go_register_heartbeat_and_time_replies() {
     let reply = register_reply(&registration).unwrap();
     assert_eq!(registration.session, [1, 2, 3, 4, 5, 6]);
     assert_eq!(reply.status, 0);
+    let server_time = reply.server_time.expect("在线 A1 含平台时间");
     assert_eq!(
-        reply.server_time.to_calendar_date(),
+        server_time.to_calendar_date(),
         (2026, time::Month::November, 28)
     );
-    assert_eq!(reply.server_time.to_hms(), (21, 30, 0));
-    assert_eq!(reply.server_time.offset().whole_seconds(), 8 * 3600);
+    assert_eq!(server_time.to_hms(), (21, 30, 0));
+    assert_eq!(server_time.offset().whole_seconds(), 8 * 3600);
     assert_eq!(
         time_reply(&decode(&wire(TIME_REPLY)).unwrap()).unwrap(),
-        reply.server_time
+        server_time
     );
     assert!(heartbeat_ack(&decode(&wire(HEARTBEAT_ACK)).unwrap()).is_ok());
 }
