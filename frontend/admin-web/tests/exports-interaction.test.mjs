@@ -45,7 +45,7 @@ function harness(values, options = {}) {
     module, exports: module.exports, crypto: { randomUUID: () => '11111111-1111-4111-8111-111111111111' },
     localStorage: { getItem: key => {
       if (key === 'cp_token') throw new Error('下载不得读取 cp_token');
-      return JSON.stringify({ permissions: ['export.create'] });
+      return JSON.stringify({ permissions: options.permissions ?? ['export.create'] });
     } },
     URL: { createObjectURL: () => 'blob:export', revokeObjectURL() {} },
     document: {
@@ -59,9 +59,12 @@ function harness(values, options = {}) {
       if (name === '@ant-design/icons') return {};
       if (name === 'react/jsx-runtime') return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
       if (name === '../api/client') return {
-        apiGet: async path => path.endsWith('/resources')
-          ? { items: ['bills', 'devices'], formats: ['csv', 'xlsx'], max_rows: 100 }
-          : { items: options.rows || [], total: options.rows?.length || 0 },
+        apiGet: async path => {
+          options.gets?.push(path);
+          return path.endsWith('/resources')
+            ? { items: ['bills', 'devices'], formats: ['csv', 'xlsx'], max_rows: 100 }
+            : { items: options.rows || [], total: options.rows?.length || 0 };
+        },
         apiPost: async (path, body) => { requests.push({ path, body }); return { status: 'completed', row_count: 1 }; },
         apiDownloadBlob: async path => {
           requests.push({ path, body: null });
@@ -147,3 +150,14 @@ for (const [filename, fileFormat, expected] of [
     assert.equal(f.downloads[0].download, expected);
   });
 }
+test('没有 export.create 时不请求资源清单', () => {
+  const gets = [];
+  harness({ resource: 'devices' }, { permissions: ['finance.read'], gets });
+  assert.equal(gets.some(path => String(path).endsWith('/resources')), false);
+  assert.equal(gets.some(path => String(path).includes('/exports?')), true);
+});
+test('持有 export.create 时才请求资源清单', () => {
+  const gets = [];
+  harness({ resource: 'devices' }, { permissions: ['finance.read', 'export.create'], gets });
+  assert.equal(gets.some(path => String(path).endsWith('/resources')), true);
+});

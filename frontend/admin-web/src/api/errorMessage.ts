@@ -1,3 +1,36 @@
+/**
+ * httpStatus 读取失败响应的 HTTP 状态。
+ * 入参 cause 为请求拒绝值。没有响应对象或状态不是整数时返回 undefined，表示网络中断、超时或本地失败。
+ */
+export function httpStatus(cause: unknown): number | undefined {
+  if (!cause || typeof cause !== 'object' || !('response' in cause)) return undefined;
+  const response = (cause as { response?: unknown }).response;
+  if (!response || typeof response !== 'object' || !('status' in response)) return undefined;
+  const status = (response as { status?: unknown }).status;
+  return typeof status === 'number' && Number.isInteger(status) ? status : undefined;
+}
+
+/**
+ * isClientError 判断失败是否为服务端已明确拒绝的 HTTP 4xx。
+ * 入参 cause 为请求拒绝值。没有 HTTP 状态，或状态不是 4xx 时返回 false。
+ * true 表示这次请求未被受理，调用方可以丢弃仅用于重试的幂等键；5xx 和未知失败必须保留该键。
+ */
+export function isClientError(cause: unknown): boolean {
+  const status = httpStatus(cause);
+  return status !== undefined && status >= 400 && status < 500;
+}
+
+/**
+ * isAbortError 判断失败是否因为调用方取消了请求。
+ * 入参 cause 为请求拒绝值。Axios 取消码 ERR_CANCELED、CanceledError，以及 AbortError 返回 true。
+ * true 表示没有新的业务结果，不能当作加载失败写到页面上。
+ */
+export function isAbortError(cause: unknown): boolean {
+  if (!cause || typeof cause !== 'object') return false;
+  const record = cause as { code?: unknown; name?: unknown };
+  return record.code === 'ERR_CANCELED' || record.name === 'CanceledError' || record.name === 'AbortError';
+}
+
 export function apiErrorMessage(status: number | undefined, data: unknown, code?: string): string {
   if (!status) return code === 'ECONNABORTED' || code === 'ETIMEDOUT' ? '请求超时，请稍后重试；提交结果请刷新核实' : '无法连接服务，请检查网络后重试';
   if (status === 401) return '登录已失效，请重新登录';

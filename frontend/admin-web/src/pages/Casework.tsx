@@ -4,6 +4,7 @@ import { ReloadOutlined } from '@ant-design/icons';
 import { apiGet, apiPost } from '../api/client';
 import { formatTime } from '../utils/time';
 import { LoadError } from '../components/LoadError';
+import { holdsPermission, readAdminPermissions } from '../utils/adminPermissions';
 import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
 
 const { Text } = Typography;
@@ -89,6 +90,7 @@ export default function CaseworkPage() {
   const [dispatchForm] = Form.useForm();
   const [resolveForm] = Form.useForm();
   const [saving, setSaving] = useState(false);
+  const [tab, setTab] = useState('');
   let currentAdminId = '';
   try { currentAdminId = String(JSON.parse(localStorage.getItem('cp_admin') || 'null')?.admin_user_id || ''); } catch { currentAdminId = ''; }
 
@@ -114,8 +116,23 @@ export default function CaseworkPage() {
     finally { setFaultLoading(false); }
   };
 
-  useEffect(() => { void loadFeedback(); }, [feedbackStatusFilter, feedbackPage, feedbackPageSize]);
-  useEffect(() => { void loadFaults(); }, [faultStatusFilter, faultPage, faultPageSize]);
+  const permissions = readAdminPermissions();
+  const canFeedback = holdsPermission(permissions, 'feedback.read');
+  const canFaults = holdsPermission(permissions, 'fault.read');
+  const activeTab = (tab === 'feedback' && canFeedback) || (tab === 'faults' && canFaults)
+    ? tab
+    : canFeedback ? 'feedback' : canFaults ? 'faults' : '';
+
+  useEffect(() => {
+    // 评价列表要求 feedback.read。未打开该页签时不请求，避免只有报修权限的账号收到 403。
+    if (activeTab !== 'feedback') return;
+    void loadFeedback();
+  }, [activeTab, feedbackStatusFilter, feedbackPage, feedbackPageSize]);
+  useEffect(() => {
+    // 报修列表要求 fault.read。未打开该页签时不请求，避免只有评价权限的账号收到 403。
+    if (activeTab !== 'faults') return;
+    void loadFaults();
+  }, [activeTab, faultStatusFilter, faultPage, faultPageSize]);
 
   const submitReply = async () => {
     if (!replying || saving) return;
@@ -212,11 +229,14 @@ export default function CaseworkPage() {
     { title: '操作', width: 240, render: (_: unknown, row: Fault) => <Space wrap><Button type="link" onClick={() => void openFaultHistory(row)}>处理记录</Button>{['open', 'dispatched'].includes(row.status) && <Button type="link" onClick={() => void openDispatch(row)}>{row.assigned_to ? '改派' : '派单'}</Button>}{row.status === 'dispatched' && row.assigned_to === currentAdminId && <Button type="link" onClick={() => resolveFault(row, 'fixed')}>标记修复</Button>}{row.status === 'fixed' && row.assigned_to === currentAdminId && <Button type="link" danger onClick={() => resolveFault(row, 'closed')}>关闭</Button>}</Space> },
   ];
 
+  const tabItems = [
+    ...(canFeedback ? [{ key: 'feedback', label: '评价与投诉', children: <><Space style={{ marginBottom: 12 }}><Select allowClear placeholder="全部状态" style={{ width: 150 }} value={feedbackStatusFilter} onChange={(value) => { setFeedbackPage(1); setFeedbackStatusFilter(value); }} options={Object.entries(feedbackStatus).map(([value, label]) => ({ value, label }))} /><Button icon={<ReloadOutlined />} onClick={() => void loadFeedback()} loading={feedbackLoading}>刷新</Button></Space>{feedbackError && <LoadError title="评价与投诉加载失败" detail={feedbackError} onRetry={() => void loadFeedback()} />}<Table size="middle" rowKey="id" loading={feedbackLoading} dataSource={feedback} columns={feedbackColumns} scroll={{ x: 1100 }} pagination={{ ...TABLE_PAGINATION, current: feedbackPage, pageSize: feedbackPageSize, total: feedbackTotal, onChange: (nextPage, nextPageSize) => { setFeedbackPage(nextPageSize === feedbackPageSize ? nextPage : 1); setFeedbackPageSize(nextPageSize); }, showTotal: (total) => `共 ${total} 条` }} /></> }] : []),
+    ...(canFaults ? [{ key: 'faults', label: '设备报修', children: <><Space style={{ marginBottom: 12 }}><Select allowClear placeholder="全部状态" style={{ width: 150 }} value={faultStatusFilter} onChange={(value) => { setFaultPage(1); setFaultStatusFilter(value); }} options={Object.entries(faultStatus).map(([value, label]) => ({ value, label }))} /><Button icon={<ReloadOutlined />} onClick={() => void loadFaults()} loading={faultLoading}>刷新</Button></Space>{faultError && <LoadError title="设备报修加载失败" detail={faultError} onRetry={() => void loadFaults()} />}<Table size="middle" rowKey="id" loading={faultLoading} dataSource={faults} columns={faultColumns} scroll={{ x: 1200 }} pagination={{ ...TABLE_PAGINATION, current: faultPage, pageSize: faultPageSize, total: faultTotal, onChange: (nextPage, nextPageSize) => { setFaultPage(nextPageSize === faultPageSize ? nextPage : 1); setFaultPageSize(nextPageSize); }, showTotal: (total) => `共 ${total} 条` }} /></> }] : []),
+  ];
   return <div className="page-container">
-    <Tabs items={[
-      { key: 'feedback', label: '评价与投诉', children: <><Space style={{ marginBottom: 12 }}><Select allowClear placeholder="全部状态" style={{ width: 150 }} value={feedbackStatusFilter} onChange={(value) => { setFeedbackPage(1); setFeedbackStatusFilter(value); }} options={Object.entries(feedbackStatus).map(([value, label]) => ({ value, label }))} /><Button icon={<ReloadOutlined />} onClick={() => void loadFeedback()} loading={feedbackLoading}>刷新</Button></Space>{feedbackError && <LoadError title="评价与投诉加载失败" detail={feedbackError} onRetry={() => void loadFeedback()} />}<Table size="middle" rowKey="id" loading={feedbackLoading} dataSource={feedback} columns={feedbackColumns} scroll={{ x: 1100 }} pagination={{ ...TABLE_PAGINATION, current: feedbackPage, pageSize: feedbackPageSize, total: feedbackTotal, onChange: (nextPage, nextPageSize) => { setFeedbackPage(nextPageSize === feedbackPageSize ? nextPage : 1); setFeedbackPageSize(nextPageSize); }, showTotal: (total) => `共 ${total} 条` }} /></> },
-      { key: 'faults', label: '设备报修', children: <><Space style={{ marginBottom: 12 }}><Select allowClear placeholder="全部状态" style={{ width: 150 }} value={faultStatusFilter} onChange={(value) => { setFaultPage(1); setFaultStatusFilter(value); }} options={Object.entries(faultStatus).map(([value, label]) => ({ value, label }))} /><Button icon={<ReloadOutlined />} onClick={() => void loadFaults()} loading={faultLoading}>刷新</Button></Space>{faultError && <LoadError title="设备报修加载失败" detail={faultError} onRetry={() => void loadFaults()} />}<Table size="middle" rowKey="id" loading={faultLoading} dataSource={faults} columns={faultColumns} scroll={{ x: 1200 }} pagination={{ ...TABLE_PAGINATION, current: faultPage, pageSize: faultPageSize, total: faultTotal, onChange: (nextPage, nextPageSize) => { setFaultPage(nextPageSize === faultPageSize ? nextPage : 1); setFaultPageSize(nextPageSize); }, showTotal: (total) => `共 ${total} 条` }} /></> },
-    ]} />
+    {tabItems.length === 0
+      ? <Typography.Text type="secondary">当前账号没有评价或报修的查看权限。</Typography.Text>
+      : <Tabs activeKey={activeTab} onChange={setTab} destroyOnHidden items={tabItems} />}
     <Modal title="回复用户反馈" open={!!replying} onCancel={() => setReplying(null)} onOk={() => void submitReply()} confirmLoading={saving} destroyOnHidden>
       {replying && <><Text type="secondary">用户 {replying.user_id} · {category[replying.category] || replying.category}</Text><p style={{ whiteSpace: 'pre-wrap' }}>{replying.content || '未填写文字'}</p>{replying.images?.length ? imageLinks(replying.images) : null}<Form form={form} layout="vertical" style={{ marginTop: 16 }}><Form.Item name="reply_content" label="回复内容" rules={[{ required: true, whitespace: true, max: 2000 }]}><Input.TextArea rows={5} maxLength={2000} showCount /></Form.Item></Form></>}
     </Modal>
