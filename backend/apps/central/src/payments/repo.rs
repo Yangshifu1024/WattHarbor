@@ -69,12 +69,8 @@ pub(super) async fn apply(pool: &MySqlPool, verified: &VerifiedPayment) -> Resul
         None
     };
     let payment = lock_payment(&mut tx, payment_id, &verified.order_no).await?;
-    // 锁前后用户或用途变化属于状态竞争。金额与通知不一致时，同一报文永远不能入账。
-    if payment.user != user || payment.kind != kind {
+    if payment.user != user || payment.kind != kind || payment.total != verified.cents {
         return Err(Error::Conflict);
-    }
-    if payment.total != verified.cents {
-        return Err(Error::Mismatch(super::MismatchKind::Amount));
     }
     let previous: Option<(Option<String>,)> = sqlx::query_as(
         "SELECT request_digest FROM payment_callback_idempotent WHERE wechat_transaction_id = ?",
@@ -82,27 +78,22 @@ pub(super) async fn apply(pool: &MySqlPool, verified: &VerifiedPayment) -> Resul
     .bind(&verified.transaction)
     .fetch_optional(&mut *tx)
     .await?;
-    // 摘要含商户、应用、openid、单号、交易号和金额。已保存且不同才是永久不一致；空摘要仍可重试。
-    if let Some((saved,)) = &previous {
-        match saved.as_deref() {
-            Some(saved) if saved != digest => {
-                return Err(Error::Mismatch(super::MismatchKind::Digest));
-            }
-            None => return Err(Error::Conflict),
-            Some(_) => {}
-        }
+    if previous
+        .as_ref()
+        .is_some_and(|(saved,)| saved.as_deref() != Some(&digest))
+    {
+        return Err(Error::Conflict);
     }
     let already = matches!(
         payment.status.as_str(),
         "paid" | "partial_refunded" | "refunded"
     );
     if already {
-        // 幂等记录或渠道交易号不完整时保留重试，避免把另一笔交易静默应答掉。
-        if previous.is_none() || payment.transaction.as_deref() != Some(&verified.transaction) {
+        if previous.is_none()
+            || payment.transaction.as_deref() != Some(&verified.transaction)
+            || payment.paid != verified.cents
+        {
             return Err(Error::Conflict);
-        }
-        if payment.paid != verified.cents {
-            return Err(Error::Mismatch(super::MismatchKind::Amount));
         }
     } else if payment.status != "initiated"
         || payment.biz != 0
@@ -163,17 +154,13 @@ async fn charge(
     already: bool,
 ) -> Result<Reply, Error> {
     let intent = lock_intent(tx, &verified.order_no).await?;
-    // openid 和意向应付金额与通知不一致时不入账。归属、端口或数量异常仍可重试。
-    if intent.openid.as_slice() != verified.openid.as_bytes() {
-        return Err(Error::Mismatch(super::MismatchKind::Openid));
-    }
     // 渠道实收必须等于标价减去已保存折扣。标价本身可以高于实付，这不是金额冲突。
     let payable = coupon::payable_cents(intent.total, intent.discount).ok_or(Error::Conflict)?;
-    if payable != payment.total || verified.cents != payable {
-        return Err(Error::Mismatch(super::MismatchKind::Amount));
-    }
     if intent.payment != payment.id
         || intent.user != payment.user
+        || intent.openid.as_slice() != verified.openid.as_bytes()
+        || payable != payment.total
+        || verified.cents != payable
         || intent.quantity == 0
         || intent.port == 0
         || payment.id > i64::MAX as u64
@@ -205,7 +192,7 @@ async fn charge(
     if intent.status != "initiated" || at > intent.expires || super::payment_now() > intent.expires
     {
         if let Some(grant) = intent.coupon.filter(|grant| *grant > 0) {
-            coupon::release_reservation(tx, grant, intent.user, &intent.id).await?;
+            coupon::release_reservation(tx, grant, intent.user, &intent.id, payment.id).await?;
         }
         late_refund(tx, &intent, payment, digest, at).await?;
         return Ok(Reply {
@@ -382,17 +369,10 @@ async fn recharge(
             .bind(user)
             .fetch_optional(&mut **tx)
             .await?;
-    // 充值申请金额单位为分。用户行缺失按可重试冲突返回；openid 存在但不一致才永久拒绝。
-    if cents != verified.cents {
-        return Err(Error::Mismatch(super::MismatchKind::Amount));
-    }
-    let Some(saved_openid) = openid else {
-        return Err(Error::Conflict);
-    };
-    if saved_openid.as_slice() != verified.openid.as_bytes() {
-        return Err(Error::Mismatch(super::MismatchKind::Openid));
-    }
-    if payment.user != user {
+    if payment.user != user
+        || cents != verified.cents
+        || openid.as_deref() != Some(verified.openid.as_bytes())
+    {
         return Err(Error::Conflict);
     }
     if payment.status != "initiated" {

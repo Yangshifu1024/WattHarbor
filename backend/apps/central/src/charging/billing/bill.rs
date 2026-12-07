@@ -91,7 +91,7 @@ async fn issue(pool: &MySqlPool, id: u64) -> Result<(), Error> {
         return Ok(());
     };
     // 欠款按优惠后的现金应付比较实付。标价高于实付但已被券覆盖时，不把优惠记成用户欠款。
-    let due = total.saturating_sub(order.discount);
+    let due = total.saturating_sub(order.discount).max(0);
     let shortfall = if shortfall <= 0 && due > paid {
         due - paid
     } else {

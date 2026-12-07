@@ -372,20 +372,18 @@ pub(super) async fn mark_reserved(
 /// redeem 在支付成功且订单号已分配后核销预占券。
 /// 同一支付单重复调用时，核销记录的券、用户、折扣和订单号必须与首次一致。
 /// 折扣与 prepare_hold 使用同一公式；与意图中保存的折扣不一致则整笔回滚。
+/// 已在支付窗口内成功预占并完成渠道扣款时，不再因窗口期内模板停用或刚好过有效期而阻断建单。
 pub(super) async fn redeem(
     tx: &mut Transaction<'_, MySql>,
     redemption: Redemption<'_>,
 ) -> Result<(), Error> {
-    let grant = lock_grant(tx, redemption.grant, redemption.user)
+    let grant = lock_grant_for_settlement(tx, redemption.grant, redemption.user)
         .await
         .map_err(|_| Error::Coupon)?;
     if grant.status == "used" && grant.used_by == Some(redemption.payment) {
         return existing_redemption(tx, &grant, &redemption).await;
     }
-    if grant.status != "reserved"
-        || grant.reserved_intent.as_deref() != Some(redemption.intent)
-        || !grant.unexpired
-    {
+    if grant.status != "reserved" || grant.reserved_intent.as_deref() != Some(redemption.intent) {
         return Err(Error::Coupon);
     }
     let discount = discount_cents(
@@ -483,21 +481,24 @@ async fn insert_redemption(
 }
 
 /// release_reservation 在迟到支付未建单时交还预占。意图行须已由调用方锁定。
-/// 券已是未使用且没有预占指针时视为已释放。已核销则返回冲突，避免只退现金却留下核销。
+/// 仅在券仍由当前 intent 预占时释回未使用；若已被提前释放并复用、过期或被其他支付核销，
+/// 不阻断当前迟到支付的现金退款；仅在已被同一 payment 核销时返回冲突。
 pub(super) async fn release_reservation(
     tx: &mut Transaction<'_, MySql>,
     grant: u64,
     user: u64,
     intent: &str,
+    payment: u64,
 ) -> Result<(), Error> {
     let Some(coupon) = grant_coupon(tx, grant, user).await? else {
         return Ok(());
     };
-    if !lock_coupon(tx, coupon).await? {
-        return Err(Error::Coupon);
+    if !lock_coupon_any(tx, coupon).await? {
+        return Ok(());
     }
-    let row = sqlx::query(
-        "SELECT CAST(status AS CHAR) AS status, reserved_intent_id FROM coupon_grant \
+    let Some(row) = sqlx::query(
+        "SELECT CAST(status AS CHAR) AS status, reserved_intent_id, used_payment_order_id \
+         FROM coupon_grant \
          WHERE id = ? AND user_id = ? AND coupon_id = ? AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(grant)
@@ -505,14 +506,17 @@ pub(super) async fn release_reservation(
     .bind(coupon)
     .fetch_optional(&mut **tx)
     .await?
-    .ok_or(Error::Coupon)?;
+    else {
+        return Ok(());
+    };
     let status: String = row.try_get("status")?;
     let reserved: Option<String> = row.try_get("reserved_intent_id")?;
-    if status == "unused" && reserved.is_none() {
-        return Ok(());
+    let used_by: Option<u64> = row.try_get("used_payment_order_id")?;
+    if used_by == Some(payment) {
+        return Err(Error::Conflict);
     }
     if status != "reserved" || reserved.as_deref() != Some(intent) {
-        return Err(Error::Conflict);
+        return Ok(());
     }
     let updated = sqlx::query(
         "UPDATE coupon_grant SET status = 'unused', reserved_intent_id = NULL \
@@ -532,7 +536,7 @@ pub(super) async fn release_reservation(
 
 /// restore_full_refund 在启动失败且将退回全部实付现金时，把已核销的券退回未使用。
 /// 入参 order_no 必须与核销记录一致。出参 true 表示本次退回了一张券。没有用券时返回 false。
-/// 调用方已锁定订单和支付。本函数接着锁模板与发放记录，并删除对应核销行。
+/// 调用方已锁定订单和支付。本函数接着锁模板（不因模板停用或软删而阻断退现金）与发放记录，并删除对应核销行。
 pub(crate) async fn restore_full_refund(
     tx: &mut Transaction<'_, MySql>,
     payment: u64,
@@ -550,7 +554,7 @@ pub(crate) async fn restore_full_refund(
     let Some((grant, coupon)) = found else {
         return Ok(false);
     };
-    if !lock_coupon(tx, coupon).await? {
+    if !lock_coupon_any(tx, coupon).await? {
         return Err(RestoreError::Conflict);
     }
     let status: String = sqlx::query_scalar(
@@ -603,45 +607,75 @@ async fn lock_grant(
     grant: u64,
     user: u64,
 ) -> Result<Grant, HoldError> {
+    lock_grant_inner(tx, grant, user, true).await
+}
+
+async fn lock_grant_for_settlement(
+    tx: &mut Transaction<'_, MySql>,
+    grant: u64,
+    user: u64,
+) -> Result<Grant, HoldError> {
+    lock_grant_inner(tx, grant, user, false).await
+}
+
+async fn lock_grant_inner(
+    tx: &mut Transaction<'_, MySql>,
+    grant: u64,
+    user: u64,
+    require_active_template: bool,
+) -> Result<Grant, HoldError> {
     let coupon = grant_coupon(tx, grant, user)
         .await?
         .ok_or_else(|| HoldError::Unavailable("优惠券不存在或已失效".into()))?;
-    match lock_coupon(tx, coupon).await {
+    let locked = if require_active_template {
+        lock_coupon(tx, coupon).await
+    } else {
+        lock_coupon_any(tx, coupon).await
+    };
+    match locked {
         Ok(true) => {}
         Ok(false) => return Err(HoldError::Unavailable("优惠券不存在或已失效".into())),
         Err(error) => return Err(HoldError::Storage(error)),
     }
     let now = payment_now();
-    sqlx::query(
+    let sql = if require_active_template {
         "SELECT g.coupon_id, CAST(g.status AS CHAR) AS status, g.expired_at > ? AS unexpired, \
          g.reserved_intent_id, g.used_payment_order_id, CAST(c.discount_type AS CHAR) AS discount_type, \
          c.discount_value_cents, CAST(c.discount_percent * 100 AS SIGNED) AS percent_bp, \
          c.min_charge_cents \
          FROM coupon_grant g JOIN coupon c ON c.id = g.coupon_id AND c.deleted_at IS NULL AND c.status = 'active' \
-         WHERE g.id = ? AND g.user_id = ? AND g.coupon_id = ? AND g.deleted_at IS NULL FOR UPDATE",
-    )
-    .bind(now)
-    .bind(grant)
-    .bind(user)
-    .bind(coupon)
-    .try_map(|row: sqlx::mysql::MySqlRow| {
-        Ok(Grant {
-            coupon: row.try_get("coupon_id")?,
-            status: row.try_get("status")?,
-            unexpired: row.try_get("unexpired")?,
-            reserved_intent: row.try_get("reserved_intent_id")?,
-            used_by: row.try_get("used_payment_order_id")?,
-            template: Template {
-                kind: row.try_get("discount_type")?,
-                fixed: row.try_get("discount_value_cents")?,
-                percent_bp: row.try_get("percent_bp")?,
-                threshold: row.try_get("min_charge_cents")?,
-            },
+         WHERE g.id = ? AND g.user_id = ? AND g.coupon_id = ? AND g.deleted_at IS NULL FOR UPDATE"
+    } else {
+        "SELECT g.coupon_id, CAST(g.status AS CHAR) AS status, g.expired_at > ? AS unexpired, \
+         g.reserved_intent_id, g.used_payment_order_id, CAST(c.discount_type AS CHAR) AS discount_type, \
+         c.discount_value_cents, CAST(c.discount_percent * 100 AS SIGNED) AS percent_bp, \
+         c.min_charge_cents \
+         FROM coupon_grant g JOIN coupon c ON c.id = g.coupon_id \
+         WHERE g.id = ? AND g.user_id = ? AND g.coupon_id = ? AND g.deleted_at IS NULL FOR UPDATE"
+    };
+    sqlx::query(sql)
+        .bind(now)
+        .bind(grant)
+        .bind(user)
+        .bind(coupon)
+        .try_map(|row: sqlx::mysql::MySqlRow| {
+            Ok(Grant {
+                coupon: row.try_get("coupon_id")?,
+                status: row.try_get("status")?,
+                unexpired: row.try_get("unexpired")?,
+                reserved_intent: row.try_get("reserved_intent_id")?,
+                used_by: row.try_get("used_payment_order_id")?,
+                template: Template {
+                    kind: row.try_get("discount_type")?,
+                    fixed: row.try_get("discount_value_cents")?,
+                    percent_bp: row.try_get("percent_bp")?,
+                    threshold: row.try_get("min_charge_cents")?,
+                },
+            })
         })
-    })
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or_else(|| HoldError::Unavailable("优惠券不存在或已失效".into()))
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| HoldError::Unavailable("优惠券不存在或已失效".into()))
 }
 
 async fn grant_coupon(
@@ -665,6 +699,17 @@ async fn lock_coupon(tx: &mut Transaction<'_, MySql>, coupon: u64) -> Result<boo
     .bind(coupon)
     .fetch_optional(&mut **tx)
     .await?;
+    Ok(locked.is_some())
+}
+
+async fn lock_coupon_any(
+    tx: &mut Transaction<'_, MySql>,
+    coupon: u64,
+) -> Result<bool, sqlx::Error> {
+    let locked: Option<u64> = sqlx::query_scalar("SELECT id FROM coupon WHERE id = ? FOR UPDATE")
+        .bind(coupon)
+        .fetch_optional(&mut **tx)
+        .await?;
     Ok(locked.is_some())
 }
 

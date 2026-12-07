@@ -126,7 +126,7 @@ async fn lock_active(tx: &mut Transaction<'_, MySql>, id: u64) -> Result<(), Err
     Ok(())
 }
 
-/// 绑定使用未删除用户的手机号唯一键处理并发归属冲突。已软删号码可以再次绑定。解绑写入 NULL。
+/// 绑定使用数据库手机号唯一键处理并发归属冲突。解绑写入 NULL。
 pub(super) async fn bind_phone(
     pool: &MySqlPool,
     id: u64,
@@ -176,7 +176,7 @@ pub(super) async fn profile(pool: &MySqlPool, id: u64) -> Result<Profile, sqlx::
     let row = sqlx::query(
         "SELECT u.nickname, u.avatar_url, u.phone, u.first_seen_at, w.balance_cents, w.frozen_cents, \
          CAST(w.status AS CHAR) AS wallet_status, \
-         (SELECT COUNT(*) FROM coupon_grant g WHERE g.user_id = u.id AND g.status IN ('unused', 'reserved') \
+         (SELECT COUNT(*) FROM coupon_grant g WHERE g.user_id = u.id AND g.status = 'unused' \
            AND g.expired_at > UTC_TIMESTAMP(3) AND g.deleted_at IS NULL) AS coupon_unused_count \
          FROM `user` u JOIN wallet_account w ON w.user_id = u.id AND w.deleted_at IS NULL \
          WHERE u.id = ? AND u.status = 'active' AND u.deleted_at IS NULL LIMIT 1",

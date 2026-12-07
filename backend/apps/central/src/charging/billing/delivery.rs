@@ -219,7 +219,7 @@ fn cash_due(fee: i64, discount: i64) -> Result<i64, Error> {
     if fee < 0 || discount < 0 {
         return Err(Error::Conflict);
     }
-    Ok(fee.saturating_sub(discount))
+    Ok(fee.saturating_sub(discount).max(0))
 }
 
 /// cash_refund 是相对剩余实付还应退回的现金，单位分。

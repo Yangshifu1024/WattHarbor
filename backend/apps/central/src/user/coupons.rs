@@ -141,7 +141,9 @@ async fn filtered(
         .try_map(|row: MySqlRow| {
             let available = read_available(&row)?;
             let mut status: String = row.try_get("stored_status")?;
-            if status == "unused" && available.expires_at <= filter.now.assume_utc() {
+            if matches!(status.as_str(), "unused" | "reserved")
+                && available.expires_at <= filter.now.assume_utc()
+            {
                 status = "expired".into();
             }
             Ok(Owned {
