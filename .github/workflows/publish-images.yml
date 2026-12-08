@@ -36,7 +36,7 @@ jobs:
         with:
           node-version: '24'
       - uses: ./.github/actions/setup-rust
-      - run: node tasks.mjs check
+      - run: make check
       - run: node --test 'scripts/**/*.test.mjs'
       - run: COMPOSE_ENV_FILES=.env.example node scripts/ops/check-deploy.mjs --config-only
 

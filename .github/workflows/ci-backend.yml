@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - 'backend/**'
-      - 'tasks.mjs'
+      - 'Makefile'
       - 'scripts/**'
       - '.github/actions/setup-rust/**'
       - '.github/workflows/ci-backend.yml'
@@ -12,7 +12,7 @@ on:
     branches: [main]
     paths:
       - 'backend/**'
-      - 'tasks.mjs'
+      - 'Makefile'
       - 'scripts/**'
       - '.github/actions/setup-rust/**'
       - '.github/workflows/ci-backend.yml'
@@ -39,11 +39,11 @@ jobs:
         with:
           workspaces: backend
       - name: 规则、格式、Clippy 与默认测试
-        run: node tasks.mjs check
+        run: make check
       - name: 协议与 Central 契约测试
-        run: node tasks.mjs test-contract
+        run: make test-contract
       - name: 编译三个发布程序
-        run: node tasks.mjs build-all
+        run: make build-all
       - name: 脚本测试与部署配置检查
         run: |
           node --test 'scripts/**/*.test.mjs'

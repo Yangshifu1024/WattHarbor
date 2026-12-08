@@ -160,7 +160,7 @@ REGULATORY_* 当前仅为预留变量，Central 未消费，设置 http 也不�
 初始化空库需配置 `MYSQL_CA_PATH`、`DATABASE_URL_GATEWAY`、`DATABASE_URL_CENTRAL`、`DATABASE_URL_WORKER`，然后执行：
 
 ```sh
-node tasks.mjs build central
+make build SERVICE=central
 ./bin/central migrate --schema all
 ```
 
@@ -262,7 +262,7 @@ Gateway 与 Central 提供 `/health/live` 和 `/health/ready`。Prometheus `/met
 
 ## 模拟器操作
 
-运行 `node tasks.mjs build simulator` 构建模拟器，Windows 使用相应的 `.exe`。
+运行 `make build SERVICE=simulator` 构建模拟器，Windows 使用相应的 `.exe`。
 
 编号为 16 位十进制数字，须与后台 DC589 设备一致。默认两端口，`--ports` 支持 1～20，须与后台端口数一致。各实例使用独立编号、控制端口和状态文件。
 
@@ -288,7 +288,7 @@ Invoke-RestMethod http://127.0.0.1:9190/events -Method Post -ContentType applica
 
 ### 环境准备
 
-1. 一键启动：`node tasks.mjs dev-up` 启动开发栈（`deploy/compose.dev.yaml`），再执行 `node scripts/dev/prepare.mjs` 建立厂商、站点、两台设备与方案。Central HTTP 8080 与 Gateway TCP 9100 映射到宿主机环回地址。
+1. 一键启动：`make dev-up` 启动开发栈（`deploy/compose.dev.yaml`），再执行 `node scripts/dev/prepare.mjs` 建立厂商、站点、两台设备与方案。Central HTTP 8080 与 Gateway TCP 9100 映射到宿主机环回地址。
 2. 场景断言直接落在开发库，统一取库中最新一笔订单。注意集成测试的显式高位主键会把 `central_db.charge_order` 自增抬到超出 16 位十进制 BCD 编码的范围，gateway 启动受理随之持续返回 409（业务码 2000）；这不是业务缺陷，用 `node scripts/db/reset-dev.mjs --reset-development-data` 重建开发数据即消失。
 3. 模拟器经真实 TCP 9100 接入宿主机映射端口，场景用 `-scenario` 选择（`by-energy`、`by-time`、`stop-on-command`、`reject-start`、`fault`、`silent`、`reconnect`），运行中调功率、插拔、刷卡见上一节控制接口。注意 `--power` 等功率参数单位是分瓦：`1500` 是 150 W，不是 1500 W。
 4. 部分场景需要把站点生效方案换成特定模式（如 s4 的 10 分金额套餐），`scenarios.mjs budget` 已自动化该步骤；其余模式切换经后台执行，应用走乐观锁，`expected_version` 须读站点当前生效版本。
@@ -355,4 +355,4 @@ s5 起充后由驱动向模拟器控制口发 `unplug`（即拔枪，端口不�
 
 ### 退出
 
-停掉模拟器（前台 Ctrl+C 或退出命令）。开发栈可保留供后续联调复用；如需回收，执行 `node tasks.mjs dev-down`（容器与数据卷保留），核对 9100、9190 和 8080 的监听符合预期。保留场景日志与 SQL 导出作为验收证据。
+停掉模拟器（前台 Ctrl+C 或退出命令）。开发栈可保留供后续联调复用；如需回收，执行 `make dev-down`（容器与数据卷保留），核对 9100、9190 和 8080 的监听符合预期。保留场景日志与 SQL 导出作为验收证据。

@@ -21,7 +21,7 @@ function recorder(status = 0) {
 test('钩子调用仓库统一检查', () => {
   const { commands, messages, options } = recorder();
   assert.equal(main([], options), 0);
-  assert.deepEqual(commands, [{ command: process.execPath, args: [join(root, 'tasks.mjs'), 'check'], cwd: root }]);
+  assert.deepEqual(commands, [{ command: 'make', args: ['check'], cwd: root }]);
   assert.deepEqual(messages, ['pre-commit ok: 仓库检查']);
 });
 

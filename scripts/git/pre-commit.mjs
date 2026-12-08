@@ -1,10 +1,10 @@
 // 提交前通过统一入口检查规则、Rust 格式、静态分析和测试。
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 const root = fileURLToPath(new URL('../../', import.meta.url)).replace(/[\\/]$/, '');
-const check = { command: process.execPath, args: [join(root, 'tasks.mjs'), 'check'], cwd: root };
+const check = { command: 'make', args: ['check'], cwd: root };
 
 function spawn({ command, args, cwd }) {
   return spawnSync(command, args, { cwd, stdio: 'inherit' });

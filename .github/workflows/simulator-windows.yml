@@ -7,7 +7,7 @@ on:
       - "backend/crates/protocol-dc589/**"
       - "scripts/dev/simulator.mjs"
       - "scripts/dev/test-simulator-windows.py"
-      - "tasks.mjs"
+      - "Makefile"
       - ".github/workflows/simulator-windows.yml"
   push:
     branches: [main]
@@ -16,7 +16,7 @@ on:
       - "backend/crates/protocol-dc589/**"
       - "scripts/dev/simulator.mjs"
       - "scripts/dev/test-simulator-windows.py"
-      - "tasks.mjs"
+      - "Makefile"
       - ".github/workflows/simulator-windows.yml"
 
 permissions:
@@ -37,10 +37,13 @@ jobs:
       - name: 测试 DC589 命令、TCP 和状态恢复
         run: cargo test --locked -p simulator
         working-directory: backend
-      - name: 验证构建入口并生成 Windows 程序
+      - name: 生成 Windows 程序
         run: |
-          node --test scripts/tasks.test.mjs
-          node tasks.mjs build simulator
+          cd backend
+          cargo build --release --locked --bins --target-dir target -p simulator
+          cd ..
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          Copy-Item backend/target/release/simulator.exe bin/simulator.exe -Force
           ./bin/simulator.exe --version
       - name: 验证启动脚本、TUI 和状态恢复
         run: |

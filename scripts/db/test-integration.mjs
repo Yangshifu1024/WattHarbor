@@ -81,7 +81,7 @@ try {
   });
   if (migrated.error || migrated.status !== 0) throw new Error('测试数据库迁移失败');
 
-  const tested = spawnSync(process.execPath, [join(root, 'tasks.mjs'), 'test-integration'], {
+  const tested = spawnSync('make', ['test-integration'], {
     cwd: root, env, stdio: 'inherit',
   });
   if (tested.error || tested.status !== 0) {

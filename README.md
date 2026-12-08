@@ -23,7 +23,7 @@ WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，�
 - `backend/`：由 Cargo 工作区交付 Gateway、Central 与 Simulator。迁移 SQL 在 `backend/migrations/`，发布镜像定义见 [Dockerfile.rust](deploy/Dockerfile.rust)。
 - `frontend/admin-web/`、`frontend/miniprogram/`：运营后台与用户端前端。
 - `deploy/`：Compose 编排（`compose.dev.yaml`、`compose.prod.yaml`）、生产 Caddyfile 与 MySQL 初始化 SQL。
-- 仓库根：`scripts/`（跨平台 Node 脚本）、`docs/` 与根 `tasks.mjs`。
+- 仓库根：`scripts/`（跨平台 Node 脚本）、`docs/` 与根 [Makefile](Makefile)。
 
 ## 本地运行
 
@@ -381,19 +381,19 @@ Central 按业务用例处理刷卡、待启动、启动与结束回执、自动
 
 ```sh
 node scripts/git/install-hooks.mjs
-node tasks.mjs check
-node tasks.mjs build-all
+make check
+make build-all
 # 启动隔离的 MySQL 和 Redis，迁移三库并执行集成测试
 node scripts/db/test-integration.mjs
 ```
 
-默认门禁依次执行规则检查、Rust 格式检查、Clippy 和 Cargo 工作区默认测试。可选的 Git 钩子调用同一入口。构建产物为 `bin/gateway`、`bin/central`、`bin/simulator`。Windows 产物带 `.exe`。可运行 `node tasks.mjs build central` 单独构建。
+默认门禁依次执行规则检查、Rust 格式检查、Clippy 和 Cargo 工作区默认测试。可选的 Git 钩子调用同一入口。构建产物为 `bin/gateway`、`bin/central`、`bin/simulator`。Windows 产物带 `.exe`。可运行 `make build SERVICE=central` 单独构建。
 
-拉取请求和推送到 `main` 只运行持续集成，不发布镜像。只改 `frontend/admin-web` 时运行运营后台的测试、类型检查和编译；只改 `frontend/miniprogram` 时运行小程序的测试、类型检查、H5 与微信小程序编译；只改 `backend`、`tasks.mjs` 或 `scripts/` 时运行后端门禁、契约测试和三个发布程序的编译。模拟器、DC589 协议或模拟器启动脚本的改动另在 Windows 上验收模拟器。文档等其余改动不启动这些工作流。[后端持续集成](.github/workflows/ci-backend.yml) · [运营后台持续集成](.github/workflows/ci-admin-web.yml) · [小程序持续集成](.github/workflows/ci-miniprogram.yml) · [Windows 模拟器验收](.github/workflows/simulator-windows.yml)
+拉取请求和推送到 `main` 只运行持续集成，不发布镜像。只改 `frontend/admin-web` 时运行运营后台的测试、类型检查和编译；只改 `frontend/miniprogram` 时运行小程序的测试、类型检查、H5 与微信小程序编译；只改 `backend`、`Makefile` 或 `scripts/` 时运行后端门禁、契约测试和三个发布程序的编译。模拟器、DC589 协议或模拟器启动脚本的改动另在 Windows 上验收模拟器。文档等其余改动不启动这些工作流。[后端持续集成](.github/workflows/ci-backend.yml) · [运营后台持续集成](.github/workflows/ci-admin-web.yml) · [小程序持续集成](.github/workflows/ci-miniprogram.yml) · [Windows 模拟器验收](.github/workflows/simulator-windows.yml)
 
-查看全部任务可运行 `node tasks.mjs --help`。`clean` 清理 `bin/`，`dev-down` 停止容器并保留开发数据卷。任务编排测试为 `node --test scripts/tasks.test.mjs`。
+查看全部任务可运行 `make help`。`clean` 清理 `bin/`，`dev-down` 停止容器并保留开发数据卷。
 
-真库脚本启动隔离的 MySQL 和 Redis，执行三库迁移、Gateway 持久化、Central 调度与长订单结算用例。微信签名夹具需要 Python 3 和 `cryptography`。自备连接可按 `node tasks.mjs --help` 的用法运行 `test-integration`。DC589 契约测试使用历史 Go 实现生成的字节和状态夹具。
+真库脚本启动隔离的 MySQL 和 Redis，执行三库迁移、Gateway 持久化、Central 调度与长订单结算用例。微信签名夹具需要 Python 3 和 `cryptography`。自备连接可按 `make help` 的用法运行 `test-integration`。DC589 契约测试使用历史 Go 实现生成的字节和状态夹具。
 
 前端命令在对应目录执行：
 

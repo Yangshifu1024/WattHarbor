@@ -39,16 +39,16 @@
 
 - 联调使用 [现有 Compose 开发栈](README.md#本地运行)，以 `/health/ready` 判定就绪。按任务启停容器，保留数据和依赖卷。前端渲染使用容器入口并查看浏览器控制台。一次性临时服务须避开已有端口，用后停止；禁止另起常驻宿主机服务或重复拉起交互式模拟器。（本条无对应检查）
 - 重建数据卷、`down -v`、重置开发库或清空 Redis 等破坏性动作需用户明确授权。模拟设备和模拟支付仅覆盖模拟链路。（本条无对应检查）
-- 后端业务改动跑 `node tasks.mjs check`，无需连接数据库或启动容器。（检查：check）
+- 后端业务改动跑 `make check`（Go 并行工程跑 `make go-check`），无需连接数据库或启动容器。（检查：check）
 - 依赖变化在 `backend/` 核对 `Cargo.lock` 并执行 `cargo audit`。装配或构建变化构建受影响入口。（本条无对应检查）
-- 公开 JSON 变化加跑 `node tasks.mjs test-contract`。（检查：test-contract）
+- 公开 JSON 变化加跑 `make test-contract`。（检查：test-contract）
 - 前端按 [开发与验证](README.md#开发与验证) 执行检查和目标构建，该节也记录了 Git 钩子的用法。（本条无对应检查）
 - 数据库投影、枚举参数、状态写入、资金、行锁、唯一键及幂等改动，从仓库根目录加跑 `node scripts/db/test-integration.mjs`。（检查：test-integration）
 - Rust 真库测试显式执行忽略用例，脚本使用隔离三库和 Redis。缺少连接、TLS 或观测权限时明确报告。测试写入优先回滚，持久夹具按完整主键清理并检查残留。（本条无对应检查）
 - 并发测试使用独立连接和确定性闸门，按 `FROM` 精确匹配目标表，用 `performance_schema` 确认等待。对承重的行锁、唯一键、隔离级别及幂等判断，移除相应保护后核实相关测试会失败。（本条无对应检查）
 - MySQL `REPEATABLE READ` 下，持有行锁后进行的普通聚合仍可能使用旧快照。额度判断须使用当前读，或在锁内维护已占用额度。依赖 `READ COMMITTED` 的重放路径须有测试固定隔离级别。（本条无对应检查）
 - 纯文档、注释和文案改动核对事实、引用、链接和差异。（本条无对应检查）
-- 修改规则文档时运行 `node tasks.mjs check-rules`。报告里的「尚未实现」不算通过。（检查：check-rules）
+- 修改规则文档时运行 `make check-rules`。报告里的「尚未实现」不算通过。（检查：check-rules）
 - 修改检查器时加跑 `node --test scripts/rules/check-rules.test.mjs`，Node 脚本测试不在默认门禁内。交付时报告实际执行的验证、剩余限制和未提交改动。（本条无对应检查）
 
 ## 技能与协作

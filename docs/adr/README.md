@@ -32,7 +32,7 @@ status: accepted
 
 ## 判定
 
-`node tasks.mjs check-rules` 判定文件名不合约定、编号重号、编号断号、缺 `status` 标注、`status` 取值不在集合内五类问题，并点名涉及的文件。目录说明 `README.md` 不是决策记录，检查会跳过它。
+`make check-rules` 判定文件名不合约定、编号重号、编号断号、缺 `status` 标注、`status` 取值不在集合内五类问题，并点名涉及的文件。目录说明 `README.md` 不是决策记录，检查会跳过它。
 
 同一命令还判定执行层行数与标记、数据库枚举取值列表，以及项目文档的链接和锚点。范围与例外见下方两节。已删除的规则目录不再作为落点。
 
@@ -40,7 +40,7 @@ status: accepted
 
 `AGENTS.md` 是 agent 执行层。除标题和空行外，每一行都是一条列表项，并且只在行尾使用下面两种标记之一：
 
-- `（检查：<任务>）`：这条约束由该任务守护。`<任务>` 必须同时出现在 [tasks.mjs](../../tasks.mjs) 的 `TASKS` 和 [check-rules.mjs](../../scripts/rules/check-rules.mjs) 的 `CHECK_ENTRIES`。两份名单不一致时检查报「未登记」或「登记已不存在」。
+- `（检查：<任务>）`：这条约束由该任务守护。`<任务>` 必须同时出现在 [Makefile](../../Makefile) 的 `TASKS` 和 [check-rules.mjs](../../scripts/rules/check-rules.mjs) 的 `CHECK_ENTRIES`。两份名单不一致时检查报「未登记」或「登记已不存在」。
 - `（本条无对应检查）`：机器判不了，靠人工核对。人读说明可以在标记之外写「靠人工核对」，不要再造第三套词。
 
 缺少标记、标记语法非法、引用了不存在的任务，都会报红。执行层超过 100 行（按换行计，含标题和空行）也会报红。

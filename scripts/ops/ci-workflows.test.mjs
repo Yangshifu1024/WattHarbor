@@ -23,11 +23,11 @@ test('拉取请求和 main 按目录运行对应项目的测试与编译', () =>
   assert.match(backend, /branches: \[main\]/);
   assert.equal(backend.includes('tags:'), false);
   assert.match(backend, /- 'backend\/\*\*'/);
-  assert.match(backend, /- 'tasks\.mjs'/);
+  assert.match(backend, /- 'Makefile'/);
   assert.match(backend, /- 'scripts\/\*\*'/);
-  assert.match(backend, /node tasks\.mjs check/);
-  assert.match(backend, /node tasks\.mjs test-contract/);
-  assert.match(backend, /node tasks\.mjs build-all/);
+  assert.match(backend, /make check/);
+  assert.match(backend, /make test-contract/);
+  assert.match(backend, /make build-all/);
   assert.equal(backend.includes('docker buildx bake'), false);
   assert.equal(backend.includes('frontend/'), false);
 

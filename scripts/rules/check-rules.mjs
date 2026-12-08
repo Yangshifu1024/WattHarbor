@@ -126,11 +126,12 @@ function assertAdrNumbering(root) {
 // 文件末尾的换行不额外多算一行。超过上限即违反，正好等于上限通过。
 const AGENT_LAYER_MAX_LINES = 100;
 
-// CHECK_ENTRIES 是规则标记可指向的检查入口，也是与 tasks.mjs 的 TASKS 对照的唯一登记处。
+// CHECK_ENTRIES 是规则标记可指向的检查入口，也是与 Makefile 的 TASKS 对照的唯一登记处。
 // 增删门禁任务时两处一起改；只改一边会被 rule-marker 报出。
 export const CHECK_ENTRIES = [
   'fmt', 'lint', 'test', 'test-contract', 'test-integration', 'build', 'build-all',
   'check-rules', 'check', 'clean', 'dev-up', 'dev-down',
+  'go-fmt', 'go-vet', 'go-test', 'go-check', 'go-build', 'go-build-all',
 ];
 
 // MARKER_DOC 是标记语法的人读说明。执行层只放标记，两种写法的解释只放这一处。
@@ -209,9 +210,9 @@ function projectMarkdown(root) {
 }
 
 function taskNames(source) {
-  const match = source.match(/const TASKS = \[([\s\S]*?)\]/);
+  const match = source.match(/^TASKS\s*:=\s*(.+)$/m);
   if (!match) return null;
-  return [...match[1].matchAll(/'([^']+)'/g)].map(found => found[1]);
+  return match[1].trim().split(/\s+/).filter(Boolean);
 }
 
 function difference(left, right) {
@@ -253,16 +254,16 @@ function assertRuleMarkers(root) {
       violations.push({ file: MARKER_DOC, message: '人读说明须给出「（检查：<任务>）」和「（本条无对应检查）」两种标记' });
     }
   }
-  const tasksAbs = join(root, 'tasks.mjs');
+  const tasksAbs = join(root, 'Makefile');
   if (!existsSync(tasksAbs)) {
-    violations.push({ file: 'tasks.mjs', message: '找不到门禁任务清单' });
+    violations.push({ file: 'Makefile', message: '找不到门禁任务清单' });
   } else {
     const tasks = taskNames(readUtf8(tasksAbs));
     if (!tasks) {
-      violations.push({ file: 'tasks.mjs', message: '找不到 const TASKS = [...] 形式的任务清单' });
+      violations.push({ file: 'Makefile', message: '找不到 TASKS := ... 形式的任务清单' });
     } else {
       if (new Set(tasks).size !== tasks.length) {
-        violations.push({ file: 'tasks.mjs', message: '任务清单有重复项' });
+        violations.push({ file: 'Makefile', message: '任务清单有重复项' });
       }
       if (new Set(CHECK_ENTRIES).size !== CHECK_ENTRIES.length) {
         violations.push({ file: 'scripts/rules/check-rules.mjs', message: 'CHECK_ENTRIES 有重复项' });
@@ -273,7 +274,7 @@ function assertRuleMarkers(root) {
         const parts = [];
         if (unregistered.length > 0) parts.push(`未登记 ${unregistered.join('、')}`);
         if (stale.length > 0) parts.push(`登记已不存在 ${stale.join('、')}`);
-        violations.push({ file: 'tasks.mjs', message: `任务清单与 CHECK_ENTRIES 不一致：${parts.join('；')}` });
+        violations.push({ file: 'Makefile', message: `任务清单与 CHECK_ENTRIES 不一致：${parts.join('；')}` });
       }
     }
   }
@@ -634,7 +635,7 @@ export function main(args = [], {
   log = console.log, error = console.error, root = ROOT, invariants = INVARIANTS,
 } = {}) {
   if (args.length > 0) {
-    error('用法：node tasks.mjs check-rules');
+    error('用法：make check-rules');
     return 2;
   }
   const failed = [];

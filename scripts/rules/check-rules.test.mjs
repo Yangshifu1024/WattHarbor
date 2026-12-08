@@ -282,7 +282,7 @@ async function put(root, rel, content) {
 }
 
 function tasksSource(names = CHECK_ENTRIES) {
-  return `const TASKS = [${names.map(name => `'${name}'`).join(', ')}];\n`;
+  return `TASKS := ${names.join(' ')}\n`;
 }
 
 function markerReadme() {
@@ -366,7 +366,7 @@ test('执行层文件缺失时报红', async (t) => {
 test('合法标记且任务清单一致时通过', async (t) => {
   const root = await tempRoot(t, 'check-rules-marker-');
   await put(root, RULES_ENTRY, MARKED_AGENTS);
-  await put(root, 'tasks.mjs', tasksSource());
+  await put(root, 'Makefile', tasksSource());
   await put(root, 'docs/adr/README.md', markerReadme());
   const { status, output } = runAt(root, 'rule-marker');
   assert.equal(status, 0);
@@ -376,7 +376,7 @@ test('合法标记且任务清单一致时通过', async (t) => {
 test('规则条目缺少标记时报红', async (t) => {
   const root = await tempRoot(t, 'check-rules-marker-');
   await put(root, RULES_ENTRY, '# 约定\n\n- 这条没有标记。\n');
-  await put(root, 'tasks.mjs', tasksSource());
+  await put(root, 'Makefile', tasksSource());
   await put(root, 'docs/adr/README.md', markerReadme());
   const { status, output } = runAt(root, 'rule-marker');
   assert.notEqual(status, 0);
@@ -386,7 +386,7 @@ test('规则条目缺少标记时报红', async (t) => {
 test('标记语法非法时报红', async (t) => {
   const root = await tempRoot(t, 'check-rules-marker-');
   await put(root, RULES_ENTRY, '# 约定\n\n- 括号没闭。（检查：check-rules\n');
-  await put(root, 'tasks.mjs', tasksSource());
+  await put(root, 'Makefile', tasksSource());
   await put(root, 'docs/adr/README.md', markerReadme());
   const { status, output } = runAt(root, 'rule-marker');
   assert.notEqual(status, 0);
@@ -396,7 +396,7 @@ test('标记语法非法时报红', async (t) => {
 test('标记引用了不存在的检查入口时报红', async (t) => {
   const root = await tempRoot(t, 'check-rules-marker-');
   await put(root, RULES_ENTRY, '# 约定\n\n- 跑一个不存在的任务。（检查：nope）\n');
-  await put(root, 'tasks.mjs', tasksSource());
+  await put(root, 'Makefile', tasksSource());
   await put(root, 'docs/adr/README.md', markerReadme());
   const { status, output } = runAt(root, 'rule-marker');
   assert.notEqual(status, 0);
@@ -406,7 +406,7 @@ test('标记引用了不存在的检查入口时报红', async (t) => {
 test('执行层出现未标记的散文时报红', async (t) => {
   const root = await tempRoot(t, 'check-rules-marker-');
   await put(root, RULES_ENTRY, '# 约定\n\n这是解释，不是列表项。\n');
-  await put(root, 'tasks.mjs', tasksSource());
+  await put(root, 'Makefile', tasksSource());
   await put(root, 'docs/adr/README.md', markerReadme());
   const { status, output } = runAt(root, 'rule-marker');
   assert.notEqual(status, 0);
@@ -416,7 +416,7 @@ test('执行层出现未标记的散文时报红', async (t) => {
 test('任务清单新增未登记的任务时报红', async (t) => {
   const root = await tempRoot(t, 'check-rules-marker-');
   await put(root, RULES_ENTRY, MARKED_AGENTS);
-  await put(root, 'tasks.mjs', tasksSource([...CHECK_ENTRIES, 'extra']));
+  await put(root, 'Makefile', tasksSource([...CHECK_ENTRIES, 'extra']));
   await put(root, 'docs/adr/README.md', markerReadme());
   const { status, output } = runAt(root, 'rule-marker');
   assert.notEqual(status, 0);
@@ -426,7 +426,7 @@ test('任务清单新增未登记的任务时报红', async (t) => {
 test('登记的检查入口已不在任务清单时报红', async (t) => {
   const root = await tempRoot(t, 'check-rules-marker-');
   await put(root, RULES_ENTRY, MARKED_AGENTS);
-  await put(root, 'tasks.mjs', tasksSource(CHECK_ENTRIES.filter(name => name !== 'fmt')));
+  await put(root, 'Makefile', tasksSource(CHECK_ENTRIES.filter(name => name !== 'fmt')));
   await put(root, 'docs/adr/README.md', markerReadme());
   const { status, output } = runAt(root, 'rule-marker');
   assert.notEqual(status, 0);
@@ -436,7 +436,7 @@ test('登记的检查入口已不在任务清单时报红', async (t) => {
 test('执行层标记的人读说明缺失时报红', async (t) => {
   const root = await tempRoot(t, 'check-rules-marker-');
   await put(root, RULES_ENTRY, MARKED_AGENTS);
-  await put(root, 'tasks.mjs', tasksSource());
+  await put(root, 'Makefile', tasksSource());
   await put(root, 'docs/adr/README.md', '# 架构决策\n');
   const { status, output } = runAt(root, 'rule-marker');
   assert.notEqual(status, 0);
