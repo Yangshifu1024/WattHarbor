@@ -301,7 +301,7 @@ Invoke-RestMethod http://127.0.0.1:9190/events -Method Post -ContentType applica
 | --- | --- | --- | --- |
 | 1 | 电量/时长套餐自然结束 | `by-energy` 或 `by-time` 充至套餐耗尽 | 计费任务 `done`；预付与实收相等无退款；回执分段合计等于设备自报电量 |
 | 2 | 用户主动停机 | `stop-on-command` 后用户端停机 | 计费 `done` 加差额自动退；首段起点与 `charge_order.started_at` 逐毫秒对齐 |
-| 3 | 拒绝起充 | `reject-start` | 启动回执 `success=0`；订单转 `refunding`；全额退款 `success`；不建立端口占用 |
+| 3 | 拒绝起充 | `reject-start` | 启动回执 `success=0`；订单业务状态转 `failed`；全额退款 `success`（`payment_status=refunded`）；不建立端口占用 |
 | 4 | 预算封顶 | 小额金额套餐加高功率持续充电 | `charge_billing_cutoff` 落 `budget_exhausted`；电费加服务费精确等于套餐价；无人工复核 |
 | 5 | 掉电零功率 | 拔出或 `fault` 后等待满一分钟 | 截止原因 `automatic_stop`；电量为零全额退；不把断线当零功率提前停机 |
 | 6 | 刷卡全流程 | 绑卡、刷卡首购、移卡重刷续购、**不移开重复上报**、用户停机 | 扣款、累计时长、操作凭据同事务；**不移开的第二次上报不产生第二笔扣款**；停机后结算与余额退款到账 |
@@ -314,7 +314,7 @@ Invoke-RestMethod http://127.0.0.1:9190/events -Method Post -ContentType applica
 
 ```sql
 -- 订单与回执主链（按业务号或订单 ID 过滤）
-SELECT status, started_at, charged_kwh, charged_seconds FROM central_db.charge_order;
+SELECT business_status, payment_status, started_at, charged_kwh, charged_seconds FROM central_db.charge_order;
 SELECT success, result_code FROM central_db.charge_start_receipt;
 SELECT port_no FROM central_db.active_port_charge;                -- 占用与释放
 SELECT reason, cutoff_at, electric_cents, service_cents FROM central_db.charge_billing_cutoff;

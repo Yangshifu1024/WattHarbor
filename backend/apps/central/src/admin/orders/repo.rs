@@ -27,7 +27,6 @@ const START_SOURCE: &str = "(CASE
 const STATION: &str = " LEFT JOIN station s ON s.id=i.station_id AND s.deleted_at IS NULL";
 
 pub(super) struct Filters<'a> {
-    pub status: Cow<'a, str>,
     pub business: Cow<'a, str>,
     pub payment: Cow<'a, str>,
     pub source: Cow<'a, str>,
@@ -51,8 +50,7 @@ pub(super) struct Order {
     pub port_no: u8,
     station_id: Option<u64>,
     station_name: Option<String>,
-    pub status: String,
-    business_status: String,
+    pub business_status: String,
     payment_status: String,
     start_source: Option<String>,
     selected_scheme_name: Option<String>,
@@ -194,7 +192,6 @@ fn read(row: MySqlRow) -> Result<Order, sqlx::Error> {
         port_no: row.try_get("port_no")?,
         station_id: row.try_get("station_id")?,
         station_name: row.try_get("station_name")?,
-        status: row.try_get("status")?,
         business_status: row.try_get("business_status")?,
         payment_status: row.try_get("payment_status")?,
         start_source: row.try_get("start_source")?,
@@ -232,7 +229,7 @@ fn timestamp(row: &MySqlRow, column: &str) -> Result<Option<OffsetDateTime>, sql
 fn rows_query() -> QueryBuilder<MySql> {
     let mut query = QueryBuilder::new(
         "SELECT c.id AS order_id,c.order_no,c.user_id,c.device_id,c.port_no,i.station_id,s.name AS station_name,
-         CAST(c.status AS CHAR) AS status,CAST(c.business_status AS CHAR) AS business_status,
+         CAST(c.business_status AS CHAR) AS business_status,
          CAST(c.payment_status AS CHAR) AS payment_status,",
     );
     query.push(START_SOURCE).push(
@@ -244,8 +241,8 @@ fn rows_query() -> QueryBuilder<MySql> {
           CASE WHEN EXISTS (SELECT 1 FROM refund_record r WHERE r.payment_order_id=p.id
             AND r.status IN ('pending','processing') AND r.deleted_at IS NULL) THEN 'processing'
           WHEN c.payment_status='refunded' THEN 'refunded'
-          WHEN c.status='refunding' THEN 'processing'
-          WHEN p.refunded_cents>0 THEN 'partial_refunded' ELSE 'none' END AS refund_status",
+          WHEN p.refunded_cents>0 OR c.payment_status='partial_refunded' THEN 'partial_refunded'
+          ELSE 'none' END AS refund_status",
     ).push(BASE).push(STATION).push(" WHERE c.deleted_at IS NULL");
     query
 }
@@ -253,7 +250,6 @@ fn rows_query() -> QueryBuilder<MySql> {
 impl Filters<'_> {
     fn apply(&self, query: &mut QueryBuilder<MySql>) {
         for (column, value) in [
-            (" AND c.status=", &self.status),
             (" AND c.business_status=", &self.business),
             (" AND c.payment_status=", &self.payment),
             (" AND c.order_no=", &self.order),
@@ -419,7 +415,6 @@ mod tests {
             port_no: 1,
             station_id: None,
             station_name: None,
-            status: "completed".into(),
             business_status: "completed".into(),
             payment_status: "paid".into(),
             start_source: None,
@@ -478,8 +473,8 @@ mod tests {
             sqlx::query(stmt).execute(&db).await?;
         }
         sqlx::query(
-            "INSERT INTO charge_order (id, order_no, user_id, device_id, port_no, status, business_status, payment_status, created_month, created_at, updated_at, discount_cents) \
-             VALUES (101, 'C20261206120000DEV0101', 1001, 'DEV01', 1, 'completed', 'completed', 'paid', '2026-12-01', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), 0)",
+            "INSERT INTO charge_order (id, order_no, user_id, device_id, port_no, business_status, payment_status, created_month, created_at, updated_at, discount_cents) \
+             VALUES (101, 'C20261206120000DEV0101', 1001, 'DEV01', 1, 'completed', 'paid', '2026-12-01', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), 0)",
         )
         .execute(&db)
         .await?;
@@ -505,7 +500,6 @@ mod tests {
         );
 
         let empty_filters = Filters {
-            status: Cow::Borrowed(""),
             business: Cow::Borrowed(""),
             payment: Cow::Borrowed(""),
             source: Cow::Borrowed(""),

@@ -11,6 +11,7 @@ return (<><View className="container account-page"><PageHeader title="我的订�
 {!!(!(needsLogin)) && (<Segments labels={statusNames} selected={statusIndex} onSelect={index => event('onStatus')({ detail: { value: index } })} />)}
 {(items || []).map((item: any, index: number) => (<View className="card order-entry" data-id={item?.order_no} onClick={event("openDetail", {"id":item?.order_no})} key={String(item?.order_no ?? index)}><View>{item?.order_no}</View>
 <View className="tag tag-blue">{item?.statusLabel}</View>
+{!!(item?.paymentLabel) && (<View className="tag">{item?.paymentLabel}</View>)}
 <View>{item?.station_name || item?.device_id}
 {" · 端口 "}
 {item?.port_no}</View>

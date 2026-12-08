@@ -15,6 +15,8 @@ const INVOICE_INDEX: &str =
     include_str!("../../../migrations/central_db/0002_invoice_active_unique.sql");
 const COUPON_CHECKOUT: &str =
     include_str!("../../../migrations/central_db/0003_coupon_checkout.sql");
+const ORDER_STATUS_SPLIT: &str =
+    include_str!("../../../migrations/central_db/0004_split_order_status.sql");
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Selection {
@@ -40,6 +42,7 @@ enum Step {
     UnifiedGateway,
     InvoiceIndex,
     CouponCheckout,
+    OrderStatusSplit,
 }
 
 impl Selection {
@@ -56,6 +59,7 @@ impl Selection {
                 Step::Init(CENTRAL_INIT),
                 Step::InvoiceIndex,
                 Step::CouponCheckout,
+                Step::OrderStatusSplit,
             ],
         };
         const WORKER: Target = Target {
@@ -72,6 +76,7 @@ impl Selection {
                 Step::Init(WORKER_INIT),
                 Step::InvoiceIndex,
                 Step::CouponCheckout,
+                Step::OrderStatusSplit,
             ],
         };
         match self {
@@ -92,6 +97,7 @@ impl Step {
             Self::UnifiedGateway => GATEWAY_INIT,
             Self::InvoiceIndex => INVOICE_INDEX,
             Self::CouponCheckout => COUPON_CHECKOUT,
+            Self::OrderStatusSplit => ORDER_STATUS_SPLIT,
         };
         let (_, body) = source
             .split_once("-- +goose Up\n")
@@ -309,6 +315,42 @@ async fn verify_schema(
                 if applied { present } else { absent },
                 "优惠券下单预占与 Goose 版本记录不一致"
             );
+        } else if matches!(step, Step::OrderStatusSplit) {
+            let has_order_table = tables.iter().any(|table| table == "charge_order");
+            let has_status = column_present(connection, "charge_order", "status").await?;
+            let business_col: Option<(String, String)> = sqlx::query_as(
+                "SELECT column_type, extra FROM information_schema.columns \
+                 WHERE table_schema = DATABASE() AND table_name = 'charge_order' AND column_name = 'business_status'",
+            )
+            .fetch_optional(&mut *connection)
+            .await?;
+            let ongoing = index_columns(connection, "charge_order", "idx_user_ongoing").await?;
+            let present = has_order_table
+                && !has_status
+                && business_col.as_ref().is_some_and(|(kind, extra)| {
+                    kind.contains("'failed'")
+                        && kind.contains("'cancelled'")
+                        && !extra.to_ascii_uppercase().contains("GENERATED")
+                })
+                && matches!(
+                    ongoing.as_slice(),
+                    [(Some(u), 1), (Some(d), 1), (Some(b), 1), (Some(i), 1)]
+                        if u == "user_id" && d == "deleted_at" && b == "business_status" && i == "id"
+                );
+            let absent = !has_order_table
+                || (has_status
+                    && business_col.as_ref().is_some_and(|(_, extra)| {
+                        extra.to_ascii_uppercase().contains("GENERATED")
+                    })
+                    && matches!(
+                        ongoing.as_slice(),
+                        [(Some(u), 1), (Some(d), 1), (Some(s), 1), (Some(i), 1)]
+                            if u == "user_id" && d == "deleted_at" && s == "status" && i == "id"
+                    ));
+            ensure!(
+                if applied { present } else { absent },
+                "充电订单业务状态拆分与 Goose 版本记录不一致"
+            );
         } else {
             for name in sql.lines().filter_map(|line| {
                 line.trim_start()
@@ -406,6 +448,7 @@ mod tests {
         assert!(plans[2].contains("CREATE TABLE `scheduled_task`"));
         assert!(plans[3].contains("ADD UNIQUE KEY `uk_invoice_active`"));
         assert!(plans[4].contains("uk_active_coupon_grant"));
+        assert!(plans[5].contains("DROP COLUMN `status`"));
         let central = Selection::Central.targets()[0]
             .steps
             .iter()
@@ -413,6 +456,8 @@ mod tests {
             .collect::<Result<Vec<_>>>()?;
         assert!(central[2].contains("uk_active_coupon_grant"));
         assert_eq!(central[2], plans[4]);
+        assert!(central[3].contains("DROP COLUMN `status`"));
+        assert_eq!(central[3], plans[5]);
         assert!(plans.iter().all(|plan| !plan.contains("+goose Down")));
         Ok(())
     }

@@ -103,8 +103,8 @@ test('invoice application derives the payable amount from the server order detai
   const app = { globalData: { token: 'token' }, _generation: 1, request: async (method, url, body) => {
     calls.push({ method, url, body });
     if (method === 'POST') return { invoice_no: 'INV-1' };
-    if (url === '/user/charge/history') return { items: [{ order_id: 19, order_no: 'ORD-19', device_id: 'D-1', status: 'completed', total_fee_cents: 700 }] };
-    return { order_no: 'ORD-19', status: 'refunded', total_cents: 650, payment: {paid_cents:700,refunded_cents:50} };
+    if (url === '/user/charge/history') return { items: [{ order_id: 19, order_no: 'ORD-19', device_id: 'D-1', business_status: 'completed', payment_status: 'paid', total_fee_cents: 700 }] };
+    return { order_no: 'ORD-19', business_status: 'completed', payment_status: 'partial_refunded', total_cents: 650, payment: {paid_cents:700,refunded_cents:50} };
   } };
   const page = loadPage('pages/invoice/apply.js', app);
   await page.loadOrders();
@@ -121,23 +121,23 @@ test('invoice application derives the payable amount from the server order detai
 
 test('invoice apply pages completed orders and preselects the route order', async () => {
   const calls = [];
-  const completed = (id, cents = 100) => ({ order_id: id, order_no: 'ORD-' + id, device_id: 'D-' + id, status: 'completed', total_cents: cents });
+  const completed = (id, cents = 100) => ({ order_id: id, order_no: 'ORD-' + id, device_id: 'D-' + id, business_status: 'completed', payment_status: 'paid', total_cents: cents });
   const app = { globalData: { token: 'token' }, _generation: 1, request: async (method, url, query) => {
     calls.push({ method, url, query });
     if (url === '/user/charge/history') {
       if (query.page === 1) {
         return {
-          items: [completed(1), { order_no: 'SKIP', status: 'charging', total_cents: 10, device_id: 'D' }, { order_no: 'ZERO', status: 'completed', total_cents: 0, device_id: 'D' }, completed('TARGET', 650)],
+          items: [completed(1), { order_no: 'SKIP', business_status: 'charging', total_cents: 10, device_id: 'D' }, { order_no: 'ZERO', business_status: 'completed', total_cents: 0, device_id: 'D' }, completed('TARGET', 650)],
           total: 2, page: 1, page_size: query.page_size,
         };
       }
       return { items: [completed(3)], total: 2, page: 2, page_size: query.page_size };
     }
-    return { order_no: 'ORD-TARGET', status: 'completed', total_cents: 650, device_id: 'D-TARGET' };
+    return { order_no: 'ORD-TARGET', business_status: 'completed', payment_status: 'paid', total_cents: 650, device_id: 'D-TARGET' };
   } };
   const page = loadPage('pages/invoice/apply.js', app);
   await page.onLoad({ order_no: 'ORD-TARGET' });
-  assert.equal(calls[0].query.status, 'completed');
+  assert.equal(calls[0].query.business_status, 'completed');
   assert.equal(calls[0].query.page, 1);
   assert.equal(calls[0].query.page_size, 20);
   assert.equal(page.data.orders.map(order => order.order_no).join(','), 'ORD-1,ORD-TARGET');
@@ -156,13 +156,13 @@ test('invoice apply pins an order that is not on the loaded page', async () => {
       const page = query.page;
       const items = Array.from({ length: page === 1 ? 20 : 5 }, (_, index) => {
         const id = (page - 1) * 20 + index + 1;
-        return { order_id: id, order_no: 'OLD-' + id, device_id: 'D', status: 'completed', total_fee_cents: 80 };
+        return { order_id: id, order_no: 'OLD-' + id, device_id: 'D', business_status: 'completed', payment_status: 'paid', total_fee_cents: 80 };
       });
-      if (page === 2) items.push({ order_id: 99, order_no: 'ORD/EARLY', device_id: 'D-9', status: 'completed', total_cents: 80 });
+      if (page === 2) items.push({ order_id: 99, order_no: 'ORD/EARLY', device_id: 'D-9', business_status: 'completed', payment_status: 'partial_refunded', total_cents: 80 });
       return { items, total: 25, page, page_size: query.page_size };
     }
     if (url === '/user/charge/ORD%2FEARLY' || url === '/user/charge/ORD/EARLY') {
-      return { order_no: 'ORD/EARLY', device_id: 'D-9', status: 'refunding', total_cents: 80 };
+      return { order_no: 'ORD/EARLY', device_id: 'D-9', business_status: 'completed', payment_status: 'paid', refund_status: 'processing', total_cents: 80 };
     }
     throw new Error('unexpected ' + url);
   } };
@@ -177,7 +177,7 @@ test('invoice apply pins an order that is not on the loaded page', async () => {
   assert.equal(calls.filter(call => String(call.url).includes('ORD')).length, 1);
   await page.loadMore();
   assert.equal(calls.at(-1).query.page, 2);
-  assert.equal(calls.at(-1).query.status, 'completed');
+  assert.equal(calls.at(-1).query.business_status, 'completed');
   assert.equal(page.data.orders[0].order_no, 'ORD/EARLY');
   assert.equal(page.data.orders.filter(order => order.order_no === 'ORD/EARLY').length, 1);
   assert.equal(page.data.orders.length, 26);
@@ -187,8 +187,8 @@ test('invoice apply pins an order that is not on the loaded page', async () => {
 
 test('invoice apply leaves a non-invoiceable routed order unselected', async () => {
   const app = { globalData: { token: 'token' }, _generation: 1, request: async (method, url) => {
-    if (url === '/user/charge/history') return { items: [{ order_id: 1, order_no: 'ORD-1', device_id: 'D', status: 'completed', total_cents: 100 }], total: 1 };
-    return { order_no: 'ORD-OPEN', status: 'charging', total_cents: 100, device_id: 'D' };
+    if (url === '/user/charge/history') return { items: [{ order_id: 1, order_no: 'ORD-1', device_id: 'D', business_status: 'completed', payment_status: 'paid', total_cents: 100 }], total: 1 };
+    return { order_no: 'ORD-OPEN', business_status: 'charging', payment_status: 'paid', total_cents: 100, device_id: 'D' };
   } };
   const page = loadPage('pages/invoice/apply.js', app);
   await page.onLoad({ order_no: 'ORD-OPEN' });
@@ -203,7 +203,7 @@ test('invoice apply clears preferred route order when the signed-in session chan
   const app = { globalData: { token: 'token' }, _generation: 1, request: async (method, url, query) => {
     calls.push({ method, url, query });
     if (url === '/user/charge/history') return { items: [], total: 0, page: 1, page_size: query.page_size };
-    if (url === '/user/charge/ORD-A') return { order_no: 'ORD-A', status: 'completed', total_cents: 200, device_id: 'D-A' };
+    if (url === '/user/charge/ORD-A') return { order_no: 'ORD-A', business_status: 'completed', payment_status: 'paid', total_cents: 200, device_id: 'D-A' };
     throw new Error('unexpected ' + url);
   } };
   const page = loadPage('pages/invoice/apply.js', app);
@@ -227,13 +227,13 @@ test('invoice apply distinguishes empty page with more pages from truly empty or
       if (query.page === 1) {
         return {
           items: Array.from({ length: 20 }, (_, index) => ({
-            order_id: index + 1, order_no: 'ZERO-' + (index + 1), device_id: 'D', status: 'completed', total_cents: 0,
+            order_id: index + 1, order_no: 'ZERO-' + (index + 1), device_id: 'D', business_status: 'completed', payment_status: 'paid', total_cents: 0,
           })),
           total: 25, page: 1, page_size: query.page_size,
         };
       }
       return {
-        items: [{ order_id: 21, order_no: 'ORD-21', device_id: 'D-21', status: 'completed', total_cents: 320 }],
+        items: [{ order_id: 21, order_no: 'ORD-21', device_id: 'D-21', business_status: 'completed', payment_status: 'paid', total_cents: 320 }],
         total: 25, page: 2, page_size: query.page_size,
       };
     }

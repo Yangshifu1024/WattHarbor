@@ -73,7 +73,7 @@ export default function OrdersPage() {
   }, [linkedOrderNo, form]);
 
   useEffect(() => {
-    if (!page?.items.some(row => row.status === 'charging')) return;
+    if (!page?.items.some(row => row.business_status === 'charging')) return;
     const timer = window.setInterval(() => setReload(value => ({ n: value.n + 1, silent: true })), 5000);
     return () => window.clearInterval(timer);
   }, [page?.items]);

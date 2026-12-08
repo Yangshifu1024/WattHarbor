@@ -2,11 +2,10 @@ import { defineController, getApp, wx } from "../../runtime";
 // 首页按服务端默认顺序分页展示公开站点。
 const app = getApp();
 
-// 进行中订单的服务端状态原文展示；未列出的状态直接回落为"处理中"，
+// 进行中订单的服务端业务状态原文展示；未列出的状态直接回落为"处理中"，
 // 不在客户端推断充电是否真的开始。
 const ONGOING_LABELS = {
-  pending_payment: "等待支付确认",
-  paid: "已支付，设备启动确认中",
+  pending_start: "已支付，设备启动确认中",
   charging: "正在充电",
 };
 
@@ -38,7 +37,7 @@ export default defineController({
     try {
       const ong = await app.request('GET', '/user/charge/ongoing');
       // 服务端无进行中订单时返回空串而不是 null；两种情况都收起横幅。
-      this.setData({ ongoing: ong?.order_no ? { ...ong, statusLabel: ONGOING_LABELS[ong.status] || "处理中" } : null });
+      this.setData({ ongoing: ong?.order_no ? { ...ong, statusLabel: ONGOING_LABELS[ong.business_status] || "处理中" } : null });
     } catch (_error) { this.setData({ ongoing: null }); }
   },
 

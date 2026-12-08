@@ -107,7 +107,7 @@ pub(crate) async fn local(pool: &MySqlPool, scanners: &Scanners, deadline: Insta
         queue(
             pool,
             "SELECT COUNT(*), MIN(started_at) FROM charge_order WHERE deleted_at IS NULL
-             AND status='charging' AND started_at<UTC_TIMESTAMP(3)-INTERVAL 2 HOUR",
+             AND business_status='charging' AND started_at<UTC_TIMESTAMP(3)-INTERVAL 2 HOUR",
             deadline
         ),
         queue(
@@ -151,4 +151,44 @@ fn audit_unavailable(id: &RequestId) -> Response {
         "数据暂时无法读取或保存，请稍后重试",
         Value::Null,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local;
+    use backend_infra::diagnostics::Scanners;
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    /// 验证诊断指标 charging_over_2h 按 business_status='charging' 且开始超过 2 小时计数。
+    /// 使用单连接会话临时表，测试连接关闭后自动释放，不污染基础表。
+    #[tokio::test]
+    #[ignore = "需要隔离 Central MySQL"]
+    async fn local_counts_charging_over_2h_by_business_status() -> anyhow::Result<()> {
+        let db = crate::test_db::single_connection().await?;
+        sqlx::query(
+            "CREATE TEMPORARY TABLE charge_order AS SELECT * FROM central_db.charge_order LIMIT 0",
+        )
+        .execute(&db)
+        .await?;
+        sqlx::query(
+            "INSERT INTO charge_order (id, order_no, user_id, device_id, port_no, business_status, payment_status, started_at, created_month, created_at, updated_at, deleted_at, discount_cents) VALUES \
+             (1, 'C-DIAG-1', 1001, 'DEV01', 1, 'charging', 'paid', UTC_TIMESTAMP(3) - INTERVAL 3 HOUR, '2026-12-01', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), NULL, 0), \
+             (2, 'C-DIAG-2', 1001, 'DEV01', 2, 'completed', 'paid', UTC_TIMESTAMP(3) - INTERVAL 3 HOUR, '2026-12-01', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), NULL, 0), \
+             (3, 'C-DIAG-3', 1001, 'DEV01', 3, 'charging', 'paid', UTC_TIMESTAMP(3) - INTERVAL 1 HOUR, '2026-12-01', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), NULL, 0)",
+        )
+        .execute(&db)
+        .await?;
+
+        let snapshot = local(
+            &db,
+            &Scanners::default(),
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await;
+        assert!(snapshot.unavailable.is_empty());
+        let encoded = serde_json::to_value(&snapshot)?;
+        assert_eq!(encoded["queues"]["charging_over_2h"]["count"], 1);
+        Ok(())
+    }
 }

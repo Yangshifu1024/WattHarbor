@@ -32,7 +32,7 @@ export interface ChargeUser {
 }
 interface ChargeUserOrder {
   order_id: number; order_no: string; device_id: string; station_id: number | null;
-  status: string; business_status: string; payment_status: string;
+  business_status: string; payment_status: string;
   total_cents: number | null; created_at: string; started_at: string | null;
 }
 interface ChargeUserDetail extends ChargeUser {

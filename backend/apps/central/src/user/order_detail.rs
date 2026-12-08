@@ -162,7 +162,7 @@ pub(super) async fn base_view<'a>(
         presentation,
         billing_status,
         card_operations,
-        start_confirmation_pending: order.summary.status == "paid",
+        start_confirmation_pending: order.summary.business_status == "pending_start",
         billing_cutoff: cutoff,
         payment: None,
         refunds: None,
@@ -176,10 +176,10 @@ pub(super) async fn owned(db: &MySqlPool, user: u64, raw: &str) -> Result<Order,
     }
     QueryBuilder::<MySql>::new("SELECT ")
         .push(ORDER_SUMMARY)
-        .push(", id, CAST(charged_kwh AS CHAR) AS charged_kwh, charged_seconds, discount_cents, payment_order_id")
-        .push(" FROM charge_order WHERE deleted_at IS NULL AND user_id = ")
+        .push(", c.id, CAST(c.charged_kwh AS CHAR) AS charged_kwh, c.charged_seconds, c.discount_cents, c.payment_order_id")
+        .push(" FROM charge_order c WHERE c.deleted_at IS NULL AND c.user_id = ")
         .push_bind(user)
-        .push(" AND order_no = ")
+        .push(" AND c.order_no = ")
         .push_bind(number)
         .push(" LIMIT 1")
         .build()

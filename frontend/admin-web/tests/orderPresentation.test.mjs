@@ -6,30 +6,30 @@ import {
 } from '../src/pages/orders/presentation.ts';
 
 const order = (values = {}) => ({
-  business_status: 'completed', payment_status: 'paid', status: 'completed', refund_status: 'none',
+  business_status: 'completed', payment_status: 'paid', refund_status: 'none',
   started_at: '2026-10-01T08:00:00+08:00', ended_at: '2026-10-01T01:00:00Z',
   duration_seconds: null, ...values,
 });
 
-test('business and payment labels stay independent of old lifecycle and refund progress', () => {
-  const row = order({ business_status: 'charging', payment_status: 'partial_refunded', status: 'refunding', refund_status: 'processing' });
+test('business and payment labels stay independent of refund progress', () => {
+  const row = order({ business_status: 'charging', payment_status: 'partial_refunded', refund_status: 'processing' });
   assert.equal(businessStatusInfo(row).label, '充电中');
   assert.equal(paymentStatusInfo(row).label, '部分退款');
   assert.match(paymentStatusInfo(row).hint, /退款处理中/);
-  assert.equal(paymentStatusInfo(order({ status: 'refunding', refund_status: 'processing' })).label, '已支付');
+  assert.equal(paymentStatusInfo(order({ refund_status: 'processing' })).label, '已支付');
 });
 
-test('terminal cancellation and failure explain why the business label is completed', () => {
-  const cancelled = businessStatusInfo(order({ status: 'cancelled', failure_reason: '用户取消' }));
-  assert.equal(cancelled.label, '已完成');
+test('terminal cancellation and failure use explicit business status labels', () => {
+  const cancelled = businessStatusInfo(order({ business_status: 'cancelled', failure_reason: '用户取消' }));
+  assert.equal(cancelled.label, '已取消');
   assert.match(cancelled.hint, /取消/);
   assert.match(cancelled.hint, /用户取消/);
-  const failed = businessStatusInfo(order({ status: 'failed', failure_reason: '设备拒绝启动' }));
-  assert.equal(failed.label, '已完成');
+  const failed = businessStatusInfo(order({ business_status: 'failed', failure_reason: '设备拒绝启动' }));
+  assert.equal(failed.label, '启动失败');
   assert.match(failed.hint, /设备拒绝启动/);
-  const refunding = businessStatusInfo(order({ status: 'refunding', failure_reason: '启动失败，退回预付金额' }));
-  assert.equal(refunding.label, '已完成');
-  assert.match(refunding.hint, /启动失败/);
+  const completedWithNote = businessStatusInfo(order({ business_status: 'completed', failure_reason: '功率保护停机' }));
+  assert.equal(completedWithNote.label, '已完成');
+  assert.match(completedWithNote.hint, /功率保护停机/);
 });
 
 test('unconfirmed, failed and closed payment orders remain pending with an explanation', () => {

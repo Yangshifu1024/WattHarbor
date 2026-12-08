@@ -56,8 +56,8 @@ pub(super) async fn insert(
     .last_insert_id();
     let order = unique(sqlx::query(
         "INSERT INTO charge_order (order_no, user_id, device_id, port_no, port_code, payment_order_id,
-         status, payment_status, charge_mode, charge_quantity, created_month)
-         VALUES (?, ?, ?, ?, ?, ?, 'paid', 'paid', 4, ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)",
+         business_status, payment_status, charge_mode, charge_quantity, created_month)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending_start', 'paid', 4, ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)",
     )
     .bind(&number)
     .bind(user)

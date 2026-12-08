@@ -12,7 +12,7 @@ function setup(kind, { autoConfirm = true } = {}) {
     if (url === '/user/cards') return Promise.resolve({ items: [{ card_no: '123', status: 'active' }] });
     if (url === '/user/profile') return Promise.resolve({ phone_bound: false });
     if (url.endsWith('/history')) return Promise.resolve({ items: [] });
-    return Promise.resolve({ order_no: 'C-1', status: 'completed', total_cents: 100, feedback_submitted: false });
+    return Promise.resolve({ order_no: 'C-1', business_status: 'completed', payment_status: 'paid', total_cents: 100, feedback_submitted: false });
   } };
   const paths = { invoice: 'pages/invoice/apply.js', phone: 'pages/profile/phone.js', cards: 'pages/wallet/cards.js', feedback: 'pages/charge/detail.js', fault: 'pages/dev/fault.js' };
   const filename = controllerPath(paths[kind]); let definition;
@@ -27,7 +27,7 @@ function setup(kind, { autoConfirm = true } = {}) {
     if (kind === 'invoice') page.setData({ selected: { order_no: 'C-1' }, title: '测试用户' });
     if (kind === 'phone') page.setData({ phone: '13800000001' });
     if (kind === 'cards') page.setData({ cards: [{ card_no: '123', status: 'active' }] });
-    if (kind === 'feedback') page.setData({ order: { order_no: 'C-1', status: 'completed' }, feedbackContent: '已完成充电' });
+    if (kind === 'feedback') page.setData({ order: { order_no: 'C-1', business_status: 'completed', payment_status: 'paid' }, feedbackContent: '已完成充电' });
     if (kind === 'fault') { page._deviceId = 'DEV_01'; page.setData({ description: '插座松动' }); }
   }
   function submit() {

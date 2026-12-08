@@ -78,15 +78,12 @@ export default defineController({
     }
   },
   // goScan 打开扫码页，供用户重新选择设备并发起充电。
-  // 入参：无。出参：无。
-  // 副作用：只导航到扫码页，不请求支付接口。Central 用户充电路由没有续付入口；
-  // 历史 pending_payment 订单在详情页只读，新的付款从扫码下单开始。
   goScan() {
     wx.navigateTo({ url: '/pages/scan/scan' });
   },
   async loadCurve() {
     const order = this.data.order;
-    if (this.data.curveLoading || !order || !['completed', 'refunding', 'refunded'].includes(order.status)) return;
+    if (this.data.curveLoading || !order || order.business_status !== 'completed') return;
     const generation = this._generation;
     this.setData({ curveLoading: true, curveError: '' });
     try {
@@ -131,7 +128,7 @@ export default defineController({
       this.data.feedbackBusy ||
       this._gone ||
       !order ||
-      !['completed', 'refunding', 'refunded'].includes(order.status) ||
+      order.business_status !== 'completed' ||
       order.feedback_submitted
     )
       return;

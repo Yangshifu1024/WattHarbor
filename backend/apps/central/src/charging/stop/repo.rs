@@ -34,7 +34,7 @@ pub(super) async fn freeze_for_user(
     let reply = sqlx::query(
         "SELECT c.id, c.order_no, c.user_id, c.device_id, c.port_no, s.port_id, s.command_id \
          FROM charge_order c JOIN charge_start_receipt s ON s.charge_order_id = c.id AND s.success = TRUE \
-         WHERE c.order_no = ? AND c.user_id = ? AND c.status = 'charging' AND c.deleted_at IS NULL \
+         WHERE c.order_no = ? AND c.user_id = ? AND c.business_status = 'charging' AND c.deleted_at IS NULL \
          AND s.port_id IS NOT NULL LIMIT 1 FOR UPDATE OF c",
     ).bind(order_no).bind(user_id).try_map(|row: sqlx::mysql::MySqlRow| {
         Ok(Authorization {
@@ -113,7 +113,7 @@ async fn charging_start(
     id: u64,
 ) -> Result<Option<OffsetDateTime>, sqlx::Error> {
     let started: Option<PrimitiveDateTime> = sqlx::query_scalar(
-        "SELECT started_at FROM charge_order WHERE id = ? AND status = 'charging'
+        "SELECT started_at FROM charge_order WHERE id = ? AND business_status = 'charging'
          AND started_at IS NOT NULL AND deleted_at IS NULL LIMIT 1 FOR UPDATE",
     )
     .bind(id)

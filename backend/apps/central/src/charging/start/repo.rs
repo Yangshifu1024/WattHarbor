@@ -20,7 +20,7 @@ pub(super) async fn pending(
          JOIN payment_order p ON p.id = i.payment_order_id AND p.biz_type = 'charge' \
          AND p.biz_id = c.id AND p.user_id = c.user_id AND p.status = 'paid' \
          AND p.total_cents > 0 AND p.paid_cents >= p.total_cents \
-         WHERE c.status = 'paid' AND c.deleted_at IS NULL AND c.id > ? ORDER BY c.id LIMIT 100",
+         WHERE c.business_status = 'pending_start' AND c.deleted_at IS NULL AND c.id > ? ORDER BY c.id LIMIT 100",
     ).bind(after).try_map(|row: sqlx::mysql::MySqlRow| {
         Ok(PendingOrder { id: row.try_get("id")?, order_no: row.try_get("order_no")? })
     }).fetch_all(pool).await
@@ -44,7 +44,7 @@ pub(super) async fn paid(pool: &MySqlPool, order_no: &str) -> Result<Option<Paid
         "SELECT c.id, c.order_no, c.user_id, c.device_id, c.port_no, p.id AS payment_order_id, c.charge_mode, c.charge_quantity \
          FROM charge_order c JOIN payment_order p ON p.id = c.payment_order_id \
          AND p.biz_type = 'charge' AND p.biz_id = c.id AND p.user_id = c.user_id AND p.status = 'paid' \
-         WHERE c.order_no = ? AND c.status = 'paid' AND c.deleted_at IS NULL \
+         WHERE c.order_no = ? AND c.business_status = 'pending_start' AND c.deleted_at IS NULL \
          AND p.paid_cents >= p.total_cents AND p.total_cents > 0 AND p.deleted_at IS NULL \
          AND ((c.charge_mode IN (0, 4) AND c.charge_quantity BETWEEN 1 AND 4320) \
          OR (c.charge_mode = 1 AND c.charge_quantity BETWEEN 1000 AND 65000)) LIMIT 1",

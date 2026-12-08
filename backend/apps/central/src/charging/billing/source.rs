@@ -26,6 +26,28 @@ pub(super) struct Source {
 }
 
 impl Source {
+    #[cfg(test)]
+    pub(super) fn stub(charge_order_id: u64, user_id: u64) -> Self {
+        let epoch = time::OffsetDateTime::UNIX_EPOCH;
+        Self {
+            final_fee: None,
+            review_id: String::new(),
+            charge_order_id,
+            order_no: format!("C20261207000000TEST{charge_order_id:02}"),
+            user_id,
+            rule: Value::Null,
+            offer: Value::Null,
+            meter: Meter {
+                review_required: false,
+                started_at: epoch,
+                ended_at: epoch,
+                charged_wh: 0,
+                charged_seconds: 0,
+                segments: Vec::new(),
+            },
+        }
+    }
+
     /// 保留原规则和套餐 JSON，以便 Go 在回滚后继续使用同一计算凭证。
     pub(super) fn rule(&self) -> Result<Rule, Error> {
         Ok(serde_json::from_value(self.rule.clone())?)
@@ -88,7 +110,7 @@ impl Source {
 struct Order {
     order_no: String,
     user_id: u64,
-    status: String,
+    business_status: String,
     started_at: Option<PrimitiveDateTime>,
     ended_at: PrimitiveDateTime,
 }
@@ -126,7 +148,7 @@ pub(super) async fn read_original(
     order_id: u64,
 ) -> Result<Source, Error> {
     let order = sqlx::query(
-        "SELECT order_no, user_id, CAST(status AS CHAR) AS status, started_at, ended_at \
+        "SELECT order_no, user_id, CAST(business_status AS CHAR) AS business_status, started_at, ended_at \
          FROM charge_order WHERE id = ? AND ended_at IS NOT NULL AND deleted_at IS NULL LIMIT 1",
     )
     .bind(order_id)
@@ -134,17 +156,14 @@ pub(super) async fn read_original(
         Ok(Order {
             order_no: row.try_get("order_no")?,
             user_id: row.try_get("user_id")?,
-            status: row.try_get("status")?,
+            business_status: row.try_get("business_status")?,
             started_at: row.try_get("started_at")?,
             ended_at: row.try_get("ended_at")?,
         })
     })
     .fetch_one(&mut **tx)
     .await?;
-    if !matches!(
-        order.status.as_str(),
-        "completed" | "refunding" | "refunded"
-    ) {
+    if order.business_status != "completed" {
         return Err(Error::Conflict);
     }
     let started_at = order.started_at.ok_or(Error::Conflict)?.assume_utc();

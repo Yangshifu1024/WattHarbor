@@ -94,7 +94,7 @@ export async function testLongOrder(root, env, sql) {
           'ReceivedAt',DATE_FORMAT(started_at + INTERVAL 156063 SECOND,'%Y-%m-%dT%H:%i:%sZ'))
       FROM central_db.charge_order WHERE id=91751001`);
     await waitFor('等待费用入账及出账单', () => sql('SELECT COUNT(*) FROM central_db.charge_bill WHERE charge_order_id=91751001') === '1', processes);
-    assert.equal(sql(`SELECT CONCAT_WS(',', c.status,c.total_cents,b.total_cents,b.prepaid_cents,b.refund_cents,j.status,d.delivered,
+    assert.equal(sql(`SELECT CONCAT_WS(',', c.business_status,c.total_cents,b.total_cents,b.prepaid_cents,b.refund_cents,j.status,d.delivered,
       f.result_json->>'$.total_cents',JSON_LENGTH(e.meter_json,'$.segments'),JSON_LENGTH(f.result_json,'$.source.meter.segments'))
       FROM central_db.charge_order c JOIN central_db.charge_bill b ON b.charge_order_id=c.id
       JOIN central_db.charge_end_receipt e ON e.charge_order_id=c.id JOIN central_db.charge_fee_receipt f ON f.charge_order_id=c.id

@@ -16,9 +16,8 @@ export default function PageView() {
     {data.waitingOrder && !data.needsLogin && <Notice>支付与订单结果确认中，请勿重复付款。<Button onClick={event('history')}>查看订单记录</Button></Notice>}
     {data.error && <Notice tone='error' retry={event('load')} busy={data.loading}>{data.error}</Notice>}
     {s && <>
-      <View className='charging-hero'><Text className={`tag ${s.status === 'charging' ? 'tag-green' : 'tag-orange'}`}>{s.statusLabel}</Text><View className='charging-ring'><AtIcon value='lightning-bolt' size={48} /></View><View className='money-large' style={{ fontSize: '30px' }}>{s.durationText}</View><View className='text-secondary'>已充电时长</View><View className='text-secondary'>设备 {s.device_id || '—'} · {s.port_no ?? '—'} 号插座</View></View>
-      {s.status === 'paid' && <Notice>支付已确认，设备启动确认中；系统核实同一个启动操作，请勿重复下单。</Notice>}
-      {s.status === 'pending_payment' && <Notice>订单等待支付确认，设备尚未开始充电。</Notice>}
+      <View className='charging-hero'><Text className={`tag ${s.business_status === 'charging' ? 'tag-green' : 'tag-orange'}`}>{s.statusLabel}</Text><View className='charging-ring'><AtIcon value='lightning-bolt' size={48} /></View><View className='money-large' style={{ fontSize: '30px' }}>{s.durationText}</View><View className='text-secondary'>已充电时长</View><View className='text-secondary'>设备 {s.device_id || '—'} · {s.port_no ?? '—'} 号插座</View></View>
+      {s.business_status === 'pending_start' && <Notice>支付已确认，设备启动确认中；系统核实同一个启动操作，请勿重复下单。</Notice>}
       {!s.poll_continue && <Notice>订单已结束，状态刷新已停止。</Notice>}
       <View className='card metric-grid'>
         {s.display?.show_power && <View><Text className='text-secondary'>实时功率</Text><Text className='metric-value'>{s.powerText}{s.powerText !== '暂无数据' && !s.display.hide_unit ? ' W' : ''}</Text></View>}
@@ -26,7 +25,7 @@ export default function PageView() {
         <View><Text className='text-secondary'>{s.feeLabel}</Text><Text className='metric-value'>{s.feeText}</Text></View>
       </View>
       {s.feeNotice && <Notice>{s.feeNotice}</Notice>}
-      {s.status === 'charging' && <View className='card'>
+      {s.business_status === 'charging' && <View className='card'>
         {!s.telemetry_available && <View className='text-secondary'>暂未收到实时遥测数据。</View>}
         <View className='money-row'><Text>电压</Text><Text>{s.voltageText}{s.voltageText !== '暂无数据' ? ' V' : ''}</Text></View>
         <View className='money-row'><Text>温度</Text><Text>{s.temperatureText}{s.temperatureText !== '暂无数据' ? ' °C' : ''}</Text></View>
@@ -44,9 +43,9 @@ export default function PageView() {
       {(s.tariff_lines || []).map((line: string, i: number) => <View className='card' key={i}>{line}</View>)}
       {s.rule_description && <View className='card'>{s.rule_description}</View>}
       <Button onClick={event('detail')}>查看订单详情</Button>
-      {s.status === 'charging' && <Button className='danger-button' disabled={data.stopping || data.loading} loading={data.stopping} onClick={event('stopCharge')}>停止充电</Button>}
+      {s.business_status === 'charging' && <Button className='danger-button' disabled={data.stopping || data.loading} loading={data.stopping} onClick={event('stopCharge')}>停止充电</Button>}
       {data.stopNotice && <Notice>{data.stopNotice}</Notice>}
-      {!s.poll_continue && ['completed', 'refunding', 'refunded'].includes(s.status) && <Button onClick={event('invoice')}>申请发票</Button>}
+      {!s.poll_continue && s.business_status === 'completed' && <Button onClick={event('invoice')}>申请发票</Button>}
     </>}
   </View>
 }

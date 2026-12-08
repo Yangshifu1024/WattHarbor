@@ -15,8 +15,8 @@ function page(name, app, wxOverride={}) {
   instance.setData = data => Object.assign(instance.data, data);
   return instance;
 }
-const item = id => ({ order_id: id, order_no: 'ORDER_'+id, status: 'completed', total_fee_cents: 55, refund_status: 'none' });
-test('pending payment detail stays read-only and opens scan instead of prepay',()=>{
+const item = id => ({ order_id: id, order_no: 'ORDER_'+id, business_status: 'completed', payment_status: 'paid', total_fee_cents: 55, refund_status: 'none' });
+test('order detail stays read-only with no prepay entry and separates business and payment labels',()=>{
  const controller=fs.readFileSync(controllerPath('pages/charge/detail.js'),'utf8');
  const view=fs.readFileSync(path.join(path.dirname(controllerPath('pages/charge/detail.js')),'detail.tsx'),'utf8');
  assert.equal(controller.includes('/prepay'),false);
@@ -24,11 +24,9 @@ test('pending payment detail stays read-only and opens scan instead of prepay',(
  assert.equal(view.includes('/prepay'),false);
  assert.equal(view.includes('event("pay"'),false);
  assert.equal(view.includes('{"继续付款"}'),false);
- assert.match(view,/pending_payment/);
- assert.match(view,/返回扫码/);
+ assert.match(view,/paymentLabel/);
  const urls=[];
  const p=page('detail',{globalData:{token:'test'},request(){throw new Error('unexpected');}},{navigateTo:o=>urls.push(o.url)});
- p.data.order={...item(1),status:'pending_payment'};
  p.goScan();
  assert.deepEqual(urls,['/pages/scan/scan']);
 });
@@ -97,7 +95,7 @@ test('detail loads historical curve series and renders PowerCurve component', as
       };
     },
   });
-  p.data.order = { ...item(9), order_no: 'ORDER_9', status: 'completed' };
+  p.data.order = { ...item(9), order_no: 'ORDER_9', business_status: 'completed' };
   await p.loadCurve();
   assert.equal(p.data.curveError, '');
   assert.equal(p.data.curve.sampling_interval_seconds, 900);

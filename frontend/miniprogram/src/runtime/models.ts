@@ -25,7 +25,9 @@ export interface ChargeUserProfile {
 // 横幅按 order_no 为空收起，不据此推断充电是否真的开始。
 export interface OngoingCharge {
   order_no: string;
-  status: string;
+  business_status: string;
+  payment_status: string;
+  refund_status: string;
   device_id?: string;
   port_no?: number;
   started_at?: string | null;
