@@ -214,7 +214,7 @@ async fn extend(
     }
     let (payment, started): (u64, PrimitiveDateTime) = sqlx::query_as(
         "SELECT payment_order_id, started_at FROM charge_order
-         WHERE id = ? AND user_id = ? AND status = 'charging' AND deleted_at IS NULL
+         WHERE id = ? AND user_id = ? AND business_status = 'charging' AND deleted_at IS NULL
          AND payment_order_id IS NOT NULL AND started_at IS NOT NULL LIMIT 1 FOR UPDATE",
     )
     .bind(session.order)
@@ -307,5 +307,145 @@ pub(super) fn unique(
         }
         Err(error) => Err(error.into()),
         Ok(result) => Ok(result),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, Package, Session, extend};
+    use crate::wallet;
+    use serde_json::json;
+
+    /// 验证刷卡加时依赖 charge_order.business_status='charging'，
+    /// 成功加时同步更新 payment_order 与 card_charge，且非充电中订单将被拒绝。
+    /// 全部写入在单事务内执行并在结尾回滚，不留测试数据。
+    #[tokio::test]
+    #[ignore = "需要隔离 Central MySQL"]
+    async fn extend_requires_business_status_charging_and_updates_payment_and_card_charge()
+    -> anyhow::Result<()> {
+        let db = crate::test_db::single_connection().await?;
+        let mut tx = db.begin().await?;
+
+        let user = sqlx::query("INSERT INTO user (openid) VALUES ('test-card-extend')")
+            .execute(&mut *tx)
+            .await?
+            .last_insert_id();
+        sqlx::query("INSERT INTO wallet_account (user_id, balance_cents) VALUES (?, 1000)")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        let card = sqlx::query(
+            "INSERT INTO online_card (card_no, user_id, status) VALUES ('9000000001', ?, 'active')",
+        )
+        .bind(user)
+        .execute(&mut *tx)
+        .await?
+        .last_insert_id();
+        let order = sqlx::query(
+            "INSERT INTO charge_order (order_no, user_id, device_id, port_no, port_code, business_status, payment_status, started_at, created_month) \
+             VALUES ('C-CARD-EXT-1', ?, 'DEV-CARD', 1, 'DEV-CARD:1', 'charging', 'paid', UTC_TIMESTAMP(3), '2026-12-01')",
+        )
+        .bind(user)
+        .execute(&mut *tx)
+        .await?
+        .last_insert_id();
+        let payment = sqlx::query(
+            "INSERT INTO payment_order (order_no, biz_type, biz_id, user_id, pay_method, total_cents, paid_cents, refunded_cents, status, created_month) \
+             VALUES ('P-CARD-EXT-1', 'charge', ?, ?, 'balance', 100, 100, 0, 'paid', '2026-12-01')",
+        )
+        .bind(order)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?
+        .last_insert_id();
+        sqlx::query("UPDATE charge_order SET payment_order_id = ? WHERE id = ?")
+            .bind(payment)
+            .bind(order)
+            .execute(&mut *tx)
+            .await?;
+        let package_json = json!({
+            "id": 1,
+            "name": "60分钟",
+            "mode": "duration",
+            "price_cents": 100,
+            "minutes": 60
+        });
+        sqlx::query(
+            "INSERT INTO card_charge (charge_order_id, card_id, port_code, paid_cents, purchased_minutes, max_minutes, card_no, wallet_after_cents, package_json) \
+             VALUES (?, ?, 'DEV-CARD:1', 100, 60, 240, '9000000001', 900, ?)",
+        )
+        .bind(order)
+        .bind(card)
+        .bind(package_json.to_string())
+        .execute(&mut *tx)
+        .await?;
+
+        let wallet = wallet::lock(&mut tx, user).await?;
+        let package: Package = serde_json::from_value(package_json.clone())?;
+        let (minutes, cents) = extend(
+            &mut tx,
+            Session {
+                order,
+                card,
+                purchased: 60,
+                maximum: 240,
+                package,
+            },
+            card,
+            user,
+            &wallet,
+        )
+        .await?;
+        assert_eq!((minutes, cents), (60, 100));
+
+        let (total_cents, paid_cents): (i64, i64) =
+            sqlx::query_as("SELECT total_cents, paid_cents FROM payment_order WHERE id = ?")
+                .bind(payment)
+                .fetch_one(&mut *tx)
+                .await?;
+        let (card_paid_cents, purchased_minutes): (i64, u16) = sqlx::query_as(
+            "SELECT paid_cents, purchased_minutes FROM card_charge WHERE charge_order_id = ?",
+        )
+        .bind(order)
+        .fetch_one(&mut *tx)
+        .await?;
+        let (biz_status, pay_status): (String, String) = sqlx::query_as(
+            "SELECT CAST(business_status AS CHAR), CAST(payment_status AS CHAR) FROM charge_order WHERE id = ?",
+        )
+        .bind(order)
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!((total_cents, paid_cents), (200, 200));
+        assert_eq!((card_paid_cents, purchased_minutes), (200, 120));
+        assert_eq!(biz_status, "charging");
+        assert_eq!(pay_status, "paid");
+
+        // 订单一旦离开 charging（例如已结束 completed），刷卡加时必须被拒绝。
+        sqlx::query("UPDATE charge_order SET business_status = 'completed' WHERE id = ?")
+            .bind(order)
+            .execute(&mut *tx)
+            .await?;
+        let package: Package = serde_json::from_value(package_json)?;
+        let rejected = extend(
+            &mut tx,
+            Session {
+                order,
+                card,
+                purchased: 120,
+                maximum: 240,
+                package,
+            },
+            card,
+            user,
+            &wallet,
+        )
+        .await;
+        assert!(matches!(
+            rejected,
+            Err(Error::Storage(sqlx::Error::RowNotFound))
+        ));
+
+        tx.rollback().await?;
+        Ok(())
     }
 }
