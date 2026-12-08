@@ -1,10 +1,15 @@
-// Package main 提供 DC589 设备模拟器 CLI 骨架（Phase 1 将接入完整协议编解码、状态机、控制口与 TUI）。
+// Package main 为 DC589 设备模拟器命令行入口，负责参数解析、协议驱动选择及信号处理。
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
+
+	simdc589 "wattharbor/internal/simulator/dc589"
 )
 
 const version = "0.1.0-go"
@@ -21,13 +26,25 @@ func run(args []string) error {
 	showVer := fs.Bool("version", false, "输出版本信息")
 	protocol := fs.String("protocol", "dc589", "设备协议驱动（当前支持 dc589）")
 	gateway := fs.String("gateway", "127.0.0.1:9100", "Gateway TCP 地址")
+	once := fs.Bool("once", false, "仅执行一次注册、校时和心跳确认后退出")
+
 	boardID := fs.String("board-id", "5348240514082652", "16 位十进制设备板号")
-	ports := fs.Int("ports", 2, "设备端口数量（1-20）")
-	scenario := fs.String("scenario", "stop-on-command", "模拟场景")
-	control := fs.String("control", "127.0.0.1:9190", "本地 HTTP 控制地址（空串禁用）")
-	stateFile := fs.String("state-file", "", "状态持久化文件路径")
+	hardware := fs.String("hardware", "SH10HP01", "8 字节硬件版本")
+	softwareID := fs.String("software-id", "DC589SW1", "8 字节软件标识")
+	softwareVer := fs.Uint("software-version", 107, "软件版本号 (0-65535)")
+	module := fs.String("module", "1234567812345678", "16 字符通信模块编号")
+	sim := fs.String("sim", "89860000000000000001", "20 字符 SIM 卡编号")
+	signalVal := fs.Uint("signal", 4, "设备信号强度 (0-255)")
+	ports := fs.Uint("ports", 2, "设备端口数量 (1-20)")
+	heartbeatSecs := fs.Uint("heartbeat-seconds", 60, "初始心跳间隔秒数")
+	scenario := fs.String("scenario", "by-energy", "模拟场景 (by-time|by-energy|stop-on-command|reject-start|fault|silent|reconnect)")
+	reconnectSecs := fs.Uint("reconnect-after-seconds", 3, "断线重连等待秒数")
+	faultSecs := fs.Uint("fault-after-seconds", 5, "fault 场景起充后故障触发秒数")
+	power := fs.Uint("power", 1500, "固定充电功率，单位 0.1 W")
+	control := fs.String("control", "127.0.0.1:9190", "本地 HTTP 环回控制地址（空串禁用）")
 	tui := fs.Bool("tui", false, "启用终端交互界面")
-	once := fs.Bool("once", false, "仅执行一次接入验证")
+	stateFile := fs.String("state-file", "", "状态持久化文件路径")
+	importGoState := fs.String("import-go-state", "", "从历史 Go 状态快照导入")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -39,11 +56,30 @@ func run(args []string) error {
 	if *protocol != "dc589" {
 		return fmt.Errorf("不支持的设备协议: %s", *protocol)
 	}
-	if *ports < 1 || *ports > 20 {
-		return fmt.Errorf("端口数量超出范围 (1-20): %d", *ports)
+	if *softwareVer > 65535 || *signalVal > 255 || *ports > 20 || *heartbeatSecs > 65535 || *reconnectSecs > 65535 || *faultSecs > 65535 || *power > 65535 {
+		return fmt.Errorf("命令行数值参数超出协议范围")
 	}
-	return fmt.Errorf(
-		"simulator Phase 0 骨架已就绪（protocol=%s gateway=%s board=%s ports=%d scenario=%s control=%s state=%s tui=%v once=%v），完整设备状态机将在 Phase 1 接入",
-		*protocol, *gateway, *boardID, *ports, *scenario, *control, *stateFile, *tui, *once,
-	)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	return simdc589.Run(ctx, *gateway, *once, simdc589.Args{
+		BoardID:               *boardID,
+		HardwareVersion:       *hardware,
+		SoftwareID:            *softwareID,
+		SoftwareVersion:       uint16(*softwareVer),
+		ModuleID:              *module,
+		SIM:                   *sim,
+		Signal:                uint8(*signalVal),
+		Ports:                 uint8(*ports),
+		HeartbeatSeconds:      uint16(*heartbeatSecs),
+		Scenario:              *scenario,
+		ReconnectAfterSeconds: uint16(*reconnectSecs),
+		FaultAfterSeconds:     uint16(*faultSecs),
+		PowerDeciwatts:        uint16(*power),
+		ControlAddr:           *control,
+		TUI:                   *tui,
+		StateFile:             *stateFile,
+		ImportGoState:         *importGoState,
+	})
 }
