@@ -1,0 +1,94 @@
+package payments
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+
+	"wattharbor/internal/core/paymentchannel"
+)
+
+var (
+	// ErrPrepayDisabled 表示支付渠道尚未配置。
+	ErrPrepayDisabled = errors.New("支付渠道未配置")
+	// ErrPrepayConflict 表示已冻结的预支付参数与当前支付渠道不一致。
+	ErrPrepayConflict = errors.New("已保存的预支付参数与支付渠道不一致")
+)
+
+// PreparePrepay 在支付事务提交后请求支付渠道并按 payment_order_id 幂等冻结首次预付参数。
+func PreparePrepay(ctx context.Context, db *sql.DB, provider *paymentchannel.Provider, paymentID uint64, req paymentchannel.PrepayRequest) (paymentchannel.PrepayParams, error) {
+	if provider == nil {
+		return paymentchannel.PrepayParams{}, ErrPrepayDisabled
+	}
+	if saved, ok, err := readSavedPrepay(ctx, db, paymentID); err != nil {
+		return paymentchannel.PrepayParams{}, err
+	} else if ok {
+		if err := validatePrepayParams(saved, provider); err != nil {
+			return paymentchannel.PrepayParams{}, err
+		}
+		return saved, nil
+	}
+
+	generated, chErr := provider.Prepay(ctx, req)
+	if chErr != nil {
+		if saved, ok, err := readSavedPrepay(ctx, db, paymentID); err == nil && ok {
+			if err := validatePrepayParams(saved, provider); err != nil {
+				return paymentchannel.PrepayParams{}, err
+			}
+			return saved, nil
+		}
+		return paymentchannel.PrepayParams{}, chErr
+	}
+	if err := validatePrepayParams(generated, provider); err != nil {
+		return paymentchannel.PrepayParams{}, err
+	}
+	rawParams, err := json.Marshal(generated)
+	if err != nil {
+		return paymentchannel.PrepayParams{}, err
+	}
+	if _, err := db.ExecContext(
+		ctx,
+		"INSERT INTO charge_prepay (payment_order_id, params_json, prepay_id) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE payment_order_id = payment_order_id",
+		paymentID, string(rawParams), generated.PrepayID,
+	); err != nil {
+		return paymentchannel.PrepayParams{}, err
+	}
+
+	saved, ok, err := readSavedPrepay(ctx, db, paymentID)
+	if err != nil {
+		return paymentchannel.PrepayParams{}, err
+	}
+	if !ok {
+		return paymentchannel.PrepayParams{}, ErrPrepayConflict
+	}
+	if err := validatePrepayParams(saved, provider); err != nil {
+		return paymentchannel.PrepayParams{}, err
+	}
+	return saved, nil
+}
+
+func readSavedPrepay(ctx context.Context, db *sql.DB, paymentID uint64) (paymentchannel.PrepayParams, bool, error) {
+	var raw string
+	err := db.QueryRowContext(ctx, "SELECT params_json FROM charge_prepay WHERE payment_order_id = ?", paymentID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return paymentchannel.PrepayParams{}, false, nil
+	}
+	if err != nil {
+		return paymentchannel.PrepayParams{}, false, err
+	}
+	var params paymentchannel.PrepayParams
+	if err := json.Unmarshal([]byte(raw), &params); err != nil {
+		return paymentchannel.PrepayParams{}, false, err
+	}
+	return params, true, nil
+}
+
+func validatePrepayParams(params paymentchannel.PrepayParams, provider *paymentchannel.Provider) error {
+	if params.PrepayID == "" || len(params.PrepayID) > 128 ||
+		(params.Provider != "simulation" && params.Provider != "wechat_direct") ||
+		provider.Name() != params.Provider {
+		return ErrPrepayConflict
+	}
+	return nil
+}

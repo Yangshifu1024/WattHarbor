@@ -42,7 +42,7 @@ func (h *handler) endEventsList(r *web.Request) *web.Response {
 }
 
 func (h *handler) endEventsMeter(r *web.Request) *web.Response {
-	device := r.RouteField("device_id")
+	device := r.PathValue("device_id")
 	if device == "" || len(device) > 64 {
 		return badReqResp(r, "设备无效")
 	}

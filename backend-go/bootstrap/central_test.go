@@ -4,12 +4,18 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"go.laravel.com/config"
 
+	"wattharbor/internal/app/central"
+	"wattharbor/internal/app/management"
+	"wattharbor/internal/app/user"
+	"wattharbor/internal/core/jwt"
 	"wattharbor/internal/platform/httpapi"
 	"wattharbor/internal/platform/metrics"
 )
@@ -131,5 +137,113 @@ func TestCentralDualPortIsolationAndMetricsContract(t *testing.T) {
 	apps.Public.ServeHTTP(recReady, reqReady)
 	if recReady.Code != http.StatusServiceUnavailable {
 		t.Fatalf("停机阶段 /health/ready 期望 503，实际 %d", recReady.Code)
+	}
+}
+
+func TestCentralFullServicesWebStaticAndSyncReady(t *testing.T) {
+	webRoot := t.TempDir()
+	for _, sub := range []string{"admin", "h5"} {
+		dir := filepath.Join(webRoot, sub)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>"+sub+"</html>"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	collector, err := metrics.New("central", "0.1.0-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwtSvc, err := jwt.New("0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted, err := parseTrustedProxies("127.0.0.1,10.0.0.0/8")
+	if err != nil || len(trusted) != 2 {
+		t.Fatalf("parseTrustedProxies 失败: err=%v trusted=%v", err, trusted)
+	}
+	if _, err := parseTrustedProxies("not-an-ip"); err == nil {
+		t.Fatal("非法代理网段应报错")
+	}
+
+	mgmtSvc, err := management.NewService(management.Dependencies{JWT: jwtSvc, TrustedNets: trusted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSvc, err := user.NewService(user.Dependencies{JWT: jwtSvc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	centralSvc := central.NewService(central.Dependencies{})
+
+	var stopping, syncReady atomic.Bool
+	apps, err := BuildCentralApps(CentralDeps{
+		PublicAddr:   "0.0.0.0:8080",
+		InternalAddr: "127.0.0.1:8081",
+		ServiceToken: "fixture-internal-service-token",
+		Metrics:      collector,
+		Management:   mgmtSvc,
+		User:         userSvc,
+		Central:      centralSvc,
+		WebRoot:      webRoot,
+		SyncReady:    &syncReady,
+		Stopping:     &stopping,
+		Env:          testLaravelEnv(),
+	})
+	if err != nil {
+		t.Fatalf("BuildCentralApps 失败: %v", err)
+	}
+	defer func() { _ = apps.Close() }()
+
+	// SyncReady 未就绪时 /health/ready 返回 503；置为 true 后返回 200。
+	recNotReady := httptest.NewRecorder()
+	apps.Public.ServeHTTP(recNotReady, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
+	if recNotReady.Code != http.StatusServiceUnavailable {
+		t.Fatalf("SyncReady=false 时 /health/ready 期望 503，实际 %d", recNotReady.Code)
+	}
+	syncReady.Store(true)
+	recOK := httptest.NewRecorder()
+	apps.Public.ServeHTTP(recOK, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("SyncReady=true 时 /health/ready 期望 200，实际 %d", recOK.Code)
+	}
+
+	// 验证 `/` 与 `/admin/*` SPA 及公开与内网路由已全量挂载且隔离。
+	recRoot := httptest.NewRecorder()
+	apps.Public.ServeHTTP(recRoot, httptest.NewRequest(http.MethodGet, "/", nil))
+	if recRoot.Code != http.StatusTemporaryRedirect || recRoot.Header().Get("Location") != "/admin/" {
+		t.Fatalf("GET / 期望 307 -> /admin/，实际 %d location=%q", recRoot.Code, recRoot.Header().Get("Location"))
+	}
+	recSPA := httptest.NewRecorder()
+	apps.Public.ServeHTTP(recSPA, httptest.NewRequest(http.MethodGet, "/admin/roles", nil))
+	if recSPA.Code != http.StatusOK || recSPA.Body.String() != "<html>admin</html>" {
+		t.Fatalf("SPA 回退异常: %d body=%q", recSPA.Code, recSPA.Body.String())
+	}
+
+	for _, path := range []string{"/api/v1/admin/exports", "/api/v1/user/station/nearby"} {
+		rec := httptest.NewRecorder()
+		apps.Public.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code == http.StatusNotFound {
+			t.Fatalf("公开接口 %s 返回 404，疑似未挂载", path)
+		}
+	}
+
+	recBlocked := httptest.NewRecorder()
+	apps.Public.ServeHTTP(recBlocked, httptest.NewRequest(http.MethodGet, "/api/v1/internal/scheduled-tasks/demo/last-run", nil))
+	if recBlocked.Code != http.StatusNotFound {
+		t.Fatalf("公开端口访问内部定时任务接口期望 404，实际 %d", recBlocked.Code)
+	}
+	reqSched := httptest.NewRequest(http.MethodGet, "/api/v1/internal/scheduled-tasks/demo/last-run", nil)
+	reqSched.Header.Set("X-Service-Token", "fixture-internal-service-token")
+	recSched := httptest.NewRecorder()
+	apps.Internal.ServeHTTP(recSched, reqSched)
+	if recSched.Code != http.StatusNotFound {
+		t.Fatalf("未登记定时任务期望 404，实际 %d body=%s", recSched.Code, recSched.Body.String())
+	}
+	var env httpapi.Envelope
+	if err := json.Unmarshal(recSched.Body.Bytes(), &env); err != nil || env.Code != 1004 {
+		t.Fatalf("未登记定时任务应返回 JSON 1004 信封: err=%v body=%s", err, recSched.Body.String())
 	}
 }

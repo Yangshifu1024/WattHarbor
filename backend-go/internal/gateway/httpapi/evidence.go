@@ -86,7 +86,7 @@ func (p *evidencePage) fitLiveHistory(remaining *int) error {
 }
 
 func (h *handler) evidenceSingle(r *web.Request) *web.Response {
-	device := r.RouteField("device_id")
+	device := r.PathValue("device_id")
 	params := parseQueryParams(r.URL.RawQuery)
 	portRaw, okPort := params.first("port_no")
 	portVal, okNum := parseUnsigned(portRaw)

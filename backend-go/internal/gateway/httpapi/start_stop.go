@@ -89,7 +89,7 @@ func (h *handler) stopRequest(r *web.Request) *web.Response {
 }
 
 func (h *handler) compensateRequest(r *web.Request) *web.Response {
-	order := r.RouteField("order_no")
+	order := r.PathValue("order_no")
 	var in struct {
 		CommandID string `json:"command_id"`
 	}

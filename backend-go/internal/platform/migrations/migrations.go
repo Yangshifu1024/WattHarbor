@@ -90,6 +90,7 @@ func Plan(sel Selection) ([]Target, error) {
 			{kind: stepInvoiceIndex, path: "central_db/0002_invoice_active_unique.sql"},
 			{kind: stepCouponCheckout, path: "central_db/0003_coupon_checkout.sql"},
 			{kind: stepOrderStatusSplit, path: "central_db/0004_split_order_status.sql"},
+			{kind: stepInit, path: "central_db/0005_grant_role_assignments.sql"},
 		},
 	}
 	worker := Target{
@@ -109,6 +110,7 @@ func Plan(sel Selection) ([]Target, error) {
 			{kind: stepInvoiceIndex, path: "central_db/0002_invoice_active_unique.sql"},
 			{kind: stepCouponCheckout, path: "central_db/0003_coupon_checkout.sql"},
 			{kind: stepOrderStatusSplit, path: "central_db/0004_split_order_status.sql"},
+			{kind: stepInit, path: "central_db/0005_grant_role_assignments.sql"},
 		},
 	}
 	switch sel {

@@ -99,7 +99,7 @@ func (h *handler) syncList(r *web.Request) *web.Response {
 }
 
 func (h *handler) syncByOrder(r *web.Request) *web.Response {
-	orderID, ok := parseUnsigned(r.RouteField("order_id"))
+	orderID, ok := parseUnsigned(r.PathValue("order_id"))
 	if !ok || orderID == 0 {
 		return badReqResp(r, "订单 ID 无效")
 	}

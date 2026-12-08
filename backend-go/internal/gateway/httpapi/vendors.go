@@ -203,7 +203,7 @@ func (h *handler) vendorsList(r *web.Request) *web.Response {
 }
 
 func (h *handler) vendorsGet(r *web.Request) *web.Response {
-	id, ok := parseUnsigned(r.RouteField("id"))
+	id, ok := parseUnsigned(r.PathValue("id"))
 	if !ok || id == 0 {
 		return badReqResp(r, "厂商 ID 须为正整数")
 	}
@@ -253,7 +253,7 @@ func (h *handler) vendorsCreate(r *web.Request) *web.Response {
 }
 
 func (h *handler) vendorsUpdate(r *web.Request) *web.Response {
-	id, ok := parseUnsigned(r.RouteField("id"))
+	id, ok := parseUnsigned(r.PathValue("id"))
 	if !ok || id == 0 {
 		return badReqResp(r, "厂商 ID 须为正整数")
 	}

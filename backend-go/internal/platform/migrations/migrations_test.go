@@ -66,6 +66,9 @@ func TestUnifiedAndCentralPlansAgainstRepoSQL(t *testing.T) {
 	if !strings.Contains(plans[5], "DROP COLUMN `status`") {
 		t.Fatal("plans[5] 应包含订单状态拆分")
 	}
+	if !strings.Contains(plans[6], "CREATE TABLE `role_assignments`") {
+		t.Fatal("plans[6] 应包含 grant role_assignments 表创建")
+	}
 
 	centralTargets, err := Plan(SelectionCentral)
 	if err != nil || len(centralTargets) != 1 {
@@ -78,5 +81,9 @@ func TestUnifiedAndCentralPlansAgainstRepoSQL(t *testing.T) {
 	c5, err := centralTargets[0].Steps[3].SQL(fsys)
 	if err != nil || c5 != plans[5] {
 		t.Fatalf("central 第 4 步应与 unified 第 6 步完全一致")
+	}
+	c6, err := centralTargets[0].Steps[4].SQL(fsys)
+	if err != nil || c6 != plans[6] {
+		t.Fatalf("central 第 5 步应与 unified 第 7 步完全一致")
 	}
 }

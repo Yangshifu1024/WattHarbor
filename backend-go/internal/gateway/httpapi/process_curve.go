@@ -26,7 +26,7 @@ type processPoint struct {
 }
 
 func (h *handler) processGet(r *web.Request) *web.Response {
-	orderNo := r.RouteField("order_no")
+	orderNo := r.PathValue("order_no")
 	if strings.TrimSpace(orderNo) == "" || len(orderNo) > 64 {
 		return badReqResp(r, "订单编号无效")
 	}
@@ -178,7 +178,7 @@ type curveDTO struct {
 }
 
 func (h *handler) curveGet(r *web.Request) *web.Response {
-	orderNo := strings.TrimSpace(r.RouteField("order_no"))
+	orderNo := strings.TrimSpace(r.PathValue("order_no"))
 	params := parseQueryParams(r.URL.RawQuery)
 	devRaw, _ := params.first("device_id")
 	deviceID := strings.TrimSpace(devRaw)

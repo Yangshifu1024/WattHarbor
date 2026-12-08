@@ -206,7 +206,7 @@ type heartbeatLatestReply struct {
 }
 
 func (h *handler) faultsLatest(r *web.Request) *web.Response {
-	device := r.RouteField("device_id")
+	device := r.PathValue("device_id")
 	if device == "" || len(device) > 64 {
 		return badReqResp(r, "设备无效")
 	}
