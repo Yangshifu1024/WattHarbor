@@ -124,6 +124,22 @@ func (LaravelRequestIDMiddleware) Handle(r *web.Request, next web.Next) *web.Res
 	return res.WithHeader("X-Request-Id", id)
 }
 
+// LaravelMethodNotAllowedMiddleware 将框架默认 405 响应归一化为统一 JSON 信封。
+type LaravelMethodNotAllowedMiddleware struct{}
+
+// Handle 在下游返回 405 状态码时输出 405/1006 统一信封。
+func (LaravelMethodNotAllowedMiddleware) Handle(r *web.Request, next web.Next) *web.Response {
+	res := next(r)
+	if res != nil && res.Status == http.StatusMethodNotAllowed {
+		id := RequestIDFromContext(r.Context())
+		if id == "" {
+			id = ResolveRequestID(r.Header.Get("X-Request-Id"))
+		}
+		return WebRespond(id, http.StatusMethodNotAllowed, 1006, "请求方法不支持", nil)
+	}
+	return res
+}
+
 // LaravelServiceTokenMiddleware 为 Laravel Go 内网路由提供恒定时间服务令牌鉴权中间件。
 type LaravelServiceTokenMiddleware struct {
 	// Expected 为预期 SERVICE_TOKEN 的 SHA-256 摘要。

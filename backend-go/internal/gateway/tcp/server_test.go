@@ -137,3 +137,75 @@ func TestGnetServerLimitAsyncWriteAndShutdown(t *testing.T) {
 	}
 	_ = io.EOF
 }
+
+func TestGnetSessionServerAsyncWriteAndDisconnect(t *testing.T) {
+	limit, err := NewConnectionLimit(4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewSessionServer(limit, func(ctx context.Context, conn SessionConn, incoming <-chan []byte) {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case data, ok := <-incoming:
+				if !ok {
+					return
+				}
+				if err := conn.AsyncWrite(ctx, append([]byte("sess:"), data...)); err != nil {
+					return
+				}
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	addr := freeLoopbackAddr(t)
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- srv.Serve(addr)
+	}()
+
+	select {
+	case <-srv.Ready():
+		if err := srv.BootErr(); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待 gnet 会话服务启动超时")
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+		<-serveDone
+	}()
+
+	c, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 32)
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, err := c.Read(buf)
+	if err != nil || string(buf[:n]) != "sess:hello" {
+		t.Fatalf("会话服务回显异常: n=%d data=%q err=%v", n, string(buf[:n]), err)
+	}
+	_ = c.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if limit.Current() == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if limit.Current() != 0 {
+		t.Fatalf("连接关闭后 current 应归零，实际为 %d", limit.Current())
+	}
+}

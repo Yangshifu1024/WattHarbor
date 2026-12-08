@@ -14,6 +14,8 @@ import (
 	"github.com/panjf2000/gnet/v2"
 )
 
+const asyncWriteTimeout = 5 * time.Second
+
 // ConnectionLimit 维护网关 TCP 并发连接上限及对应的 Prometheus 指标计数。
 // 所有指标名称与标签均对齐原 Gateway 实现。
 type ConnectionLimit struct {
@@ -87,8 +89,65 @@ func (l *ConnectionLimit) Metrics() string {
 // 回调在连接专属 Actor goroutine 中运行，如需向对端写回必须通过 conn.AsyncWrite。
 type TrafficHandler func(ctx context.Context, conn gnet.Conn, data []byte) error
 
+// SessionConn 抽象每连接会话 Actor 使用的非阻塞下行写入与地址查询能力。
+type SessionConn interface {
+	// RemoteAddr 返回对端地址文本（格式通常为 IP:Port）。
+	RemoteAddr() string
+	// AsyncWrite 经 gnet 异步发送完整字节切片并在 5 秒超时前等待写出完成。
+	AsyncWrite(ctx context.Context, data []byte) error
+	// Close 关闭底层 TCP 连接。
+	Close() error
+}
+
+// SessionHandler 在连接专属 Actor goroutine 中驱动完整设备会话生命周期直至退出。
+// incoming 队列由 Event-Loop 投递收到的字节片，连接断开时由 OnClose 关闭 incoming 并取消 ctx。
+type SessionHandler func(ctx context.Context, conn SessionConn, incoming <-chan []byte)
+
+type gnetSessionConn struct {
+	c gnet.Conn
+}
+
+func (g gnetSessionConn) RemoteAddr() string {
+	if addr := g.c.RemoteAddr(); addr != nil {
+		return addr.String()
+	}
+	return ""
+}
+
+func (g gnetSessionConn) AsyncWrite(ctx context.Context, data []byte) error {
+	payload := append([]byte(nil), data...)
+	done := make(chan error, 1)
+	if err := g.c.AsyncWrite(payload, func(_ gnet.Conn, writeErr error) error {
+		select {
+		case done <- writeErr:
+		default:
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("提交设备异步写入失败: %w", err)
+	}
+	timer := time.NewTimer(asyncWriteTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("设备异步写入失败: %w", err)
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return errors.New("等待设备 TCP 写入超时")
+	}
+}
+
+func (g gnetSessionConn) Close() error {
+	return g.c.Close()
+}
+
 type connState struct {
 	queue       chan []byte
+	ctx         context.Context
 	cancel      context.CancelFunc
 	closeOnce   sync.Once
 	releaseOnce sync.Once
@@ -105,9 +164,10 @@ func (cs *connState) stop() {
 type Server struct {
 	*gnet.BuiltinEventEngine
 
-	limit   *ConnectionLimit
-	handler TrafficHandler
-	actors  sync.WaitGroup
+	limit          *ConnectionLimit
+	handler        TrafficHandler
+	sessionHandler SessionHandler
+	actors         sync.WaitGroup
 
 	mu        sync.Mutex
 	engine    gnet.Engine
@@ -117,7 +177,7 @@ type Server struct {
 	bootErr   error
 }
 
-// NewServer 构造 gnet 设备网关服务。handler 允许为 nil（仅受理连接并在 Actor 内丢弃测试负载）。
+// NewServer 构造 gnet 设备网关服务（逐包回调模型）。handler 允许为 nil。
 func NewServer(limit *ConnectionLimit, handler TrafficHandler) (*Server, error) {
 	if limit == nil {
 		return nil, errors.New("ConnectionLimit 不能为空")
@@ -126,6 +186,21 @@ func NewServer(limit *ConnectionLimit, handler TrafficHandler) (*Server, error) 
 		limit:   limit,
 		handler: handler,
 		readyCh: make(chan struct{}),
+	}, nil
+}
+
+// NewSessionServer 构造基于完整连接会话生命周期 Actor 的 gnet 设备网关服务。
+func NewSessionServer(limit *ConnectionLimit, handler SessionHandler) (*Server, error) {
+	if limit == nil {
+		return nil, errors.New("ConnectionLimit 不能为空")
+	}
+	if handler == nil {
+		return nil, errors.New("SessionHandler 不能为空")
+	}
+	return &Server{
+		limit:          limit,
+		sessionHandler: handler,
+		readyCh:        make(chan struct{}),
 	}, nil
 }
 
@@ -141,7 +216,7 @@ func (s *Server) BootErr() error {
 	return s.bootErr
 }
 
-// Serve 启动 gnet 事件循环并在 listenAddr（例如 "0.0.0.0:9100" 或 "127.0.0.1:19100"）阻塞运行，直到 Stop 被调用。
+// Serve 启动 gnet 事件循环并在 listenAddr 阻塞运行，直到 Shutdown 被调用。
 func (s *Server) Serve(listenAddr string) error {
 	protoAddr := listenAddr
 	if len(protoAddr) > 0 && protoAddr[0] == ':' {
@@ -218,7 +293,8 @@ func (s *Server) OnOpen(c gnet.Conn) ([]byte, gnet.Action) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	state := &connState{
-		queue:  make(chan []byte, 32),
+		queue:  make(chan []byte, 64),
+		ctx:    ctx,
 		cancel: cancel,
 	}
 	c.SetContext(state)
@@ -229,7 +305,6 @@ func (s *Server) OnOpen(c gnet.Conn) ([]byte, gnet.Action) {
 }
 
 // OnTraffic 运行在 gnet Reactor 线程中，严禁阻塞；仅拷贝当前可读字节投递到该连接的串行 Actor。
-// Phase 1/2 将在此接入 dc589.FramedLength 按完整帧切片后投入队列。
 func (s *Server) OnTraffic(c gnet.Conn) gnet.Action {
 	state, ok := c.Context().(*connState)
 	if !ok || state == nil {
@@ -244,7 +319,14 @@ func (s *Server) OnTraffic(c gnet.Conn) gnet.Action {
 	}
 	payload := append([]byte(nil), buf...)
 	select {
+	case <-state.ctx.Done():
+		return gnet.None
+	default:
+	}
+	select {
 	case state.queue <- payload:
+		return gnet.None
+	case <-state.ctx.Done():
 		return gnet.None
 	default:
 		// 单连接入站积压超过上限，断开异常设备以保护网关内存。
@@ -252,7 +334,7 @@ func (s *Server) OnTraffic(c gnet.Conn) gnet.Action {
 	}
 }
 
-// OnTick 周期性触发连接级超时巡检钩子（Phase 2 接入 30 秒注册超时与三倍心跳周期读超时）。
+// OnTick 周期性触发，连接级注册/心跳超时由各会话 Actor 内独立定时器精确判定。
 func (s *Server) OnTick() (time.Duration, gnet.Action) {
 	return 1 * time.Second, gnet.None
 }
@@ -273,6 +355,12 @@ func (s *Server) OnClose(c gnet.Conn, _ error) gnet.Action {
 
 func (s *Server) runConnActor(ctx context.Context, c gnet.Conn, state *connState) {
 	defer s.actors.Done()
+	if s.sessionHandler != nil {
+		sc := gnetSessionConn{c: c}
+		s.sessionHandler(ctx, sc, state.queue)
+		_ = c.Close()
+		return
+	}
 	for payload := range state.queue {
 		if ctx.Err() != nil {
 			return

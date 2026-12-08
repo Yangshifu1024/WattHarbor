@@ -2,12 +2,14 @@ package bootstrap
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -17,7 +19,15 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"wattharbor/internal/gateway/central"
+	"wattharbor/internal/gateway/commands"
+	"wattharbor/internal/gateway/device"
+	gwhttpapi "wattharbor/internal/gateway/httpapi"
+	"wattharbor/internal/gateway/ops"
+	gwoutbox "wattharbor/internal/gateway/outbox"
+	"wattharbor/internal/gateway/repo"
 	"wattharbor/internal/gateway/tcp"
+	"wattharbor/internal/platform/diagnostics"
 	"wattharbor/internal/platform/httpapi"
 	"wattharbor/internal/platform/metrics"
 	"wattharbor/internal/platform/mysql"
@@ -44,6 +54,8 @@ type GatewayConfig struct {
 	RedisStreamURL string
 	// ServiceToken 为内部 HTTP 服务令牌。
 	ServiceToken string
+	// CentralInternalURL 为 Central 受控内网根地址（默认 http://127.0.0.1:8081）。
+	CentralInternalURL string
 	// Version 为当前二进制版本号。
 	Version string
 }
@@ -74,15 +86,21 @@ func DefaultGatewayConfigFromEnv(version string) GatewayConfig {
 		DBMaxOpenConns:       maxDB,
 		RedisStreamURL:       os.Getenv("REDIS_STREAM_URL"),
 		ServiceToken:         os.Getenv("SERVICE_TOKEN"),
+		CentralInternalURL:   firstNonEmpty(os.Getenv("CENTRAL_INTERNAL_URL"), "http://127.0.0.1:8081"),
 		Version:              version,
 	}
 }
 
 // GatewayDeps 定义构建 Gateway Laravel Go 内网 HTTP 应用的依赖。
 type GatewayDeps struct {
+	DB           *sql.DB
 	ServiceToken string
 	Metrics      *metrics.Collector
 	TCPLimit     *tcp.ConnectionLimit
+	Latest       *repo.LatestSamples
+	Registry     *device.Registry
+	Central      *central.Client
+	Scanners     *diagnostics.Scanners
 	ReadyCheck   func(ctx context.Context) error
 	Stopping     *atomic.Bool
 	Env          *config.Env
@@ -97,12 +115,23 @@ func BuildGatewayApp(deps GatewayDeps) (*laravel.App, error) {
 	if deps.Metrics == nil || deps.TCPLimit == nil {
 		return nil, errors.New("Metrics 与 TCPLimit 不能为空")
 	}
+	if deps.Latest == nil {
+		deps.Latest = repo.NewLatestSamples()
+	}
+	if deps.Registry == nil {
+		deps.Registry = device.NewRegistry()
+	}
+	if deps.Scanners == nil {
+		deps.Scanners = diagnostics.NewScanners()
+	}
+
 	expectedToken := httpapi.TokenDigest(deps.ServiceToken)
 	healthCheck := registerHealthRoutes(deps.Stopping, deps.ReadyCheck)
 
 	return newBareLaravelApp(deps.Env, deps.Metrics, func(route *routing.Router, _ *config.Config) {
 		healthCheck(route)
 		route.Handle("/metrics", deps.Metrics.Handler(deps.TCPLimit.Metrics))
+
 		internal := route.Prefix("/api/v1/internal").Middleware(httpapi.LaravelServiceTokenMiddleware{
 			Expected: expectedToken,
 		})
@@ -111,10 +140,25 @@ func BuildGatewayApp(deps GatewayDeps) (*laravel.App, error) {
 				"surface": "gateway-internal",
 			})
 		})
+		gwhttpapi.RegisterRoutes(internal, gwhttpapi.Deps{
+			DB:       deps.DB,
+			Latest:   deps.Latest,
+			Registry: deps.Registry,
+			Central:  deps.Central,
+			Scanners: deps.Scanners,
+		})
+
+		route.Fallback(func(r *web.Request) *web.Response {
+			id := httpapi.RequestIDFromContext(r.Context())
+			if id == "" {
+				id = httpapi.ResolveRequestID(r.Header.Get("X-Request-Id"))
+			}
+			return httpapi.WebRespond(id, http.StatusNotFound, 1004, "接口尚未提供，请确认服务版本", nil)
+		})
 	})
 }
 
-// RunGateway 启动 Gateway 的 gnet TCP 接入服务与 Laravel Go 内网 HTTP 服务，并按既定顺序优雅停机。
+// RunGateway 启动 Gateway 的 gnet TCP 接入服务、后台工作协程与 Laravel Go 内网 HTTP 服务，并按既定顺序优雅停机。
 func RunGateway(ctx context.Context, cfg GatewayConfig) error {
 	tcpAddr, err := NormalizeListenAddr(cfg.DC589Addr)
 	if err != nil {
@@ -126,6 +170,11 @@ func RunGateway(ctx context.Context, cfg GatewayConfig) error {
 	}
 	if cfg.DatabaseURL == "" || cfg.RedisStreamURL == "" || cfg.ServiceToken == "" {
 		return errors.New("缺少 DATABASE_URL_GATEWAY、REDIS_STREAM_URL 或 SERVICE_TOKEN")
+	}
+
+	centralClient, err := central.New(firstNonEmpty(cfg.CentralInternalURL, "http://127.0.0.1:8081"), cfg.ServiceToken)
+	if err != nil {
+		return err
 	}
 
 	limits := mysql.DefaultPoolLimits()
@@ -144,6 +193,14 @@ func RunGateway(ctx context.Context, cfg GatewayConfig) error {
 	}
 	defer func() { _ = stream.Close() }()
 
+	obTable := gwoutbox.TableDedicated
+	if cfg.UnifiedDatabase {
+		obTable = gwoutbox.TableUnified
+	}
+	if err := obTable.Validate(ctx, db); err != nil {
+		return err
+	}
+
 	schema := "gateway_db"
 	if cfg.UnifiedDatabase {
 		schema = "wattharbor"
@@ -156,16 +213,31 @@ func RunGateway(ctx context.Context, cfg GatewayConfig) error {
 	if err != nil {
 		return err
 	}
-	tcpServer, err := tcp.NewServer(tcpLimit, nil)
+
+	registry := device.NewRegistry()
+	latest := repo.NewLatestSamples()
+	scanners := diagnostics.NewScanners()
+
+	tcpServer, err := tcp.NewSessionServer(tcpLimit, device.NewSessionHandler(device.Runtime{
+		DB:       db,
+		Outbox:   obTable,
+		Latest:   latest,
+		Registry: registry,
+	}))
 	if err != nil {
 		return err
 	}
 
 	var stopping atomic.Bool
 	httpApp, err := BuildGatewayApp(GatewayDeps{
+		DB:           db,
 		ServiceToken: cfg.ServiceToken,
 		Metrics:      collector,
 		TCPLimit:     tcpLimit,
+		Latest:       latest,
+		Registry:     registry,
+		Central:      centralClient,
+		Scanners:     scanners,
 		Stopping:     &stopping,
 		ReadyCheck: func(checkCtx context.Context) error {
 			if err := mysql.Ping(checkCtx, db); err != nil {
@@ -182,6 +254,30 @@ func RunGateway(ctx context.Context, cfg GatewayConfig) error {
 	httpSrv := &http.Server{Addr: httpAddr, Handler: httpApp, ReadHeaderTimeout: 10 * time.Second}
 	sigCtx, stopSig := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stopSig()
+
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	defer bgCancel()
+
+	var bgWG sync.WaitGroup
+	bgErrCh := make(chan error, 3)
+
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		if err := gwoutbox.Run(bgCtx, db, obTable, stream, scanners); err != nil {
+			bgErrCh <- err
+		}
+	}()
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		commands.RetryStops(bgCtx, db, registry, scanners)
+	}()
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		ops.MaintainSyncHistory(bgCtx, db, scanners, repo.PurgeSyncHistory)
+	}()
 
 	httpErrCh := make(chan error, 1)
 	go func() {
@@ -200,9 +296,11 @@ func RunGateway(ctx context.Context, cfg GatewayConfig) error {
 	<-tcpServer.Ready()
 	if bootErr := tcpServer.BootErr(); bootErr != nil {
 		stopping.Store(true)
+		bgCancel()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = httpSrv.Shutdown(shutCtx)
 		cancel()
+		bgWG.Wait()
 		return fmt.Errorf("启动 Gateway gnet TCP 服务失败: %w", bootErr)
 	}
 
@@ -215,17 +313,22 @@ func RunGateway(ctx context.Context, cfg GatewayConfig) error {
 		runErr = err
 	case err := <-tcpErrCh:
 		runErr = err
+	case err := <-bgErrCh:
+		runErr = err
 	}
 
-	// 停机顺序：退出就绪 -> 停止内网 HTTP -> 停止 gnet TCP -> 释放数据库连接池。
+	// 停机顺序：退出就绪 -> 停止内网 HTTP -> 收敛在途命令任务 -> 停止 gnet TCP（并等待会话审计写库）-> 退出后台任务 -> 释放连接池。
 	stopping.Store(true)
 	shutCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := httpSrv.Shutdown(shutCtx); err != nil && runErr == nil {
 		runErr = err
 	}
+	registry.CloseAndWaitTasks()
 	if err := tcpServer.Shutdown(shutCtx); err != nil && runErr == nil {
 		runErr = err
 	}
+	bgCancel()
+	bgWG.Wait()
 	return runErr
 }

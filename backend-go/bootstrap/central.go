@@ -180,6 +180,7 @@ func newBareLaravelApp(env *config.Env, collector *metrics.Collector, register f
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
 			m.Global.Append(
 				httpapi.LaravelRequestIDMiddleware{},
+				httpapi.LaravelMethodNotAllowedMiddleware{},
 				metrics.LaravelMiddleware{Collector: collector},
 			)
 		},
