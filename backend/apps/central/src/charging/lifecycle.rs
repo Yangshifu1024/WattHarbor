@@ -8,7 +8,7 @@ pub(super) struct Order {
     pub device: String,
     pub port: u8,
     pub payment: Option<u64>,
-    pub status: String,
+    pub business_status: String,
     pub started: Option<PrimitiveDateTime>,
 }
 
@@ -33,10 +33,10 @@ pub(super) async fn lock_order(
     number: &str,
 ) -> Result<Option<Order>, sqlx::Error> {
     sqlx::query(
-        "SELECT user_id, device_id, port_no, payment_order_id, CAST(status AS CHAR) AS status, started_at \
+        "SELECT user_id, device_id, port_no, payment_order_id, CAST(business_status AS CHAR) AS business_status, started_at \
          FROM charge_order WHERE id = ? AND order_no = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE",
     ).bind(id).bind(number).try_map(|row: sqlx::mysql::MySqlRow| {
         Ok(Order { user: row.try_get("user_id")?, device: row.try_get("device_id")?, port: row.try_get("port_no")?,
-            payment: row.try_get("payment_order_id")?, status: row.try_get("status")?, started: row.try_get("started_at")? })
+            payment: row.try_get("payment_order_id")?, business_status: row.try_get("business_status")?, started: row.try_get("started_at")? })
     }).fetch_optional(&mut **tx).await
 }

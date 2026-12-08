@@ -12,10 +12,10 @@ return (<><View className="container account-page"><PageHeader title="订单详�
 {!!(loading) && (<View className="card">{"正在加载…"}</View>)}
 {!!(error) && (<View className="card"><Text>{error}</Text>
 <Button className="account-action" onClick={event("load", {})} disabled={loading}>{"重试"}</Button></View>)}
-{!!(order) && (<Fragment>{!!(order?.status === 'pending_payment') && (<View className="card">{"该订单仍为待支付，不能在此继续付款。请返回扫码，重新选择设备后发起充电。"}
-<Button className="account-action" onClick={event("goScan", {})}>{"去扫码充电"}</Button></View>)}
+{!!(order) && (<Fragment>
 <View className="card"><View className="text-secondary">{order?.order_no}</View>
 <View className="tag tag-blue">{order?.statusLabel}</View>
+{!!(order?.paymentLabel) && (<View className="tag">{order?.paymentLabel}</View>)}
 <View>{order?.station_name || order?.device_id}
 {" · 端口 "}
 {order?.port_no}</View>
@@ -53,7 +53,7 @@ return (<><View className="container account-page"><PageHeader title="订单详�
 {item?.status === 'confirming' ? '确认中' : item?.status === 'confirmed' ? '已确认' : '明确失败，已补偿退款'}</View>))}
 {!!(order?.failure_reason) && (<View className="card">{"异常原因："}
 {order?.failure_reason}</View>)}
-{!!(['completed','refunding','refunded'].includes(order?.status)) && (<View className="card"><Button className="account-action" onClick={event("loadCurve", {})} loading={curveLoading} disabled={curveLoading}>{curve ? '刷新历史曲线' : '查看历史曲线'}</Button>
+{!!(order?.business_status === 'completed') && (<View className="card"><Button className="account-action" onClick={event("loadCurve", {})} loading={curveLoading} disabled={curveLoading}>{curve ? '刷新历史曲线' : '查看历史曲线'}</Button>
 {!!(curveError) && (<View className="error">{curveError}</View>)}
 {!!(curve) && (<View>{!!(!curve?.series?.length) && (<View className="text-secondary">{"没有可显示的聚合遥测。"}</View>)}
 {!!(order?.display?.show_power && curve?.series?.length) && (<PowerCurve series={curve.series} hideUnit={order?.display?.hide_unit} samplingIntervalSeconds={curve?.sampling_interval_seconds} />)}
@@ -75,7 +75,7 @@ return (<><View className="container account-page"><PageHeader title="订单详�
 {!!(order?.display?.show_energy && curve?.summary?.total_kwh != null) && (<View>{"总电量："}
 {curve?.summary?.total_kwh}
 {order?.display?.hide_unit ? '' : ' kWh'}</View>)}</View>)}</View>)}
-{!!(['completed','refunding','refunded'].includes(order?.status) && !order?.feedback_submitted) && (<View className="card"><View>{"订单评价与反馈"}</View>
+{!!(order?.business_status === 'completed' && !order?.feedback_submitted) && (<View className="card"><View>{"订单评价与反馈"}</View>
 <Picker range={feedbackRatings} value={feedbackRatingIndex} onChange={event("onFeedbackRating", {})}><View className="field">{"评分："}
 {feedbackRatings?.[feedbackRatingIndex]}
 {" ▾"}</View></Picker>
@@ -88,7 +88,7 @@ return (<><View className="container account-page"><PageHeader title="订单详�
 <Button className="account-action" type="primary" onClick={event("submitFeedback", {})} loading={feedbackBusy} disabled={feedbackBusy}>{"提交反馈"}</Button></View>)}
 {!!(order?.feedback_submitted) && (<View className="card success">{"已收到本订单反馈，谢谢。"}</View>)}
 {!!(order?.device_id) && (<View className="card"><Button className="account-action" onClick={event("reportFault", {})}>{"设备报修"}</Button>
-</View>)}{!!(['completed','refunding','refunded'].includes(order?.status)) && (<View className="card"><Button className="account-action" onClick={event("invoice", {})}>申请发票</Button><Button className="account-action" onClick={event("goBill", {})}>{"查看账单列表"}</Button>
+</View>)}{!!(order?.business_status === 'completed') && (<View className="card"><Button className="account-action" onClick={event("invoice", {})}>申请发票</Button><Button className="account-action" onClick={event("goBill", {})}>{"查看账单列表"}</Button>
 </View>)}</Fragment>)}</View>
 </>);
 }

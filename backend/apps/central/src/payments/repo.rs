@@ -319,8 +319,8 @@ async fn create_order(
     }
     let inserted = sqlx::query(
         "INSERT INTO charge_order (order_no, user_id, device_id, port_no, port_code, payment_order_id, \
-         status, payment_status, charge_mode, charge_quantity, discount_cents, created_month) \
-         VALUES (?, ?, ?, ?, ?, ?, 'paid', 'paid', ?, ?, ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)",
+         business_status, payment_status, charge_mode, charge_quantity, discount_cents, created_month) \
+         VALUES (?, ?, ?, ?, ?, ?, 'pending_start', 'paid', ?, ?, ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)",
     ).bind(&number).bind(intent.user).bind(&intent.device).bind(intent.port).bind(&intent.port_code).bind(payment.id)
         .bind(intent.mode).bind(intent.quantity).bind(intent.discount).execute(&mut **tx).await?;
     let id = inserted.last_insert_id();

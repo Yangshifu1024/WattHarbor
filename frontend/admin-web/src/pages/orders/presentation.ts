@@ -2,6 +2,8 @@ export const businessStatuses: Record<string, { label: string; color: string }> 
   pending_start: { label: '待启动', color: 'gold' },
   charging: { label: '充电中', color: 'green' },
   completed: { label: '已完成', color: 'cyan' },
+  failed: { label: '启动失败', color: 'red' },
+  cancelled: { label: '已取消', color: 'default' },
 };
 
 export const paymentStatuses: Record<string, { label: string; color: string }> = {
@@ -18,7 +20,6 @@ export const paymentStatusColors: Record<string, string> = {
 type StatusRow = {
   business_status: string;
   payment_status: string;
-  status?: string;
   refund_status?: string;
   payment_order_status?: string | null;
   failure_reason?: string | null;
@@ -28,11 +29,11 @@ type StatusInfo = { label: string; color?: string; hint?: string };
 
 export function businessStatusInfo(row: StatusRow): StatusInfo {
   const info = businessStatuses[row.business_status] || { label: row.business_status || '—' };
-  if (row.status === 'cancelled') {
+  if (row.business_status === 'cancelled') {
     return { ...info, hint: `订单已取消，充电流程已终止。${row.failure_reason || ''}` };
   }
-  if (row.status === 'failed') {
-    return { ...info, hint: `充电流程失败并已终止。${row.failure_reason || '具体原因请查看订单详情。'}` };
+  if (row.business_status === 'failed') {
+    return { ...info, hint: `设备启动失败，充电流程已终止。${row.failure_reason || '具体原因请查看订单详情。'}` };
   }
   if (row.business_status === 'completed' && row.failure_reason) {
     return { ...info, hint: `充电流程已终止。${row.failure_reason}` };
@@ -42,7 +43,7 @@ export function businessStatusInfo(row: StatusRow): StatusInfo {
 
 export function paymentStatusInfo(row: Omit<StatusRow, 'business_status'>): StatusInfo {
   const info = paymentStatuses[row.payment_status] || { label: row.payment_status || '—' };
-  if (row.refund_status === 'processing' || row.status === 'refunding') {
+  if (row.refund_status === 'processing') {
     return { ...info, hint: '退款处理中，支付状态将在退款成功后更新。' };
   }
   if (row.payment_status === 'pending') {

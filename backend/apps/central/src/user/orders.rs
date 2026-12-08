@@ -16,23 +16,32 @@ use time::{OffsetDateTime, PrimitiveDateTime};
 
 use super::{Service, error, paging, require};
 
-pub(super) const ORDER_SUMMARY: &str =
-    "order_no, device_id, port_no, CAST(status AS CHAR) AS status, started_at, ended_at";
-const ORDER_STATES: [&str; 8] = [
-    "pending_payment",
-    "paid",
+pub(super) const ORDER_SUMMARY: &str = "c.order_no, c.device_id, c.port_no, \
+     CAST(c.business_status AS CHAR) AS business_status, \
+     CAST(c.payment_status AS CHAR) AS payment_status, \
+     CASE WHEN c.payment_order_id IS NOT NULL AND EXISTS ( \
+       SELECT 1 FROM refund_record r WHERE r.payment_order_id = c.payment_order_id \
+       AND r.status IN ('pending','processing') AND r.deleted_at IS NULL \
+     ) THEN 'processing' \
+     WHEN c.payment_status = 'refunded' THEN 'refunded' \
+     WHEN c.payment_status = 'partial_refunded' THEN 'partial_refunded' \
+     ELSE 'none' END AS refund_status, \
+     c.started_at, c.ended_at";
+const BUSINESS_STATES: [&str; 5] = [
+    "pending_start",
     "charging",
     "completed",
-    "cancelled",
     "failed",
-    "refunding",
-    "refunded",
+    "cancelled",
 ];
+const PAYMENT_STATES: [&str; 4] = ["pending", "paid", "refunded", "partial_refunded"];
 
 #[derive(Serialize)]
 pub(super) struct Summary {
     pub(super) order_no: String,
-    pub(super) status: String,
+    pub(super) business_status: String,
+    pub(super) payment_status: String,
+    pub(super) refund_status: String,
     pub(super) device_id: String,
     pub(super) port_no: u8,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -45,7 +54,9 @@ impl Summary {
     pub(super) fn from_row(row: &MySqlRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
             order_no: row.try_get("order_no")?,
-            status: row.try_get("status")?,
+            business_status: row.try_get("business_status")?,
+            payment_status: row.try_get("payment_status")?,
+            refund_status: row.try_get("refund_status")?,
             device_id: row.try_get("device_id")?,
             port_no: row.try_get("port_no")?,
             started_at: row
@@ -91,9 +102,9 @@ pub(super) async fn ongoing(
     };
     let result = QueryBuilder::<MySql>::new("SELECT ")
         .push(ORDER_SUMMARY)
-        .push(" FROM charge_order WHERE deleted_at IS NULL AND status IN ('paid','charging') AND user_id = ")
+        .push(" FROM charge_order c WHERE c.deleted_at IS NULL AND c.business_status IN ('pending_start','charging') AND c.user_id = ")
         .push_bind(user)
-        .push(" ORDER BY id DESC LIMIT 1")
+        .push(" ORDER BY c.id DESC LIMIT 1")
         .build()
         .try_map(|row: MySqlRow| Summary::from_row(&row))
         .fetch_optional(&service.db)
@@ -105,7 +116,7 @@ pub(super) async fn ongoing(
             StatusCode::OK,
             0,
             "ok",
-            json!({"order_no":"","status":""}),
+            json!({"order_no":"","business_status":"","payment_status":"","refund_status":""}),
         ),
         Err(cause) => order_failure(&id, cause),
     }
@@ -126,27 +137,34 @@ pub(super) async fn history(
         Ok(page) => page,
         Err(message) => return bad_request(&id, message, &[]),
     };
-    let status = paging::query(raw, "status");
-    let status = status
+    let business = paging::query(raw, "business_status");
+    let business = business
         .as_deref()
         .map(str::trim)
-        .filter(|status| !status.is_empty());
-    if status.is_some_and(|status| !ORDER_STATES.contains(&status)) {
+        .filter(|value| !value.is_empty());
+    let payment = paging::query(raw, "payment_status");
+    let payment = payment
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if business.is_some_and(|value| !BUSINESS_STATES.contains(&value))
+        || payment.is_some_and(|value| !PAYMENT_STATES.contains(&value))
+    {
         return bad_request(&id, "订单状态无效", &[]);
     }
     let mut count = QueryBuilder::<MySql>::new("SELECT COUNT(*)");
-    restrict(&mut count, user, status);
+    restrict(&mut count, user, business, payment);
     let total: i64 = match count.build_query_scalar().fetch_one(&service.db).await {
         Ok(total) => total,
         Err(cause) => return order_failure(&id, cause),
     };
     let mut query = QueryBuilder::<MySql>::new("SELECT ");
-    query
-        .push(ORDER_SUMMARY)
-        .push(", id, CAST(charged_kwh AS CHAR) AS charged_kwh, charged_seconds, discount_cents");
-    restrict(&mut query, user, status);
+    query.push(ORDER_SUMMARY).push(
+        ", c.id, CAST(c.charged_kwh AS CHAR) AS charged_kwh, c.charged_seconds, c.discount_cents",
+    );
+    restrict(&mut query, user, business, payment);
     let result = query
-        .push(" ORDER BY id DESC LIMIT ")
+        .push(" ORDER BY c.id DESC LIMIT ")
         .push_bind(page.size)
         .push(" OFFSET ")
         .push_bind(page.offset())
@@ -202,12 +220,20 @@ pub(super) async fn history(
     )
 }
 
-fn restrict(query: &mut QueryBuilder<MySql>, user: u64, status: Option<&str>) {
+fn restrict(
+    query: &mut QueryBuilder<MySql>,
+    user: u64,
+    business: Option<&str>,
+    payment: Option<&str>,
+) {
     query
-        .push(" FROM charge_order WHERE deleted_at IS NULL AND user_id = ")
+        .push(" FROM charge_order c WHERE c.deleted_at IS NULL AND c.user_id = ")
         .push_bind(user);
-    if let Some(status) = status {
-        query.push(" AND status = ").push_bind(status);
+    if let Some(business) = business {
+        query.push(" AND c.business_status = ").push_bind(business);
+    }
+    if let Some(payment) = payment {
+        query.push(" AND c.payment_status = ").push_bind(payment);
     }
 }
 

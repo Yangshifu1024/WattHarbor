@@ -67,7 +67,10 @@ pub(super) async fn get(
     let summary = &order.summary;
     let mut snapshot = Snapshot {
         order: view,
-        poll_continue: matches!(summary.status.as_str(), "paid" | "charging"),
+        poll_continue: matches!(
+            summary.business_status.as_str(),
+            "pending_start" | "charging"
+        ),
         next_poll_after_ms: 5000,
         telemetry_available: false,
         elapsed_seconds: None,
@@ -78,7 +81,10 @@ pub(super) async fn get(
         live: None,
         live_unavailable: "",
     };
-    if let Some(start) = summary.started_at.filter(|_| summary.status == "charging") {
+    if let Some(start) = summary
+        .started_at
+        .filter(|_| summary.business_status == "charging")
+    {
         let gateway = service.gateway.as_ref();
         (snapshot.live, snapshot.live_unavailable) = live::read(
             &service.db,

@@ -22,14 +22,14 @@ test('home raises the ongoing banner only when the server reports an order', asy
   const app = { globalData: { token: 't' }, request: async (_m, url) => {
     if (url.endsWith('/announcement/list')) return { items: [] };
     // 服务端无进行中订单时返回空串字段而不是 null。
-    return { order_no: '', status: '' };
+    return { order_no: '', business_status: '', payment_status: '', refund_status: '' };
   } };
   const p = page('pages/index/index.js', app);
   await p.refresh();
   assert.equal(p.data.ongoing, null, '空 order_no 必须收起横幅');
 
   app.request = async (_m, url) => url.endsWith('/announcement/list')
-    ? { items: [] } : { order_no: 'ORD:1', status: 'charging', device_id: 'DEV1', port_no: 2 };
+    ? { items: [] } : { order_no: 'ORD:1', business_status: 'charging', payment_status: 'paid', refund_status: 'none', device_id: 'DEV1', port_no: 2 };
   await p.refresh();
   assert.equal(p.data.ongoing.order_no, 'ORD:1');
   assert.equal(p.data.ongoing.statusLabel, '正在充电');
@@ -39,7 +39,7 @@ test('home raises the ongoing banner only when the server reports an order', asy
 
 test('home labels startup confirmation without claiming the device started', async () => {
   const app = { globalData: { token: 't' }, request: async (_m, url) => url.endsWith('/announcement/list')
-    ? { items: [] } : { order_no: 'ORD:2', status: 'paid' } };
+    ? { items: [] } : { order_no: 'ORD:2', business_status: 'pending_start', payment_status: 'paid', refund_status: 'none' } };
   const p = page('pages/index/index.js', app);
   await p.refresh();
   assert.match(p.data.ongoing.statusLabel, /启动确认中/);

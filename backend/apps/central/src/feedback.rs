@@ -101,8 +101,8 @@ impl Submission {
 
     pub(crate) async fn save(&self, db: &MySqlPool, user: u64, order: u64) -> Result<u64, Error> {
         let mut tx = begin_read_committed(db).await?;
-        let (device, status): (String, String) = sqlx::query_as(
-            "SELECT device_id, CAST(status AS CHAR) FROM charge_order
+        let (device, business_status): (String, String) = sqlx::query_as(
+            "SELECT device_id, CAST(business_status AS CHAR) FROM charge_order
              WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE",
         )
         .bind(order)
@@ -110,7 +110,7 @@ impl Submission {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(Error::Order)?;
-        if !matches!(status.as_str(), "completed" | "refunding" | "refunded") {
+        if business_status != "completed" {
             return Err(Error::Order);
         }
         let exists: bool = sqlx::query_scalar(

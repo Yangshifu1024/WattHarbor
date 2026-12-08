@@ -106,12 +106,12 @@ test('power samples retain real zero and break missing values instead of fabrica
 test('automatic curve reads stop at page hide and do not suppress a trusted snapshot on failure', async () => {
  let fail = true, resolve;
  const app = { globalData: { token: 't' }, request: async (_method, url) => {
-  if (url.endsWith('/snapshot')) return { status: 'charging', order_no: 'O1', display: { show_power: true }, poll_continue: true };
+  if (url.endsWith('/snapshot')) return { business_status: 'charging', payment_status: 'paid', refund_status: 'none', order_no: 'O1', display: { show_power: true }, poll_continue: true };
   if (fail) throw Error('曲线暂不可用');
   return new Promise(r => resolve = r);
  } };
  const { p } = page('pages/charge/charging.js', app); p.onLoad({ order_no: 'O1' });
- await p.onShow(); assert.equal(p.data.snapshot.status, 'charging'); assert.equal(p.data.error, ''); assert.equal(p.data.curveError, '曲线暂不可用');
+ await p.onShow(); assert.equal(p.data.snapshot.business_status, 'charging'); assert.equal(p.data.error, ''); assert.equal(p.data.curveError, '曲线暂不可用');
  fail = false; const request = p.loadCurve(); p.onHide(); resolve({ series: [{ ts: '2026-10-08T00:00:00Z', power_w: 1 }] }); await request;
  assert.equal(p.data.curve, null); assert.equal(p.data.curveLoading, false);
 });
@@ -132,7 +132,7 @@ test('payment without a created order shows confirmation and retries instead of 
   if (url.endsWith('/ongoing')) return orderReady ? { order_no: 'C1', device_id: 'DEV001', port_no: 1 } : { order_no: '' };
   if (url.endsWith('/history')) return { items: [] };
   if (url.endsWith('/C1')) return { order_no: 'C1', payment: { order_no: 'P1' } };
-  snapshotQueries.push(body.order_id); return { order_no: 'C1', status: 'paid', poll_continue: true };
+  snapshotQueries.push(body.order_id); return { order_no: 'C1', business_status: 'pending_start', payment_status: 'paid', refund_status: 'none', poll_continue: true };
  } };
  const { p } = page('pages/charge/charging.js', app); p.onLoad({ payment_no: 'P1', device_id: 'DEV001', port_no: '1' });
  await p.onShow(); assert.equal(p.data.waitingOrder, true); assert.equal(snapshotQueries.length, 0);

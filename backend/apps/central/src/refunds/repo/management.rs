@@ -66,20 +66,23 @@ pub(crate) async fn create(
             new_record: None,
         });
     }
-    let (user, status, started, current_payment): (
+    let (user, business_status, started, current_payment): (
         u64,
         String,
         Option<PrimitiveDateTime>,
         Option<u64>,
     ) = sqlx::query_as(
-        "SELECT user_id,CAST(status AS CHAR),started_at,payment_order_id FROM charge_order
+        "SELECT user_id,CAST(business_status AS CHAR),started_at,payment_order_id FROM charge_order
              WHERE id=? AND deleted_at IS NULL LIMIT 1 FOR UPDATE",
     )
     .bind(order)
     .fetch_one(&mut **tx)
     .await?;
     if Some(payment_id) != current_payment
-        || !matches!(status.as_str(), "completed" | "cancelled" | "failed")
+        || !matches!(
+            business_status.as_str(),
+            "completed" | "cancelled" | "failed"
+        )
         || payment.user != user
         || payment.method != "wechat"
         || !matches!(payment.status.as_str(), "paid" | "partial_refunded")
@@ -87,7 +90,7 @@ pub(crate) async fn create(
     {
         return Err(Error::Conflict);
     }
-    locked_order_settlement(tx, order, &status, started.is_some()).await?;
+    locked_order_settlement(tx, order, &business_status, started.is_some()).await?;
     if reserved_refunds(tx, payment_id, None).await?
         > payment.paid - payment.refunded - input.amount_cents
     {
@@ -176,10 +179,10 @@ pub(crate) async fn review(
         return Err(Error::Conflict);
     }
     if reference.biz_type == "charge" {
-        let (status, started): (String,Option<PrimitiveDateTime>) = sqlx::query_as(
-            "SELECT CAST(status AS CHAR),started_at FROM charge_order WHERE id=? AND deleted_at IS NULL LIMIT 1 FOR SHARE",
+        let (business_status, started): (String, Option<PrimitiveDateTime>) = sqlx::query_as(
+            "SELECT CAST(business_status AS CHAR),started_at FROM charge_order WHERE id=? AND deleted_at IS NULL LIMIT 1 FOR SHARE",
         ).bind(reference.biz_id).fetch_one(&mut **tx).await?;
-        locked_order_settlement(tx, reference.biz_id, &status, started.is_some()).await?;
+        locked_order_settlement(tx, reference.biz_id, &business_status, started.is_some()).await?;
     }
     let snapshot = json!({
         "refund_no":reference.number,"payment_order_id":reference.payment,"user_id":reference.user,

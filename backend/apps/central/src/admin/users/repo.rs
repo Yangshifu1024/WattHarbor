@@ -191,7 +191,6 @@ struct Order {
     order_no: String,
     device_id: String,
     station_id: Option<u64>,
-    status: String,
     business_status: String,
     payment_status: String,
     total_cents: Option<i64>,
@@ -217,7 +216,7 @@ pub(super) async fn detail(db: &MySqlPool, user: u64) -> Result<Detail, sqlx::Er
         "SELECT CAST(status AS CHAR) FROM wallet_account WHERE user_id=? AND deleted_at IS NULL LIMIT 1",
     ).bind(user).fetch_optional(db).await?;
     let orders = sqlx::query(
-        "SELECT c.id,c.order_no,c.device_id,i.station_id,CAST(c.status AS CHAR) AS status,
+        "SELECT c.id,c.order_no,c.device_id,i.station_id,
          CAST(c.business_status AS CHAR) AS business_status,CAST(c.payment_status AS CHAR) AS payment_status,
          c.total_cents,c.created_at,c.started_at FROM charge_order c
          LEFT JOIN charge_payment_intent i ON i.charge_order_id=c.id
@@ -227,7 +226,6 @@ pub(super) async fn detail(db: &MySqlPool, user: u64) -> Result<Detail, sqlx::Er
         order_no: row.try_get("order_no")?,
         device_id: row.try_get("device_id")?,
         station_id: row.try_get("station_id")?,
-        status: row.try_get("status")?,
         business_status: row.try_get("business_status")?,
         payment_status: row.try_get("payment_status")?,
         total_cents: row.try_get("total_cents")?,

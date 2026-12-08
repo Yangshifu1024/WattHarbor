@@ -19,7 +19,7 @@ SET @id = 91751001, @board = 'long-order-fixture', @order_no = 'C91751001', @com
 START TRANSACTION;
 INSERT INTO central_db.payment_order (id,order_no,biz_type,biz_id,user_id,pay_method,total_cents,paid_cents,status,created_month)
     VALUES (@id,'P91751001','charge',@id,@id,'wechat',5000,5000,'paid',@month);
-INSERT INTO central_db.charge_order (id,order_no,user_id,device_id,port_no,port_code,payment_order_id,status,payment_status,started_at,created_month)
+INSERT INTO central_db.charge_order (id,order_no,user_id,device_id,port_no,port_code,payment_order_id,business_status,payment_status,started_at,created_month)
     VALUES (@id,@order_no,@id,@board,1,'fixture-1',@id,'charging','paid',@start,@month);
 INSERT INTO central_db.charge_order_pricing (charge_order_id,payment_intent_id,user_id,port_code,pricing_snapshot)
     VALUES (@id,UUID(),@id,'fixture-1',CAST(@snapshot AS JSON));

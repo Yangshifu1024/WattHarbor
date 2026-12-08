@@ -42,7 +42,7 @@ pub(super) async fn apply(pool: &MySqlPool, result: &EndResult) -> Result<bool, 
         tx.commit().await?;
         return Ok(true);
     }
-    if order.status != "charging"
+    if order.business_status != "charging"
         || order
             .started
             .is_none_or(|started| result.meter.ended_at < started.assume_utc())
@@ -72,8 +72,8 @@ pub(super) async fn apply(pool: &MySqlPool, result: &EndResult) -> Result<bool, 
     // Wh 到 kWh 为精确十进制转换，保留订单列要求的四位小数。
     let kwh = format!("{}.{:03}0", watt_hours / 1000, watt_hours % 1000);
     let transition = sqlx::query(
-        "UPDATE charge_order SET status = 'completed', ended_at = ?, charged_kwh = ?, charged_seconds = ? \
-         WHERE id = ? AND order_no = ? AND status = 'charging' AND deleted_at IS NULL",
+        "UPDATE charge_order SET business_status = 'completed', ended_at = ?, charged_kwh = ?, charged_seconds = ? \
+         WHERE id = ? AND order_no = ? AND business_status = 'charging' AND deleted_at IS NULL",
     ).bind(at).bind(kwh).bind(result.meter.charged_seconds).bind(result.charge_order_id).bind(&result.order_no)
         .execute(&mut *tx).await?;
     if transition.rows_affected() != 1 {

@@ -11,7 +11,7 @@ function offerView(o) {
 function confirmationLabel(o){
  if(o.billing_status === 'manual_review')return '待核对';
  if(o.card_operations?.some(p=>p.kind==='extend'&&p.status==='confirming'))return '充电中 · 加时确认中';
- if(o.start_confirmation_pending || o.status==='paid')return '启动确认中';
+ if(o.start_confirmation_pending || o.business_status==='pending_start')return '启动确认中';
  return '';
 }
 export {offerView,confirmationLabel};

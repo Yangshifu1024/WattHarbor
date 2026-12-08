@@ -85,7 +85,7 @@ pub(crate) async fn apply(pool: &MySqlPool, result: &StartResult) -> Result<bool
         tx.commit().await?;
         return Ok(true);
     }
-    if order.status != "paid" {
+    if order.business_status != "pending_start" {
         return Err(Error::Conflict);
     }
 
@@ -148,8 +148,8 @@ async fn accept(
     ).bind(result.port_id).bind(&result.device_id).bind(result.port_no).bind(result.charge_order_id)
         .bind(order.user).bind(received).execute(&mut **tx).await)?;
     let transitioned = sqlx::query(
-        "UPDATE charge_order SET status = 'charging', started_at = ? \
-         WHERE id = ? AND order_no = ? AND status = 'paid' AND deleted_at IS NULL",
+        "UPDATE charge_order SET business_status = 'charging', started_at = ? \
+         WHERE id = ? AND order_no = ? AND business_status = 'pending_start' AND deleted_at IS NULL",
     )
     .bind(received)
     .bind(result.charge_order_id)
@@ -167,9 +167,10 @@ async fn reject(
     received: PrimitiveDateTime,
 ) -> Result<(), Error> {
     let reason = format!("device START rejected: {}", result.result_code);
+    // 设备拒绝启动即锁定业务终态为 failed；资金退回只更新支付状态与退款记录，不再回写业务状态。
     let transitioned = sqlx::query(
-        "UPDATE charge_order SET status = 'refunding', failure_reason = ? \
-         WHERE id = ? AND order_no = ? AND status = 'paid' AND deleted_at IS NULL",
+        "UPDATE charge_order SET business_status = 'failed', failure_reason = ? \
+         WHERE id = ? AND order_no = ? AND business_status = 'pending_start' AND deleted_at IS NULL",
     )
     .bind(&reason)
     .bind(result.charge_order_id)
@@ -238,8 +239,6 @@ async fn reject(
             )
             .await?;
         }
-        sqlx::query("UPDATE charge_order SET status = 'refunded' WHERE id = ? AND order_no = ? AND status = 'refunding'")
-            .bind(result.charge_order_id).bind(&result.order_no).execute(&mut **tx).await?;
         sqlx::query(
             "UPDATE card_operation SET status = 'failed', failure_reason = ?, confirmed_at = ? \
              WHERE charge_order_id = ? AND kind = 'start'",
@@ -303,4 +302,162 @@ fn exact_transition(updated: MySqlQueryResult) -> Result<(), Error> {
         return Err(Error::Conflict);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Payment, StartResult, reject};
+    use crate::wallet;
+    use time::{OffsetDateTime, PrimitiveDateTime};
+
+    #[tokio::test]
+    #[ignore = "需要隔离 Central MySQL"]
+    async fn start_rejection_sets_business_failed_independently_of_payment_refund()
+    -> anyhow::Result<()> {
+        let db = crate::test_db::single_connection().await?;
+        let mut tx = db.begin().await?;
+        let now = OffsetDateTime::now_utc();
+        let received = PrimitiveDateTime::new(now.date(), now.time());
+
+        // 1. 余额启动失败：business_status=failed，同时即时退回钱包且 payment_status=refunded
+        let user_bal = sqlx::query("INSERT INTO user (openid) VALUES ('test-reject-balance')")
+            .execute(&mut *tx)
+            .await?
+            .last_insert_id();
+        sqlx::query("INSERT INTO wallet_account (user_id, balance_cents) VALUES (?, 500)")
+            .bind(user_bal)
+            .execute(&mut *tx)
+            .await?;
+        let order_bal = sqlx::query(
+            "INSERT INTO charge_order (order_no, user_id, device_id, port_no, business_status, payment_status, created_month) \
+             VALUES ('C-REJECT-BAL', ?, 'DEV-REJ', 1, 'pending_start', 'paid', '2026-12-01')",
+        )
+        .bind(user_bal)
+        .execute(&mut *tx)
+        .await?
+        .last_insert_id();
+        let payment_bal = sqlx::query(
+            "INSERT INTO payment_order (order_no, biz_type, biz_id, user_id, pay_method, total_cents, paid_cents, status, created_month) \
+             VALUES ('P-REJECT-BAL', 'charge', ?, ?, 'balance', 200, 200, 'paid', '2026-12-01')",
+        )
+        .bind(order_bal)
+        .bind(user_bal)
+        .execute(&mut *tx)
+        .await?
+        .last_insert_id();
+        sqlx::query("UPDATE charge_order SET payment_order_id = ? WHERE id = ?")
+            .bind(payment_bal)
+            .bind(order_bal)
+            .execute(&mut *tx)
+            .await?;
+
+        let mut locked_wallet = wallet::lock(&mut tx, user_bal).await?;
+        let bal_res = StartResult {
+            command_id: "00000000-0000-4000-8000-000000000001".into(),
+            charge_order_id: order_bal,
+            order_no: "C-REJECT-BAL".into(),
+            device_id: "DEV-REJ".into(),
+            port_no: 1,
+            port_id: 1,
+            success: false,
+            result_code: 2,
+            occurred_at: now,
+        };
+        reject(
+            &mut tx,
+            &bal_res,
+            &Payment {
+                id: payment_bal,
+                user: user_bal,
+                method: "balance".into(),
+            },
+            Some(&mut locked_wallet),
+            received,
+        )
+        .await?;
+        let (biz, pay): (String, String) = sqlx::query_as(
+            "SELECT CAST(business_status AS CHAR), CAST(payment_status AS CHAR) FROM charge_order WHERE id = ?",
+        )
+        .bind(order_bal)
+        .fetch_one(&mut *tx)
+        .await?;
+        let balance: i64 =
+            sqlx::query_scalar("SELECT balance_cents FROM wallet_account WHERE user_id = ?")
+                .bind(user_bal)
+                .fetch_one(&mut *tx)
+                .await?;
+        assert_eq!(biz, "failed");
+        assert_eq!(pay, "refunded");
+        assert_eq!(balance, 700);
+
+        // 2. 微信启动失败：business_status=failed，渠道退款待执行期间 payment_status 保持 paid 且落 pending refund_record
+        let user_wx = sqlx::query("INSERT INTO user (openid) VALUES ('test-reject-wechat')")
+            .execute(&mut *tx)
+            .await?
+            .last_insert_id();
+        let order_wx = sqlx::query(
+            "INSERT INTO charge_order (order_no, user_id, device_id, port_no, business_status, payment_status, created_month) \
+             VALUES ('C-REJECT-WX', ?, 'DEV-REJ', 2, 'pending_start', 'paid', '2026-12-01')",
+        )
+        .bind(user_wx)
+        .execute(&mut *tx)
+        .await?
+        .last_insert_id();
+        let payment_wx = sqlx::query(
+            "INSERT INTO payment_order (order_no, biz_type, biz_id, user_id, pay_method, total_cents, paid_cents, wechat_transaction_id, status, created_month) \
+             VALUES ('P-REJECT-WX', 'charge', ?, ?, 'wechat', 300, 300, 'WX-REJ-1', 'paid', '2026-12-01')",
+        )
+        .bind(order_wx)
+        .bind(user_wx)
+        .execute(&mut *tx)
+        .await?
+        .last_insert_id();
+        sqlx::query("UPDATE charge_order SET payment_order_id = ? WHERE id = ?")
+            .bind(payment_wx)
+            .bind(order_wx)
+            .execute(&mut *tx)
+            .await?;
+
+        let wx_res = StartResult {
+            command_id: "00000000-0000-4000-8000-000000000002".into(),
+            charge_order_id: order_wx,
+            order_no: "C-REJECT-WX".into(),
+            device_id: "DEV-REJ".into(),
+            port_no: 2,
+            port_id: 2,
+            success: false,
+            result_code: 3,
+            occurred_at: now,
+        };
+        reject(
+            &mut tx,
+            &wx_res,
+            &Payment {
+                id: payment_wx,
+                user: user_wx,
+                method: "wechat".into(),
+            },
+            None,
+            received,
+        )
+        .await?;
+        let (biz_wx, pay_wx): (String, String) = sqlx::query_as(
+            "SELECT CAST(business_status AS CHAR), CAST(payment_status AS CHAR) FROM charge_order WHERE id = ?",
+        )
+        .bind(order_wx)
+        .fetch_one(&mut *tx)
+        .await?;
+        let pending_refunds: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM refund_record WHERE payment_order_id = ? AND status = 'pending'",
+        )
+        .bind(payment_wx)
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!(biz_wx, "failed");
+        assert_eq!(pay_wx, "paid");
+        assert_eq!(pending_refunds, 1);
+
+        tx.rollback().await?;
+        Ok(())
+    }
 }

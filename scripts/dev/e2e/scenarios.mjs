@@ -68,7 +68,7 @@ async function until(fn, what, timeoutMs, everyMs = 1500) {
 }
 
 const latestOrder = () => sql('central_db',
-  'SELECT id, order_no, status, started_at, ended_at, charged_kwh, charged_seconds FROM charge_order ORDER BY id DESC LIMIT 1');
+  'SELECT id, order_no, business_status, payment_status, started_at, ended_at, charged_kwh, charged_seconds FROM charge_order ORDER BY id DESC LIMIT 1');
 const orderEvents = id => sql('central_db',
   `SELECT event FROM charge_event_log WHERE charge_order_id = ${id} ORDER BY id`);
 // 支付及退款以业务类型和充电订单 ID 联合定位。
@@ -101,7 +101,7 @@ function meterSummary(meterJson) {
 }
 
 const rows1 = rows => rows.length
-  ? Object.fromEntries(['id', 'order_no', 'status', 'started_at', 'ended_at', 'charged_kwh', 'charged_seconds'].map((k, i) => [k, rows[0][i]]))
+  ? Object.fromEntries(['id', 'order_no', 'business_status', 'payment_status', 'started_at', 'ended_at', 'charged_kwh', 'charged_seconds'].map((k, i) => [k, rows[0][i]]))
   : null;
 
 // 开发登录：dev:<账号> 仅 LOGIN_MODE=development 可用，首登自动建用户与零余额钱包。
@@ -128,7 +128,7 @@ const waitOrder = (check, what, timeoutMs) => until(async () => {
   return { ok: check(o), value: o };
 }, what, timeoutMs);
 const waitJobDone = id => until(async () => ({ ok: (await orderJob(id))[0]?.[0] === 'done', value: await orderJob(id) }), '计费任务 done', 90000);
-const settled = order => ['completed', 'refunded'].includes(order?.status);
+const settled = order => order?.business_status === 'completed';
 
 // 退款派发与计费独立，等退款回执落库后再核对实际金额。
 const waitRefund = id => until(async () => {
@@ -173,7 +173,7 @@ async function s3() {
   const token = await login();
   const fail = [];
   await startCharge(token, 'amount');
-  const o = await waitOrder(x => x?.status === 'refunded', '订单转 refunded', 90000);
+  const o = await waitOrder(x => x?.business_status === 'failed' && x?.payment_status === 'refunded', '订单转 failed 且 payment_status=refunded', 90000);
   const id = o.id;
   const receipt = sql('central_db', `SELECT success, result_code FROM charge_start_receipt WHERE charge_order_id = ${id}`);
   const refunds = await orderRefunds(id);
@@ -196,7 +196,7 @@ async function s1() {
   const token = await login();
   const fail = [];
   await startCharge(token, 'duration');
-  const o = await waitOrder(x => x?.status === 'completed', '订单转 completed', 180000);
+  const o = await waitOrder(x => x?.business_status === 'completed', '订单转 completed', 180000);
   const id = o.id;
   await waitJobDone(id);
   const cutoff = await orderCutoff(id);
@@ -219,12 +219,12 @@ async function s2() {
   const token = await login();
   const fail = [];
   await startCharge(token, 'amount');
-  const o = await waitOrder(x => x?.status === 'charging', '订单转 charging', 90000);
+  const o = await waitOrder(x => x?.business_status === 'charging', '订单转 charging', 90000);
   const id = o.id;
   await simEvent({ type: 'power', port: 1, power_deciwatts: 10000 });
   await sleep(90000);
   await call('POST', '/user/charge/stop', { order_no: o.order_no }, token);
-  const done = await waitOrder(x => x?.status === 'completed', '订单转 completed', 120000);
+  const done = await waitOrder(x => x?.business_status === 'completed', '订单转 completed', 120000);
   await waitJobDone(id);
   const cutoff = await orderCutoff(id);
   const job = await orderJob(id);
@@ -252,10 +252,10 @@ async function s5() {
   const token = await login();
   const fail = [];
   await startCharge(token, 'amount');
-  const o = await waitOrder(x => x?.status === 'charging', '订单转 charging', 90000);
+  const o = await waitOrder(x => x?.business_status === 'charging', '订单转 charging', 90000);
   const id = o.id;
   await simEvent({ type: 'unplug', port: 1 });
-  const done = await waitOrder(x => x?.status === 'refunded', '自动停机与全额退款', 420000);
+  const done = await waitOrder(x => x?.business_status === 'completed' && x?.payment_status === 'refunded', '自动停机与全额退款', 420000);
   await waitJobDone(id);
   const cutoff = await orderCutoff(id);
   const fee = await orderFee(id);
@@ -274,7 +274,7 @@ async function s7() {
   const token = await login();
   const fail = [];
   await startCharge(token, 'amount');
-  const o = await waitOrder(x => x?.status === 'charging', '订单转 charging', 90000);
+  const o = await waitOrder(x => x?.business_status === 'charging', '订单转 charging', 90000);
   const id = o.id;
   const sampleCount = () => Number(sql('gateway_db',
     `SELECT COUNT(*) FROM charge_process WHERE charge_order_id = ${id}`)[0][0]);
@@ -297,7 +297,7 @@ async function s7() {
     execFileSync('docker', [...COMPOSE, 'kill', '--signal=KILL', 'gateway'], { cwd: ROOT, stdio: 'pipe' });
     await waitDevice(false);
     paused = rows1(await latestOrder());
-    assert(paused?.status === 'charging', `Gateway 停止期间订单应保持 charging，得到 ${paused?.status}`, fail);
+    assert(paused?.business_status === 'charging', `Gateway 停止期间订单应保持 charging，得到 ${paused?.business_status}`, fail);
     assert(orderEndReceipt(id).length === 0, 'Gateway 停止期间订单应尚无结束回执', fail);
     assert(sampleCount() >= samples, 'Gateway 停止前已写入的采样应继续保留', fail);
   } finally {
@@ -334,10 +334,10 @@ async function s4() {
   const token = await login();
   const fail = [];
   await startCharge(token, 'amount');
-  const o = await waitOrder(x => x?.status === 'charging', '订单转 charging', 90000);
+  const o = await waitOrder(x => x?.business_status === 'charging', '订单转 charging', 90000);
   const id = o.id;
   await simEvent({ type: 'power', port: 1, power_deciwatts: 15000 });
-  const done = await waitOrder(x => ['completed', 'refunded'].includes(x?.status), '预算封顶闭环', 480000);
+  const done = await waitOrder(x => x?.business_status === 'completed', '预算封顶闭环', 480000);
   await waitJobDone(id);
   const cutoff = await orderCutoff(id);
   const job = await orderJob(id);
@@ -360,7 +360,7 @@ async function s8() {
   const token = await login();
   const fail = [];
   await startCharge(token, 'amount');
-  const o = await waitOrder(x => x?.status === 'charging', '订单转 charging', 90000);
+  const o = await waitOrder(x => x?.business_status === 'charging', '订单转 charging', 90000);
   const id = o.id;
   await sleep(45000);
   await call('POST', '/user/charge/stop', { order_no: o.order_no }, token);

@@ -8,7 +8,7 @@ function setup(app, options = {}){
  vm.runInNewContext(controllerSource(filename),{getApp:()=>app,Page:v=>definition=v,require:createRequire(filename),setTimeout:(fn,ms)=>{timers.set(++id,{fn,ms});return id;},clearTimeout:key=>timers.delete(key),wx:{stopPullDownRefresh(){},showModal:opts=>{dialogs.push(opts);if(options.confirm!==false)opts.success({confirm:true});},navigateTo:v=>navigations.push(v.url)}},{filename});
  const p={...definition,data:structuredClone(definition.data)};p.setData=v=>Object.assign(p.data,v);p.onLoad({order_no:'ORD:1'});return {p,timers,navigations,dialogs};
 }
-const snap=status=>({order_id:1,order_no:'ORD:1',status,poll_continue:['paid','charging','pending_payment'].includes(status),next_poll_after_ms:5000,current_power_w:null,current_fee_cents:null,elapsed_seconds:null});
+const snap=business_status=>({order_id:1,order_no:'ORD:1',business_status,payment_status:'paid',refund_status:'none',poll_continue:['pending_start','charging'].includes(business_status),next_poll_after_ms:5000,current_power_w:null,current_fee_cents:null,elapsed_seconds:null});
 test('charging fees distinguish live estimates, stale readings, confirmed zero and unavailable prices',async()=>{
  const cases=[
   [{live:{fee:{total_cents:12},stale:false}},'≈¥0.12','预估费用','预估费用仅供参考，最终以结算账单为准。'],
@@ -16,7 +16,7 @@ test('charging fees distinguish live estimates, stale readings, confirmed zero a
   [{total_cents:0,live:{fee:{total_cents:12}}},'¥0.00','当前费用',''],
   [{live:{fee_unavailable:'缺少订单计费快照'}},'待结算','当前费用','缺少订单计费快照'],
   [{live:{fee:{total_cents:12}},live_unavailable:'设备计量暂不可读取'},'待结算','当前费用','设备计量暂不可读取'],
-  [{status:'completed',live:{fee:{total_cents:12}}},'待结算','当前费用',''],
+  [{business_status:'completed',live:{fee:{total_cents:12}}},'待结算','当前费用',''],
  ];
  for(const [fields,text,label,notice] of cases){
   const {p}=setup({globalData:{token:'t'},request:async()=>({...snap('charging'),...fields})});
@@ -24,7 +24,7 @@ test('charging fees distinguish live estimates, stale readings, confirmed zero a
  }
 });
 test('charging page displays pending startup without fabricated telemetry and stops polling at completion',async()=>{
- let state='paid';const {p,timers,navigations}=setup({globalData:{token:'t'},request:async()=>snap(state)});
+ let state='pending_start';const {p,timers,navigations}=setup({globalData:{token:'t'},request:async()=>snap(state)});
  await p.onShow();assert.equal(p.data.snapshot.statusLabel,'启动确认中');assert.equal(p.data.snapshot.powerText,'暂无数据');assert.equal(timers.size,1);
  state='completed';await p.load();assert.equal(timers.size,0);assert.equal(p.data.snapshot.statusLabel,'已完成');p.detail();assert.equal(navigations[0],'/pages/charge/detail?order_id=ORD%3A1');
 });
@@ -52,7 +52,7 @@ test('stop acceptance does not claim physical completion and repeated clicks sub
   if(method==='POST'){calls++;return new Promise(resolve=>resolveStop=resolve);}return snap('charging');
  }});
  await p.onShow();const first=p.stopCharge();await Promise.resolve();await p.stopCharge();assert.equal(calls,1);resolveStop({stopped:true});await first;
- assert.equal(p.data.snapshot.status,'charging');assert.equal(p.data.stopNotice,'停止请求已提交，等待设备确认。');assert.equal(p.data.stopping,false);
+ assert.equal(p.data.snapshot.business_status,'charging');assert.equal(p.data.stopNotice,'停止请求已提交，等待设备确认。');assert.equal(p.data.stopping,false);
 });
 test('确认停止时登录会话已变，不再提交上一账号的订单',async()=>{
  let posts=0;const app={globalData:{token:'t'},_generation:1,request:async method=>{

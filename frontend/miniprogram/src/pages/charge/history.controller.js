@@ -3,7 +3,7 @@ const orderApp = getApp();
 import { formatOrder } from '../../utils/order';
 export default defineController({
   data: { items: [], total: 0, page: 0, loading: false, error: '', needsLogin: false,
-    statusIndex: 0, statusNames: ['全部', '充电中', '已完成', '已取消', '失败', '退款中', '已退款', '待支付', '等待启动'], statusValues: ['', 'charging', 'completed', 'cancelled', 'failed', 'refunding', 'refunded', 'pending_payment', 'paid'] },
+    statusIndex: 0, statusNames: ['全部', '充电中', '已完成', '启动失败', '已取消', '待启动'], statusValues: ['', 'charging', 'completed', 'failed', 'cancelled', 'pending_start'] },
   onLoad() { this._generation = 0; this._gone = false; this.load(true); },
   onUnload() { this._gone = true; this._generation++; },
   onPullDownRefresh() { this.load(true).finally(() => wx.stopPullDownRefresh()); },
@@ -20,8 +20,8 @@ export default defineController({
     const page = reset ? 1 : this.data.page + 1;
     this.setData({ loading: true, error: '', needsLogin: false, ...(reset ? { items: [], page: 0, total: 0 } : {}) });
     try {
-      const status = this.data.statusValues[this.data.statusIndex];
-      const result = await orderApp.request('GET', '/user/charge/history', { page, page_size: 20, ...(status ? { status } : {}) });
+      const business_status = this.data.statusValues[this.data.statusIndex];
+      const result = await orderApp.request('GET', '/user/charge/history', { page, page_size: 20, ...(business_status ? { business_status } : {}) });
       if (this._gone || generation !== this._generation) return;
       this.setData({ items: (reset ? [] : this.data.items).concat(result.items.map(formatOrder)), total: result.total, page });
     } catch (e) { if (!this._gone && generation === this._generation) this.setData({ error: e.message || '订单加载失败', needsLogin: !orderApp.globalData.token }); }

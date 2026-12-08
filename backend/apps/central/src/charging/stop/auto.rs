@@ -178,7 +178,7 @@ async fn page(pool: &MySqlPool, cursor: u64) -> Result<Vec<Order>, sqlx::Error> 
                 b.cutoff_at IS NOT NULL AS has_cutoff
          FROM charge_order c LEFT JOIN charge_order_pricing p ON p.charge_order_id=c.id
          LEFT JOIN charge_billing_cutoff b ON b.charge_order_id=c.id
-         WHERE c.status='charging' AND c.started_at IS NOT NULL AND c.deleted_at IS NULL AND c.id>?
+         WHERE c.business_status='charging' AND c.started_at IS NOT NULL AND c.deleted_at IS NULL AND c.id>?
          ORDER BY c.id LIMIT 100",
     )
     .bind(cursor)

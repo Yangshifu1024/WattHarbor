@@ -280,29 +280,15 @@ async fn refund_surplus(
     };
     if let Some(wallet) = wallet {
         wallet.refund(tx, cents, &refund, reason).await?;
-        if !funding::confirm_balance_refund(
-            tx,
-            payment.id,
-            user,
-            id,
-            payment.refunded + cents,
-            payment.paid,
-        )
-        .await?
+        let refunded = payment.refunded.checked_add(cents).ok_or(Error::Conflict)?;
+        // 余额退差额只更新钱包、支付单与订单 payment_status；业务履约状态保持 completed 不变。
+        if !funding::confirm_balance_refund(tx, payment.id, user, id, refunded, payment.paid)
+            .await?
         {
             return Err(Error::Conflict);
         }
-        sqlx::query("UPDATE charge_order SET status = 'refunded' WHERE id = ?")
-            .bind(id)
-            .execute(&mut **tx)
-            .await?;
     } else {
-        sqlx::query(
-            "UPDATE charge_order SET status = 'refunding' WHERE id = ? AND status = 'completed'",
-        )
-        .bind(id)
-        .execute(&mut **tx)
-        .await?;
+        // 微信退差额在途状态由 refund_record 派生，业务履约状态保持 completed，不回写主表。
         let event = event_id_for("billing-refund", &frozen.calculation_no);
         outbox::append(
             tx,
@@ -370,7 +356,13 @@ async fn settled(
 
 #[cfg(test)]
 mod tests {
-    use super::{cash_due, cash_refund};
+    use super::{Frozen, Payment, cash_due, cash_refund, refund_surplus};
+    use crate::{
+        charging::{billing::source, pricing::Fee},
+        wallet,
+    };
+    use serde_json::Value;
+    use sqlx::{MySql, Transaction};
 
     #[test]
     fn settlement_refund_stays_within_cash_and_drops_the_discount() {
@@ -382,5 +374,176 @@ mod tests {
         assert_eq!(cash_refund(800, 100, 600, 200).unwrap(), 300);
         assert!(cash_refund(800, 0, 1_000, 0).is_err());
         assert!(cash_due(-1, 0).is_err());
+    }
+
+    async fn seed_balance_order(
+        tx: &mut Transaction<'_, MySql>,
+        tag: &str,
+        paid: i64,
+        already_refunded: i64,
+    ) -> anyhow::Result<(u64, u64, u64)> {
+        let user = sqlx::query("INSERT INTO user (openid) VALUES (?)")
+            .bind(format!("test-balance-refund-{tag}"))
+            .execute(&mut **tx)
+            .await?
+            .last_insert_id();
+        sqlx::query("INSERT INTO wallet_account (user_id, balance_cents) VALUES (?, 1000)")
+            .bind(user)
+            .execute(&mut **tx)
+            .await?;
+        let payment_status = if already_refunded > 0 {
+            "partial_refunded"
+        } else {
+            "paid"
+        };
+        let order = sqlx::query(
+            "INSERT INTO charge_order (order_no, user_id, device_id, port_no, business_status, payment_status, created_month) \
+             VALUES (?, ?, 'DEV-TEST', 1, 'completed', ?, '2026-12-01')",
+        )
+        .bind(format!("C-TEST-{tag}"))
+        .bind(user)
+        .bind(payment_status)
+        .execute(&mut **tx)
+        .await?
+        .last_insert_id();
+        let payment = sqlx::query(
+            "INSERT INTO payment_order (order_no, biz_type, biz_id, user_id, pay_method, total_cents, paid_cents, refunded_cents, status, created_month) \
+             VALUES (?, 'charge', ?, ?, 'balance', ?, ?, ?, ?, '2026-12-01')",
+        )
+        .bind(format!("P-TEST-{tag}"))
+        .bind(order)
+        .bind(user)
+        .bind(paid)
+        .bind(paid)
+        .bind(already_refunded)
+        .bind(payment_status)
+        .execute(&mut **tx)
+        .await?
+        .last_insert_id();
+        sqlx::query("UPDATE charge_order SET payment_order_id = ? WHERE id = ?")
+            .bind(payment)
+            .bind(order)
+            .execute(&mut **tx)
+            .await?;
+        Ok((user, order, payment))
+    }
+
+    #[tokio::test]
+    #[ignore = "需要隔离 Central MySQL"]
+    async fn balance_surplus_refund_keeps_business_completed_and_tracks_payment_status()
+    -> anyhow::Result<()> {
+        let db = crate::test_db::single_connection().await?;
+        let mut tx = db.begin().await?;
+        let frozen = Frozen {
+            calculation_no: "B-TEST-CALC".into(),
+            source: Value::Null,
+            fee: Fee::split(150, 0)?,
+        };
+
+        // 1. 部分预付差额退款：预付 200 分、退 50 分 -> business_status=completed, payment_status=partial_refunded
+        let (user_partial, order_partial, payment_partial) =
+            seed_balance_order(&mut tx, "partial", 200, 0).await?;
+        let mut wallet_partial = wallet::lock(&mut tx, user_partial).await?;
+        refund_surplus(
+            &mut tx,
+            &source::Source::stub(order_partial, user_partial),
+            &frozen,
+            &Payment {
+                id: payment_partial,
+                balance: true,
+                paid: 200,
+                refunded: 0,
+            },
+            50,
+            Some(&mut wallet_partial),
+        )
+        .await?;
+        let (biz, pay_status): (String, String) = sqlx::query_as(
+            "SELECT CAST(business_status AS CHAR), CAST(payment_status AS CHAR) FROM charge_order WHERE id = ?",
+        )
+        .bind(order_partial)
+        .fetch_one(&mut *tx)
+        .await?;
+        let (p_refunded, p_status): (i64, String) = sqlx::query_as(
+            "SELECT refunded_cents, CAST(status AS CHAR) FROM payment_order WHERE id = ?",
+        )
+        .bind(payment_partial)
+        .fetch_one(&mut *tx)
+        .await?;
+        let balance: i64 =
+            sqlx::query_scalar("SELECT balance_cents FROM wallet_account WHERE user_id = ?")
+                .bind(user_partial)
+                .fetch_one(&mut *tx)
+                .await?;
+        assert_eq!(biz, "completed");
+        assert_eq!(pay_status, "partial_refunded");
+        assert_eq!(p_refunded, 50);
+        assert_eq!(p_status, "partial_refunded");
+        assert_eq!(balance, 1050);
+
+        // 2. 单次全额退款：预付 200 分、退 200 分 -> business_status=completed, payment_status=refunded
+        let (user_full, order_full, payment_full) =
+            seed_balance_order(&mut tx, "full", 200, 0).await?;
+        let mut wallet_full = wallet::lock(&mut tx, user_full).await?;
+        refund_surplus(
+            &mut tx,
+            &source::Source::stub(order_full, user_full),
+            &frozen,
+            &Payment {
+                id: payment_full,
+                balance: true,
+                paid: 200,
+                refunded: 0,
+            },
+            200,
+            Some(&mut wallet_full),
+        )
+        .await?;
+        let (biz, pay_status): (String, String) = sqlx::query_as(
+            "SELECT CAST(business_status AS CHAR), CAST(payment_status AS CHAR) FROM charge_order WHERE id = ?",
+        )
+        .bind(order_full)
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!(biz, "completed");
+        assert_eq!(pay_status, "refunded");
+
+        // 3. 累计补齐全额退款：预付 200 分、已退 50 分、本次再退 150 分 -> business_status=completed, payment_status=refunded
+        let (user_cum, order_cum, payment_cum) =
+            seed_balance_order(&mut tx, "cumulative", 200, 50).await?;
+        let mut wallet_cum = wallet::lock(&mut tx, user_cum).await?;
+        refund_surplus(
+            &mut tx,
+            &source::Source::stub(order_cum, user_cum),
+            &frozen,
+            &Payment {
+                id: payment_cum,
+                balance: true,
+                paid: 200,
+                refunded: 50,
+            },
+            150,
+            Some(&mut wallet_cum),
+        )
+        .await?;
+        let (biz, pay_status): (String, String) = sqlx::query_as(
+            "SELECT CAST(business_status AS CHAR), CAST(payment_status AS CHAR) FROM charge_order WHERE id = ?",
+        )
+        .bind(order_cum)
+        .fetch_one(&mut *tx)
+        .await?;
+        let (p_refunded, p_status): (i64, String) = sqlx::query_as(
+            "SELECT refunded_cents, CAST(status AS CHAR) FROM payment_order WHERE id = ?",
+        )
+        .bind(payment_cum)
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!(biz, "completed");
+        assert_eq!(pay_status, "refunded");
+        assert_eq!(p_refunded, 200);
+        assert_eq!(p_status, "refunded");
+
+        tx.rollback().await?;
+        Ok(())
     }
 }

@@ -305,10 +305,10 @@ async fn reserved_refunds(
 async fn locked_order_settlement(
     tx: &mut Transaction<'_, MySql>,
     order: u64,
-    status: &str,
+    business_status: &str,
     started: bool,
 ) -> Result<(), Error> {
-    if started && matches!(status, "completed" | "refunding" | "refunded") {
+    if started && business_status == "completed" {
         let fee: Option<u64> = sqlx::query_scalar(
             "SELECT charge_order_id FROM charge_fee_receipt WHERE charge_order_id=? FOR SHARE",
         )
@@ -330,11 +330,16 @@ pub(super) async fn require_settlement(pool: &MySqlPool, refund: &Refund) -> Res
     }
     let mut tx = begin_read_committed(pool).await?;
     let _payment = payment_row(&mut tx, reference.payment, false).await?;
-    let (status, started): (String, Option<PrimitiveDateTime>) = sqlx::query_as(
-        "SELECT CAST(status AS CHAR), started_at FROM charge_order WHERE id = ? AND deleted_at IS NULL LIMIT 1 FOR SHARE",
+    let (business_status, started): (String, Option<PrimitiveDateTime>) = sqlx::query_as(
+        "SELECT CAST(business_status AS CHAR), started_at FROM charge_order WHERE id = ? AND deleted_at IS NULL LIMIT 1 FOR SHARE",
     ).bind(reference.biz_id).fetch_one(&mut *tx).await?;
-    let settled =
-        locked_order_settlement(&mut tx, reference.biz_id, &status, started.is_some()).await;
+    let settled = locked_order_settlement(
+        &mut tx,
+        reference.biz_id,
+        &business_status,
+        started.is_some(),
+    )
+    .await;
     tx.commit().await?;
     if matches!(settled, Err(Error::Unsettled)) {
         sqlx::query(
@@ -485,7 +490,7 @@ async fn confirm(
         .bind(provider_refund).bind(completed).bind(refund.id).execute(&mut *tx).await?;
     finish_wallet(&mut tx, &refund, wallet.as_mut(), true).await?;
     if reference.biz_type == "charge" {
-        sync_orders(&mut tx, reference, status, fully).await?;
+        sync_orders(&mut tx, reference, status).await?;
     }
     let digest = Sha256::digest(format!("refund-success:{}", reference.number));
     let event = format!("RS{}", hex::encode(&digest[..16]));
@@ -498,11 +503,11 @@ async fn confirm(
     Ok(())
 }
 
+/// 退款成功只同步订单的独立支付状态，业务履约状态由设备与业务流程独立维护。
 async fn sync_orders(
     tx: &mut Transaction<'_, MySql>,
     reference: &Identity,
     status: &str,
-    fully: bool,
 ) -> Result<(), Error> {
     sqlx::query(
         "UPDATE charge_order SET payment_status = ? WHERE payment_order_id = ? AND user_id = ?",
@@ -512,27 +517,5 @@ async fn sync_orders(
     .bind(reference.user)
     .execute(&mut **tx)
     .await?;
-    if reference.biz_id == 0 {
-        return Ok(());
-    }
-    let pending: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM refund_record WHERE payment_order_id = ? \
-         AND status IN ('pending','processing') AND deleted_at IS NULL)",
-    )
-    .bind(reference.payment)
-    .fetch_one(&mut **tx)
-    .await?;
-    if fully || !pending {
-        sqlx::query(
-            "UPDATE charge_order SET status = ? WHERE id = ? AND payment_order_id = ? \
-             AND status = 'refunding' AND (? OR ended_at IS NOT NULL)",
-        )
-        .bind(if fully { "refunded" } else { "completed" })
-        .bind(reference.biz_id)
-        .bind(reference.payment)
-        .bind(fully)
-        .execute(&mut **tx)
-        .await?;
-    }
     Ok(())
 }

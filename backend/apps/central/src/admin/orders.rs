@@ -62,28 +62,15 @@ async fn list(
 }
 
 fn filters<'a>(get: impl Fn(&str) -> Cow<'a, str>) -> Result<repo::Filters<'a>, &'static str> {
-    let status = get("status");
-    if get("keyword").trim().chars().count() > 128
-        || !matches!(
-            status.as_ref(),
-            "" | "pending_payment"
-                | "paid"
-                | "charging"
-                | "completed"
-                | "cancelled"
-                | "failed"
-                | "refunding"
-                | "refunded"
-        )
-    {
-        return Err("关键词过长或状态无效");
+    if get("keyword").trim().chars().count() > 128 {
+        return Err("关键词过长");
     }
     let business = get("business_status");
     let payment = get("payment_status");
     let source = get("start_source");
     if !matches!(
         business.as_ref(),
-        "" | "pending_start" | "charging" | "completed"
+        "" | "pending_start" | "charging" | "completed" | "failed" | "cancelled"
     ) || !matches!(
         payment.as_ref(),
         "" | "pending" | "paid" | "refunded" | "partial_refunded"
@@ -118,7 +105,6 @@ fn filters<'a>(get: impl Fn(&str) -> Cow<'a, str>) -> Result<repo::Filters<'a>, 
         return Err("开始时间不能晚于结束时间");
     }
     Ok(repo::Filters {
-        status,
         business,
         payment,
         source,
@@ -159,7 +145,7 @@ async fn fill_live(service: &Service, orders: &mut [repo::Order]) {
     let mut indices = Vec::new();
     let mut targets = Vec::new();
     for (index, order) in orders.iter().enumerate() {
-        if order.status == "charging"
+        if order.business_status == "charging"
             && let Some(started_at) = order.started_at
         {
             indices.push(index);

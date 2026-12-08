@@ -25,7 +25,6 @@ export interface Order {
   port_no: number;
   station_id: number | null;
   station_name: string | null;
-  status: string;
   business_status: string;
   payment_status: string;
   payment_order_status?: string | null;
@@ -55,7 +54,7 @@ interface OrderDetail extends Order {
   failure_reason: string | null;
 }
 const refunds: Record<string, string> = { none: '无退款', processing: '退款中', refunded: '已全额退款', partial_refunded: '部分退款' };
-const businessStatusColors: Record<string, string> = { pending_start: '#ffa940', charging: '#4096ff' };
+const businessStatusColors: Record<string, string> = { pending_start: '#ffa940', charging: '#4096ff', failed: '#ff4d4f' };
 export const time = (value: string | null) => value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '—';
 export const money = (value: number | null) => value == null ? '待结算' : `¥${(value / 100).toFixed(2)}`;
 export const statusTag = (row: Order, kind: 'business' | 'payment') => {
@@ -70,10 +69,10 @@ export const orderDuration = (row: Order) => {
   return hint ? <Tooltip title={hint}><span>{duration.text}</span></Tooltip> : duration.text;
 };
 const liveHint = (row: Order) => row.live ? `${row.live.stale ? '读数已过期，保留最后采样值；' : ''}采样时间：${time(row.live.at)}。费用按订单冻结费率估算，结束后结算。` : row.live_unavailable || '等待设备计量';
-export const orderMeter = (row: Order) => row.status === 'charging'
+export const orderMeter = (row: Order) => row.business_status === 'charging'
   ? <Tooltip title={liveHint(row)}><span>{row.live ? `${row.live.kwh.toFixed(3)}${row.live.stale ? '（旧）' : ''}` : '待上报'}</span></Tooltip>
   : row.meter_kwh ?? '—';
-export const orderFee = (row: Order, kind: 'electric' | 'service' | 'total') => row.status === 'charging'
+export const orderFee = (row: Order, kind: 'electric' | 'service' | 'total') => row.business_status === 'charging'
   ? <Tooltip title={`${liveHint(row)} ${row.live?.fee_unavailable || ''}`}><span>{row.live?.fee ? `≈${money(row.live.fee[`${kind}_cents`])}${row.live.stale ? '（旧）' : ''}` : '待计量'}</span></Tooltip>
   : money(row[`${kind}_fee_cents`]);
 export function errorMessage(error: unknown): string {
@@ -181,12 +180,12 @@ function OrderDetailsContent({ orderID, onClose, onChanged, onUserSelect, childr
   }, [orderID, detailReload, expired]);
 
   useEffect(() => {
-    if (expired || detail?.status !== 'charging') return;
+    if (expired || detail?.business_status !== 'charging') return;
     const timer = window.setInterval(() => {
       if (isCurrent()) setDetailReload(value => value + 1);
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [detail?.status, expired]);
+  }, [detail?.business_status, expired]);
 
   const changed = () => {
     if (!isCurrent()) return;
@@ -237,7 +236,7 @@ function OrderDetailsContent({ orderID, onClose, onChanged, onUserSelect, childr
             ? [{ key: 'refunds', label: '退款记录', children: <OrderRefunds orderID={detail.order_id} /> }]
             : []),
           { key: 'payment', label: '费用与支付', children: <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-        {detail.status === 'charging' && <Alert type="info" showIcon message="充电中的费用为按冻结费率计算的估算值，结束后以最终结算为准。" />}
+        {detail.business_status === 'charging' && <Alert type="info" showIcon message="充电中的费用为按冻结费率计算的估算值，结束后以最终结算为准。" />}
         <Descriptions bordered column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 2, xxl: 2 }} items={[
           { key: 'electric', label: '电费', children: orderFee(detail, 'electric') },
           { key: 'service', label: '服务费', children: orderFee(detail, 'service') },

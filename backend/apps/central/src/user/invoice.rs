@@ -195,8 +195,8 @@ impl Application {
 
 async fn create(db: &MySqlPool, user: u64, input: &Application) -> Result<Applied, Error> {
     let mut tx = begin_read_committed(db).await?;
-    let (order, status): (u64, String) = sqlx::query_as(
-        "SELECT id, CAST(status AS CHAR) FROM charge_order
+    let (order, business_status): (u64, String) = sqlx::query_as(
+        "SELECT id, CAST(business_status AS CHAR) FROM charge_order
          WHERE order_no = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE",
     )
     .bind(&input.order_no)
@@ -205,7 +205,7 @@ async fn create(db: &MySqlPool, user: u64, input: &Application) -> Result<Applie
     .await
     .map_err(Error::Lookup)?
     .ok_or(Error::Missing)?;
-    if !matches!(status.as_str(), "completed" | "refunding" | "refunded") {
+    if business_status != "completed" {
         return Err(Error::Unfinished);
     }
     let Json(raw): Json<Value> =

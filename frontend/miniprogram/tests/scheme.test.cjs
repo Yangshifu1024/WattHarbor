@@ -9,7 +9,7 @@ test('all three configured modes explain the actual rights and refunds',()=>{
  assert.throws(()=>offerView({...common,mode:'package'}));
 });
 test('unknown starts, additions and missing meter evidence remain explicit',()=>{
- assert.equal(confirmationLabel({status:'paid'}),'启动确认中');
- assert.equal(confirmationLabel({status:'charging',card_operations:[{kind:'extend',status:'confirming'}]}),'充电中 · 加时确认中');
- assert.equal(confirmationLabel({status:'completed',billing_status:'manual_review'}),'待核对');
+ assert.equal(confirmationLabel({business_status:'pending_start'}),'启动确认中');
+ assert.equal(confirmationLabel({business_status:'charging',card_operations:[{kind:'extend',status:'confirming'}]}),'充电中 · 加时确认中');
+ assert.equal(confirmationLabel({business_status:'completed',billing_status:'manual_review'}),'待核对');
 });

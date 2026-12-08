@@ -2,9 +2,8 @@ import { defineController, getApp, wx } from "../../runtime";
 import { newRequestId } from '../../utils/payment';
 import { beginOperation, operationVisible, finishOperation, syncOperations } from '../../utils/page-operation';
 const invoiceApp = getApp();
-// 与发票申请准入一致。列表接口一次只能等值过滤一个 status，页面固定请求 completed。
-// 退款中、已退款不在该列表中，仅当路由带 order_no 时用订单详情补查并置顶。
-const INVOICEABLE_STATUSES = ['completed', 'refunding', 'refunded'];
+// 与发票申请准入一致：仅业务履约已完成（completed）的订单可开票，不受部分退款影响。
+const INVOICEABLE_BUSINESS_STATUS = 'completed';
 // 与充电订单历史相同。接口 page_size 上限为 100，是否还有更早订单以响应 total 为准。
 const ORDER_PAGE_SIZE = 20;
 
@@ -14,10 +13,10 @@ function payableCents(order) {
   return Number.isSafeInteger(paid) && paid > 0 ? paid : null;
 }
 
-// invoiceOrder 判断历史行能否出现在选择器中。订单号须为非空字符串，状态须可开票且金额为正整数分。
+// invoiceOrder 判断历史行能否出现在选择器中。订单号须为非空字符串，业务状态须已完成且金额为正整数分。
 function invoiceOrder(order) {
   return !!order && typeof order.order_no === 'string' && order.order_no.length > 0
-    && INVOICEABLE_STATUSES.includes(order.status) && payableCents(order) != null;
+    && order.business_status === INVOICEABLE_BUSINESS_STATUS && payableCents(order) != null;
 }
 
 // orderLabel 组成选择器文案：订单号、设备号、金额（元，两位小数）。金额缺失时显示破折号。
@@ -79,7 +78,7 @@ export default defineController({
     // 会话切换由 onShow 先清空 selected。此处只作废尚未返回的详情核对，避免和预选补查交错改写。
     this.setData({ loading: refresh, loadingMore: !refresh, loadingDetail: false, needsLogin: false, error: '' });
     try {
-      const result = await invoiceApp.request('GET', '/user/charge/history', { page, page_size: ORDER_PAGE_SIZE, status: 'completed' });
+      const result = await invoiceApp.request('GET', '/user/charge/history', { page, page_size: ORDER_PAGE_SIZE, business_status: INVOICEABLE_BUSINESS_STATUS });
       if (this._gone || generation !== this._generation) return;
       const items = Array.isArray(result?.items) ? result.items : [];
       const previous = this.data.orders;
@@ -126,11 +125,11 @@ export default defineController({
       this.setData({ loadingDetail: false, error: '未找到要开票的订单' });
       return;
     }
-    if (!INVOICEABLE_STATUSES.includes(detail.status) || paid == null) {
+    if (detail.business_status !== INVOICEABLE_BUSINESS_STATUS || paid == null) {
       this.setData({ loadingDetail: false, error: '该订单尚未完成计费或费用为零，暂不能申请发票' });
       return;
     }
-    const pinned = { order_id: detail.order_id, order_no: detail.order_no, device_id: detail.device_id, status: detail.status, total_cents: paid };
+    const pinned = { order_id: detail.order_id, order_no: detail.order_no, device_id: detail.device_id, business_status: detail.business_status, total_cents: paid };
     const orders = [pinned, ...this.data.orders.filter(order => order.order_no !== orderNo)];
     this.setData({ orders, orderLabels: orders.map(orderLabel), orderIndex: 0, selected: null, error: '', notice: '' });
     await this.loadOrderDetail(pinned, detail);
@@ -151,7 +150,7 @@ export default defineController({
       const detail = prefetched || await invoiceApp.request('GET', `/user/charge/${encodeURIComponent(order.order_no)}`);
       if (this._gone || generation !== this._generation) return;
       const paid = Number(detail?.total_cents??detail?.total_fee_cents);
-      if (!detail || detail.order_no !== order.order_no || !INVOICEABLE_STATUSES.includes(detail.status) || !Number.isSafeInteger(paid) || paid <= 0) {
+      if (!detail || detail.order_no !== order.order_no || detail.business_status !== INVOICEABLE_BUSINESS_STATUS || !Number.isSafeInteger(paid) || paid <= 0) {
         throw new Error('该订单尚未完成计费或费用为零，暂不能申请发票');
       }
       this._invoiceRequestId = newRequestId();

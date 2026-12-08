@@ -68,7 +68,9 @@ struct DemoUser {
 #[derive(Deserialize)]
 struct DemoOrder {
     days_ago: i64,
-    status: String,
+    business_status: String,
+    #[serde(default)]
+    payment_status: Option<String>,
     wh: u32,
     cents: i64,
 }
@@ -270,26 +272,41 @@ impl Site {
         created: OffsetDateTime,
         number: &str,
     ) -> Result<()> {
-        let ended = matches!(order.status.as_str(), "completed" | "refunded")
-            .then_some(created + Duration::hours(1));
+        let ended = (order.business_status == "completed").then_some(created + Duration::hours(1));
         let total = (order.cents > 0).then_some(order.cents);
         let month = Date::from_calendar_date(created.year(), created.month(), 1)?;
         let quantity = format!("{}.{:04}", order.wh / 1000, (order.wh % 1000) * 10);
+        let payment_status =
+            order
+                .payment_status
+                .as_deref()
+                .unwrap_or(if order.business_status == "cancelled" {
+                    "pending"
+                } else {
+                    "paid"
+                });
         let id = sqlx::query(
-            "INSERT INTO charge_order(order_no,user_id,device_id,port_no,status,started_at,ended_at,charged_kwh,
+            "INSERT INTO charge_order(order_no,user_id,device_id,port_no,business_status,payment_status,started_at,ended_at,charged_kwh,
              charged_seconds,electric_cents,service_cents,total_cents,created_month,created_at)
-             VALUES (?,?,?,1,?,?,?,?,3600,?,?,?, ?,?)",
-        ).bind(number).bind(user).bind(DEVICE).bind(&order.status).bind(created).bind(ended)
+             VALUES (?,?,?,1,?,?,?,?,?,3600,?,?,?, ?,?)",
+        ).bind(number).bind(user).bind(DEVICE).bind(&order.business_status).bind(payment_status).bind(created).bind(ended)
          .bind(quantity).bind(total.map(|_|0)).bind(total).bind(total).bind(month).bind(created)
          .execute(&mut **tx).await?.last_insert_id();
-        let (price, minutes, paid, refunded, status) = match order.status.as_str() {
-            "cancelled" => (200, 60u16, 0, 0, "closed"),
-            "refunded" => (
+        let (price, minutes, paid, refunded, status) = match payment_status {
+            "pending" => (200, 60u16, 0, 0, "closed"),
+            "partial_refunded" => (
                 order.cents * 2,
                 120,
                 order.cents * 2,
                 order.cents,
                 "partial_refunded",
+            ),
+            "refunded" => (
+                total.unwrap_or(200),
+                60,
+                total.unwrap_or(200),
+                total.unwrap_or(200),
+                "refunded",
             ),
             _ => (total.unwrap_or(200), 60, total.unwrap_or(200), 0, "paid"),
         };

@@ -503,7 +503,7 @@ pub(crate) async fn occupied_port(
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM charge_payment_intent i LEFT JOIN charge_order c ON c.id = i.charge_order_id
          WHERE i.port_code = ? AND ((i.status = 'initiated' AND i.expires_at > UTC_TIMESTAMP(3))
-           OR (i.status = 'paid' AND c.status IN ('paid','charging'))))",
+           OR (i.status = 'paid' AND c.business_status IN ('pending_start','charging'))))",
     )
     .bind(port)
     .fetch_one(&mut **tx)

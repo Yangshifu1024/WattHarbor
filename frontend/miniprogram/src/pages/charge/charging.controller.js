@@ -7,8 +7,8 @@ const display = (value) => (value == null ? '暂无数据' : String(value));
 function chargingFee(snapshot) {
   if (snapshot.total_cents != null)
     return { feeText: '¥' + (snapshot.total_cents / 100).toFixed(2), feeLabel: '当前费用', feeNotice: '' };
-  const live = snapshot.status === 'charging' ? snapshot.live : null;
-  const unavailable = snapshot.status === 'charging' ? snapshot.live_unavailable || live?.fee_unavailable || '' : '';
+  const live = snapshot.business_status === 'charging' ? snapshot.live : null;
+  const unavailable = snapshot.business_status === 'charging' ? snapshot.live_unavailable || live?.fee_unavailable || '' : '';
   if (!unavailable && Number.isFinite(live?.fee?.total_cents))
     return {
       feeText: '≈¥' + (live.fee.total_cents / 100).toFixed(2) + (live.stale ? '（旧）' : ''),
@@ -118,10 +118,10 @@ export default defineController({
           ...chargingFee(s),
         },
       });
-      if (s.status === 'charging' && s.display?.show_power) await this.loadCurve();
+      if (s.business_status === 'charging' && s.display?.show_power) await this.loadCurve();
       if (this._gone || generation !== this._generation || session !== chargingApp._generation) return;
       if (!s.poll_continue) this.setData({ stopNotice: '' });
-      if (s.status !== 'charging') {
+      if (s.business_status !== 'charging') {
         this._curveGeneration = (this._curveGeneration || 0) + 1;
         this.setData({ curve: null, curveError: '', curveLoading: false });
       }
@@ -144,7 +144,7 @@ export default defineController({
     return this.load().finally(() => wx.stopPullDownRefresh());
   },
   async loadCurve() {
-    if (this.data.curveLoading || this.data.snapshot?.status !== 'charging') return;
+    if (this.data.curveLoading || this.data.snapshot?.business_status !== 'charging') return;
     const generation = (this._curveGeneration = (this._curveGeneration || 0) + 1),
       view = this._viewVersion,
       session = chargingApp._generation;
@@ -196,7 +196,7 @@ export default defineController({
   // stopCharge 向当前快照中的订单提交停止请求。确认框关闭时若登录会话已变，不再提交，也不把上一账号的结果写回页面。
   // 入参：无。订单号取自当前快照 order_no。出参：无。设备是否已停止以随后的快照为准，本方法只表示停止请求已受理。
   async stopCharge() {
-    if (this._stopping || this.data.snapshot?.status !== 'charging') return;
+    if (this._stopping || this.data.snapshot?.business_status !== 'charging') return;
     this._stopping = true;
     const viewVersion = this._viewVersion;
     const session = chargingApp._generation;

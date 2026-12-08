@@ -128,7 +128,7 @@ async fn counts(
 ) -> Result<MySqlRow, sqlx::Error> {
     sqlx::query(
         "SELECT
-         (SELECT COUNT(*) FROM charge_order WHERE deleted_at IS NULL AND status='charging') AS charging_orders,
+         (SELECT COUNT(*) FROM charge_order WHERE deleted_at IS NULL AND business_status='charging') AS charging_orders,
          (SELECT COUNT(*) FROM charge_order WHERE deleted_at IS NULL AND created_at>=? AND created_at<?) AS today_orders,
          (SELECT COUNT(DISTINCT user_id) FROM charge_order
             WHERE deleted_at IS NULL AND created_at>=? AND created_at<?) AS today_order_users,

@@ -19,7 +19,7 @@ async fn evidence_failure_does_not_block_deadlines_or_later_pages() -> Result<()
     )
     .await?;
     for ddl in [
-        "CREATE TEMPORARY TABLE charge_order (id BIGINT UNSIGNED PRIMARY KEY, order_no VARCHAR(20), user_id BIGINT UNSIGNED, device_id VARCHAR(20), port_no TINYINT UNSIGNED, started_at DATETIME(3), status VARCHAR(20), deleted_at DATETIME)",
+        "CREATE TEMPORARY TABLE charge_order (id BIGINT UNSIGNED PRIMARY KEY, order_no VARCHAR(20), user_id BIGINT UNSIGNED, device_id VARCHAR(20), port_no TINYINT UNSIGNED, started_at DATETIME(3), business_status VARCHAR(20), deleted_at DATETIME)",
         "CREATE TEMPORARY TABLE charge_order_pricing (charge_order_id BIGINT UNSIGNED PRIMARY KEY, pricing_snapshot JSON)",
         "CREATE TEMPORARY TABLE card_charge (charge_order_id BIGINT UNSIGNED PRIMARY KEY, purchased_minutes SMALLINT UNSIGNED)",
         "CREATE TEMPORARY TABLE charge_billing_cutoff (charge_order_id BIGINT UNSIGNED PRIMARY KEY, cutoff_at DATETIME(3), reason VARCHAR(32), electric_cents BIGINT, service_cents BIGINT)",
