@@ -1,19 +1,19 @@
 # WattHarbor Go 后端整体重构方案
 
-**状态**：已立项，进入 Phase 0（基础设施与三应用骨架搭建）。  
+**状态**：已完成（Phase 0–4 全量迁移、双端/管理后台契约核对与 Rust 后端下线均已完成）。  
 **决策记录**：[ADR 0006](../../adr/0006-go-backend-laravel-grant-gnet.md) · **索引**：[议题索引](../README.md)
 
-## 背景与现有规模
+## 背景与重构结果
 
-WattHarbor 现行 Rust 后端共 223 个 `.rs` 文件、约 54,917 行源码，由 [backend/Cargo.toml](../../../backend/Cargo.toml) 交付三个可执行应用与两个共享 crate：
+WattHarbor 原 Rust 后端共 223 个 `.rs` 文件、约 54,917 行源码，由原 `backend/Cargo.toml` 交付三个可执行应用与两个共享 crate：
 
-| 模块 | 路径 | 规模 | 职责 |
+| 模块 | 原路径（已下线） | 规模 | 职责 |
 | --- | --- | --- | --- |
-| **Central** | [backend/apps/central](../../../backend/apps/central) | 157 文件 / 38,837 行 | 公开用户与后台 HTTP 接口（`:8080`）、受控内网 HTTP 与指标（`:8081`）、9 类后台扫描/调度器、Goose 迁移器与开发种子 |
-| **Gateway** | [backend/apps/gateway](../../../backend/apps/gateway) | 32 文件 / 7,275 行 | DC589/TCP 设备接入（`:9100`）、每板串行命令与连接替换、设备事件/采样/回执持久化、Outbox 发布与受控内网 HTTP（`:8082`） |
-| **Simulator** | [backend/apps/simulator](../../../backend/apps/simulator) | 11 文件 / 4,917 行 | DC589 设备端模拟、本地 HTTP 控制（`:9190`）、状态快照恢复、`ratatui` TUI 与联调场景 |
-| **protocol-dc589** | [backend/crates/protocol-dc589](../../../backend/crates/protocol-dc589) | 14 文件 / 2,821 行 | DC589 帧与报文纯编解码、Go 字节夹具兼容测试 |
-| **backend-infra** | [backend/crates/backend-infra](../../../backend/crates/backend-infra) | 9 文件 / 1,067 行 | MySQL TLS 与隔离级别连接池、Redis Stream、内部 HTTP 客户端、Prometheus 指标、Outbox 与诊断 |
+| **Central** | `backend/apps/central` | 157 文件 / 38,837 行 | 公开用户与后台 HTTP 接口（`:8080`）、受控内网 HTTP 与指标（`:8081`）、9 类后台扫描/调度器、Goose 迁移器与开发种子 |
+| **Gateway** | `backend/apps/gateway` | 32 文件 / 7,275 行 | DC589/TCP 设备接入（`:9100`）、每板串行命令与连接替换、设备事件/采样/回执持久化、Outbox 发布与受控内网 HTTP（`:8082`） |
+| **Simulator** | `backend/apps/simulator` | 11 文件 / 4,917 行 | DC589 设备端模拟、本地 HTTP 控制（`:9190`）、状态快照恢复、TUI 与联调场景 |
+| **protocol-dc589** | `backend/crates/protocol-dc589` | 14 文件 / 2,821 行 | DC589 帧与报文纯编解码、Go 字节夹具兼容测试 |
+| **backend-infra** | `backend/crates/backend-infra` | 9 文件 / 1,067 行 | MySQL TLS 与隔离级别连接池、Redis Stream、内部 HTTP 客户端、Prometheus 指标、Outbox 与诊断 |
 
 本次整体重构将后端开发语言从 Rust 迁回 **Go（1.27+）**，统一并收敛 Web 框架、RBAC 授权与设备 TCP 网关栈，同时保持外部契约、前端界面（`admin-web` 与 `miniprogram`）、MySQL Schema 及核心并发事务语义完整继承。
 

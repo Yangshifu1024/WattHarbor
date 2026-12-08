@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   check:
-    name: Rust 与部署配置检查
+    name: Go 与部署配置检查
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -35,7 +35,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - uses: ./.github/actions/setup-rust
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend-go/go.mod
+          cache-dependency-path: backend-go/go.sum
       - run: make check
       - run: node --test 'scripts/**/*.test.mjs'
       - run: COMPOSE_ENV_FILES=.env.example node scripts/ops/check-deploy.mjs --config-only

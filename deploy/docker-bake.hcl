@@ -16,7 +16,7 @@ group "default" {
 
 target "publication" {
   context = "."
-  dockerfile = "deploy/Dockerfile.rust"
+  dockerfile = "deploy/Dockerfile.go"
   platforms = ["linux/amd64"]
   labels = {
     "org.opencontainers.image.source" = "https://github.com/Yangshifu1024/WattHarbor"

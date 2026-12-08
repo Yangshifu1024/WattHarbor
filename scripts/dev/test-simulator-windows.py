@@ -13,7 +13,7 @@ from winpty import PtyProcess
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTROL = "http://127.0.0.1:9191"
-STATE = ROOT / ".tmp" / "simulator-rust-2-5348240514082653.json"
+STATE = ROOT / ".tmp" / "simulator-2-5348240514082653.json"
 POWER_DECIWATTS = 2750
 TERMINAL_CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 

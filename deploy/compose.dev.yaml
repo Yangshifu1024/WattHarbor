@@ -1,11 +1,11 @@
 # 本地开发栈沿用原项目名、三库及持久数据卷。
 name: wattharbor-dev
 
-x-rust: &rust
-  image: wattharbor:rust-dev
+x-go: &go
+  image: wattharbor:go-dev
   build:
     context: ..
-    dockerfile: deploy/Dockerfile.rust
+    dockerfile: deploy/Dockerfile.go
     target: runtime
   init: true
   volumes:
@@ -77,7 +77,7 @@ services:
       retries: 10
 
   migrate:
-    <<: *rust
+    <<: *go
     command: ["central", "migrate", "--schema", "all"]
     environment:
       MYSQL_CA_PATH: /run/wattharbor/mysql-tls/ca.pem
@@ -105,7 +105,7 @@ services:
       migrate: { condition: service_completed_successfully }
 
   gateway:
-    <<: *rust
+    <<: *go
     command: ["gateway"]
     environment:
       <<: *runtime-env
@@ -125,7 +125,7 @@ services:
     ports: ["127.0.0.1:9100:9100"]
 
   central:
-    <<: *rust
+    <<: *go
     command: ["central", "serve"]
     volumes:
       - mysql-tls:/run/wattharbor/mysql-tls:ro

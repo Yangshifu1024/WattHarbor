@@ -1,17 +1,13 @@
-FROM rust:1.100-bookworm AS backend
-RUN --mount=type=bind,source=.,target=/src \
-    --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/tmp/cargo-target \
+FROM golang:1.27-bookworm AS backend
+WORKDIR /src/backend-go
+RUN --mount=type=bind,source=backend-go,target=/src/backend-go \
+    --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=secret,id=registry_ca \
-    apt-get update \
-    && apt-get install -y --no-install-recommends cmake \
-    && rm -rf /var/lib/apt/lists/* \
-    && if [ -s /run/secrets/registry_ca ]; then export CARGO_HTTP_CAINFO=/run/secrets/registry_ca; fi \
-    && cargo build --locked --release --workspace --bins \
-        --manifest-path /src/backend/Cargo.toml --target-dir /tmp/cargo-target \
-    && install -D -m 0755 /tmp/cargo-target/release/central /out/central \
-    && install -D -m 0755 /tmp/cargo-target/release/gateway /out/gateway \
-    && install -D -m 0755 /tmp/cargo-target/release/simulator /out/simulator
+    if [ -s /run/secrets/registry_ca ]; then export SSL_CERT_FILE=/run/secrets/registry_ca; fi \
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/central ./cmd/central \
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/gateway ./cmd/gateway \
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/simulator ./cmd/simulator
 
 FROM debian:bookworm-slim AS runtime-base
 RUN apt-get update \
@@ -25,10 +21,12 @@ USER 10001:10001
 
 FROM runtime-base AS runtime
 COPY --from=backend /out/ /usr/local/bin/
+COPY --chown=10001:10001 backend/migrations/ /opt/wattharbor/migrations/
 CMD ["central", "serve"]
 
 FROM runtime-base AS central
 COPY --from=backend /out/central /usr/local/bin/central
+COPY --chown=10001:10001 backend/migrations/ /opt/wattharbor/migrations/
 ENTRYPOINT ["central"]
 CMD ["serve"]
 

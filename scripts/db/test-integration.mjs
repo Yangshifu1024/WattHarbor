@@ -1,4 +1,4 @@
-// 在独立开发项目中初始化三库、TLS 与 Redis，再运行 Rust 真库测试。
+// 在独立开发项目中初始化三库、TLS 与 Redis，再运行 Go 真库测试。
 import { testLongOrder } from './long-order.mjs';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -68,8 +68,8 @@ try {
     TEST_MYSQL_WRONG_CA: wrongCa,
     TEST_REDIS_URL: `redis://127.0.0.1:${redisPort}/0`,
   };
-  const migrated = spawnSync('cargo', ['run', '--locked', '-p', 'central', '--', 'migrate', '--schema', 'all'], {
-    cwd: join(root, 'backend'),
+  const migrated = spawnSync('go', ['run', './cmd/central', 'migrate', '--schema', 'all'], {
+    cwd: join(root, 'backend-go'),
     env: {
       ...env,
       MYSQL_CA_PATH: ca,
@@ -85,7 +85,7 @@ try {
     cwd: root, env, stdio: 'inherit',
   });
   if (tested.error || tested.status !== 0) {
-    throw new Error('Rust 真库测试失败');
+    throw new Error('Go 真库测试失败');
   }
   await testLongOrder(root, env, input => {
     const result = spawnSync('docker', [...compose, 'exec', '-T', 'mysql', 'sh', '-ec',

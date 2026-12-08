@@ -1,6 +1,6 @@
 # WattHarbor · 电港
 
-WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，支持扫码充电、钱包与在线卡、计费退款及运营管理。后端使用 Rust，后台使用 React，用户端使用 Taro 构建 H5 和微信小程序，设备通过 DC589/TCP 接入。
+WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，支持扫码充电、钱包与在线卡、计费退款及运营管理。后端使用 Go（Laravel Go、shipfastlabs/grant、gnet/v2），后台使用 React，用户端使用 Taro 构建 H5 和微信小程序，设备通过 DC589/TCP 接入。
 
 ## 功能概览
 
@@ -20,7 +20,7 @@ WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，�
 
 ## 仓库结构
 
-- `backend/`：由 Cargo 工作区交付 Gateway、Central 与 Simulator。迁移 SQL 在 `backend/migrations/`，发布镜像定义见 [Dockerfile.rust](deploy/Dockerfile.rust)。
+- `backend-go/`：Go 工作区交付 Gateway、Central 与 Simulator。迁移 SQL 在 `backend/migrations/`，发布镜像定义见 [Dockerfile.go](deploy/Dockerfile.go)。
 - `frontend/admin-web/`、`frontend/miniprogram/`：运营后台与用户端前端。
 - `deploy/`：Compose 编排（`compose.dev.yaml`、`compose.prod.yaml`）、生产 Caddyfile 与 MySQL 初始化 SQL。
 - 仓库根：`scripts/`（跨平台 Node 脚本）、`docs/` 与根 [Makefile](Makefile)。
@@ -58,7 +58,7 @@ docker compose -f deploy/compose.dev.yaml up -d --build --wait gateway central
 
 ### 模拟器
 
-准备设备后，使用 `backend/rust-toolchain.toml` 指定的 Rust 工具链。以下命令分别在两个终端运行。
+准备设备后，使用 `backend-go/go.mod` 指定的 Go 工具链。以下命令分别在两个终端运行。
 
 ```sh
 node scripts/dev/simulator.mjs --number 1
@@ -73,9 +73,9 @@ node scripts/dev/simulator.mjs --number 2
 
 | 应用 | 职责 |
 | --- | --- |
-| [Gateway](backend/apps/gateway/) | DC589/TCP 设备接入、会话、控制指令、计量、设备回执与设备事件发布 |
-| [Central](backend/apps/central/) | 用户和后台 API、设备授权、方案、充电业务、资金、审计、导出及后台任务 |
-| [Simulator](backend/apps/simulator/) | 通过真实 TCP 帧模拟 DC589，提供 TUI、HTTP 控制和状态恢复 |
+| [Gateway](backend-go/cmd/gateway/) | DC589/TCP 设备接入、会话、控制指令、计量、设备回执与设备事件发布 |
+| [Central](backend-go/cmd/central/) | 用户和后台 API（`management` / `user` / `central` 三装配面解耦）、设备授权、方案、充电业务、资金、审计、导出及后台任务 |
+| [Simulator](backend-go/cmd/simulator/) | 通过真实 TCP 帧模拟 DC589，提供 TUI、HTTP 控制和状态恢复 |
 
 Central 与 Gateway 通过内网 HTTP 交换命令及事件。两个应用均有健康检查和 Prometheus 指标。生产使用 `wattharbor` 单库，开发沿用三库。
 
@@ -94,7 +94,7 @@ flowchart LR
     Gateway --> Stream
 ```
 
-应用装配、业务用例和 HTTP 接口在各应用目录。共享 DC589 编解码位于 `backend/crates/protocol-dc589/`，连接、事件投递及诊断基础设施位于 `backend/crates/backend-infra/`。维护规则见 [AGENTS.md](AGENTS.md)。
+应用装配、业务用例和 HTTP 接口位于 `backend-go/` 各装配面目录。共享 DC589 编解码位于 `backend-go/internal/protocol/dc589/`，连接、迁移、事件投递及诊断基础设施位于 `backend-go/internal/platform/`。维护规则见 [AGENTS.md](AGENTS.md)。
 
 ## 核心业务流程
 
@@ -121,7 +121,7 @@ flowchart TD
     Snapshot --> History["订单结算使用原快照"]
 ```
 
-实现入口：[方案发布](backend/apps/central/src/admin/pricing/publication.rs)、[扫码支付准备](backend/apps/central/src/payments/checkout.rs)。发布方案不下发充电指令；设备禁用阻止新购买和加时，已有订单仍可停止、结算及退款。
+实现入口：[方案发布](backend-go/internal/app/management/pricing.go)、[扫码支付准备](backend-go/internal/core/payments/checkout.go)。发布方案不下发充电指令；设备禁用阻止新购买和加时，已有订单仍可停止、结算及退款。
 
 ### 2. 用户扫码到完成
 
@@ -197,7 +197,7 @@ sequenceDiagram
     end
 ```
 
-实现入口：[付款回调](backend/apps/central/src/payments.rs)、[付款后启动派发](backend/apps/central/src/charging/start/automation.rs)、[网关启动](backend/apps/gateway/src/http_api/start.rs)、[启动结果](backend/apps/central/src/charging/start/repo.rs)。启动受理及 TCP 写入成功均不代表设备已开始充电。
+实现入口：[付款回调](backend-go/internal/app/user/wallet_payments.go)、[付款后启动派发](backend-go/internal/core/charging/start.go)、[网关启动](backend-go/internal/gateway/httpapi/start_stop.go)、[启动结果](backend-go/internal/core/charging/sync.go)。启动受理及 TCP 写入成功均不代表设备已开始充电。
 
 ### 4. 停止、结束同步与计费
 
@@ -243,7 +243,7 @@ sequenceDiagram
     Note over U,C: 用户查询订单，分别展示确认费用与退款进度
 ```
 
-实现入口：[自动停止](backend/apps/central/src/charging/stop/auto.rs)、[结束同步](backend/apps/central/src/charging/end/delivery.rs)、[计费调度](backend/apps/central/src/charging/billing.rs)。持续零功率须至少 1 分钟且最新观测在 30 秒内，离线和缺失读数不作为停止证据。结束同步失败保留事件与占用；账单生成失败由补发任务恢复，已确认费用不重复入账。
+实现入口：[自动停止](backend-go/internal/core/charging/stop.go)、[结束同步](backend-go/internal/core/charging/sync.go)、[计费调度](backend-go/internal/core/charging/billing.go)。持续零功率须至少 1 分钟且最新观测在 30 秒内，离线和缺失读数不作为停止证据。结束同步失败保留事件与占用；账单生成失败由补发任务恢复，已确认费用不重复入账。
 
 ### 5. 差额退款与人工退款
 
@@ -273,7 +273,7 @@ flowchart TD
     Balance --> Done
 ```
 
-实现入口：[结算资金入账](backend/apps/central/src/charging/billing/delivery.rs)、[余额退款](backend/apps/central/src/refunds.rs)、[人工审核](backend/apps/central/src/admin/refunds.rs)、[渠道退款执行](backend/apps/central/src/refunds.rs)。在途预留和已成功退款共同占用可退额度；请求受理、审核通过、`processing` 均不表示款项已退。渠道创建请求超时也进入未知结果恢复，继续查询同一退款号。
+实现入口：[结算资金入账](backend-go/internal/core/charging/billing.go)、[余额退款](backend-go/internal/core/refunds/refunds.go)、[人工审核](backend-go/internal/app/management/billing.go)、[渠道退款执行](backend-go/internal/core/refunds/refunds.go)。在途预留和已成功退款共同占用可退额度；请求受理、审核通过、`processing` 均不表示款项已退。渠道创建请求超时也进入未知结果恢复，继续查询同一退款号。
 
 ### 6. 在线卡刷卡与加时泳道
 
@@ -309,7 +309,7 @@ flowchart TB
     Session -->|"不满足"| Refuse --> Denied
 ```
 
-实现入口：[刷卡投递](backend/apps/central/src/card/swipe/delivery.rs)、[刷卡用例](backend/apps/central/src/card/swipe.rs)、[加时判断](backend/apps/central/src/card/swipe/repo.rs)。新事件超过 30 秒不再扣款，已处理事件可重放原结果。加时不下发新的 B7；原生报文无事件序号，实机须保证一次放卡只上报一次，移开重刷才产生新事件。
+实现入口：[刷卡投递](backend-go/internal/core/cardswipe/cardswipe.go)、[刷卡用例](backend-go/internal/app/central/handlers.go)、[加时判断](backend-go/internal/core/cardswipe/cardswipe.go)。新事件超过 30 秒不再扣款，已处理事件可重放原结果。加时不下发新的 B7；原生报文无事件序号，实机须保证一次放卡只上报一次，移开重刷才产生新事件。
 
 ### 7. 钱包充值与原路退款
 
@@ -340,7 +340,7 @@ flowchart TD
     Keep --> Execute
 ```
 
-实现入口：[充值回调入账](backend/apps/central/src/payments.rs)、[钱包退款](backend/apps/central/src/wallet/refund.rs)、[风控审核与解冻](backend/apps/central/src/admin/wallet_risk.rs)。可用余额为 `balance_cents - frozen_cents`；风控审核批准不自动解除钱包冻结，解除一项冻结不自动解除其他冻结。
+实现入口：[充值回调入账](backend-go/internal/core/payments/recharge.go)、[钱包退款](backend-go/internal/core/wallet/refund.go)、[风控审核与解冻](backend-go/internal/app/management/billing.go)。可用余额为 `balance_cents - frozen_cents`；风控审核批准不自动解除钱包冻结，解除一项冻结不自动解除其他冻结。
 
 ### 8. 持久任务、Outbox 与故障恢复
 
@@ -364,11 +364,11 @@ flowchart TD
     Mark -->|"提交成功"| Done["发布完成"]
 ```
 
-Central 按业务用例处理刷卡、待启动、启动与结束回执、自动停机、计费和退款。Central 与 Gateway 分别发布各自的 Outbox，按稳定事件 ID 重放与去重。调度器登记表为空，Webhook、通用 DLQ 和监管投递为预留能力。[Central 装配](backend/apps/central/src/server.rs) · [Gateway 装配](backend/apps/gateway/src/main.rs) · [Outbox 发布](backend/crates/backend-infra/src/outbox.rs) · [异步任务](docs/business-contracts.md#异步任务)
+Central 按业务用例处理刷卡、待启动、启动与结束回执、自动停机、计费和退款。Central 与 Gateway 分别发布各自的 Outbox，按稳定事件 ID 重放与去重。调度器登记表为空，Webhook、通用 DLQ 和监管投递为预留能力。[Central 装配](backend-go/bootstrap/central.go) · [Gateway 装配](backend-go/bootstrap/gateway.go) · [Outbox 发布](backend-go/internal/platform/outbox/outbox.go) · [异步任务](docs/business-contracts.md#异步任务)
 
 ## 接口与业务约定
 
-- 接口以 Central 的实际注册和契约测试为准。[用户路由](backend/apps/central/src/user/mod.rs) · [后台路由](backend/apps/central/src/admin/mod.rs) · [Central 装配](backend/apps/central/src/server.rs)
+- 接口以 Central 的实际注册和契约测试为准。[用户路由](backend-go/internal/app/user/routes.go) · [后台路由](backend-go/internal/app/management/routes.go) · [Central 装配](backend-go/bootstrap/central.go)
 - 普通 JSON 响应成功时返回 `code=0`。微信通知、文件和指标使用各自格式。用户与后台会话分开，内部接口使用 `X-Service-Token`。[业务与接口契约](docs/business-contracts.md#接口与权限)
 - 金额使用整数分；用户 Snowflake ID 为十进制字符串，前端须保留精度。数据库时间按 UTC，计费日界及 DC589 本地时间按北京时间。
 - 下单冻结方案与价格；启动受理、设备启动、充电结束、结算及退款到账分别确认。未知设备结果保留占用，渠道结果未知复用原退款号查询。
@@ -377,7 +377,7 @@ Central 按业务用例处理刷卡、待启动、启动与结束回执、自动
 
 ## 开发与验证
 
-宿主机检查和构建使用 Rust 1.100、Node.js 24 和 npm。开发 Compose 提供运行环境：
+宿主机检查和构建使用 Go 1.27、Node.js 24 和 npm。开发 Compose 提供运行环境：
 
 ```sh
 node scripts/git/install-hooks.mjs
@@ -387,9 +387,9 @@ make build-all
 node scripts/db/test-integration.mjs
 ```
 
-默认门禁依次执行规则检查、Rust 格式检查、Clippy 和 Cargo 工作区默认测试。可选的 Git 钩子调用同一入口。构建产物为 `bin/gateway`、`bin/central`、`bin/simulator`。Windows 产物带 `.exe`。可运行 `make build SERVICE=central` 单独构建。
+默认门禁依次执行规则检查、Go 格式检查（`gofmt`）、静态分析（`go vet`）与竞态测试（`go test -race`）。可选的 Git 钩子调用同一入口。构建产物为 `bin/gateway`、`bin/central`、`bin/simulator`。Windows 产物带 `.exe`。可运行 `make build SERVICE=central` 单独构建。
 
-拉取请求和推送到 `main` 只运行持续集成，不发布镜像。只改 `frontend/admin-web` 时运行运营后台的测试、类型检查和编译；只改 `frontend/miniprogram` 时运行小程序的测试、类型检查、H5 与微信小程序编译；只改 `backend`、`Makefile` 或 `scripts/` 时运行后端门禁、契约测试和三个发布程序的编译。模拟器、DC589 协议或模拟器启动脚本的改动另在 Windows 上验收模拟器。文档等其余改动不启动这些工作流。[后端持续集成](.github/workflows/ci-backend.yml) · [运营后台持续集成](.github/workflows/ci-admin-web.yml) · [小程序持续集成](.github/workflows/ci-miniprogram.yml) · [Windows 模拟器验收](.github/workflows/simulator-windows.yml)
+拉取请求和推送到 `main` 只运行持续集成，不发布镜像。只改 `frontend/admin-web` 时运行运营后台的测试、类型检查和编译；只改 `frontend/miniprogram` 时运行小程序的测试、类型检查、H5 与微信小程序编译；只改 `backend-go`、`backend/migrations`、`Makefile` 或 `scripts/` 时运行后端门禁、契约测试和三个发布程序的编译。模拟器、DC589 协议或模拟器启动脚本的改动另在 Windows 上验收模拟器。文档等其余改动不启动这些工作流。[后端持续集成](.github/workflows/ci-backend.yml) · [运营后台持续集成](.github/workflows/ci-admin-web.yml) · [小程序持续集成](.github/workflows/ci-miniprogram.yml) · [Windows 模拟器验收](.github/workflows/simulator-windows.yml)
 
 查看全部任务可运行 `make help`。`clean` 清理 `bin/`，`dev-down` 停止容器并保留开发数据卷。
 
@@ -404,7 +404,7 @@ node scripts/db/test-integration.mjs
 
 产物为 `frontend/admin-web/dist`、`frontend/miniprogram/dist/h5` 和 `frontend/miniprogram/dist/weapp`。微信开发工具导入 `dist/weapp` 并配置真实 AppID。按改动范围执行默认门禁、真库测试和前端验证。用户端后续计划见[小程序后续工作](docs/feats/miniprogram-follow-up/spec.md)。
 
-Dependabot 每周检查 Cargo 工作区、两个前端的 npm 依赖、GitHub Actions 和部署镜像。Taro 框架与配套构建包放在同一个更新 PR 中。Rust 工具链和 Node.js 大版本升级时同步调整对应的构建配置。 [Dependabot 配置](.github/dependabot.yml)
+Dependabot 每周检查 Go 模块（`go.mod`）、两个前端的 npm 依赖、GitHub Actions 和部署镜像。Taro 框架与配套构建包放在同一个更新 PR 中。Go 版本和 Node.js 大版本升级时同步调整对应的构建配置。 [Dependabot 配置](.github/dependabot.yml)
 
 ## 镜像与版本发布
 

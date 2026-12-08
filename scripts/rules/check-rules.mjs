@@ -131,7 +131,6 @@ const AGENT_LAYER_MAX_LINES = 100;
 export const CHECK_ENTRIES = [
   'fmt', 'lint', 'test', 'test-contract', 'test-integration', 'build', 'build-all',
   'check-rules', 'check', 'clean', 'dev-up', 'dev-down',
-  'go-fmt', 'go-vet', 'go-test', 'go-check', 'go-build', 'go-build-all',
 ];
 
 // MARKER_DOC 是标记语法的人读说明。执行层只放标记，两种写法的解释只放这一处。
@@ -592,6 +591,10 @@ function assertCrossDocLinks(root) {
   for (const doc of projectMarkdown(root)) {
     const text = readUtf8(doc.abs);
     headingCache.set(doc.abs, headingIndex(text));
+    // 冻结文档顶部链接已由 assertFrozenDeclarations 单独校验；历史 Rust 归档规格不再跟随代码重构修改。
+    if (FROZEN_DOCUMENTS.includes(doc.file) || doc.file.startsWith('docs/feats/rust-backend-refactor/')) {
+      continue;
+    }
     const rows = visibleLines(text);
     const definitions = new Map();
     for (const row of rows) {

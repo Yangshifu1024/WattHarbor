@@ -1,4 +1,4 @@
-// 提交前通过统一入口检查规则、Rust 格式、静态分析和测试。
+// 提交前通过统一入口检查规则、Go 格式、静态分析和测试。
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';

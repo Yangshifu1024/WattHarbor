@@ -3,8 +3,9 @@ name: Windows 模拟器验收
 on:
   pull_request:
     paths:
-      - "backend/apps/simulator/**"
-      - "backend/crates/protocol-dc589/**"
+      - "backend-go/cmd/simulator/**"
+      - "backend-go/internal/protocol/dc589/**"
+      - "backend-go/internal/simulator/**"
       - "scripts/dev/simulator.mjs"
       - "scripts/dev/test-simulator-windows.py"
       - "Makefile"
@@ -12,8 +13,9 @@ on:
   push:
     branches: [main]
     paths:
-      - "backend/apps/simulator/**"
-      - "backend/crates/protocol-dc589/**"
+      - "backend-go/cmd/simulator/**"
+      - "backend-go/internal/protocol/dc589/**"
+      - "backend-go/internal/simulator/**"
       - "scripts/dev/simulator.mjs"
       - "scripts/dev/test-simulator-windows.py"
       - "Makefile"
@@ -34,16 +36,19 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend-go/go.mod
+          cache-dependency-path: backend-go/go.sum
       - name: 测试 DC589 命令、TCP 和状态恢复
-        run: cargo test --locked -p simulator
-        working-directory: backend
+        run: go test -v ./internal/protocol/dc589 ./internal/simulator/...
+        working-directory: backend-go
       - name: 生成 Windows 程序
         run: |
-          cd backend
-          cargo build --release --locked --bins --target-dir target -p simulator
-          cd ..
           New-Item -ItemType Directory -Force -Path bin | Out-Null
-          Copy-Item backend/target/release/simulator.exe bin/simulator.exe -Force
+          cd backend-go
+          go build -o ../bin/simulator.exe ./cmd/simulator
+          cd ..
           ./bin/simulator.exe --version
       - name: 验证启动脚本、TUI 和状态恢复
         run: |

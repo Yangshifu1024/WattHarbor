@@ -1,11 +1,11 @@
 version: 2
 updates:
-  - package-ecosystem: cargo
-    directory: /backend
+  - package-ecosystem: gomod
+    directory: /backend-go
     schedule:
       interval: weekly
     groups:
-      rust-patches:
+      go-patches:
         patterns: ["*"]
         update-types: [patch]
 
@@ -57,7 +57,7 @@ updates:
         patterns: ["*"]
         group-by: dependency-name
     ignore:
-      # Rust 版本须与 rust-toolchain.toml 和 Cargo 工作区一起升级。
+      # Go 版本须与 backend-go/go.mod 一起升级。
       - dependency-name: rust
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
       # Node 大版本须与 GitHub Actions 中的 setup-node 一起升级。

@@ -563,3 +563,23 @@ test('引用式链接没有定义时报红', async (t) => {
   assert.notEqual(status, 0);
   assert.match(output, /引用式链接没有定义：丢失/);
 });
+
+test('冻结文档正文和历史 Rust 归档目录跳过跨文档断链扫描，仍拦阻活跃文档断链', async (t) => {
+  const root = await frozenRepo(t);
+  await put(root, FROZEN[1], [
+    '# 业务契约',
+    '',
+    declaration(FROZEN[1]),
+    '',
+    '历史引用 [旧实现](../backend/apps/central/src/missing.rs)。',
+    '',
+  ].join('\n'));
+  await put(root, 'docs/feats/rust-backend-refactor/spec.md', '历史引用 [旧实现](../../../backend/Cargo.toml)。\n');
+  const clean = runAt(root, 'cross-doc-links');
+  assert.equal(clean.status, 0, clean.output);
+
+  await put(root, 'README.md', '# 主页\n\n活跃引用 [断链](missing.md)。\n');
+  const activeBroken = runAt(root, 'cross-doc-links');
+  assert.notEqual(activeBroken.status, 0);
+  assert.match(activeBroken.output, /README\.md/);
+});

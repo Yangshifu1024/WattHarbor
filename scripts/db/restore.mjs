@@ -103,13 +103,13 @@ for (const schema of schemas) {
 
 // 归档包含 Goose 历史。按归档布局选择版本重放入口。
 const unified = layout === 'wattharbor';
-const hasCargo = spawnSync('cargo', ['--version'], { stdio: 'ignore' }).status === 0;
+const hasGo = spawnSync('go', ['version'], { stdio: 'ignore' }).status === 0;
 const hasURLs = unified ? !!process.env.DATABASE_URL
   : ['CENTRAL', 'GATEWAY', 'WORKER'].every(name => process.env[`DATABASE_URL_${name}`]);
-if (hasCargo && hasURLs && process.env.MYSQL_CA_PATH) {
+if (hasGo && hasURLs && process.env.MYSQL_CA_PATH) {
   console.error('re-applying migrations after restore');
-  const migrated = spawnSync('cargo', ['run', '--locked', '-p', 'central', '--', 'migrate', '--schema', unified ? 'unified' : 'all'], {
-    cwd: join(ROOT, 'backend'), stdio: 'inherit',
+  const migrated = spawnSync('go', ['run', './cmd/central', 'migrate', '--schema', unified ? 'unified' : 'all'], {
+    cwd: join(ROOT, 'backend-go'), stdio: 'inherit',
   });
   if (migrated.status !== 0) fail('migration replay failed after restore');
 } else {

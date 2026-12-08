@@ -2,8 +2,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -46,27 +47,30 @@ async function call(url, body, token) {
 }
 
 export async function testLongOrder(root, env, sql) {
-  const build = execFileSync('cargo', ['build', '--locked', '-p', 'central', '-p', 'gateway', '--bins', '--tests', '--message-format=json'], {
-    cwd: join(root, 'backend'), encoding: 'utf8', env, maxBuffer: 32 << 20,
-  });
-  const binaries = build.trim().split('\n').map(line => JSON.parse(line)).filter(record => record.executable);
-  const gatewayBin = binaries.find(record => record.target.name === 'gateway' && !record.profile.test).executable;
-  const centralTestBin = binaries.find(record => record.target.name === 'central' && record.profile.test).executable;
-  // 模拟装载耗时超过 30 秒的情形；Central 的预算时钟与心跳共用同一个锚点。
-  const scanUnix = Math.floor(Date.now() / 1000) - 60;
-  const [gateway, central, publicAddr] = await addresses();
-  const token = 'private-loopback-test';
-  const serviceEnv = {
-    ...env, SERVICE_TOKEN: token, MYSQL_CA_PATH: env.TEST_MYSQL_CA, DATABASE_URL_GATEWAY: env.TEST_GATEWAY_MYSQL_URL,
-    DATABASE_URL_CENTRAL: env.TEST_MYSQL_URL, REDIS_CACHE_URL: env.TEST_REDIS_URL, REDIS_STREAM_URL: env.TEST_REDIS_URL,
-    APP_HTTP_ADDR: publicAddr, CENTRAL_INTERNAL_ADDR: central, GATEWAY_INTERNAL_ADDR: gateway, DC589_ADDR: '127.0.0.1:0',
-    CENTRAL_INTERNAL_URL: 'http://' + central, GATEWAY_REMOTE_URL: 'http://' + gateway, LOGIN_MODE: 'development',
-    PAYMENT_MODE: 'simulation', JWT_SECRET: 'fixture-session-secret-at-least-32-bytes', RUST_LOG: 'warn',
-  };
+  const binDir = mkdtempSync(join(tmpdir(), 'wattharbor-long-order-'));
+  const gatewayBin = join(binDir, 'gateway');
+  const centralBin = join(binDir, 'central');
   const processes = [];
   try {
+    execFileSync('go', ['build', '-o', gatewayBin, './cmd/gateway'], {
+      cwd: join(root, 'backend-go'), env, stdio: 'inherit',
+    });
+    execFileSync('go', ['build', '-o', centralBin, './cmd/central'], {
+      cwd: join(root, 'backend-go'), env, stdio: 'inherit',
+    });
+    // 模拟装载耗时超过 30 秒的情形；Central 的预算时钟与心跳共用同一个锚点。
+    const scanUnix = Math.floor(Date.now() / 1000) - 60;
+    const [gateway, central, publicAddr] = await addresses();
+    const token = 'private-loopback-test';
+    const serviceEnv = {
+      ...env, SERVICE_TOKEN: token, MYSQL_CA_PATH: env.TEST_MYSQL_CA, DATABASE_URL_GATEWAY: env.TEST_GATEWAY_MYSQL_URL,
+      DATABASE_URL_CENTRAL: env.TEST_MYSQL_URL, REDIS_CACHE_URL: env.TEST_REDIS_URL, REDIS_STREAM_URL: env.TEST_REDIS_URL,
+      APP_HTTP_ADDR: publicAddr, CENTRAL_INTERNAL_ADDR: central, GATEWAY_INTERNAL_ADDR: gateway, DC589_ADDR: '127.0.0.1:0',
+      CENTRAL_INTERNAL_URL: 'http://' + central, GATEWAY_REMOTE_URL: 'http://' + gateway, LOGIN_MODE: 'development',
+      PAYMENT_MODE: 'simulation', JWT_SECRET: 'fixture-session-secret-at-least-32-bytes',
+    };
     processes.push(spawn(gatewayBin, [], {env: serviceEnv, stdio: 'inherit'}));
-    processes.push(spawn(centralTestBin, ['--ignored', '--exact', 'tests::serve_long_order_fixture', '--nocapture'], {
+    processes.push(spawn(centralBin, ['serve'], {
       env: {...serviceEnv, TEST_LONG_ORDER_SCAN_UNIX: String(scanUnix)}, stdio: 'inherit',
     }));
     for (const addr of [gateway, publicAddr]) {
@@ -127,5 +131,6 @@ export async function testLongOrder(root, env, sql) {
       const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
       try { await exit; } finally { clearTimeout(timer); }
     }));
+    rmSync(binDir, { recursive: true, force: true });
   }
 }

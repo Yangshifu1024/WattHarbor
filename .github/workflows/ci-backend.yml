@@ -3,18 +3,18 @@ name: 后端持续集成
 on:
   pull_request:
     paths:
-      - 'backend/**'
+      - 'backend-go/**'
+      - 'backend/migrations/**'
       - 'Makefile'
       - 'scripts/**'
-      - '.github/actions/setup-rust/**'
       - '.github/workflows/ci-backend.yml'
   push:
     branches: [main]
     paths:
-      - 'backend/**'
+      - 'backend-go/**'
+      - 'backend/migrations/**'
       - 'Makefile'
       - 'scripts/**'
-      - '.github/actions/setup-rust/**'
       - '.github/workflows/ci-backend.yml'
 
 permissions:
@@ -34,11 +34,11 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - uses: ./.github/actions/setup-rust
-      - uses: swatinem/rust-cache@v2
+      - uses: actions/setup-go@v5
         with:
-          workspaces: backend
-      - name: 规则、格式、Clippy 与默认测试
+          go-version-file: backend-go/go.mod
+          cache-dependency-path: backend-go/go.sum
+      - name: 规则、格式、静态分析与默认测试
         run: make check
       - name: 协议与 Central 契约测试
         run: make test-contract

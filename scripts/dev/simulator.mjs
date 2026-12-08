@@ -1,5 +1,5 @@
 // 前台启动 DC589 模拟器实例。模拟器是交互进程，不在后台重复拉起；
-// Cargo 负责构建，.tmp 保存各实例运行状态。
+// Go 工具链负责构建，.tmp 保存各实例运行状态。
 // 用法：node scripts/dev/simulator.mjs [--number 1|2] [--ports 1-20] [--device-id 16位十进制]
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -40,21 +40,21 @@ if (!/^\d{16}$/.test(deviceId)) {
 
 mkdirSync(join(ROOT, '.tmp'), { recursive: true });
 
-// 控制口按实例错开，首次启动可恢复旧模拟器的状态文件。
+// 控制口按实例错开，首次启动可兼容导入旧版本状态文件。
 const control = `127.0.0.1:${9189 + number}`;
-const state = join(ROOT, '.tmp', `simulator-rust-${number}-${deviceId}.json`);
-const legacyState = join(ROOT, '.tmp', `simulator-${number}-${deviceId}.json`);
+const state = join(ROOT, '.tmp', `simulator-${number}-${deviceId}.json`);
+const legacyRustState = join(ROOT, '.tmp', `simulator-rust-${number}-${deviceId}.json`);
 const flags = [
   '--board-id', deviceId, '--ports', String(ports), '--control', control, '--state-file', state,
 ];
-if (!existsSync(state) && existsSync(legacyState)) {
-  flags.push('--import-go-state', legacyState);
+if (!existsSync(state) && existsSync(legacyRustState)) {
+  flags.push('--import-go-state', legacyRustState);
 }
 if (process.stdin.isTTY && process.stdout.isTTY) {
   flags.push('--tui');
 }
-const run = spawnSync('cargo', ['run', '--release', '--locked', '-p', 'simulator', '--', ...flags], {
-  cwd: join(ROOT, 'backend'),
+const run = spawnSync('go', ['run', './cmd/simulator', ...flags], {
+  cwd: join(ROOT, 'backend-go'),
   stdio: 'inherit',
 });
 if (run.error) {
