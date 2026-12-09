@@ -182,35 +182,21 @@ func TestLayerDependencies(t *testing.T) {
 	}
 }
 
-// dbCall 匹配接口层直接执行 SQL 或开启事务的调用。
+// dbCall 匹配直接执行 SQL 或开启事务的调用。
 var dbCall = regexp.MustCompile(`\.(QueryContext|QueryRowContext|ExecContext|BeginTx|PrepareContext)\(`)
 
-// apiDBCallBudget 为接口层直接访问数据库的存量上限（迁移前快照）。
-// 目标是逐步把 SQL 下沉到 internal/domain 或 internal/gateway/store 后降为 0：
-// 数量只许减少；减少后请同步调低此处预算，防止回涨。
-var apiDBCallBudget = map[string]int{
-	"internal/central/adminapi":    0,
-	"internal/central/userapi":     0,
-	"internal/central/internalapi": 0,
-	"internal/gateway/internalapi": 0,
-}
-
-func TestAPILayerDBCallBudget(t *testing.T) {
+// TestAPILayerHasNoDirectSQL 断言 Central 与 Gateway 的 *api 接口包不直接访问数据库：
+// 处理器只做鉴权、绑定、调用用例与响应映射，SQL 归属 internal/domain/* 或 internal/gateway/store。
+func TestAPILayerHasNoDirectSQL(t *testing.T) {
 	pkgs := loadPackages(t)
 	for dir, p := range pkgs {
 		if !strings.HasSuffix(dir, "api") || !(under(dir, "internal/central") || under(dir, "internal/gateway")) {
 			continue
 		}
-		n := 0
-		for _, src := range p.sources {
-			n += len(dbCall.FindAllString(src, -1))
-		}
-		budget := apiDBCallBudget[dir]
-		switch {
-		case n > budget:
-			t.Errorf("%s 直接访问数据库 %d 处，超过存量预算 %d：请把 SQL 放入所属 domain 仓储", dir, n, budget)
-		case n < budget:
-			t.Errorf("%s 直接访问数据库已降至 %d 处，请把 apiDBCallBudget 调低到 %d", dir, n, n)
+		for file, src := range p.sources {
+			if n := len(dbCall.FindAllString(src, -1)); n > 0 {
+				t.Errorf("%s/%s 直接访问数据库 %d 处：请把 SQL 放入所属 domain 仓储或 gateway/store", dir, file, n)
+			}
 		}
 	}
 }

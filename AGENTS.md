@@ -19,7 +19,7 @@
 ## 架构与编码
 
 - Gateway 与 Central 分别部署，Simulator 供开发与验收。应用入口负责装配和生命周期，业务按用例归属组织。初始化失败时释放已打开的资源，退出时先取消并等待请求、会话和任务，再关闭连接池。（本条无对应检查）
-- 后端目录分层为 `cmd`（入口）、`internal/{central,gateway}`（进程组合根与接口面）、`internal/domain`（业务模块）、`internal/integration`（外部适配器）、`internal/platform`（基础设施）、`internal/kit`（纯工具）、`internal/protocol`、`internal/simulator` 与 `internal/devtools`；依赖方向与接口层直连数据库的存量预算由 [架构守卫](backend/internal/archtest/arch_test.go) 断言，预算只降不升。（检查：check）
+- 后端目录分层为 `cmd`（入口）、`internal/{central,gateway}`（进程组合根与接口面）、`internal/domain`（业务模块）、`internal/integration`（外部适配器）、`internal/platform`（基础设施）、`internal/kit`（纯工具）、`internal/protocol`、`internal/simulator` 与 `internal/devtools`；依赖方向及“接口包（`*api`）不得直接执行 SQL”由 [架构守卫](backend/internal/archtest/arch_test.go) 断言。（检查：check）
 - 领域规则与契约保持纯计算，I/O、框架调用和表映射由适配层负责。处理器负责鉴权、绑定、调用用例及响应映射。表访问和业务写入由所属用例负责，SQL 和列映射集中在所属仓储或持久化模型。新增跨用例依赖需记录理由、数据归属和事务边界，由评审核对依赖方向及循环；架构和归属由评审核对。（本条无对应检查）
 - 充电的启动、停止和结束用例保持独立，共用计量转换和纯领域规则。用例定义所需的窄接口，由入口注入实现。服务间调用使用专用客户端，保留内部令牌校验。业务用例和前端不得持有服务令牌，后台任务经所属用例及既有内部接口执行业务操作。（本条无对应检查）
 - 数据结构命名：请求与入参用 `Request` 后缀，响应与出参（含列表元素、视图）用 `Reply` 后缀，业务实体与表映射模型用 `Entity` 后缀，如 `LoginRequest`、`LoginReply`、`UserEntity`，未导出类型同理；禁用 `Input`、`Params`、`Result`、`Response`、`View`、`DTO`、`Row`、`Record` 等替代后缀，由 [架构守卫](backend/internal/archtest/arch_test.go) 断言。只改类型名，JSON 字段保持不变。（检查：check）
