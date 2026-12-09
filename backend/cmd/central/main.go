@@ -1,4 +1,4 @@
-// Package main 提供 WattHarbor Central 应用入口，支持 serve、migrate 与 dev-seed 子命令。
+// Package main 提供 WattHarbor Central 应用入口，支持 serve、migrate、provision-runtime、maintain-partitions、dev-seed 与 dev-prepare 子命令。
 package main
 
 import (
@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"wattharbor/internal/central"
+	"wattharbor/internal/devtools/prepare"
 	"wattharbor/internal/devtools/seed"
+	"wattharbor/internal/platform/dbops"
 	"wattharbor/internal/platform/migrations"
 )
 
@@ -49,12 +51,30 @@ func run(args []string) error {
 			return err
 		}
 		return migrations.Run(context.Background(), *caPath, *migrationsDir)
+	case "provision-runtime":
+		opts, err := parseProvisionRuntimeOptions(args[1:])
+		if err != nil {
+			return err
+		}
+		return dbops.RunProvisionRuntime(context.Background(), opts)
+	case "maintain-partitions":
+		opts, err := parseMaintainPartitionsOptions(args[1:])
+		if err != nil {
+			return err
+		}
+		return dbops.RunMaintainPartitions(context.Background(), opts)
 	case "dev-seed":
 		opts, err := parseDevSeedOptions(args[1:])
 		if err != nil {
 			return err
 		}
 		return seed.Run(context.Background(), opts)
+	case "dev-prepare":
+		opts, err := parseDevPrepareOptions(args[1:])
+		if err != nil {
+			return err
+		}
+		return prepare.Run(context.Background(), opts)
 	default:
 		printUsage()
 		return fmt.Errorf("未知子命令: %s", args[0])
@@ -119,6 +139,51 @@ func parseDevSeedOptions(args []string) (seed.Options, error) {
 	return opts, nil
 }
 
+func parseDevPrepareOptions(args []string) (prepare.Options, error) {
+	fs := flag.NewFlagSet("dev-prepare", flag.ContinueOnError)
+	opts := prepare.Options{
+		APIBaseURL: os.Getenv("DEV_API_BASE_URL"),
+		Username:   os.Getenv("ADMIN_BOOTSTRAP_USER"),
+		Password:   os.Getenv("ADMIN_BOOTSTRAP_PASSWORD"),
+	}
+	fs.StringVar(&opts.APIBaseURL, "api-base-url", opts.APIBaseURL, "Central API 基址")
+	fs.StringVar(&opts.Username, "username", opts.Username, "管理员登录账号")
+	fs.StringVar(&opts.Password, "password", opts.Password, "管理员登录密码")
+	if err := fs.Parse(args); err != nil {
+		return prepare.Options{}, err
+	}
+	return opts, nil
+}
+
+func parseProvisionRuntimeOptions(args []string) (dbops.ProvisionOptions, error) {
+	if len(args) > 0 {
+		return dbops.ProvisionOptions{}, fmt.Errorf("用法: central provision-runtime（不接受额外参数）")
+	}
+	return dbops.ProvisionOptions{
+		MySQLSocket:  os.Getenv("MYSQL_SOCKET"),
+		MySQLHost:    os.Getenv("MYSQL_HOST"),
+		MySQLPort:    os.Getenv("MYSQL_PORT"),
+		RootPassword: os.Getenv("MYSQL_ROOT_PASSWORD"),
+		AppPassword:  os.Getenv("DB_APP_PASSWORD"),
+	}, nil
+}
+
+func parseMaintainPartitionsOptions(args []string) (dbops.PartitionOptions, error) {
+	fs := flag.NewFlagSet("maintain-partitions", flag.ContinueOnError)
+	opts := dbops.PartitionOptions{
+		DatabaseURL: os.Getenv("DATABASE_URL"),
+		MySQLCAPath: os.Getenv("MYSQL_CA_PATH"),
+	}
+	fs.StringVar(&opts.DatabaseURL, "database-url", opts.DatabaseURL, "Central 数据库连接串")
+	fs.StringVar(&opts.MySQLCAPath, "mysql-ca", opts.MySQLCAPath, "MySQL CA 证书路径")
+	fs.StringVar(&opts.Through, "through", "", "扩展截止月份 (YYYY-MM，默认向后 12 个月)")
+	fs.BoolVar(&opts.Apply, "apply", false, "执行分区扩展（默认仅预览）")
+	if err := fs.Parse(args); err != nil {
+		return dbops.PartitionOptions{}, err
+	}
+	return opts, nil
+}
+
 func printUsage() {
-	fmt.Println("用法: central <serve|migrate|dev-seed|version>")
+	fmt.Println("用法: central <serve|migrate|provision-runtime|maintain-partitions|dev-seed|dev-prepare|version>")
 }

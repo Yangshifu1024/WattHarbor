@@ -67,16 +67,14 @@ services:
       mysql: { condition: service_healthy }
 
   provision-runtime:
-    build:
-      context: ../mysql
-      dockerfile: runtime-accounts.Dockerfile
+    <<: *central
+    command: ["provision-runtime"]
     network_mode: none
     environment:
       MYSQL_SOCKET: /var/run/mysqld/mysqld.sock
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?required}
       DB_APP_PASSWORD: ${DB_APP_PASSWORD:?required}
     volumes:
-      - ../../scripts/db/provision-runtime.mjs:/provision-runtime.mjs:ro
       - mysql-socket:/var/run/mysqld:ro
     depends_on:
       migrate: { condition: service_completed_successfully }

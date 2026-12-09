@@ -22,17 +22,17 @@ WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，�
 
 - `backend/`：Go 工作区交付 Gateway、Central 与 Simulator。迁移 SQL 在 `backend/migrations/`，发布镜像定义见 [Dockerfile](deploy/docker/Dockerfile)。
 - `frontend/admin-web/`、`frontend/user-h5/`、`frontend/miniprogram/`：运营后台（React）、用户端 H5（React）与原生微信小程序。
-- `deploy/`：Compose 编排（`composer/compose.dev.yaml`、`composer/compose.prod.yaml`）、镜像构建定义（`docker/Dockerfile`、`docker/docker-bake.hcl`）及 `caddy/`、`mysql/` 配置。
-- 仓库根：`scripts/`（跨平台 Node 脚本）、`docs/`（`protocols/` 协议规范）与根 [Makefile](Makefile)。
+- `deploy/`：Compose 编排（`composer/compose.dev.yaml`、`composer/compose.prod.yaml`）、镜像构建定义（`docker/Dockerfile`、`docker/docker-bake.hcl`）及 `caddy/` 配置。
+- 仓库根：`scripts/`（数据库与发布运维脚本）、`docs/`（`protocols/` 协议规范）与根 [Makefile](Makefile)。
 
 ## 本地运行
 
 开发栈需要运行 Linux 容器的 Docker、Compose v2 和 Node.js 24。以下命令从仓库根目录执行。
 
 ```sh
-node scripts/dev/start.mjs
+make dev-up
 # 等待服务就绪后准备厂商、站点、两台设备和测试方案
-node scripts/dev/prepare.mjs
+cd backend && go run ./cmd/central dev-prepare
 ```
 
 也可直接使用 `docker compose -f deploy/composer/compose.dev.yaml up -d --build --wait --remove-orphans`。首次启动会安装前端依赖、编译后端并初始化空库；启动和数据准备均保留已有数据及配置。
@@ -56,11 +56,12 @@ docker compose -f deploy/composer/compose.dev.yaml up -d --build --wait gateway 
 
 ### 模拟器
 
-准备设备后，使用 `backend/go.mod` 指定的 Go 工具链。以下命令分别在两个终端运行。
+准备设备后，使用 `backend/go.mod` 指定的 Go 工具链。以下命令分别在两个终端运行（先确保仓库根下存在 `.tmp/` 目录）。
 
 ```sh
-node scripts/dev/simulator.mjs --number 1
-node scripts/dev/simulator.mjs --number 2
+mkdir -p .tmp
+cd backend && go run ./cmd/simulator --board-id 5348240514082652 --ports 2 --control 127.0.0.1:9190 --state-file ../.tmp/simulator-1-5348240514082652.json --tui
+cd backend && go run ./cmd/simulator --board-id 5348240514082653 --ports 2 --control 127.0.0.1:9191 --state-file ../.tmp/simulator-2-5348240514082653.json --tui
 ```
 
 两个实例对应设备 `5348240514082652`、`5348240514082653`，控制端口为 `9190`、`9191`，状态保存在各自的 `.tmp/` 文件。模拟器只连接已开通设备；端口数须与后台一致。
@@ -389,19 +390,19 @@ Central 按业务用例处理刷卡、待启动、启动与结束回执、自动
 
 ## 开发与验证
 
-宿主机检查和构建使用 Go 1.27、Node.js 24 和 npm。开发 Compose 提供运行环境：
+宿主机后端检查和构建使用 Go 1.27、`golangci-lint`（v2，可通过 `brew install golangci-lint` 安装）；依赖漏洞扫描可通过 `make vuln` 执行（需安装 `govulncheck`：`go install golang.org/x/vuln/cmd/govulncheck@latest`）。开发 Compose 和真库集成测试依赖 Docker；Node.js 24 仅用于前端开发与构建。
 
 ```sh
-node scripts/git/install-hooks.mjs
 make check
+make vuln
 make build-all
 # 启动隔离的 MySQL 和 Redis，迁移 wattharbor 单库并执行集成测试
-node scripts/db/test-integration.mjs
+bash scripts/db/test-integration.sh
 ```
 
-默认门禁依次执行规则检查、Go 格式检查（`gofmt`）、静态分析（`go vet`）与竞态测试（`go test -race`）。可选的 Git 钩子调用同一入口。构建产物为 `bin/gateway`、`bin/central`、`bin/simulator`。Windows 产物带 `.exe`。可运行 `make build SERVICE=central` 单独构建。
+默认门禁依次执行 Go 格式检查（`gofmt` / `goimports`）、静态分析（`go vet` 与 `golangci-lint`，内置 `staticcheck`）与竞态测试（`go test -race`），由持续集成兜底校验。构建产物为 `bin/gateway`、`bin/central`、`bin/simulator`。Windows 产物带 `.exe`。可运行 `make build SERVICE=central` 单独构建。
 
-拉取请求和推送到 `main` 只运行持续集成，不发布镜像。只改 `frontend/admin-web` 时运行运营后台的测试、类型检查和编译；只改 `frontend/user-h5` 时运行用户 H5 的测试、类型检查和编译；只改 `frontend/miniprogram` 时运行原生小程序的测试和完整性校验；只改 `backend`、`Makefile` 或 `scripts/` 时运行后端门禁、契约测试和三个发布程序的编译。模拟器、DC589 协议或模拟器启动脚本的改动另在 Windows 上验收模拟器。文档等其余改动不启动这些工作流。[后端持续集成](.github/workflows/ci-backend.yml) · [运营后台持续集成](.github/workflows/ci-admin-web.yml) · [用户 H5 持续集成](.github/workflows/ci-user-h5.yml) · [小程序持续集成](.github/workflows/ci-miniprogram.yml) · [Windows 模拟器验收](.github/workflows/simulator-windows.yml)
+拉取请求和推送到 `main` 只运行持续集成，不发布镜像。只改 `frontend/admin-web` 时运行运营后台的测试、类型检查和编译；只改 `frontend/user-h5` 时运行用户 H5 的测试、类型检查和编译；只改 `frontend/miniprogram` 时运行原生小程序的测试和完整性校验；只改 `backend`、`Makefile` 或 `scripts/` 时运行后端门禁、契约测试和三个发布程序的编译。文档等其余改动不启动这些工作流。[后端持续集成](.github/workflows/ci-backend.yml) · [运营后台持续集成](.github/workflows/ci-admin-web.yml) · [用户 H5 持续集成](.github/workflows/ci-user-h5.yml) · [小程序持续集成](.github/workflows/ci-miniprogram.yml)
 
 查看全部任务可运行 `make help`。`clean` 清理 `bin/`，`dev-down` 停止容器并保留开发数据卷。
 
@@ -428,11 +429,11 @@ Dependabot 每周检查 Go 模块（`go.mod`）、`admin-web` 与 `user-h5` 的 
 生产 Compose 启动 Gateway、Central、运营后台和用户 H5。Caddy 在同一域名下提供 `/admin/`、`/h5/` 和公开 API。复制 `.env.example` 为 `.env`，填写同一次 Actions 发布的四个部署镜像引用，以及凭据与域名；连接跨机房或云数据库时按需配置 `MYSQL_CA_PATH` 启用 TLS。[生产 Compose](deploy/composer/compose.prod.yaml) · [环境变量](.env.example) · [镜像发布](.github/workflows/publish-images.yml)
 
 ```sh
-node scripts/ops/check-deploy.mjs
+docker compose --env-file .env -f deploy/composer/compose.prod.yaml config --quiet
 docker compose --env-file .env -f deploy/composer/compose.prod.yaml up -d --build --wait
 ```
 
-首次启动由 `central migrate` 初始化 `wattharbor` 并沿用 Goose 版本表。微信直连为 Central 挂载只读商户私钥。数据库备份、恢复与分区维护见 [backup.mjs](scripts/db/backup.mjs)、[restore.mjs](scripts/db/restore.mjs) 与 [maintain-partitions.mjs](scripts/db/maintain-partitions.mjs)。
+首次启动由 `central migrate` 初始化 `wattharbor` 并沿用 Goose 版本表。微信直连为 Central 挂载只读商户私钥。数据库备份、恢复与分区维护见 [backup.sh](scripts/db/backup.sh)、[restore.sh](scripts/db/restore.sh) 与 `central maintain-partitions`。
 
 首次发布微信小程序前，须核对主体认证、备案、经营类目、微信直连商户进件、平台证书验签配置和实机验收。
 

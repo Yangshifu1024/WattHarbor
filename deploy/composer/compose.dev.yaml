@@ -67,13 +67,11 @@ services:
       mysql: { condition: service_healthy }
 
   provision-runtime:
-    build:
-      context: ../mysql
-      dockerfile: runtime-accounts.Dockerfile
+    <<: *go
+    command: ["central", "provision-runtime"]
     restart: "no"
     network_mode: none
     volumes:
-      - ../../scripts/db/provision-runtime.mjs:/provision-runtime.mjs:ro
       - mysql-socket:/var/run/mysqld:ro
     environment:
       MYSQL_SOCKET: /var/run/mysqld/mysqld.sock

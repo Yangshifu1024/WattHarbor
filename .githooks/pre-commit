@@ -1,3 +1,0 @@
-#!/bin/sh
-# Git 执行此脚本，再由 Node 运行 scripts/git/pre-commit.mjs。
-exec node "$(git rev-parse --show-toplevel)/scripts/git/pre-commit.mjs"

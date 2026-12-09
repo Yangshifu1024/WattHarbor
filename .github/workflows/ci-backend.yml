@@ -29,20 +29,27 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
       - uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
-      - name: 规则、格式、静态分析与默认测试
+      - name: 安装 golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15
+          install-only: true
+      - name: 格式、静态分析与默认测试
         run: make check
       - name: 协议与 Central 契约测试
         run: make test-contract
+      - name: 依赖漏洞扫描
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          make vuln
       - name: 编译三个发布程序
         run: make build-all
-      - name: 脚本测试与部署配置检查
+      - name: 运维脚本语法与生产 Compose 校验
         run: |
-          node --test 'scripts/**/*.test.mjs'
-          COMPOSE_ENV_FILES=.env.example node scripts/ops/check-deploy.mjs --config-only
+          bash -n scripts/db/*.sh scripts/ops/*.sh
+          COMPOSE_ENV_FILES=.env.example docker compose -f deploy/composer/compose.prod.yaml config --quiet

@@ -12,7 +12,7 @@ require (
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/shipfastlabs/grant v0.1.0
 	github.com/xuri/excelize/v2 v2.11.1
-	go.laravel.com v0.2.0
+	go.laravel.com v0.3.0
 	golang.org/x/crypto v0.60.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0

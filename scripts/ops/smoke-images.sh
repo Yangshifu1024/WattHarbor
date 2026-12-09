@@ -66,7 +66,9 @@ base="http://$("${compose[@]}" port caddy 80)"
 for entry in admin h5; do
     curl --fail --silent --show-error --retry 4 "$base/$entry/" > "$work/$entry.html"
     curl --fail --silent --show-error "$base/$entry/orders/fixture" | cmp "$work/$entry.html"
-    asset=$(node -e 'const html = require("node:fs").readFileSync(process.argv[1], "utf8"); const path = html.match(/<script[^>]+src="([^" ]+\.js)"/)?.[1]; if (!path?.startsWith(`/${process.argv[2]}/`)) process.exit(1); console.log(path);' "$work/$entry.html" "$entry")
+    asset=$(grep -oE '<script[^>]+src="[^" ]+\.js"' "$work/$entry.html" | head -n 1 | sed -E 's/.*src="([^"]+)".*/\1/')
+    test -n "$asset"
+    case "$asset" in "/$entry/"*) ;; *) exit 1 ;; esac
     curl --fail --silent --show-error --output /dev/null --write-out '%{content_type}\n' "$base$asset" | grep -qi javascript
     test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/$entry/not-present.js")" = 404
     curl -sS -D - -o /dev/null "$base/$entry" | tr -d '\r' | grep -Fxi "Location: /$entry/"

@@ -1,0 +1,79 @@
+# WattHarbor Go 后端静态分析与格式配置（golangci-lint v2）。
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+linters:
+  default: none
+  enable:
+    # 正确性与静态分析（已内置 staticcheck）
+    - govet
+    - staticcheck
+    - unused
+    - errcheck
+    - ineffassign
+    - errorlint
+    - nilerr
+    - copyloopvar
+    - durationcheck
+    - unconvert
+    # 资源泄漏与上下文安全（MySQL / HTTP / context）
+    - bodyclose
+    - sqlclosecheck
+    - rowserrcheck
+    - noctx
+    - fatcontext
+    # 安全与 nolint 规范
+    - gosec
+    - bidichk
+    - nolintlint
+  settings:
+    errcheck:
+      check-type-assertions: false
+      check-blank: false
+    staticcheck:
+      checks:
+        - "all"
+        - "-QF*"     # 关闭纯 quickfix 风格建议，保留全部 SA*（缺陷）与 S*（简化）检查
+        - "-ST1000"  # 不强制包级英文注释
+        - "-ST1003"  # 不与历史标识符/缩写冲突
+        - "-ST1005"  # 项目中文错误消息常以专有缩写（如 Redis/Outbox）开头
+        - "-ST1020"  # 项目使用中文注释，不强制英文首词格式
+        - "-ST1021"
+        - "-ST1022"
+    gosec:
+      excludes:
+        - G104 # 错误未检查已由 errcheck 覆盖，避免重复
+        - G115 # 协议/计费/ID 领域已有显式边界约束，整数转换误报率过高
+        - G201 # database/sql 逐值绑定 IN 占位符与固定内部表名均触发误报，SQL 注入由代码评审与参数绑定约束保障
+        - G202 # 同上（字符串拼接构造参数化 IN 占位符）
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    generated: lax
+    rules:
+      # 测试文件中放宽安全与上下文检查，保留核心正确性检查
+      - path: _test\.go
+        linters:
+          - gosec
+          - noctx
+          - errcheck
+          - bodyclose
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - wattharbor
+  exclusions:
+    generated: lax

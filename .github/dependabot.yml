@@ -34,7 +34,7 @@ updates:
 
   # Docker 更新器同时识别 Dockerfile 和 Compose YAML 中的镜像引用。
   - package-ecosystem: docker
-    directories: [/deploy/docker, /deploy/composer, /deploy/mysql]
+    directories: [/deploy/docker, /deploy/composer]
     schedule:
       interval: weekly
     groups:
