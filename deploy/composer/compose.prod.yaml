@@ -146,12 +146,27 @@ services:
     <<: *frontend
     image: ${WATTHARBOR_USER_H5_IMAGE:?required}
 
+  simulator:
+    image: ${WATTHARBOR_SIMULATOR_IMAGE:?required}
+    init: true
+    networks: [default, frontend]
+    expose: ["9190"]
+    depends_on:
+      gateway: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9190/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    stop_grace_period: 10s
+    restart: unless-stopped
+
   caddy:
     image: caddy:2
     environment:
       PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:?required}
-      NO_PROXY: central,admin-web,user-h5
-      no_proxy: central,admin-web,user-h5
+      NO_PROXY: central,admin-web,user-h5,simulator
+      no_proxy: central,admin-web,user-h5,simulator
     ports: ["80:80", "443:443"]
     volumes:
       - ../caddy/Caddyfile:/etc/caddy/Caddyfile:ro
@@ -165,6 +180,7 @@ services:
       central: { condition: service_healthy }
       admin-web: { condition: service_healthy }
       user-h5: { condition: service_healthy }
+      simulator: { condition: service_healthy }
     restart: unless-stopped
 
 networks:

@@ -112,6 +112,7 @@ dev-up:
 	@echo "Admin: http://127.0.0.1:5173/admin/ (admin / ChangeMe!Admin2026)"
 	@echo "WattHarbor API: http://127.0.0.1:8080"
 	@echo "User H5: http://127.0.0.1:5174/ (tester-1)"
+	@echo "Simulator: http://127.0.0.1:9190/simulator/"
 
 dev-down:
 	docker compose -f deploy/composer/compose.dev.yaml stop

@@ -6,12 +6,8 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"net"
-	"net/http"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -111,84 +107,53 @@ func acceptAndRegister(t *testing.T, ln net.Listener) *mockConn {
 	return mc
 }
 
-func allocLoopbackAddr(t *testing.T) string {
+func startInstance(t *testing.T, gateway string, power uint16, scenario string, faultSec, reconnSec uint16) *Instance {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if faultSec == 0 {
+		faultSec = 5
+	}
+	if reconnSec == 0 {
+		reconnSec = 3
+	}
+	opts := DefaultOptions()
+	opts.Gateway = gateway
+	opts.PowerDeciwatts = power
+	opts.Scenario = scenario
+	opts.FaultAfterSeconds = faultSec
+	opts.ReconnectAfterSeconds = reconnSec
+
+	inst, err := NewInstance(opts, nil)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("创建模拟器实例失败: %v", err)
 	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
-	return addr
+	if err := inst.Start(context.Background()); err != nil {
+		t.Fatalf("启动模拟器实例失败: %v", err)
+	}
+	t.Cleanup(inst.Stop)
+	return inst
 }
 
-func startSim(t *testing.T, gateway, statePath string, power uint16, control, scenario string, extraFaultSec uint16, extraReconnSec uint16) (context.CancelFunc, <-chan error) {
+func mustControl(t *testing.T, inst *Instance, ev ControlEvent) *Snapshot {
 	t.Helper()
-	if extraFaultSec == 0 {
-		extraFaultSec = 5
+	snap, errMsg, ok := inst.Control(context.Background(), ev)
+	if !ok {
+		t.Fatalf("控制通道不可用: %+v", ev)
 	}
-	if extraReconnSec == 0 {
-		extraReconnSec = 3
+	if errMsg != "" {
+		t.Fatalf("控制操作被拒绝 (%+v): %s", ev, errMsg)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	errCh := make(chan error, 1)
-	args := Options{
-		BoardID:               "5348240514082652",
-		HardwareVersion:       "SH10HP01",
-		SoftwareID:            "DC589SW1",
-		SoftwareVersion:       107,
-		ModuleID:              "1234567812345678",
-		SIM:                   "89860000000000000001",
-		Signal:                4,
-		Ports:                 2,
-		HeartbeatSeconds:      60,
-		Scenario:              scenario,
-		ReconnectAfterSeconds: extraReconnSec,
-		FaultAfterSeconds:     extraFaultSec,
-		PowerDeciwatts:        power,
-		ControlAddr:           control,
-		StateFile:             statePath,
-	}
-	go func() {
-		errCh <- Run(ctx, gateway, false, args)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case <-errCh:
-		case <-time.After(3 * time.Second):
-		}
-	})
-	return cancel, errCh
+	return snap
 }
 
-func postControl(t *testing.T, addr string, payload map[string]any) (int, map[string]any) {
-	t.Helper()
-	raw, _ := json.Marshal(payload)
-	resp, err := http.Post("http://"+addr+"/events", "application/json", bytes.NewReader(raw))
-	if err != nil {
-		t.Fatalf("调用控制接口失败: %v", err)
-	}
-	defer resp.Body.Close()
-	var body map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		t.Fatalf("解码控制响应失败: %v", err)
-	}
-	return resp.StatusCode, body
-}
-
-func TestFaultScenarioSavesEndReportBeforeSending(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "simulator.json")
+func TestFaultScenarioQueuesReportsAndReplaysOnReconnect(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
 
-	startSim(t, ln.Addr().String(), path, 1500, "", "fault", 1, 3)
+	inst := startInstance(t, ln.Addr().String(), 1500, "fault", 1, 1)
 	mc := acceptAndRegister(t, ln)
-	defer mc.conn.Close()
 
 	mc.send(t, wireHex(t, "EE1BB70102030405060100123456789012340002020000000000000014"))
 	if got := mc.receiveCmd(t, 0xb8); !bytes.Equal(got.Data, []byte{0, 1}) {
@@ -203,27 +168,19 @@ func TestFaultScenarioSavesEndReportBeforeSending(t *testing.T) {
 		t.Fatalf("故障结束原因码应为 3: got %d", end.Data[40])
 	}
 
-	raw, _ := os.ReadFile(path)
-	var saved SavedBoard
-	if err := json.Unmarshal(raw, &saved); err != nil {
-		t.Fatal(err)
+	snap := inst.Snapshot()
+	if len(snap.Charging) != 0 || snap.PendingEnds != 1 || snap.PendingFaults != 1 {
+		t.Fatalf("故障停充待确认计数异常: %+v", snap)
 	}
-	if len(saved.Active) != 0 {
-		t.Fatalf("active 应为空: %+v", saved.Active)
+	mc.conn.Close()
+
+	mc2 := acceptAndRegister(t, ln)
+	defer mc2.conn.Close()
+	if replayedFault := mc2.receiveCmd(t, 0xc0); !replayedFault.Equal(fault) {
+		t.Fatalf("重连未重放 C0: got %+v", replayedFault)
 	}
-	faultWire, _ := dc589.Encode(fault)
-	endWire, _ := dc589.Encode(end)
-	var hasFault, hasEnd bool
-	for _, p := range saved.Pending {
-		if bytes.Equal([]byte(p), faultWire) {
-			hasFault = true
-		}
-		if bytes.Equal([]byte(p), endWire) {
-			hasEnd = true
-		}
-	}
-	if !hasFault || !hasEnd {
-		t.Fatalf("状态文件缺少 C0 或 BB 待确认帧: hasFault=%v hasEnd=%v", hasFault, hasEnd)
+	if replayedEnd := mc2.receiveCmd(t, 0xbb); !replayedEnd.Equal(end) {
+		t.Fatalf("重连未重放 BB: got %+v", replayedEnd)
 	}
 }
 
@@ -233,19 +190,18 @@ func TestSilentScenarioSendsInitialTimeRequestThenHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	addr := allocLoopbackAddr(t)
 
-	startSim(t, ln.Addr().String(), "", 1500, addr, "silent", 5, 3)
+	inst := startInstance(t, ln.Addr().String(), 1500, "silent", 5, 3)
 	mc := acceptAndRegister(t, ln)
 	defer mc.conn.Close()
 
 	mc.receiveCmd(t, 0xa8)
-	code, snap := postControl(t, addr, map[string]any{"type": "state"})
-	if code != 200 || snap["state"].(map[string]any)["online"] != true {
-		t.Fatalf("silent 状态查询失败: code=%d snap=%v", code, snap)
+	snap := mustControl(t, inst, ControlEvent{Type: "state"})
+	if !snap.Online || !snap.Registered {
+		t.Fatalf("silent 状态查询异常: %+v", snap)
 	}
-	if c, _ := postControl(t, addr, map[string]any{"type": "request-time"}); c != 400 {
-		t.Fatalf("silent 模式应拒绝 request-time: got %d", c)
+	if _, errMsg, ok := inst.Control(context.Background(), ControlEvent{Type: "request-time"}); !ok || errMsg == "" {
+		t.Fatalf("silent 模式应拒绝 request-time: ok=%v err=%q", ok, errMsg)
 	}
 	if f, ok, _ := mc.tryNext(350 * time.Millisecond); ok {
 		t.Fatalf("silent 模式不应继续发送报文: %+v", f)
@@ -258,21 +214,17 @@ func TestReconnectKeepsOrderAndRebootEndsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	addr := allocLoopbackAddr(t)
 
-	startSim(t, ln.Addr().String(), "", 1500, addr, "reconnect", 5, 2)
+	inst := startInstance(t, ln.Addr().String(), 1500, "reconnect", 5, 2)
 	mc := acceptAndRegister(t, ln)
 	mc.receiveCmd(t, 0xa8)
-	if c, _ := postControl(t, addr, map[string]any{"type": "request-time"}); c != 200 {
-		t.Fatalf("request-time 期望 200: got %d", c)
-	}
+	mustControl(t, inst, ControlEvent{Type: "request-time"})
 	mc.receiveCmd(t, 0xa8)
 	mc.send(t, wireHex(t, "EE1BB70102030405060100123456789012340002020000000000000014"))
 	if got := mc.receiveCmd(t, 0xb8); !bytes.Equal(got.Data, []byte{0, 1}) {
 		t.Fatalf("B8 错误: %v", got.Data)
 	}
 
-	// 等待模拟器按 2 秒周期主动断开
 	deadline := time.Now().Add(4 * time.Second)
 	closed := false
 	for time.Now().Before(deadline) {
@@ -292,9 +244,7 @@ func TestReconnectKeepsOrderAndRebootEndsIt(t *testing.T) {
 	if activeHb.Data[22] != 1 {
 		t.Fatalf("重连后活动端口应仍处于充电状态: got %d", activeHb.Data[22])
 	}
-	if c, _ := postControl(t, addr, map[string]any{"type": "disconnect"}); c != 200 {
-		t.Fatalf("disconnect 期望 200: got %d", c)
-	}
+	mustControl(t, inst, ControlEvent{Type: "disconnect"})
 	mc2.conn.Close()
 
 	mc3 := acceptAndRegister(t, ln)
@@ -344,7 +294,7 @@ func TestStopReplaysIdenticalEndOnReconnectUntilAcknowledged(t *testing.T) {
 	}
 	defer ln.Close()
 
-	startSim(t, ln.Addr().String(), "", 1500, "", "stop-on-command", 5, 1)
+	startInstance(t, ln.Addr().String(), 1500, "stop-on-command", 5, 1)
 	mc := acceptAndRegister(t, ln)
 
 	start := wireHex(t, "EE1BB70102030405060100123456789012340002020000000000000014")
@@ -416,93 +366,69 @@ func TestStopReplaysIdenticalEndOnReconnectUntilAcknowledged(t *testing.T) {
 	}
 }
 
-func TestRestartRecoversActiveOrderAndOriginalEndFrame(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "simulator.json")
+func TestRuntimeTuningAndFrameLogsWorkLiveWithoutDroppingTCP(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+
+	inst := startInstance(t, ln.Addr().String(), 2500, "stop-on-command", 5, 1)
+	mc := acceptAndRegister(t, ln)
+	defer mc.conn.Close()
+
 	start := wireHex(t, "EE1BB70102030405060100123456789012340002020000000000000014")
+	mc.send(t, start)
+	if !bytes.Equal(mc.receiveCmd(t, 0xb8).Data, []byte{0, 1}) {
+		t.Fatal("B8 启动失败")
+	}
+	chHb := mc.receiveCmd(t, 0xa4)
+	if binary.LittleEndian.Uint16(chHb.Data[len(chHb.Data)-2:]) != 2500 {
+		t.Fatalf("充电功率应为 2500: %v", chHb.Data)
+	}
 
-	cancel1, errCh1 := startSim(t, ln.Addr().String(), path, 2500, "", "stop-on-command", 5, 1)
-	mc1 := acceptAndRegister(t, ln)
-	mc1.send(t, start)
-	if !bytes.Equal(mc1.receiveCmd(t, 0xb8).Data, []byte{0, 1}) {
-		t.Fatal("首次启动 B8 失败")
+	next := inst.Options()
+	next.Scenario = "by-energy"
+	next.HeartbeatSeconds = 12
+	next.PowerDeciwatts = 3200
+	if err := inst.ApplyRuntimeUpdate(context.Background(), next, true); err != nil {
+		t.Fatalf("热更新失败: %v", err)
 	}
-	cancel1()
-	<-errCh1
-	mc1.conn.Close()
+	hbAfter := mc.receiveCmd(t, 0xa4)
+	if binary.LittleEndian.Uint16(hbAfter.Data[len(hbAfter.Data)-2:]) != 3200 {
+		t.Fatalf("热更新全端口功率后心跳应携带 3200: %v", hbAfter.Data)
+	}
 
-	cancel2, errCh2 := startSim(t, ln.Addr().String(), path, 1500, "", "stop-on-command", 5, 1)
-	mc2 := acceptAndRegister(t, ln)
-	chHb := mc2.receiveCmd(t, 0xa4)
-	if !bytes.Equal(chHb.Data[22:26], []byte{1, 0, 1, 1}) || binary.LittleEndian.Uint16(chHb.Data[len(chHb.Data)-2:]) != 2500 {
-		t.Fatalf("恢复后活动订单功率应沿用原端口 2500: %v", chHb.Data[22:])
-	}
-	mc2.send(t, wireHex(t, "EE09B901020304050601B6"))
-	if !bytes.Equal(mc2.receiveCmd(t, 0xba).Data, []byte{0x10, 1}) {
-		t.Fatal("恢复后停机 BA 失败")
-	}
-	origEnd, _ := dc589.Encode(mc2.receiveCmd(t, 0xbb))
-	cancel2()
-	<-errCh2
-	mc2.conn.Close()
-
-	startSim(t, ln.Addr().String(), path, 1500, "", "stop-on-command", 5, 1)
-	mc3 := acceptAndRegister(t, ln)
-	defer mc3.conn.Close()
-	replayed, _ := dc589.Encode(mc3.receiveCmd(t, 0xbb))
-	if !bytes.Equal(origEnd, replayed) {
-		t.Fatal("重启后未重放完整原 BB 字节")
-	}
-	mc3.send(t, wireHex(t, "EE0ABC0000000000000001B7"))
-	mc3.send(t, start)
-	if !bytes.Equal(mc3.receiveCmd(t, 0xb8).Data, []byte{2, 1}) {
-		t.Fatal("BC 确认后迟到原订单仍应被拒绝")
-	}
-	raw, _ := os.ReadFile(path)
-	var saved SavedBoard
-	_ = json.Unmarshal(raw, &saved)
-	if len(saved.Pending) != 0 || len(saved.Active) != 0 {
-		t.Fatalf("确认后状态应清空: pending=%d active=%d", len(saved.Pending), len(saved.Active))
+	logsAll := inst.Logs(true)
+	logsEventOnly := inst.Logs(false)
+	if len(logsAll) <= len(logsEventOnly) {
+		t.Fatalf("开启原始帧日志后数量应多于纯事件日志: all=%d event=%d", len(logsAll), len(logsEventOnly))
 	}
 }
 
-func TestOnlineCardSentOnceAndConfigSurvivesRestart(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "simulator.json")
+func TestOnlineCardSentOnceAndConfigSurvivesReconnect(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	addr := allocLoopbackAddr(t)
 
-	cancel1, errCh1 := startSim(t, ln.Addr().String(), path, 2500, addr, "stop-on-command", 5, 1)
+	inst := startInstance(t, ln.Addr().String(), 2500, "stop-on-command", 5, 1)
 	mc1 := acceptAndRegister(t, ln)
 	const card = uint32(17564161)
 	swipe := wireHex(t, "EE12B60000000000000201020C010A00000000A2")
 	query := wireHex(t, "EE0DD00000000000000001020C01D3")
 	denied := wireHex(t, "EE11BD0000000000000001020C0158000000FA")
 
-	if c, _ := postControl(t, addr, map[string]any{"type": "card", "port": 2, "card": 0}); c != 400 {
-		t.Fatalf("0 号卡应返回 400: got %d", c)
+	if _, errMsg, ok := inst.Control(context.Background(), ControlEvent{Type: "card", Port: 2, Card: 0}); !ok || errMsg == "" {
+		t.Fatalf("0 号卡应返回错误: ok=%v err=%q", ok, errMsg)
 	}
-	if c, _ := postControl(t, addr, map[string]any{"type": "card", "port": 2, "card": card}); c != 200 {
-		t.Fatalf("贴卡失败: got %d", c)
-	}
+	mustControl(t, inst, ControlEvent{Type: "card", Port: 2, Card: card})
 	if got := mc1.receiveUntil(t, func(cmd uint8) bool { return cmd == 0xb6 || cmd == 0xd0 }); !got.Equal(swipe) {
 		t.Fatalf("B6 刷卡帧不匹配: %+v", got)
 	}
-	if c, _ := postControl(t, addr, map[string]any{"type": "card", "port": 2, "card": card}); c != 200 {
-		t.Fatal("重复同卡号应幂等返回 200")
-	}
-	if c, _ := postControl(t, addr, map[string]any{"type": "balance", "card": card}); c != 200 {
-		t.Fatal("查询余额失败")
-	}
+	mustControl(t, inst, ControlEvent{Type: "card", Port: 2, Card: card})
+	mustControl(t, inst, ControlEvent{Type: "balance", Card: card})
 	if got := mc1.receiveUntil(t, func(cmd uint8) bool { return cmd == 0xb6 || cmd == 0xd0 }); !got.Equal(query) {
 		t.Fatal("未移除卡前不应重发 B6，D0 应直接紧随")
 	}
@@ -516,20 +442,16 @@ func TestOnlineCardSentOnceAndConfigSurvivesRestart(t *testing.T) {
 			break
 		}
 	}
-	cancel1()
-	<-errCh1
+	mustControl(t, inst, ControlEvent{Type: "disconnect"})
 	mc1.conn.Close()
 
-	addr2 := allocLoopbackAddr(t)
-	startSim(t, ln.Addr().String(), path, 1500, addr2, "stop-on-command", 5, 1)
 	mc2 := acceptAndRegister(t, ln)
 	defer mc2.conn.Close()
 
-	_, snap := postControl(t, addr2, map[string]any{"type": "state"})
-	cards := snap["state"].(map[string]any)["cards"].(map[string]any)
-	cEntry := cards["17564161"].(map[string]any)
-	if cEntry["denied"] != true || cEntry["balance_tenths"].(float64) != 88 {
-		t.Fatalf("重启后卡缓存丢失: %v", cEntry)
+	snap := mustControl(t, inst, ControlEvent{Type: "state"})
+	cEntry := snap.Cards[card]
+	if !cEntry.Denied || cEntry.BalanceTenths != 88 {
+		t.Fatalf("重连后卡缓存丢失: %+v", cEntry)
 	}
 
 	readCfg := wireHex(t, "EE09C501020304050600CB")
@@ -546,40 +468,32 @@ func TestOnlineCardSentOnceAndConfigSurvivesRestart(t *testing.T) {
 }
 
 func TestLocalStartReplaysOriginalReportUntilValidAck(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "simulator.json")
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	addr := allocLoopbackAddr(t)
 
-	cancel1, errCh1 := startSim(t, ln.Addr().String(), path, 1500, addr, "stop-on-command", 5, 1)
+	inst := startInstance(t, ln.Addr().String(), 1500, "stop-on-command", 5, 1)
 	mc1 := acceptAndRegister(t, ln)
 	mc1.receiveCmd(t, 0xa8)
-	input := map[string]any{"type": "local-start", "port": 1, "consumer": 1, "card": 16909060}
-	if c, _ := postControl(t, addr, input); c != 200 {
-		t.Fatalf("local-start 期望 200: got %d", c)
-	}
+	input := ControlEvent{Type: "local-start", Port: 1, Consumer: 1, Card: 16909060}
+	mustControl(t, inst, input)
 	orig := mc1.receiveCmd(t, 0xb4)
 	if !bytes.Equal(orig.Data[31:], []byte{10, 4, 3, 2, 1}) {
 		t.Fatalf("B4 载荷不匹配: %v", orig.Data[31:])
 	}
-	if c, _ := postControl(t, addr, input); c != 400 {
-		t.Fatalf("同端口忙碌时 local-start 期望 400: got %d", c)
+	if _, errMsg, ok := inst.Control(context.Background(), input); !ok || errMsg == "" {
+		t.Fatalf("同端口忙碌时 local-start 应拒绝: ok=%v err=%q", ok, errMsg)
 	}
-	cancel1()
-	<-errCh1
+	mustControl(t, inst, ControlEvent{Type: "disconnect"})
 	mc1.conn.Close()
 
-	addr2 := allocLoopbackAddr(t)
-	startSim(t, ln.Addr().String(), path, 1500, addr2, "stop-on-command", 5, 1)
 	mc2 := acceptAndRegister(t, ln)
 	defer mc2.conn.Close()
 	replayed := mc2.receiveCmd(t, 0xb4)
 	if !replayed.Equal(orig) {
-		t.Fatal("重启后未重放原始 B4")
+		t.Fatal("重连后未重放原始 B4")
 	}
 	wrong := wireHex(t, "EE0AB50000000000000001BE")
 	wrong.Data[1] = 2
@@ -598,7 +512,5 @@ func TestLocalStartReplaysOriginalReportUntilValidAck(t *testing.T) {
 	if b3 := mc2.receiveCmd(t, 0xb3); b3.Data[1] != 0 {
 		t.Fatalf("停机确认后 B3 应返回空闲 0: got %d", b3.Data[1])
 	}
-	if c, _ := postControl(t, addr2, input); c != 200 {
-		t.Fatalf("清理后再次 local-start 期望 200: got %d", c)
-	}
+	mustControl(t, inst, input)
 }

@@ -38,8 +38,10 @@ ENTRYPOINT ["gateway"]
 
 FROM runtime-base AS simulator
 COPY --from=backend /out/simulator /usr/local/bin/simulator
+EXPOSE 9190
+HEALTHCHECK --interval=5s --timeout=3s --retries=10 \
+    CMD wget -Y off -q -O /dev/null http://127.0.0.1:9190/health/ready
 ENTRYPOINT ["simulator"]
-CMD ["--help"]
 
 # 前端静态资源构建（运营后台 admin-web 与用户端 user-h5）。
 FROM node:24-bookworm-slim AS admin-build

@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WattHarbor 设备模拟器控制台</title>
+  <link rel="stylesheet" href="./assets/app.css" />
+</head>
+<body>
+  <!-- 顶部全局工具栏 -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-area">
+        <div class="brand-icon" aria-hidden="true">⚡</div>
+        <div class="brand-meta">
+          <div class="brand-title-row">
+            <h1 class="brand-title">WattHarbor 设备模拟器</h1>
+            <span class="path-badge">/simulator/</span>
+            <span id="ssePill" class="sse-pill">
+              <span class="status-dot dot-warning pulse-dot" id="sseDot"></span>
+              <span id="sseText">连接中...</span>
+            </span>
+          </div>
+          <div id="fleetStats" class="fleet-stats"></div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-primary" onclick="openCreateModal()">+ 新建模拟器</button>
+        <button type="button" class="btn btn-secondary" onclick="openBatchModal()">批量创建</button>
+        <button type="button" class="btn btn-secondary" onclick="openPresetModal()">双设备预设</button>
+        <span class="toolbar-sep" aria-hidden="true"></span>
+        <button type="button" class="btn btn-ghost" onclick="startAll()">全部启动</button>
+        <button type="button" class="btn btn-ghost" onclick="stopAll()">全部停止</button>
+        <button type="button" class="btn btn-ghost" onclick="openExportModal()">导出</button>
+        <button type="button" class="btn btn-ghost" onclick="openImportModal()">导入</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 主体左右分栏工作台 -->
+  <div class="workspace">
+    <!-- 左侧设备列表 -->
+    <aside id="sidebarPane" class="sidebar">
+      <div class="sidebar-head">
+        <input id="searchInput" type="text" class="input" placeholder="搜索名称 / 16位板号 / 网关..." oninput="renderSidebar()" />
+        <div id="filterPills" class="filter-pills"></div>
+      </div>
+      <div id="deviceList" class="device-list thin-scroll"></div>
+    </aside>
+
+    <!-- 右侧单设备操作台 -->
+    <main id="detailPane" class="detail-pane thin-scroll"></main>
+  </div>
+
+  <!-- 通用弹窗容器 -->
+  <div id="modalBackdrop" class="modal-backdrop hidden" onclick="if(event.target===this) closeModal()">
+    <div id="modalBox" class="modal-box thin-scroll"></div>
+  </div>
+
+  <!-- Toast 反馈条 -->
+  <div id="toastWrap" class="toast-wrap"></div>
+
+  <script src="./assets/app.js"></script>
+</body>
+</html>

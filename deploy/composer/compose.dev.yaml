@@ -99,6 +99,19 @@ services:
     stop_grace_period: 20s
     ports: ["127.0.0.1:9100:9100"]
 
+  simulator:
+    <<: *go
+    command: ["simulator"]
+    ports: ["127.0.0.1:9190:9190"]
+    depends_on:
+      gateway: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9190/health/ready"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+    stop_grace_period: 10s
+
   central:
     <<: *go
     command: ["central", "serve"]

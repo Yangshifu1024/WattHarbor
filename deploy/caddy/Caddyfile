@@ -18,13 +18,13 @@
         redir /admin/ 307
     }
     @frontendRootQuery {
-        path /admin /h5
+        path /admin /h5 /simulator
         expression `{http.request.uri.query} != ''`
     }
     handle @frontendRootQuery {
         redir {path}/?{query} 301
     }
-    @frontendRoot path /admin /h5
+    @frontendRoot path /admin /h5 /simulator
     handle @frontendRoot {
         redir {path}/ 301
     }
@@ -35,6 +35,12 @@
     @h5 path /h5/*
     handle @h5 {
         reverse_proxy user-h5:8080
+    }
+    @simulator path /simulator/*
+    handle @simulator {
+        reverse_proxy simulator:9190 {
+            flush_interval -1
+        }
     }
     @api path /api/v1/admin/* /api/v1/user/* /api/v1/public/*
     handle @api {

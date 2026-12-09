@@ -685,7 +685,7 @@ func (c *Charging) PresentCardRef(port uint8) (*uint32, error) {
 	return &c.Ports[idx].PresentCard, nil
 }
 
-// Snapshot 生成控制端与终端使用的模拟板实时状态快照。
+// Snapshot 生成控制端使用的模拟板实时状态快照。
 func (c *Charging) Snapshot(online bool, period time.Duration, now time.Time, sensors Sensors, cards *Cards, settings Settings) Snapshot {
 	ports := make(map[uint8]PortReply, len(c.Ports))
 	for idx, p := range c.Ports {
@@ -695,7 +695,9 @@ func (c *Charging) Snapshot(online bool, period time.Duration, now time.Time, se
 	chargingViews := make([]ChargeReply, 0, len(activePorts))
 	for _, port := range activePorts {
 		active := c.Active[port]
-		energyNs := active.energyAt(c.effectivePower(port), active.elapsed(now))
+		effPower := c.effectivePower(port)
+		elapsed := active.elapsed(now)
+		energyNs := active.energyAt(effPower, elapsed)
 		energyDs := new(big.Int).Quo(energyNs, bigNanosPerSecond)
 		var energyVal uint64
 		if energyDs.IsUint64() {
@@ -703,11 +705,21 @@ func (c *Charging) Snapshot(online bool, period time.Duration, now time.Time, se
 		} else {
 			energyVal = ^uint64(0)
 		}
+		meter := active.meter(effPower, elapsed)
 		chargingViews = append(chargingViews, ChargeReply{
-			Port:   port,
-			Order:  active.Authorization.Number,
-			Mode:   active.Authorization.Mode,
-			Energy: energyVal,
+			Port:             port,
+			Order:            active.Authorization.Number,
+			OrderNo:          formatBCDOrder(active.Authorization.Number),
+			Mode:             active.Authorization.Mode,
+			Consumer:         active.Authorization.Consumer,
+			Card:             active.Authorization.Card,
+			Band:             active.Band,
+			Energy:           energyVal,
+			ChargedSeconds:   meter.ChargedSeconds,
+			RemainingSeconds: meter.RemainingSeconds,
+			ChargedWh:        meter.ChargedWh,
+			RemainingWh:      meter.RemainingWh,
+			PowerDeciwatts:   meter.PowerDeciwatts,
 		})
 	}
 	cardCopy := make(map[uint32]CardStatus, len(cards.Statuses))
@@ -716,6 +728,7 @@ func (c *Charging) Snapshot(online bool, period time.Duration, now time.Time, se
 	}
 	return Snapshot{
 		Online:               online,
+		Scenario:             string(c.Scenario),
 		VoltageV:             sensors.VoltageV,
 		TemperatureC:         sensors.TemperatureC,
 		Smoke:                sensors.Smoke,
@@ -726,7 +739,19 @@ func (c *Charging) Snapshot(online bool, period time.Duration, now time.Time, se
 		Ports:                ports,
 		Charging:             chargingViews,
 		HeartbeatSeconds:     uint16(period / time.Second),
+		PendingStarts:        len(c.PendingStart),
+		PendingEnds:          len(c.Pending),
 	}
+}
+
+func formatBCDOrder(order [8]uint8) string {
+	var buf [16]byte
+	const hexDigits = "0123456789ABCDEF"
+	for i, b := range order {
+		buf[i*2] = hexDigits[b>>4]
+		buf[i*2+1] = hexDigits[b&0x0f]
+	}
+	return string(buf[:])
 }
 
 func (c *Charging) sortedActivePorts() []uint8 {

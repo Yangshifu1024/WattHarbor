@@ -7,9 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
-	"net/netip"
 	"time"
 
 	"wattharbor/internal/protocol/dc589"
@@ -20,21 +17,28 @@ const (
 	controlMaxBodyBytes   = 4096
 )
 
-// ControlEvent 表示经本地环回 HTTP 或 TUI 递交的控制操作，字段名严格兼容既有控制契约。
+// ControlEvent 表示递交给模拟器实例执行的控制操作或运行期热更新请求。
 type ControlEvent struct {
-	Type           string             `json:"type"`
-	Port           uint8              `json:"port"`
-	PowerDeciwatts uint16             `json:"power_deciwatts"`
-	TemperatureC   int16              `json:"temperature_c"`
-	VoltageV       uint16             `json:"voltage_v"`
-	Code           uint8              `json:"code"`
-	Card           uint32             `json:"card"`
-	Consumer       uint8              `json:"consumer"`
-	Quantity       uint16             `json:"quantity"`
-	Config         *dc589.ConfigTable `json:"config"`
+	Type                  string             `json:"type"`
+	Port                  uint8              `json:"port"`
+	PowerDeciwatts        uint16             `json:"power_deciwatts"`
+	TemperatureC          int16              `json:"temperature_c"`
+	VoltageV              uint16             `json:"voltage_v"`
+	Code                  uint8              `json:"code"`
+	Card                  uint32             `json:"card"`
+	Consumer              uint8              `json:"consumer"`
+	Quantity              uint16             `json:"quantity"`
+	Config                *dc589.ConfigTable `json:"config"`
+	RemovePowerDeciwatts  uint16             `json:"remove_power_deciwatts"`
+	Scenario              *string            `json:"scenario,omitempty"`
+	HeartbeatSeconds      *uint16            `json:"heartbeat_seconds,omitempty"`
+	ReconnectAfterSeconds *uint16            `json:"reconnect_after_seconds,omitempty"`
+	FaultAfterSeconds     *uint16            `json:"fault_after_seconds,omitempty"`
+	DefaultPowerDeciwatts *uint16            `json:"default_power_deciwatts,omitempty"`
+	ApplyPowerToPorts     bool               `json:"apply_power_to_ports,omitempty"`
 }
 
-// ParseControlEvent 解析并严格校验单个本地控制事件，拒绝未知字段或越界类型。
+// ParseControlEvent 解析并严格校验单个控制事件，拒绝未知字段或越界类型。
 func ParseControlEvent(raw []byte) (ControlEvent, error) {
 	if len(raw) > controlMaxBodyBytes {
 		return ControlEvent{}, fmt.Errorf("请求体超过 %d 字节上限", controlMaxBodyBytes)
@@ -93,6 +97,27 @@ func ParseControlEvent(raw []byte) (ControlEvent, error) {
 			return ControlEvent{}, errors.New("缺少 config 字段")
 		}
 		allowed = map[string]struct{}{"type": {}, "config": {}}
+	case "remove-power":
+		if _, ok := fields["remove_power_deciwatts"]; !ok {
+			return ControlEvent{}, errors.New("缺少 remove_power_deciwatts 字段")
+		}
+		if ev.RemovePowerDeciwatts == dc589.PowerControlFailure {
+			return ControlEvent{}, errors.New("移除检测功率不能使用失败标记")
+		}
+		allowed = map[string]struct{}{"type": {}, "remove_power_deciwatts": {}}
+	case "runtime-tuning":
+		if err := validateRuntimeTuning(ev); err != nil {
+			return ControlEvent{}, err
+		}
+		allowed = map[string]struct{}{
+			"type":                    {},
+			"scenario":                {},
+			"heartbeat_seconds":       {},
+			"reconnect_after_seconds": {},
+			"fault_after_seconds":     {},
+			"default_power_deciwatts": {},
+			"apply_power_to_ports":    {},
+		}
 	case "local-start":
 		if _, ok := fields["port"]; !ok {
 			return ControlEvent{}, errors.New("缺少 port 字段")
@@ -107,6 +132,27 @@ func ParseControlEvent(raw []byte) (ControlEvent, error) {
 		}
 	}
 	return ev, nil
+}
+
+func validateRuntimeTuning(ev ControlEvent) error {
+	if ev.Scenario != nil {
+		if _, err := ParseScenario(*ev.Scenario); err != nil {
+			return err
+		}
+	}
+	if ev.HeartbeatSeconds != nil && *ev.HeartbeatSeconds < 1 {
+		return errors.New("心跳间隔必须大于等于 1 秒")
+	}
+	if ev.ReconnectAfterSeconds != nil && *ev.ReconnectAfterSeconds < 1 {
+		return errors.New("重连等待时间必须大于等于 1 秒")
+	}
+	if ev.FaultAfterSeconds != nil && *ev.FaultAfterSeconds < 1 {
+		return errors.New("故障延迟时间必须大于等于 1 秒")
+	}
+	if ev.DefaultPowerDeciwatts != nil && *ev.DefaultPowerDeciwatts < 1 {
+		return errors.New("默认充电功率必须大于等于 1 (0.1W)")
+	}
+	return nil
 }
 
 func decodeStrictJSON(raw []byte, dst any) error {
@@ -152,109 +198,49 @@ func (p PortReply) EffectivePower() uint16 {
 
 // ChargeReply 描述控制端返回或快照保存的活动订单摘要。
 type ChargeReply struct {
-	Port   uint8    `json:"Port"`
-	Order  [8]uint8 `json:"Order"`
-	Mode   uint8    `json:"Mode"`
-	Energy uint64   `json:"Energy"`
+	Port             uint8    `json:"port"`
+	Order            [8]uint8 `json:"order"`
+	OrderNo          string   `json:"order_no"`
+	Mode             uint8    `json:"mode"`
+	Consumer         uint8    `json:"consumer"`
+	Card             uint32   `json:"card"`
+	Band             uint8    `json:"band"`
+	Energy           uint64   `json:"energy"`
+	ChargedSeconds   uint32   `json:"charged_seconds"`
+	RemainingSeconds uint32   `json:"remaining_seconds"`
+	ChargedWh        uint16   `json:"charged_wh"`
+	RemainingWh      uint16   `json:"remaining_wh"`
+	PowerDeciwatts   uint16   `json:"power_deciwatts"`
 }
 
-// TerminalStatus 保存仅供终端 UI 展示的设备状态摘要，不输出到 HTTP JSON。
-type TerminalStatus struct {
-	BoardID string   `json:"-"`
-	Starts  int      `json:"-"`
-	Ends    int      `json:"-"`
-	Faults  int      `json:"-"`
-	Log     []string `json:"-"`
-}
-
-// Snapshot 为模拟板通过本地控制接口对外暴露的完整状态视图。
+// Snapshot 为模拟板对外暴露的完整实时状态快照。
 type Snapshot struct {
-	Online               bool                  `json:"online"`
-	VoltageV             uint16                `json:"voltage_v"`
-	TemperatureC         int16                 `json:"temperature_c"`
-	Smoke                bool                  `json:"smoke"`
-	TemperatureGuard     uint8                 `json:"temperature_guard"`
-	Cards                map[uint32]CardStatus `json:"cards"`
-	Config               dc589.ConfigTable     `json:"config"`
-	RemovePowerDeciwatts uint16                `json:"remove_power_deciwatts"`
-	Ports                map[uint8]PortReply   `json:"ports"`
-	Charging             []ChargeReply         `json:"charging"`
-	HeartbeatSeconds     uint16                `json:"heartbeat_seconds"`
-	Terminal             TerminalStatus        `json:"-"`
+	Online                bool                  `json:"online"`
+	Registered            bool                  `json:"registered"`
+	TimeSynced            bool                  `json:"time_synced"`
+	HeartbeatConfirmed    bool                  `json:"heartbeat_confirmed"`
+	LastError             string                `json:"last_error"`
+	Scenario              string                `json:"scenario"`
+	VoltageV              uint16                `json:"voltage_v"`
+	TemperatureC          int16                 `json:"temperature_c"`
+	Smoke                 bool                  `json:"smoke"`
+	TemperatureGuard      uint8                 `json:"temperature_guard"`
+	Cards                 map[uint32]CardStatus `json:"cards"`
+	Config                dc589.ConfigTable     `json:"config"`
+	RemovePowerDeciwatts  uint16                `json:"remove_power_deciwatts"`
+	Ports                 map[uint8]PortReply   `json:"ports"`
+	Charging              []ChargeReply         `json:"charging"`
+	HeartbeatSeconds      uint16                `json:"heartbeat_seconds"`
+	ReconnectAfterSeconds uint16                `json:"reconnect_after_seconds"`
+	FaultAfterSeconds     uint16                `json:"fault_after_seconds"`
+	DefaultPowerDeciwatts uint16                `json:"default_power_deciwatts"`
+	PendingStarts         int                   `json:"pending_starts"`
+	PendingEnds           int                   `json:"pending_ends"`
+	PendingFaults         int                   `json:"pending_faults"`
 }
 
-type controlEnvelope struct {
-	State *Snapshot `json:"state,omitempty"`
-	Error string    `json:"error,omitempty"`
-}
-
-// BindControl 打开本地环回 HTTP 控制端口（拒绝非环回地址）。
-func BindControl(address string) (net.Listener, error) {
-	ap, err := netip.ParseAddrPort(address)
-	if err != nil {
-		return nil, fmt.Errorf("无效的控制地址，格式为 IP:端口: %w", err)
-	}
-	if !ap.Addr().IsLoopback() {
-		return nil, errors.New("控制接口只能监听环回地址")
-	}
-	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", ap.String())
-	if err != nil {
-		return nil, fmt.Errorf("绑定控制接口失败: %w", err)
-	}
-	return ln, nil
-}
-
-// ControlHandler 构建处理 GET /state 与 POST /events 的 HTTP 处理器。
-func ControlHandler(input chan<- ControlRequest) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /state", func(w http.ResponseWriter, r *http.Request) {
-		dispatchControl(w, r.Context(), input, ControlEvent{Type: "state"})
-	})
-	mux.HandleFunc("POST /events", func(w http.ResponseWriter, r *http.Request) {
-		limited := http.MaxBytesReader(w, r.Body, controlMaxBodyBytes)
-		body, err := io.ReadAll(limited)
-		if err != nil {
-			writeControlJSON(w, http.StatusBadRequest, controlEnvelope{Error: err.Error()})
-			return
-		}
-		ev, err := ParseControlEvent(body)
-		if err != nil {
-			writeControlJSON(w, http.StatusBadRequest, controlEnvelope{Error: err.Error()})
-			return
-		}
-		dispatchControl(w, r.Context(), input, ev)
-	})
-	return mux
-}
-
-// ServeControl 启动本地控制 HTTP 服务直至上下文取消或监听错误。
-func ServeControl(ctx context.Context, ln net.Listener, input chan<- ControlRequest) error {
-	srv := &http.Server{
-		Handler:           ControlHandler(input),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-	errCh := make(chan error, 1)
-	go func() {
-		err := srv.Serve(ln)
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- fmt.Errorf("运行控制接口失败: %w", err)
-			return
-		}
-		errCh <- nil
-	}()
-	select {
-	case <-ctx.Done():
-		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutCtx)
-		return <-errCh
-	case err := <-errCh:
-		return err
-	}
-}
-
-// ExecuteControl 向设备主循环投递单个控制操作并等待结果（超时或通道关闭返回 nil）。
-func ExecuteControl(ctx context.Context, input chan<- ControlRequest, ev ControlEvent) (*Snapshot, string, bool) {
+// ExecuteControl 向设备主循环投递单个控制操作并等待结果（超时、取消或主循环退出返回 false）。
+func ExecuteControl(ctx context.Context, input chan<- ControlRequest, done <-chan struct{}, ev ControlEvent) (*Snapshot, string, bool) {
 	reqCtx, cancel := context.WithTimeout(ctx, controlRequestTimeout)
 	defer cancel()
 
@@ -262,32 +248,17 @@ func ExecuteControl(ctx context.Context, input chan<- ControlRequest, ev Control
 	req := ControlRequest{Event: ev, Reply: replyCh}
 	select {
 	case input <- req:
+	case <-done:
+		return nil, "", false
 	case <-reqCtx.Done():
 		return nil, "", false
 	}
 	select {
 	case res := <-replyCh:
 		return res.Snapshot, res.ErrMsg, true
+	case <-done:
+		return nil, "", false
 	case <-reqCtx.Done():
 		return nil, "", false
 	}
-}
-
-func dispatchControl(w http.ResponseWriter, ctx context.Context, input chan<- ControlRequest, ev ControlEvent) {
-	snap, errMsg, ok := ExecuteControl(ctx, input, ev)
-	if !ok {
-		writeControlJSON(w, http.StatusServiceUnavailable, controlEnvelope{Error: "设备暂不可用"})
-		return
-	}
-	if errMsg != "" {
-		writeControlJSON(w, http.StatusBadRequest, controlEnvelope{Error: errMsg})
-		return
-	}
-	writeControlJSON(w, http.StatusOK, controlEnvelope{State: snap})
-}
-
-func writeControlJSON(w http.ResponseWriter, status int, env controlEnvelope) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(env)
 }

@@ -6,7 +6,7 @@
 
 ## 生产部署
 
-生产 Compose 启动 Gateway、Central、运营后台和用户 H5。Caddy 在同一域名下提供 `/admin/`、`/h5/` 和公开 API。复制 [环境变量模板](../.env.example) 为 `.env`，填写同一次 Actions 发布的四个部署镜像引用，以及凭据与域名。[生产 Compose](../deploy/composer/compose.prod.yaml) · [发布工作流](../.github/workflows/publish-images.yml)
+生产 Compose 启动 Gateway、Central、Simulator、运营后台和用户 H5。Caddy 在同一域名下提供 `/admin/`、`/h5/`、`/simulator/` 和公开 API。复制 [环境变量模板](../.env.example) 为 `.env`，填写同一次 Actions 发布的五个部署镜像引用，以及凭据与域名。[生产 Compose](../deploy/composer/compose.prod.yaml) · [发布工作流](../.github/workflows/publish-images.yml)
 
 ```sh
 docker compose --env-file .env -f deploy/composer/compose.prod.yaml config --quiet

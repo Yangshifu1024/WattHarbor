@@ -1,86 +1,54 @@
 package dc589
 
 import (
-	"bytes"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
+	"context"
 	"strings"
 	"testing"
-
-	"wattharbor/internal/protocol/dc589"
 )
 
-func TestControlAcceptsPowerAndReturnsDeviceState(t *testing.T) {
+func TestControlAcceptsPowerRemovePowerAndRuntimeTuning(t *testing.T) {
+	ev, err := ParseControlEvent([]byte(`{"type":"power","port":1,"power_deciwatts":2500}`))
+	if err != nil {
+		t.Fatalf("合法 power 事件解析失败: %v", err)
+	}
+	if ev.Type != "power" || ev.Port != 1 || ev.PowerDeciwatts != 2500 {
+		t.Fatalf("power 事件字段异常: %+v", ev)
+	}
+
+	ev2, err := ParseControlEvent([]byte(`{"type":"remove-power","remove_power_deciwatts":35}`))
+	if err != nil || ev2.RemovePowerDeciwatts != 35 {
+		t.Fatalf("remove-power 解析失败: ev=%+v err=%v", ev2, err)
+	}
+
+	ev3, err := ParseControlEvent([]byte(`{"type":"runtime-tuning","scenario":"by-time","heartbeat_seconds":20,"apply_power_to_ports":true}`))
+	if err != nil || ev3.Scenario == nil || *ev3.Scenario != "by-time" || *ev3.HeartbeatSeconds != 20 || !ev3.ApplyPowerToPorts {
+		t.Fatalf("runtime-tuning 解析失败: ev=%+v err=%v", ev3, err)
+	}
+
 	input := make(chan ControlRequest, 1)
+	done := make(chan struct{})
 	go func() {
 		req := <-input
-		if req.Event.Type != "power" || req.Event.Port != 1 || req.Event.PowerDeciwatts != 2500 {
-			req.Reply <- ControlReply{ErrMsg: "事件解析错误"}
-			return
-		}
-		req.Reply <- ControlReply{
-			Snapshot: &Snapshot{
-				Online:           true,
-				VoltageV:         220,
-				TemperatureC:     25,
-				TemperatureGuard: 80,
-				Cards:            map[uint32]CardStatus{},
-				Config:           dc589.DefaultConfigTable(),
-				Ports: map[uint8]PortReply{
-					1: {Connected: true, PowerDeciwatts: 2500},
-				},
-				Charging:         []ChargeReply{},
-				HeartbeatSeconds: 60,
-			},
-		}
+		snap := Snapshot{Online: true, DefaultPowerDeciwatts: req.Event.PowerDeciwatts}
+		req.Reply <- ControlReply{Snapshot: &snap}
 	}()
-
-	req := httptest.NewRequest(http.MethodPost, "/events", bytes.NewBufferString(`{"type":"power","port":1,"power_deciwatts":2500}`))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	ControlHandler(input).ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("期望 200: got %d body=%s", rec.Code, rec.Body.String())
-	}
-	var body map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	state := body["state"].(map[string]any)
-	if state["online"] != true {
-		t.Fatalf("online 应为 true: %v", state)
-	}
-	ports := state["ports"].(map[string]any)
-	p1 := ports["1"].(map[string]any)
-	if p1["power_deciwatts"].(float64) != 2500 || p1["connected"] != true {
-		t.Fatalf("端口视图不匹配: %v", p1)
+	snap, errMsg, ok := ExecuteControl(context.Background(), input, done, ev)
+	if !ok || errMsg != "" || snap == nil || !snap.Online {
+		t.Fatalf("ExecuteControl 失败: ok=%v err=%q snap=%+v", ok, errMsg, snap)
 	}
 }
 
 func TestControlRejectsInvalidControlsBeforeEnqueuingEvent(t *testing.T) {
-	input := make(chan ControlRequest, 1)
-	if _, err := BindControl("0.0.0.0:0"); err == nil {
-		t.Fatal("应拒绝非环回地址")
-	}
-
-	handler := ControlHandler(input)
 	for _, payload := range []string{
 		`{"type":"unplug","port":1,"extra":4}`,
 		`{"type":"power","port":1,"power_deciwatts":65536}`,
+		`{"type":"remove-power","remove_power_deciwatts":65521}`,
+		`{"type":"runtime-tuning","scenario":"unknown"}`,
+		`{"type":"runtime-tuning","heartbeat_seconds":0}`,
 		strings.Repeat(" ", 4097),
 	} {
-		req := httptest.NewRequest(http.MethodPost, "/events", strings.NewReader(payload))
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("非法输入 %q 期望 400: got %d", payload, rec.Code)
+		if _, err := ParseControlEvent([]byte(payload)); err == nil {
+			t.Fatalf("非法输入 %q 应返回错误", payload)
 		}
-	}
-	select {
-	case req := <-input:
-		t.Fatalf("非法控制不应入队: %+v", req.Event)
-	default:
 	}
 }

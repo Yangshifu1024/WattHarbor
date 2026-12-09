@@ -9,8 +9,8 @@ export WATTHARBOR_CENTRAL_IMAGE="$image_prefix-central:$image_tag"
 export WATTHARBOR_GATEWAY_IMAGE="$image_prefix-gateway:$image_tag"
 export WATTHARBOR_ADMIN_WEB_IMAGE="$image_prefix-admin-web:$image_tag"
 export WATTHARBOR_USER_H5_IMAGE="$image_prefix-user-h5:$image_tag"
-simulator="$image_prefix-simulator:$image_tag"
-for image in "$WATTHARBOR_CENTRAL_IMAGE" "$WATTHARBOR_GATEWAY_IMAGE" "$simulator" "$WATTHARBOR_ADMIN_WEB_IMAGE" "$WATTHARBOR_USER_H5_IMAGE"; do
+export WATTHARBOR_SIMULATOR_IMAGE="$image_prefix-simulator:$image_tag"
+for image in "$WATTHARBOR_CENTRAL_IMAGE" "$WATTHARBOR_GATEWAY_IMAGE" "$WATTHARBOR_SIMULATOR_IMAGE" "$WATTHARBOR_ADMIN_WEB_IMAGE" "$WATTHARBOR_USER_H5_IMAGE"; do
     test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
 done
 
@@ -59,10 +59,24 @@ INSERT INTO device (device_id, vendor_id) VALUES ('5348240514082652', LAST_INSER
 INSERT INTO device_port (device_id, port_no, port_code) VALUES
     ('5348240514082652', 1, 'CI-1'), ('5348240514082652', 2, 'CI-2');
 SQL
-docker run --rm --network "${project}_default" "$simulator" \
-    --protocol dc589 --gateway gateway:9100 --board-id 5348240514082652 --ports 2 --once
-
 base="http://$("${compose[@]}" port caddy 80)"
+curl --fail --silent --show-error --retry 4 "$base/simulator/" | grep -Fq "WattHarbor 设备模拟器"
+curl -sS -D - -o /dev/null "$base/simulator" | tr -d '\r' | grep -Fxi "Location: /simulator/"
+curl -sS -D - -o /dev/null "$base/simulator?check=1" | tr -d '\r' | grep -Fxi "Location: /simulator/?check=1"
+sim_id=$(curl --fail --silent --show-error -X POST "$base/simulator/api/simulators" \
+    -H 'Content-Type: application/json' \
+    -d '{"name":"CI冒烟设备","protocol":"dc589","gateway":"gateway:9100","board_id":"5348240514082652","ports":2,"heartbeat_seconds":5,"auto_start":true}' | jq -er '.id')
+sim_ready=0
+for _ in $(seq 1 40); do
+    if curl --fail --silent --show-error "$base/simulator/api/simulators/$sim_id" | jq -e '.state.online == true and .state.registered == true and .state.time_synced == true and .state.heartbeat_confirmed == true' >/dev/null; then
+        sim_ready=1
+        break
+    fi
+    sleep 0.5
+done
+test "$sim_ready" -eq 1
+curl --fail --silent --show-error -X DELETE "$base/simulator/api/simulators/$sim_id" >/dev/null
+
 for entry in admin h5; do
     curl --fail --silent --show-error --retry 4 "$base/$entry/" > "$work/$entry.html"
     curl --fail --silent --show-error "$base/$entry/orders/fixture" | cmp "$work/$entry.html"

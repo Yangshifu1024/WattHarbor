@@ -6,7 +6,7 @@
 | --- | --- |
 | [Gateway](../backend/cmd/gateway/) | DC589/TCP 设备接入、会话、控制指令、计量、设备回执与设备事件发布 |
 | [Central](../backend/cmd/central/) | 用户和后台 API（`adminapi` / `userapi` / `internalapi` 三个接口面互不引用）、设备授权、方案、充电业务、资金、审计、导出及后台任务 |
-| [Simulator](../backend/cmd/simulator/) | 通过真实 TCP 帧模拟 DC589，提供 TUI、HTTP 控制和状态恢复 |
+| [Simulator](../backend/cmd/simulator/) | 通过真实 TCP 帧模拟 DC589，以单进程 Web 控制台（`/simulator/`）管理多台设备并实时观测协议交互 |
 
 Central 与 Gateway 通过内网 HTTP 交换命令及事件。两个应用均有健康检查和 Prometheus 指标。开发与生产统一使用 `wattharbor` 单库。
 
@@ -16,6 +16,7 @@ flowchart LR
     Caddy -->|"公开 API"| Central["Central"]
     Caddy -->|"/admin/"| AdminWeb["运营后台"]
     Caddy -->|"/h5/"| UserH5["用户 H5"]
+    Caddy -->|"/simulator/"| Simulator["设备模拟器"]
     Device["DC589 设备／Simulator"] <-->|"TCP 9100"| Gateway["Gateway"]
     Central <-->|"内网 HTTP"| Gateway
     Central --> Database[("MySQL")]

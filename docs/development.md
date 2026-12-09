@@ -31,17 +31,17 @@ docker compose -f deploy/composer/compose.dev.yaml up -d --build --wait gateway 
 
 ## 模拟器联调
 
-准备设备后，使用 `backend/go.mod` 指定的 Go 工具链。以下命令分别在两个终端运行（先确保仓库根下存在 `.tmp/` 目录）：
+准备设备后，开发栈默认已随核心容器启动模拟器 Web 控制台（`http://127.0.0.1:9190/simulator/`）；如需在宿主机单独启动（无启动参数、零环境变量，固定监听 `0.0.0.0:9190`）：
 
 ```sh
-mkdir -p .tmp
-cd backend && go run ./cmd/simulator --board-id 5348240514082652 --ports 2 --control 127.0.0.1:9190 --state-file ../.tmp/simulator-1-5348240514082652.json --tui
-cd backend && go run ./cmd/simulator --board-id 5348240514082653 --ports 2 --control 127.0.0.1:9191 --state-file ../.tmp/simulator-2-5348240514082653.json --tui
+cd backend && go run ./cmd/simulator
 ```
 
-两个实例对应设备 `5348240514082652`、`5348240514082653`，控制端口为 `9190`、`9191`，状态保存在各自的 `.tmp/` 文件。模拟器只连接已开通设备；端口数须与后台一致。
+在浏览器打开 `http://127.0.0.1:9190/simulator/`（生产/Caddy 入口挂载于 `/simulator/`）：
 
-联调顺序：确认设备在线 → 用户选择端口和套餐 → 模拟付款 → 调整功率或刷卡 → 停止充电 → 核对计量、账单、退款及钱包流水。TUI 用 `m` 打开菜单、`Tab` 切页、`q` 退出；无界面 HTTP 控制和参数见 [Go 模拟器](../backend/internal/simulator/dc589/) 与 `./bin/simulator --help`。
+- 点击「双设备预设」一键导入 `5348240514082652`、`5348240514082653`（容器内连接 `gateway:9100`，宿主机直连 `127.0.0.1:9100`），也可单台创建、批量创建 N 台或导入/导出 JSON 配置。
+- 选中设备可实时切换 7 种运行场景、调整各端口功率/插拔/故障、刷卡与本地启动、编辑主板五档参数表、查看原始 DC589 TX/RX 帧日志，并支持扫描端口二维码直达 H5 充电页。
+- 联调顺序：确认设备在线 → 扫端口二维码或选端口和套餐 → 模拟付款 → 调整功率或刷卡 → 停止充电 → 核对计量、账单、退款及钱包流水。
 
 ## 后端检查、构建与测试
 
