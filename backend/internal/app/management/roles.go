@@ -22,7 +22,7 @@ type roleListItem struct {
 }
 
 // handleRolesList 返回由 shipfastlabs/grant 静态枚举定义的内置角色只读矩阵及数据库实时绑定人数。
-// 遵循 Plan A 决策：动态角色写接口（POST/PUT/DELETE）不予注册，由 405 中间件统一拦截。
+// 后台采用静态 Go 枚举角色模型（shipfastlabs/grant），不支持运行时自定义角色，因此不注册写接口（POST/PUT/DELETE），由 405 中间件统一拦截。
 func (s *Service) handleRolesList(r *web.Request) *web.Response {
 	if _, err := s.requirePermission(r, roles.PermAdminUserRead); err != nil {
 		return respondAuthFailure(r, err)

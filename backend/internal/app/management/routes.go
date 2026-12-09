@@ -41,7 +41,7 @@ func RegisterRoutes(route *routing.Router, svcs ...*Service) {
 	admin.Post("/admin-users/{id}/reset-password", svc.handleAdminUserResetPassword).Limits(web.Limits{Body: defaultMaxBodyBytes})
 	admin.Post("/admin-users/{id}/mfa", svc.handleAdminUserMFA).Limits(web.Limits{Body: defaultMaxBodyBytes})
 
-	// Plan A：角色与权限字典只读接口（静态 Go 枚举 + grant 授权，不注册 POST/PUT/DELETE）。
+	// 角色与权限字典只读接口（基于 shipfastlabs/grant 静态 Go 枚举授权，不注册 POST/PUT/DELETE）。
 	admin.Get("/roles", svc.handleRolesList)
 	admin.Get("/permissions", svc.handlePermissionsList)
 

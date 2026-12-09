@@ -224,7 +224,7 @@ function createHarness({
   };
 }
 
-test('Plan A 静态角色页面：隐藏新建编辑删除按钮，展示静态模型提示并支持只读查看抽屉', async () => {
+test('静态只读角色页面：隐藏新建编辑删除按钮，展示静态模型提示并支持只读查看抽屉', async () => {
   const h = createHarness();
   await h.mount();
 

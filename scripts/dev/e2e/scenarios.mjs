@@ -1,13 +1,20 @@
-// 调用开发 Central API，并通过 TCP 设备模拟器执行充电场景。
-// 场景结束后查询开发数据库，检查订单、费用和退款记录。场景及断言说明见
-// docs/operations.md「全链路场景验收」。
+// 调用开发 Central API，并通过 TCP 设备模拟器执行充电全链路场景验收。
+// 场景结束后直接查询开发数据库，对订单、回执、计费、退款与端口占用做逐表断言。
 //
 // 前置：开发栈已启动（make dev-up）且 prepare.mjs 已建立厂商、站点、设备与
 // 方案基础数据；测试直连开发环境（deploy/compose.dev.yaml）。模拟器已按场景
-// 以 --scenario <x> 接入宿主机 9100 端口（控制口 9190）。场景与模拟器场景的对应关系：
-//   s3 → reject-start        s1 → by-time            s2 → stop-on-command
-//   s5 → stop-on-command     s7 → stop-on-command    s4 → stop-on-command（先执行 budget）
-//   s8 → reconnect
+// 以 --scenario <x> --board-id 5348240514082652 接入宿主机 9100 端口（控制口 9190）。
+// 注意：
+//   1. 集成测试若把 central_db.charge_order 自增抬到超出 16 位十进制 BCD 编码上限，
+//      网关启动受理会返回 409（业务码 2000），可执行 node scripts/db/reset-dev.mjs --reset-development-data 恢复。
+//   2. --power 与控制口 power_deciwatts 单位均为分瓦（1500 表示 150 W）。
+//   3. s5 使用 stop-on-command 加控制口 unplug 模拟掉电零功率自动停机（1 分钟无功率触发 automatic_stop）；
+//      不能用 --scenario fault，因 fault 会让设备主动报故障结束从而绕过自动停机扫描。
+//   4. 场景与模拟器场景的对应关系：
+//        s1 → by-time（时长自然结束）       s2 → stop-on-command（主动停机退差额）
+//        s3 → reject-start（拒充全额退款）  s4 → stop-on-command（预算封顶，先执行 budget）
+//        s5 → stop-on-command（零功率自停） s7 → stop-on-command（SIGKILL 重启 Gateway 恢复）
+//        s8 → reconnect（断线重连不误判零功率）
 //
 // 用法：node scripts/dev/e2e/scenarios.mjs <budget|s3|s1|s2|s5|s7|s4|s8>
 //   budget  创建并应用「E2E预算方案」（10 分金额套餐），仅 s4 前需要执行一次。

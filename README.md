@@ -23,7 +23,7 @@ WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，�
 - `backend/`：Go 工作区交付 Gateway、Central 与 Simulator。迁移 SQL 在 `backend/migrations/`，发布镜像定义见 [Dockerfile](deploy/Dockerfile)。
 - `frontend/admin-web/`、`frontend/miniprogram/`：运营后台与用户端前端。
 - `deploy/`：Compose 编排（`compose.dev.yaml`、`compose.prod.yaml`）、生产 Caddyfile 与 MySQL 初始化 SQL。
-- 仓库根：`scripts/`（跨平台 Node 脚本）、`docs/` 与根 [Makefile](Makefile)。
+- 仓库根：`scripts/`（跨平台 Node 脚本）、`docs/`（`protocols/` 协议规范）与根 [Makefile](Makefile)。
 
 ## 本地运行
 
@@ -67,7 +67,7 @@ node scripts/dev/simulator.mjs --number 2
 
 两个实例对应设备 `5348240514082652`、`5348240514082653`，控制端口为 `9190`、`9191`，状态保存在各自的 `.tmp/` 文件。模拟器只连接已开通设备；端口数须与后台一致。
 
-联调顺序：确认设备在线 → 用户选择端口和套餐 → 模拟付款 → 调整功率或刷卡 → 停止充电 → 核对计量、账单、退款及钱包流水。TUI 用 `m` 打开菜单、`Tab` 切页、`q` 退出；无界面控制和重启恢复说明见 [模拟器操作](docs/operations.md#模拟器操作)。
+联调顺序：确认设备在线 → 用户选择端口和套餐 → 模拟付款 → 调整功率或刷卡 → 停止充电 → 核对计量、账单、退款及钱包流水。TUI 用 `m` 打开菜单、`Tab` 切页、`q` 退出；无界面 HTTP 控制和参数见 [Go 模拟器](backend/internal/simulator/dc589/) 与 `./bin/simulator --help`。
 
 ## 应用与代码
 
@@ -98,7 +98,7 @@ flowchart LR
 
 ## 核心业务流程
 
-以下 Mermaid 图可在支持 Mermaid 的 Markdown 阅读器中渲染，描述当前已装配的业务链路。流程图展示条件分支，泳道图和时序图展示责任归属；图中的受理、确认、结算和到账各有独立证据。具体计量、金额、权限及重试条件以[业务与接口契约](docs/business-contracts.md)为准。
+以下 Mermaid 图可在支持 Mermaid 的 Markdown 阅读器中渲染，描述当前已装配的业务链路。流程图展示条件分支，泳道图和时序图展示责任归属；图中的受理、确认、结算和到账各有独立证据。具体计量、金额、权限及重试条件以 Go 源码与契约测试为准。
 
 ### 1. 运营准备与方案发布
 
@@ -364,16 +364,16 @@ flowchart TD
     Mark -->|"提交成功"| Done["发布完成"]
 ```
 
-Central 按业务用例处理刷卡、待启动、启动与结束回执、自动停机、计费和退款。Central 与 Gateway 分别发布各自的 Outbox，按稳定事件 ID 重放与去重。调度器登记表为空，Webhook、通用 DLQ 和监管投递为预留能力。[Central 装配](backend/bootstrap/central.go) · [Gateway 装配](backend/bootstrap/gateway.go) · [Outbox 发布](backend/internal/platform/outbox/outbox.go) · [异步任务](docs/business-contracts.md#异步任务)
+Central 按业务用例处理刷卡、待启动、启动与结束回执、自动停机、计费和退款。Central 与 Gateway 分别发布各自的 Outbox，按稳定事件 ID 重放与去重。调度器登记表为空，Webhook、通用 DLQ 和监管投递为预留能力。[Central 装配](backend/bootstrap/central.go) · [Gateway 装配](backend/bootstrap/gateway.go) · [Outbox 发布](backend/internal/platform/outbox/outbox.go)
 
 ## 接口与业务约定
 
 - 接口以 Central 的实际注册和契约测试为准。[用户路由](backend/internal/app/user/routes.go) · [后台路由](backend/internal/app/management/routes.go) · [Central 装配](backend/bootstrap/central.go)
-- 普通 JSON 响应成功时返回 `code=0`。微信通知、文件和指标使用各自格式。用户与后台会话分开，内部接口使用 `X-Service-Token`。[业务与接口契约](docs/business-contracts.md#接口与权限)
+- 普通 JSON 响应成功时返回 `code=0`。微信通知、文件和指标使用各自格式。用户与后台会话分开，内部接口使用 `X-Service-Token`。
 - 金额使用整数分；用户 Snowflake ID 为十进制字符串，前端须保留精度。数据库时间按 UTC，计费日界及 DC589 本地时间按北京时间。
 - 下单冻结方案与价格；启动受理、设备启动、充电结束、结算及退款到账分别确认。未知设备结果保留占用，渠道结果未知复用原退款号查询。
 
-计价、钱包、卡、审核、权限和异步恢复的维护要求见 [AGENTS.md](AGENTS.md#数据与业务安全)，细节参考冻结的 [业务与接口契约](docs/business-contracts.md)；设备报文见 [DC589 协议](docs/protocols/dc589.md)。
+计价、钱包、卡、审核、权限和异步恢复的维护要求见 [AGENTS.md](AGENTS.md#数据与业务安全)，细节以对应 Go 源码与契约测试为准；设备报文见 [DC589 协议](docs/protocols/dc589.md)。
 
 ## 开发与验证
 
@@ -402,7 +402,7 @@ node scripts/db/test-integration.mjs
 | `frontend/admin-web` | `npm ci`、`npm run dev` | `npm test`、`npm run lint`、`npm run build` |
 | `frontend/miniprogram` | `npm ci`、`npm run dev:h5` 或 `npm run dev:weapp` | `npm run typecheck`、`npm test`、`npm run build:h5`、`npm run build:weapp` |
 
-产物为 `frontend/admin-web/dist`、`frontend/miniprogram/dist/h5` 和 `frontend/miniprogram/dist/weapp`。微信开发工具导入 `dist/weapp` 并配置真实 AppID。按改动范围执行默认门禁、真库测试和前端验证。用户端后续计划见[小程序后续工作](docs/feats/miniprogram-follow-up/spec.md)。
+产物为 `frontend/admin-web/dist`、`frontend/miniprogram/dist/h5` 和 `frontend/miniprogram/dist/weapp`。微信开发工具导入 `dist/weapp` 并配置真实 AppID。按改动范围执行默认门禁、真库测试和前端验证。
 
 Dependabot 每周检查 Go 模块（`go.mod`）、两个前端的 npm 依赖、GitHub Actions 和部署镜像。Taro 框架与配套构建包放在同一个更新 PR 中。Go 版本和 Node.js 大版本升级时同步调整对应的构建配置。 [Dependabot 配置](.github/dependabot.yml)
 
@@ -419,9 +419,9 @@ node scripts/ops/check-deploy.mjs
 docker compose --env-file .env -f deploy/compose.prod.yaml up -d --build --wait
 ```
 
-首次启动由 `central migrate` 初始化 `wattharbor` 并沿用 Goose 版本表。微信直连为 Central 挂载只读商户私钥。既有三库、切换回滚及备份恢复见 [运行与数据维护](docs/operations.md#gateway-与-central-部署)。
+首次启动由 `central migrate` 初始化 `wattharbor` 并沿用 Goose 版本表。微信直连为 Central 挂载只读商户私钥。数据库备份、恢复与分区维护见 [backup.mjs](scripts/db/backup.mjs)、[restore.mjs](scripts/db/restore.mjs) 与 [maintain-partitions.mjs](scripts/db/maintain-partitions.mjs)。
 
-首次发布微信小程序前，按[微信小程序与支付上线申请](docs/operations.md#微信小程序与支付上线申请)核对主体认证、备案、经营类目、商户进件、验签模式和实机验收。
+首次发布微信小程序前，须核对主体认证、备案、经营类目、微信直连商户进件、平台证书验签配置和实机验收。
 
 ## 当前边界
 

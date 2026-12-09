@@ -617,6 +617,9 @@ func confirmChannelRefund(ctx context.Context, db *sql.DB, c claim, providerRefu
 	if err := finishRefundWallet(ctx, tx, ref, w, true); err != nil {
 		return err
 	}
+	// 订单业务履约状态（business_status）与支付资金状态（payment_status）严格正交：
+	// 任何自动或人工退款仅同步 payment_status，绝不改写 business_status；
+	// payment_status 不设 refunding 枚举，在途退款进度由查询层根据 refund_record 实时派生。
 	if ref.identity.bizType == "charge" {
 		if _, err := tx.ExecContext(
 			ctx,

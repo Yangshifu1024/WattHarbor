@@ -142,7 +142,7 @@ func TestReadOnlyRolesAndGrantAuthorizationHTTP(t *testing.T) {
 		t.Fatal("财务角色不应拥有 admin_user.read")
 	}
 
-	// 验证动态角色写接口不可写：已注册路径 /roles 的 POST 返回 JSON 405；不存在的 /roles/{id} 返回 404（Plan A）。
+	// 验证动态角色写接口不可写：已注册路径 /roles 的 POST 返回 JSON 405；不存在的 /roles/{id} 返回 404（静态枚举角色模型）。
 	reqPost := httptest.NewRequest(http.MethodPost, "/api/v1/admin/roles", nil)
 	recPost := httptest.NewRecorder()
 	app.ServeHTTP(recPost, reqPost)

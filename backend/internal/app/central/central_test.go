@@ -107,7 +107,7 @@ func TestInternalServiceTokenAndSimulateSuccessSwitch(t *testing.T) {
 		t.Fatalf("disabled 模式期望 simulate-success 返回 404，实际 %d", recDis.Code)
 	}
 
-	// 4. Batch 3.4 新增 :8081 内网业务与运维路由均受 X-Service-Token 保护且不返回 404。
+	// 4. :8081 内网业务与运维路由均受 X-Service-Token 保护且不返回 404。
 	batch34Paths := []struct {
 		method string
 		path   string
@@ -143,7 +143,7 @@ func TestInternalServiceTokenAndSimulateSuccessSwitch(t *testing.T) {
 		}
 	}
 
-	// 5. Batch 3.5 scheduled-tasks 路由：无令牌返回 401/1001，携带令牌且未登记任务时返回业务 404/1004 信封。
+	// 5. scheduled-tasks 路由：无令牌返回 401/1001，携带令牌且未登记任务时返回业务 404/1004 信封。
 	for _, tc := range []struct {
 		method string
 		path   string

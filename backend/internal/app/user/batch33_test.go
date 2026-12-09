@@ -63,7 +63,7 @@ func TestBatch33UserRoutesAndPaymentSurfaceSwitch(t *testing.T) {
 	}
 	simApp := mountUserApp(t, simProvider)
 
-	// 1. Batch 3.3 C 端路由全量挂载（无认证返回 401/503，绝非 404）。
+	// 1. C 端路由全量挂载（无认证返回 401/503，绝非 404）。
 	routes := []struct {
 		method string
 		path   string

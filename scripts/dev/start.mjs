@@ -15,4 +15,4 @@ console.log('Admin: http://127.0.0.1:5173 (admin / ChangeMe!Admin2026)');
 console.log('WattHarbor API: http://127.0.0.1:8080');
 console.log('User H5: http://127.0.0.1:5174 (development account tester-1)');
 console.log('First install can take a minute. Open two terminals for node scripts/dev/simulator.mjs --number 1 and --number 2.');
-console.log('See docs/operations.md for development and deployment. Existing development data is preserved.');
+console.log('See README.md for local development and deployment. Existing development data is preserved.');

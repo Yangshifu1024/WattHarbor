@@ -18,6 +18,10 @@ import (
 	"wattharbor/internal/platform/serviceclient"
 )
 
+// userOrderSummaryCols 查询 C 端订单公共摘要列：
+// - business_status：设备履约状态（pending_start/charging/completed/failed/cancelled），不受退款影响；
+// - payment_status：已确认到账或退款的资金终态；
+// - refund_status：根据在途 refund_record 与 payment_status 实时派生，不在 charge_order 冗余落库。
 const userOrderSummaryCols = `c.order_no, c.device_id, c.port_no,
 	CAST(c.business_status AS CHAR) AS business_status,
 	CAST(c.payment_status AS CHAR) AS payment_status,

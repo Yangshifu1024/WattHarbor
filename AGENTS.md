@@ -10,11 +10,11 @@
 ## 规则与资料入口
 
 - 回复、注释和文档使用中文。（本条无对应检查）
-- 实现以 Go 源码、Laravel Go 路由注册、迁移 SQL、Compose 和测试为准；Central 内部按 `internal/app/{management,user,central}` 互不引用解耦，角色权限采用 `shipfastlabs/grant` 静态 Go 枚举（`roles/`）配合 `role_assignments`。调整模块边界或业务行为时，对照对应源码及测试，查阅历史 [架构边界](docs/architecture-boundaries.md) 和 [业务契约](docs/business-contracts.md)。启动见 [README](README.md#本地运行)，部署、配置和数据维护见 [运行手册](docs/operations.md)。（本条无对应检查）
-- [冻结清单](scripts/rules/check-rules.mjs) 中的旧文档只读。新增规则按本文件的主题归类；可验证的约束写成断言，本文件只留执行指引。（检查：check-rules）
+- 实现以 Go 源码、Laravel Go 路由注册、迁移 SQL、Compose 和测试为准；Central 内部按 `internal/app/{management,user,central}` 互不引用解耦，角色权限采用 `shipfastlabs/grant` 静态 Go 枚举（`roles/`）配合 `role_assignments`。启动、部署与数据维护见 [README](README.md#本地运行) 及对应脚本。（本条无对应检查）
+- 新增规则按本文件的主题归类；可验证的约束写成断言，本文件只留执行指引。（检查：check-rules）
 - 依赖方向、数据归属等无法自动判定的约束由评审核对。（本条无对应检查）
 - 行为或运行契约变化时更新对应文档和受影响的链接。完成任务后更新对应 GitHub Issue 的状态与验证证据。（本条无对应检查）
-- 本文件每条列表项结尾标明对应的检查任务，或标明没有自动检查；写法见 [执行层标记](docs/adr/README.md#执行层标记)。（检查：check-rules）
+- 本文件每条列表项结尾须带自动化检查或无检查标记，格式由 [check-rules.mjs](scripts/rules/check-rules.mjs) 校验，任务名须与 [Makefile](Makefile) 的 `TASKS` 及 `CHECK_ENTRIES` 一致。（检查：check-rules）
 
 ## 架构与编码
 
@@ -22,13 +22,13 @@
 - 领域规则与契约保持纯计算，I/O、框架调用和表映射由适配层负责。处理器负责鉴权、绑定、调用用例及响应映射。表访问和业务写入由所属用例负责，SQL 和列映射集中在所属仓储或持久化模型。新增跨用例依赖需记录理由、数据归属和事务边界，由评审核对依赖方向及循环；架构和归属由评审核对。（本条无对应检查）
 - 充电的启动、停止和结束用例保持独立，共用计量转换和纯领域规则。用例定义所需的窄接口，由入口注入实现。服务间调用使用专用客户端，保留内部令牌校验。业务用例和前端不得持有服务令牌，后台任务经所属用例及既有内部接口执行业务操作。（本条无对应检查）
 - 跨模块请求 DTO 用 `Request` 后缀，响应 DTO 用 `Reply` 后缀。变更接口时同步核对注册、调用方、鉴权、错误映射、JSON 字段、类型、单位和空值语义，并更新对应契约测试与受影响的文档。新增环境变量须核对加载、消费、Compose 注入及模板。（本条无对应检查）
-- 新增和修改的代码遵循 [中文注释规范](docs/architecture-boundaries.md#中文注释规范)。说明字段来源、单位、范围与空值语义，以及函数契约、错误和副作用。涉及事务、锁、幂等、取消与资源生命周期时，在代码附近说明约束和依据。保持注释与 SQL `COMMENT` 及 DTO 一致。（本条无对应检查）
+- 新增和修改的代码使用简练准确的中文注释，不逐行复述语法；说明字段来源、单位、范围与空值语义，以及函数契约、错误和副作用。涉及事务、锁顺序、幂等、取消、资源生命周期与反直觉业务决策时，在代码附近说明约束和依据，并与 SQL `COMMENT` 及 DTO 保持一致。（本条无对应检查）
 - Go 工具链以 `backend/go.mod` 为准，Gateway TCP 网关使用 `gnet/v2`。前端用 `npm ci` 与已提交的锁文件，保留小程序的 `.npmrc`。新增 Taro 页面只登记 `frontend/miniprogram/src/app.config.ts`，修改后重启 `user-h5` 以重建路由表。（本条无对应检查）
 
 ## 数据与业务安全
 
 - 已发布的迁移 SQL 按版本保留。修改表结构时，为相应 schema 添加后续迁移，并同步登记在 Central 的三库和生产单库迁移计划中。验证空库初始化及从上一发布版本升级。表和字段保留有效的 MySQL `COMMENT`，并核对分区、联合键和唯一索引。现有数据默认保留，涉及不兼容变更先备份并设计迁移。MySQL DDL 失败后核对实际结构，再继续迁移或恢复。（本条无对应检查）
-- 枚举取值按初始化 SQL 和应用类型核对，保留 MySQL `ENUM` 声明顺序的语义。文档不得重述取值列表，策略见 [顺序敏感的数据库枚举](docs/adr/README.md#顺序敏感的数据库枚举)。（检查：check-rules）
+- 枚举取值按迁移 SQL 和应用类型核对，保留 MySQL `ENUM` 声明顺序的语义；仓库内 Markdown 文档不得重述数据库枚举的完整取值列表。（检查：check-rules）
 - 查询的 `IN` 列表逐值绑定。（本条无对应检查）
 - 金额用整数分，费率沿用十进制规则。计量注明单位，缺失证据显式表示。数据库时间按 UTC 解析，业务日界和 DC589 本地时间用北京时间。公开接口、Redis 会话和前端的大整数用户 ID 使用十进制字符串。（本条无对应检查）
 - 计费使用冻结资费与实际计量，缺少跨费率边界实测值时进入复核。资金、状态、幂等凭据、审计与 Outbox 保持既有事务边界和锁顺序。重试复用业务标识与已分配编号，未知外部结果保留查询和补偿路径。微信支付通知须先验签、解密并核对商户、应用、订单、渠道交易号及金额，再入账。（本条无对应检查）
@@ -58,12 +58,12 @@
 
 ### Issue tracker
 
-- 所有议题统一保存在 GitHub Issues（通过 `gh` 查询与维护），本地不再保存议题文件；计划写明目标、依赖与验收标准，验收后在对应 Issue 记录结果。见 [议题跟踪约定](docs/agents/issue-tracker.md)。（本条无对应检查）
+- 所有议题统一保存在 GitHub Issues（通过 `gh` 查询与维护），本地不再保存议题文件；计划写明目标、依赖与验收标准，验收后在对应 Issue 记录结果。（本条无对应检查）
 
 ### Triage labels
 
-- 使用 `needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`。见 [分诊标签约定](docs/agents/triage-labels.md)。（本条无对应检查）
+- 使用 `needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`。（本条无对应检查）
 
 ### Domain docs
 
-- 项目采用单上下文。术语写入 [GLOSSARY.md](GLOSSARY.md)，架构取舍记入 [ADR](docs/adr/README.md)。见 [领域文档约定](docs/agents/domain.md)。（本条无对应检查）
+- 项目采用单上下文；领域术语边界与不可逆、反直觉的架构取舍直接记录在对应源码注释中。（本条无对应检查）

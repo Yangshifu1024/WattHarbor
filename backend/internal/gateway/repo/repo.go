@@ -145,6 +145,10 @@ func RecordEvent(ctx context.Context, db *sql.DB, ob outbox.Table, device string
 
 	var key string
 	switch ev.Kind {
+	// EventCard（刷卡与余额查询）有意使用每帧独立 EventUUID 而不走载荷摘要去重：
+	// DC589 刷卡帧不含事件序号，载荷或时间窗去重会误伤合法的“移开后同卡重刷加时”；
+	// 防重复扣款以设备固件保证“一次放卡只上报一次”为验收前提。
+	// EventBand 遥测同样按每帧独立事件落库。
 	case EventBand, EventCard:
 		key = ev.EventUUID
 	default:

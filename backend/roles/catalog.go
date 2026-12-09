@@ -11,7 +11,7 @@ type PermissionMeta struct {
 	Description string `json:"description"`
 }
 
-// RoleMeta 描述内置角色的展示元数据（对应 Plan A 静态角色字典）。
+// RoleMeta 描述内置角色的展示元数据（基于 shipfastlabs/grant 静态只读角色枚举字典，角色与权限定义以 Go 代码为唯一真相源）。
 type RoleMeta struct {
 	Code        Role   `json:"code"`
 	Name        string `json:"name"`

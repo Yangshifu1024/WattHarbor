@@ -354,6 +354,7 @@ func handleInboundFrame(
 			}
 			num = n
 		}
+		// 每帧分配独立 EventUUID 供下游投递重试幂等重放；服务端不按卡号或载荷去重，以保留移开重刷加时能力。
 		if _, err := repo.RecordEvent(ctx, rt.DB, rt.Outbox, board, frame, repo.Event{
 			Kind:      repo.EventCard,
 			EventUUID: uuid.NewString(),

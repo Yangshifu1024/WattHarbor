@@ -9,7 +9,7 @@ import { LoadError } from '../components/LoadError';
 const { Text } = Typography;
 
 /**
- * 后台角色详情模型（Plan A 静态只读角色枚举）。
+ * 后台角色详情模型（基于后端静态只读角色枚举模型）。
  * 来源：GET /api/v1/admin/roles（需 admin_user.read 权限）。
  */
 export interface AdminRole {
