@@ -47,6 +47,7 @@ export function ProfileIdentity({
     <div className="identity-copy">
       {editing ? (
         <form
+          className="nickname-form"
           onSubmit={(e) => {
             e.preventDefault();
             save(draft);
@@ -60,15 +61,28 @@ export function ProfileIdentity({
             autoFocus
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && !busy) {
+                setEditing(false);
+                setNotice('');
+              }
+            }}
             placeholder="填写微信昵称"
           />
           {notice && <span className="error">{notice}</span>}
           <div className="nickname-actions">
-            <button type="button" disabled={busy} onClick={() => setEditing(false)}>
-              取消
-            </button>
-            <button type="submit" disabled={busy}>
+            <button type="submit" data-variant="primary" disabled={busy}>
               <span>{busy ? '保存中…' : '保存'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setEditing(false);
+                setNotice('');
+              }}
+            >
+              取消
             </button>
           </div>
         </form>

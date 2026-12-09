@@ -726,6 +726,7 @@ input, textarea, select {
 }
 
 .account-head {
+  align-items: flex-start;
   gap: 13px;
   margin: 0 0 15px;
   padding: 10px 0 8px;
@@ -874,12 +875,12 @@ input, textarea, select {
 .mobile-page .account-switch {
   width: auto;
   flex: none;
-  min-height: 44px;
-  margin: 0;
+  min-height: 38px;
+  margin: 5px 0 0;
   padding: 0 14px;
   border-radius: 22px;
   font-size: 13px;
-  line-height: 42px;
+  line-height: 36px;
   border: 1px solid #dbe1e3;
   background: white;
 }
@@ -904,15 +905,14 @@ input, textarea, select {
   font-size: 13px;
 }
 
-.account-choices, .nickname-actions {
+.account-choices {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 12px;
 }
 
-.account-picker .account-choices > *,
-.nickname-actions > * {
+.account-picker .account-choices > * {
   width: auto;
   margin: 0;
   min-height: 44px;
@@ -921,6 +921,65 @@ input, textarea, select {
   font-size: 13px;
   border-radius: 8px;
   overflow-wrap: anywhere;
+}
+
+.mobile-page .nickname-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mobile-page .nickname-form input {
+  margin: 0;
+  min-height: 38px;
+  padding: 7px 11px;
+  border: 1px solid #cbd3d6;
+  border-radius: 8px;
+  background: #f7f9fa;
+  font-size: 14px;
+  line-height: 22px;
+  outline: none;
+}
+
+.mobile-page .nickname-form input:focus {
+  border-color: #13191c;
+  background: #fff;
+  box-shadow: 0 0 0 2px rgba(19, 25, 28, 0.12);
+}
+
+.mobile-page .nickname-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 0;
+}
+
+.mobile-page .nickname-actions > button {
+  width: auto;
+  flex: 0 0 auto;
+  margin: 0;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.mobile-page .nickname-actions > button[type='button'] {
+  background: #fff;
+  color: #526068;
+  border-color: #cbd3d6;
+}
+
+.mobile-page .nickname-form + .identity-phone {
+  margin-top: 8px;
+}
+
+.mobile-page .nickname-form .error {
+  margin-top: 0;
 }
 
 .account-picker .account-choices .picked {

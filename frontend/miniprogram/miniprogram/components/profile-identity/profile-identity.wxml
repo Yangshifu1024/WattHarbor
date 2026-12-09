@@ -11,8 +11,8 @@
     />
     <text wx:if="{{notice}}" class="error">{{notice}}</text>
     <view class="nickname-actions">
+      <button type="primary" form-type="submit" disabled="{{busy}}">{{busy ? '保存中…' : '保存'}}</button>
       <button disabled="{{busy}}" bindtap="cancelEdit">取消</button>
-      <button form-type="submit" disabled="{{busy}}">{{busy ? '保存中…' : '保存'}}</button>
     </view>
   </form>
   <block wx:else>

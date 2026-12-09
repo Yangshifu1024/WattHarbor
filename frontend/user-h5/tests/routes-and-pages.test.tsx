@@ -586,4 +586,62 @@ describe('H5 路由与核心页面交互', () => {
     expect(await screen.findByText('订单详情')).toBeInTheDocument();
     expect(await screen.findByText('已列入本月改造计划。')).toBeInTheDocument();
   });
+
+  it('我的页面点击昵称展开编辑表单并可保存更新', async () => {
+    const user = userEvent.setup();
+    session.saveSession({ token: 'tok', refresh_token: 'ref' });
+    let currentNickname = '电港用户';
+    const nicknamePosts: any[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/user/profile/nickname') && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body));
+          nicknamePosts.push(body);
+          currentNickname = body.nickname;
+          return jsonResponse(200, { code: 0, data: { updated: true } });
+        }
+        if (url.endsWith('/user/profile')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              user_id: '1001',
+              nickname: currentNickname,
+              avatar_url: '',
+              phone_bound: false,
+              phone: '',
+              registered_at: '2026-12-09T00:00:00Z',
+              wallet: { status: 'active', available_cents: 500, frozen_cents: 0 },
+              coupon_unused_count: 0,
+            },
+          });
+        }
+        if (url.includes('/user/charge/history')) {
+          return jsonResponse(200, { code: 0, data: { items: [], total: 0 } });
+        }
+        return jsonResponse(200, { code: 0, data: {} });
+      }),
+    );
+
+    const { container } = renderAt('/profile');
+    const nameBtn = await screen.findByRole('button', { name: '电港用户' });
+    await user.click(nameBtn);
+
+    const form = container.querySelector('form.nickname-form');
+    expect(form).not.toBeNull();
+    const input = screen.getByLabelText('微信昵称');
+    expect(screen.getByRole('button', { name: '保存' })).toHaveAttribute('data-variant', 'primary');
+    expect(screen.getByRole('button', { name: '取消' })).toBeInTheDocument();
+
+    await user.clear(input);
+    await user.type(input, '新昵称');
+    await user.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => {
+      expect(nicknamePosts.length).toBe(1);
+    });
+    expect(nicknamePosts[0]).toEqual({ nickname: '新昵称' });
+    expect(await screen.findByRole('button', { name: '新昵称' })).toBeInTheDocument();
+  });
 });

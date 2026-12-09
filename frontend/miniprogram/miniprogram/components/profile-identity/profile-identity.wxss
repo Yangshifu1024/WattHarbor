@@ -3,6 +3,9 @@
 .identity-name::after, .identity-phone::after { border: none; }
 .identity-name { font-size: 23px; font-weight: 700; overflow-wrap: anywhere; color: #13191c; }
 .identity-phone { font-size: 14px; color: #526068; margin-top: 4px; font-variant-numeric: tabular-nums; }
-.nickname-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
-.nickname-actions > button { width: auto; margin: 0; min-height: 44px; padding: 0 10px; line-height: 42px; font-size: 13px; border-radius: 8px; }
-.error { display: block; margin-top: 8px; font-size: 13px; color: #d94747; }
+form { display: flex; flex-direction: column; gap: 8px; }
+input { box-sizing: border-box; width: 100%; margin: 0; min-height: 38px; padding: 7px 11px; border: 1px solid #cbd3d6; border-radius: 8px; background: #f7f9fa; font-size: 14px; line-height: 22px; }
+.nickname-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; margin-top: 0; }
+.nickname-actions > button { width: auto; flex: 0 0 auto; margin: 0; min-height: 34px; padding: 0 14px; line-height: 32px; font-size: 13px; font-weight: 550; border-radius: 8px; border: 1px solid #cbd3d6; background: #fff; color: #526068; white-space: nowrap; }
+.nickname-actions > button[type='primary'] { background: #13191c; border-color: #13191c; color: #fff; }
+.error { display: block; margin-top: 0; font-size: 13px; color: #d94747; }
