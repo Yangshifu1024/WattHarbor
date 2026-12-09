@@ -5,7 +5,7 @@ x-go: &go
   image: wattharbor:go-dev
   build:
     context: ..
-    dockerfile: deploy/Dockerfile.go
+    dockerfile: deploy/Dockerfile
     target: runtime
   init: true
   volumes:

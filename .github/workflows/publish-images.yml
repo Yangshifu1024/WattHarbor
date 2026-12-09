@@ -37,8 +37,8 @@ jobs:
           node-version: '24'
       - uses: actions/setup-go@v5
         with:
-          go-version-file: backend-go/go.mod
-          cache-dependency-path: backend-go/go.sum
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
       - run: make check
       - run: node --test 'scripts/**/*.test.mjs'
       - run: COMPOSE_ENV_FILES=.env.example node scripts/ops/check-deploy.mjs --config-only

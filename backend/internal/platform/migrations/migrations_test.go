@@ -29,7 +29,7 @@ func TestCurrentVersionValidation(t *testing.T) {
 }
 
 func TestUnifiedAndCentralPlansAgainstRepoSQL(t *testing.T) {
-	dir := "../../../../backend/migrations"
+	dir := "../../../migrations"
 	fsys := os.DirFS(dir)
 
 	targets, err := Plan(SelectionUnified)

@@ -22,8 +22,7 @@ test('拉取请求和 main 按目录运行对应项目的测试与编译', () =>
   assert.match(backend, /pull_request:/);
   assert.match(backend, /branches: \[main\]/);
   assert.equal(backend.includes('tags:'), false);
-  assert.match(backend, /- 'backend-go\/\*\*'/);
-  assert.match(backend, /- 'backend\/migrations\/\*\*'/);
+  assert.match(backend, /- 'backend\/\*\*'/);
   assert.match(backend, /- 'Makefile'/);
   assert.match(backend, /- 'scripts\/\*\*'/);
   assert.match(backend, /make check/);
@@ -56,11 +55,11 @@ test('拉取请求和 main 按目录运行对应项目的测试与编译', () =>
 
 test('Windows 模拟器验收只覆盖模拟器相关路径，且不发布镜像', () => {
   const text = workflow('simulator-windows.yml');
-  assert.match(text, /backend-go\/cmd\/simulator\/\*\*/);
-  assert.match(text, /backend-go\/internal\/protocol\/dc589\/\*\*/);
-  assert.match(text, /backend-go\/internal\/simulator\/\*\*/);
+  assert.match(text, /backend\/cmd\/simulator\/\*\*/);
+  assert.match(text, /backend\/internal\/protocol\/dc589\/\*\*/);
+  assert.match(text, /backend\/internal\/simulator\/\*\*/);
   assert.match(text, /branches: \[main\]/);
-  assert.equal(text.includes('- "backend-go/**"'), false);
+  assert.equal(text.includes('- "backend/**"'), false);
   assert.equal(text.includes('tags:'), false);
   assert.equal(text.includes('docker buildx bake'), false);
 });

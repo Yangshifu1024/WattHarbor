@@ -54,7 +54,7 @@ if (process.stdin.isTTY && process.stdout.isTTY) {
   flags.push('--tui');
 }
 const run = spawnSync('go', ['run', './cmd/simulator', ...flags], {
-  cwd: join(ROOT, 'backend-go'),
+  cwd: join(ROOT, 'backend'),
   stdio: 'inherit',
 });
 if (run.error) {

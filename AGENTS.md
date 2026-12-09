@@ -23,7 +23,7 @@
 - 充电的启动、停止和结束用例保持独立，共用计量转换和纯领域规则。用例定义所需的窄接口，由入口注入实现。服务间调用使用专用客户端，保留内部令牌校验。业务用例和前端不得持有服务令牌，后台任务经所属用例及既有内部接口执行业务操作。（本条无对应检查）
 - 跨模块请求 DTO 用 `Request` 后缀，响应 DTO 用 `Reply` 后缀。变更接口时同步核对注册、调用方、鉴权、错误映射、JSON 字段、类型、单位和空值语义，并更新对应契约测试与受影响的文档。新增环境变量须核对加载、消费、Compose 注入及模板。（本条无对应检查）
 - 新增和修改的代码遵循 [中文注释规范](docs/architecture-boundaries.md#中文注释规范)。说明字段来源、单位、范围与空值语义，以及函数契约、错误和副作用。涉及事务、锁、幂等、取消与资源生命周期时，在代码附近说明约束和依据。保持注释与 SQL `COMMENT` 及 DTO 一致。（本条无对应检查）
-- Go 工具链以 `backend-go/go.mod` 为准，Gateway TCP 网关使用 `gnet/v2`。前端用 `npm ci` 与已提交的锁文件，保留小程序的 `.npmrc`。新增 Taro 页面只登记 `frontend/miniprogram/src/app.config.ts`，修改后重启 `user-h5` 以重建路由表。（本条无对应检查）
+- Go 工具链以 `backend/go.mod` 为准，Gateway TCP 网关使用 `gnet/v2`。前端用 `npm ci` 与已提交的锁文件，保留小程序的 `.npmrc`。新增 Taro 页面只登记 `frontend/miniprogram/src/app.config.ts`，修改后重启 `user-h5` 以重建路由表。（本条无对应检查）
 
 ## 数据与业务安全
 
@@ -40,7 +40,7 @@
 - 联调使用 [现有 Compose 开发栈](README.md#本地运行)，以 `/health/ready` 判定就绪。按任务启停容器，保留数据和依赖卷。前端渲染使用容器入口并查看浏览器控制台。一次性临时服务须避开已有端口，用后停止；禁止另起常驻宿主机服务或重复拉起交互式模拟器。（本条无对应检查）
 - 重建数据卷、`down -v`、重置开发库或清空 Redis 等破坏性动作需用户明确授权。模拟设备和模拟支付仅覆盖模拟链路。（本条无对应检查）
 - 后端业务改动跑 `make check`，无需连接数据库或启动容器。（检查：check）
-- 依赖变化在 `backend-go/` 核对 `go.mod` 与 `go.sum` 并执行 `govulncheck`（若已安装）。装配或构建变化构建受影响入口。（本条无对应检查）
+- 依赖变化在 `backend/` 核对 `go.mod` 与 `go.sum` 并执行 `govulncheck`（若已安装）。装配或构建变化构建受影响入口。（本条无对应检查）
 - 公开 JSON 变化加跑 `make test-contract`。（检查：test-contract）
 - 前端按 [开发与验证](README.md#开发与验证) 执行检查和目标构建，该节也记录了 Git 钩子的用法。（本条无对应检查）
 - 数据库投影、枚举参数、状态写入、资金、行锁、唯一键及幂等改动，从仓库根目录加跑 `node scripts/db/test-integration.mjs`。（检查：test-integration）

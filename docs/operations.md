@@ -4,7 +4,7 @@
 
 ## 配置
 
-应用参数以 [Gateway](../backend-go/cmd/gateway/main.go)、[Central](../backend-go/bootstrap/central.go)、Compose 和前端构建配置为准。开发 Compose 提供本地值；生产从 `.env` 和显式环境传入。密钥、私钥和真实配置不提交。
+应用参数以 [Gateway](../backend/cmd/gateway/main.go)、[Central](../backend/bootstrap/central.go)、Compose 和前端构建配置为准。开发 Compose 提供本地值；生产从 `.env` 和显式环境传入。密钥、私钥和真实配置不提交。
 
 | 变量 | 使用方及规则 |
 | --- | --- |
@@ -136,7 +136,7 @@ services:
 | 付款通知 | `WECHAT_NOTIFY_URL` 填公网 HTTPS 全路径，例如 `https://charge.example.com/api/v1/public/payments/wechat/callback`。确认反代可接收微信的 `POST`，回调处理不需要用户登录，按渠道签名验签及解密。当前退款通过原退款号查询确认，`WECHAT_REFUND_NOTIFY_URL` 为预留配置。 |
 | 小程序构建 | 从 `frontend/miniprogram` 执行 `npm ci`，设置 `TARO_APP_LOGIN_MODE=wechat` 和 `TARO_APP_API_BASE=https://charge.example.com/api/v1` 后执行 `npm run build:weapp`。在微信开发者工具用正式 AppID 导入 `dist/weapp`。公众平台的 `request` 合法域名登记 `https://charge.example.com`。真机体验关闭跳过域名和证书校验的调试选项。 |
 
-新申请商户默认使用微信支付公钥。[Central 微信支付实现](../backend-go/internal/core/paymentchannel/wechat.go) 从微信支付下载平台证书，用于验签 API 响应和回调。接入前让商户管理员核对「API 安全」中的实际模式。沿用现有代码时，按微信指引确认同一商户号下的其他系统已停用公钥模式，再切换到平台证书。商户须跟踪证书到期日并安排轮换。如需保留公钥模式，须先改造并验证响应及通知验签。商户证书序列号与微信支付公钥 ID 分属不同凭据。[官方切换指引](https://pay.wechatpay.cn/doc/v3/merchant/4015419357) · [小程序下单](https://pay.wechatpay.cn/doc/v3/merchant/4012791897)
+新申请商户默认使用微信支付公钥。[Central 微信支付实现](../backend/internal/core/paymentchannel/wechat.go) 从微信支付下载平台证书，用于验签 API 响应和回调。接入前让商户管理员核对「API 安全」中的实际模式。沿用现有代码时，按微信指引确认同一商户号下的其他系统已停用公钥模式，再切换到平台证书。商户须跟踪证书到期日并安排轮换。如需保留公钥模式，须先改造并验证响应及通知验签。商户证书序列号与微信支付公钥 ID 分属不同凭据。[官方切换指引](https://pay.wechatpay.cn/doc/v3/merchant/4015419357) · [小程序下单](https://pay.wechatpay.cn/doc/v3/merchant/4012791897)
 
 用体验版和真实商户做小额闭环。核对微信登录、扫码选端口、付款取消、付款后服务端确认、设备启动、结束计费、预付款差额原路退回、商户账单和实际到账。付款界面返回成功后仍需等待服务端确认。复核重复通知不重复入账，退款处理中按原退款号核实。钱包若纳入已确认的发布范围，另验充值到账及按原充值单退回。逐步记录、公钥模式阻断和真机观察项见[微信商户与真机验收清单](feats/first-release/wechat-merchant-checklist.md)。
 
@@ -278,7 +278,7 @@ Invoke-RestMethod http://127.0.0.1:9190/state
 Invoke-RestMethod http://127.0.0.1:9190/events -Method Post -ContentType application/json -Body '{"type":"power","port":1,"power_deciwatts":2500}'
 ```
 
-控制接口只允许 loopback 监听。`power_deciwatts=2500` 表示 250 W；刷卡使用 `{"type":"card","port":1,"card":100001}`，移卡使用 `{"type":"remove-card","port":1}`。完整事件字段见 [Go 模拟器](../backend-go/internal/simulator/dc589/)，场景和参数见 `./bin/simulator --help`。
+控制接口只允许 loopback 监听。`power_deciwatts=2500` 表示 250 W；刷卡使用 `{"type":"card","port":1,"card":100001}`，移卡使用 `{"type":"remove-card","port":1}`。完整事件字段见 [Go 模拟器](../backend/internal/simulator/dc589/)，场景和参数见 `./bin/simulator --help`。
 
 充电心跳 15 秒，空闲心跳 60 秒，网关读超时为相应周期的三倍。模拟器每秒更新计量。当前使用通用五档参数，不支持特殊双口八档扩展、心跳分片合并和 OTA；完整协议规范仍保留这些内容。
 

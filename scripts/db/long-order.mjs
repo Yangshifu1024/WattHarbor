@@ -53,10 +53,10 @@ export async function testLongOrder(root, env, sql) {
   const processes = [];
   try {
     execFileSync('go', ['build', '-o', gatewayBin, './cmd/gateway'], {
-      cwd: join(root, 'backend-go'), env, stdio: 'inherit',
+      cwd: join(root, 'backend'), env, stdio: 'inherit',
     });
     execFileSync('go', ['build', '-o', centralBin, './cmd/central'], {
-      cwd: join(root, 'backend-go'), env, stdio: 'inherit',
+      cwd: join(root, 'backend'), env, stdio: 'inherit',
     });
     // 模拟装载耗时超过 30 秒的情形；Central 的预算时钟与心跳共用同一个锚点。
     const scanUnix = Math.floor(Date.now() / 1000) - 60;

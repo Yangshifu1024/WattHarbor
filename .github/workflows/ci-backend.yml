@@ -3,16 +3,14 @@ name: 后端持续集成
 on:
   pull_request:
     paths:
-      - 'backend-go/**'
-      - 'backend/migrations/**'
+      - 'backend/**'
       - 'Makefile'
       - 'scripts/**'
       - '.github/workflows/ci-backend.yml'
   push:
     branches: [main]
     paths:
-      - 'backend-go/**'
-      - 'backend/migrations/**'
+      - 'backend/**'
       - 'Makefile'
       - 'scripts/**'
       - '.github/workflows/ci-backend.yml'
@@ -36,8 +34,8 @@ jobs:
           node-version: '24'
       - uses: actions/setup-go@v5
         with:
-          go-version-file: backend-go/go.mod
-          cache-dependency-path: backend-go/go.sum
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
       - name: 规则、格式、静态分析与默认测试
         run: make check
       - name: 协议与 Central 契约测试

@@ -5,7 +5,7 @@
 CREATE TABLE `role_assignments` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '记录主键 ID',
   `user_id` bigint unsigned NOT NULL COMMENT '管理员账号 ID，引用 admin_user.id',
-  `role` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '角色编码，对齐 backend-go/roles 定义的内置 Role 枚举值',
+  `role` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '角色编码，对齐 backend/roles 定义的内置 Role 枚举值',
   `scopeable_type` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '可选作用范围实体类型',
   `scopeable_id` bigint unsigned DEFAULT NULL COMMENT '可选作用范围实体 ID',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',

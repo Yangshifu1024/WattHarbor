@@ -5,7 +5,7 @@ SHELL := /bin/sh
 TASKS := fmt lint test test-contract test-integration build build-all check-rules check clean dev-up dev-down
 
 SERVICES := gateway central simulator
-BACKEND_GO := backend-go
+BACKEND_GO := backend
 BIN_DIR := bin
 INTEGRATION_VARS := TEST_MYSQL_URL TEST_GATEWAY_MYSQL_URL TEST_WORKER_MYSQL_URL TEST_MYSQL_CA TEST_MYSQL_WRONG_HOST_URL TEST_MYSQL_WRONG_CA TEST_REDIS_URL
 

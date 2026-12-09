@@ -156,9 +156,10 @@ func (s Step) SQL(fsys fs.FS) (string, error) {
 	return up, nil
 }
 
-// DefaultMigrationsDir 从当前工作目录向上查找包含 backend/migrations 的路径；未找到时返回空串。
+// DefaultMigrationsDir 从当前工作目录向上查找包含 migrations 或 backend/migrations 的路径；未找到时返回空串。
 func DefaultMigrationsDir() string {
 	for _, candidate := range []string{
+		"migrations",
 		"backend/migrations",
 		"../backend/migrations",
 		"../../backend/migrations",

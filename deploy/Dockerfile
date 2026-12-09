@@ -1,6 +1,6 @@
 FROM golang:1.27-bookworm AS backend
-WORKDIR /src/backend-go
-RUN --mount=type=bind,source=backend-go,target=/src/backend-go \
+WORKDIR /src/backend
+RUN --mount=type=bind,source=backend,target=/src/backend \
     --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=secret,id=registry_ca \

@@ -109,7 +109,7 @@ const hasURLs = unified ? !!process.env.DATABASE_URL
 if (hasGo && hasURLs && process.env.MYSQL_CA_PATH) {
   console.error('re-applying migrations after restore');
   const migrated = spawnSync('go', ['run', './cmd/central', 'migrate', '--schema', unified ? 'unified' : 'all'], {
-    cwd: join(ROOT, 'backend-go'), stdio: 'inherit',
+    cwd: join(ROOT, 'backend'), stdio: 'inherit',
   });
   if (migrated.status !== 0) fail('migration replay failed after restore');
 } else {

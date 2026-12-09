@@ -1,7 +1,7 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    directory: /backend-go
+    directory: /backend
     schedule:
       interval: weekly
     groups:
@@ -57,7 +57,7 @@ updates:
         patterns: ["*"]
         group-by: dependency-name
     ignore:
-      # Go 版本须与 backend-go/go.mod 一起升级。
+      # Go 版本须与 backend/go.mod 一起升级。
       - dependency-name: rust
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
       # Node 大版本须与 GitHub Actions 中的 setup-node 一起升级。

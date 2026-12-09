@@ -40,7 +40,7 @@ WattHarbor 原 Rust 后端共 223 个 `.rs` 文件、约 54,917 行源码，由�
 在部署拓扑上保持 `gateway` 与 `central` 两进程分离（及独立 `simulator` 工具），复用现行 [开发 Compose](../../../deploy/compose.dev.yaml) 与 [生产 Compose](../../../deploy/compose.prod.yaml)；在 Go 代码组织上对原 Central 进行彻底的三域解耦，避免业务面继续耦合：
 
 ```text
-backend-go/
+backend/
   cmd/
     central/                 # serve / migrate / dev-seed 入口
     gateway/                 # gnet(:9100) + Laravel Go 内网 HTTP(:8082) + Outbox/停止重试

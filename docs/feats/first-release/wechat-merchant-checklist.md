@@ -19,17 +19,17 @@
 
 | 议题条目 | 实现 | 不接触真实商户的检查 | 仍不能代替 |
 | --- | --- | --- | --- |
-| 平台证书验签与 AEAD 解密 | [微信支付渠道](../../../backend-go/internal/core/paymentchannel/wechat.go) 下载平台证书，用证书序列号验响应和回调，再用 APIv3 密钥做 `AEAD_AES_256_GCM` 解密。算法不符、认证标签失败或证书不在有效期都拒绝。 | 隔离夹具 [wechat_refund.py](../../../backend-go/internal/core/paymentchannel/testdata/wechat_refund.py) 在本机生成临时密钥。相关单测覆盖有效通知，以及商户、应用、状态、币种、认证标签和未签名通知被拒绝。 | 真实商户证书、真实回调 URL 和商户平台账单。 |
-| 到账金额与身份 | 解密后要求交易成功、JSAPI、商户号、应用 ID 和人民币一致。入账时 [支付仓储](../../../backend-go/internal/core/payments/repo.go) 要求通知金额等于原支付单 `total_cents`，充电还核对付款人与意图金额。不一致记冲突，不入账。重复通知沿用同一交易摘要，只入账一次。 | 夹具拒绝错误币种。金额与原单不一致的拒绝在到账事务里，模拟确认与微信回调走同一函数。 | 商户账单金额、实际结算金额与业务单的人工勾对。 |
-| 退款查单 | 按原退款号查询 `v3/refund/domestic/refunds/{退款号}`。明确缺单才返回空；有签名头则先验签。响应币种须为人民币。入账前 [退款仓储](../../../backend-go/internal/core/refunds/refunds.go) 要求回执中的退款号、交易号、订单金额和退款金额与领取时一致。`PROCESSING` 不是成功。当前不消费退款回调，`WECHAT_REFUND_NOTIFY_URL` 仍是预留配置。 | 同一夹具覆盖缺单、创建后查询、成功查询，以及篡改、未签名、过期签名、重复签名头、含义不清和币种错误。 | 商户平台上的退款单与用户实际到账。 |
-| 结束后的预付差额 | [计费投递](../../../backend-go/internal/core/charging/billing.go) 在微信预付大于实收且没有等额在途退款时，登记待退款并投递退款需求。退款号按充电订单固定，重试复用原号。 | [全链路场景](../../operations.md#全链路场景验收) 的模拟支付覆盖主动停机差额和拒绝起充全额退款。 | 真实微信原路退回。 |
+| 平台证书验签与 AEAD 解密 | [微信支付渠道](../../../backend/internal/core/paymentchannel/wechat.go) 下载平台证书，用证书序列号验响应和回调，再用 APIv3 密钥做 `AEAD_AES_256_GCM` 解密。算法不符、认证标签失败或证书不在有效期都拒绝。 | 隔离夹具 [wechat_refund.py](../../../backend/internal/core/paymentchannel/testdata/wechat_refund.py) 在本机生成临时密钥。相关单测覆盖有效通知，以及商户、应用、状态、币种、认证标签和未签名通知被拒绝。 | 真实商户证书、真实回调 URL 和商户平台账单。 |
+| 到账金额与身份 | 解密后要求交易成功、JSAPI、商户号、应用 ID 和人民币一致。入账时 [支付仓储](../../../backend/internal/core/payments/repo.go) 要求通知金额等于原支付单 `total_cents`，充电还核对付款人与意图金额。不一致记冲突，不入账。重复通知沿用同一交易摘要，只入账一次。 | 夹具拒绝错误币种。金额与原单不一致的拒绝在到账事务里，模拟确认与微信回调走同一函数。 | 商户账单金额、实际结算金额与业务单的人工勾对。 |
+| 退款查单 | 按原退款号查询 `v3/refund/domestic/refunds/{退款号}`。明确缺单才返回空；有签名头则先验签。响应币种须为人民币。入账前 [退款仓储](../../../backend/internal/core/refunds/refunds.go) 要求回执中的退款号、交易号、订单金额和退款金额与领取时一致。`PROCESSING` 不是成功。当前不消费退款回调，`WECHAT_REFUND_NOTIFY_URL` 仍是预留配置。 | 同一夹具覆盖缺单、创建后查询、成功查询，以及篡改、未签名、过期签名、重复签名头、含义不清和币种错误。 | 商户平台上的退款单与用户实际到账。 |
+| 结束后的预付差额 | [计费投递](../../../backend/internal/core/charging/billing.go) 在微信预付大于实收且没有等额在途退款时，登记待退款并投递退款需求。退款号按充电订单固定，重试复用原号。 | [全链路场景](../../operations.md#全链路场景验收) 的模拟支付覆盖主动停机差额和拒绝起充全额退款。 | 真实微信原路退回。 |
 | 支付过期后的迟到回调 | 扫码充电意图 5 分钟到期，预下单把同一时刻作为微信 `time_expire`。回调处理时若意图已不是待支付，或付款成功时间、处理时刻晚于到期时间，则不创建充电订单，把意图标为需退款，并按原金额登记待退款。 | 该分支与正常到账在同一事务函数中。没有单独的微信迟到报文夹具。 | 真机在到期边界完成的真实付款。不能靠伪造签名或手工写入未验签报文宣称通过。 |
-| 双人复核退款 | [人工退款](../../../backend-go/internal/core/refunds/management.go) 先以人工审核挂起。两名不同、且都具备 `order.refund.review` 的管理员依次同意后，才改为自动执行。同一人不能做第二次同意。同意前仍核对剩余可退金额。 | 规则在事务内。仓库没有代替两名真实管理员的验收记录。 | 两名管理员在目标环境各操作一次，并核对渠道只在第二次同意之后才出现退款单。 |
+| 双人复核退款 | [人工退款](../../../backend/internal/core/refunds/management.go) 先以人工审核挂起。两名不同、且都具备 `order.refund.review` 的管理员依次同意后，才改为自动执行。同一人不能做第二次同意。同意前仍核对剩余可退金额。 | 规则在事务内。仓库没有代替两名真实管理员的验收记录。 | 两名管理员在目标环境各操作一次，并核对渠道只在第二次同意之后才出现退款单。 |
 
-复跑支付渠道与退款单测（在 `backend-go/` 目录；只监听回环地址，不访问真实微信支付）：
+复跑支付渠道与退款单测（在 `backend/` 目录；只监听回环地址，不访问真实微信支付）：
 
 ```sh
-cd backend-go && go test -race ./internal/core/paymentchannel ./internal/core/payments ./internal/core/refunds
+cd backend && go test -race ./internal/core/paymentchannel ./internal/core/payments ./internal/core/refunds
 ```
 
 `make check` 运行全部默认单元测试；`node scripts/db/test-integration.mjs` 使用隔离 MySQL 与 Redis 执行集成用例，仍然不连接真实商户。

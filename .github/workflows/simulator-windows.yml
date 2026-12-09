@@ -3,9 +3,9 @@ name: Windows 模拟器验收
 on:
   pull_request:
     paths:
-      - "backend-go/cmd/simulator/**"
-      - "backend-go/internal/protocol/dc589/**"
-      - "backend-go/internal/simulator/**"
+      - "backend/cmd/simulator/**"
+      - "backend/internal/protocol/dc589/**"
+      - "backend/internal/simulator/**"
       - "scripts/dev/simulator.mjs"
       - "scripts/dev/test-simulator-windows.py"
       - "Makefile"
@@ -13,9 +13,9 @@ on:
   push:
     branches: [main]
     paths:
-      - "backend-go/cmd/simulator/**"
-      - "backend-go/internal/protocol/dc589/**"
-      - "backend-go/internal/simulator/**"
+      - "backend/cmd/simulator/**"
+      - "backend/internal/protocol/dc589/**"
+      - "backend/internal/simulator/**"
       - "scripts/dev/simulator.mjs"
       - "scripts/dev/test-simulator-windows.py"
       - "Makefile"
@@ -38,15 +38,15 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-go@v5
         with:
-          go-version-file: backend-go/go.mod
-          cache-dependency-path: backend-go/go.sum
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
       - name: 测试 DC589 命令、TCP 和状态恢复
         run: go test -v ./internal/protocol/dc589 ./internal/simulator/...
-        working-directory: backend-go
+        working-directory: backend
       - name: 生成 Windows 程序
         run: |
           New-Item -ItemType Directory -Force -Path bin | Out-Null
-          cd backend-go
+          cd backend
           go build -o ../bin/simulator.exe ./cmd/simulator
           cd ..
           ./bin/simulator.exe --version
