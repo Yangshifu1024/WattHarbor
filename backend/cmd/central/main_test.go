@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -73,5 +74,40 @@ func TestParseProvisionRuntimeRejectsArgs(t *testing.T) {
 	}
 	if opts.MySQLSocket != "/var/run/mysqld/mysqld.sock" || opts.RootPassword != "root-pw" || opts.AppPassword != "app-pw" {
 		t.Fatalf("provision-runtime 环境变量读取异常: %+v", opts)
+	}
+}
+
+func TestNewCLIAppAndRunDispatch(t *testing.T) {
+	app, err := newCLIApp()
+	if err != nil {
+		t.Fatalf("newCLIApp 构造失败（可能存在保留命令名冲突）: %v", err)
+	}
+	if err := app.Close(); err != nil {
+		t.Fatalf("关闭 CLI App 失败: %v", err)
+	}
+
+	for _, args := range [][]string{
+		nil,
+		{"--version"},
+		{"version"},
+		{"--help"},
+	} {
+		if err := run(args); err != nil {
+			t.Fatalf("run(%v) 意外失败: %v", args, err)
+		}
+	}
+
+	t.Setenv("DATABASE_URL", "")
+	if err := run([]string{"migrate"}); err == nil || !strings.Contains(err.Error(), "缺少环境变量 DATABASE_URL") {
+		t.Fatalf("期望 migrate 命中缺少 DATABASE_URL 校验，实际: %v", err)
+	}
+	if err := run([]string{"migrate", "--extra"}); err == nil {
+		t.Fatal("期望 migrate 拒绝额外参数")
+	}
+	if err := run([]string{"migrate:status"}); err == nil || !strings.Contains(err.Error(), "缺少环境变量 DATABASE_URL") {
+		t.Fatalf("期望 migrate:status 命中缺少 DATABASE_URL 校验，实际: %v", err)
+	}
+	if err := run([]string{"dev-seed"}); err == nil || !strings.Contains(err.Error(), "缺少 DATABASE_URL") {
+		t.Fatalf("期望 dev-seed 经 newCLIApp 分发并命中缺少 DATABASE_URL 校验，实际: %v", err)
 	}
 }

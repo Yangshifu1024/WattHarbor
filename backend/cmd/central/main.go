@@ -39,9 +39,6 @@ func newCLIApp() (*laravel.App, error) {
 			"LOG_CHANNEL": "stderr",
 		}),
 		Commands: []laravel.Command{
-			&serveCommand{},
-			&migrateCommand{},
-			&migrateStatusCommand{},
 			&provisionRuntimeCommand{},
 			&devSeedCommand{},
 			&devPrepareCommand{},
@@ -62,6 +59,37 @@ func run(args []string) error {
 	case "--help", "-h", "help":
 		printUsage()
 		return nil
+	case "serve":
+		cfg, err := parseServeConfig(args[1:])
+		if err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		return central.Run(context.Background(), cfg)
+	case "migrate":
+		if len(args) > 1 {
+			return fmt.Errorf("用法: central migrate（不接受额外参数）")
+		}
+		return migrations.Run(context.Background())
+	case "migrate:status":
+		if len(args) > 1 {
+			return fmt.Errorf("用法: central migrate:status（不接受额外参数）")
+		}
+		statuses, err := migrations.Status(context.Background())
+		if err != nil {
+			return err
+		}
+		c := console.New(os.Stdin, os.Stdout, os.Stderr)
+		for _, st := range statuses {
+			state := "pending"
+			if st.Batch > 0 {
+				state = fmt.Sprintf("ran (batch %d)", st.Batch)
+			}
+			c.Infof("%s\t%s", st.Name, state)
+		}
+		return nil
 	}
 
 	app, err := newCLIApp()
@@ -77,67 +105,6 @@ func run(args []string) error {
 			return fmt.Errorf("命令退出码 %d", exitErr.Code)
 		}
 		return err
-	}
-	return nil
-}
-
-type serveCommand struct {
-	cfg               central.Config
-	rawAutoStopUnix   string
-	parseClockApplied bool
-}
-
-func (*serveCommand) Name() string { return "serve" }
-func (*serveCommand) Description() string {
-	return "启动 Central 公开与内网双 HTTP 服务及后台任务"
-}
-func (*serveCommand) LongRunning() bool { return true }
-func (cmd *serveCommand) Flags(fs *flag.FlagSet) {
-	cmd.cfg = central.ConfigFromEnv(version)
-	bindServeFlags(fs, &cmd.cfg)
-	cmd.rawAutoStopUnix = os.Getenv("TEST_LONG_ORDER_SCAN_UNIX")
-	cmd.parseClockApplied = true
-}
-
-func (cmd *serveCommand) Run(ctx context.Context, _ *console.Console) error {
-	if cmd.rawAutoStopUnix != "" {
-		ts, err := strconv.ParseInt(cmd.rawAutoStopUnix, 10, 64)
-		if err != nil {
-			return fmt.Errorf("TEST_LONG_ORDER_SCAN_UNIX 无效: %w", err)
-		}
-		fixedAt := time.Unix(ts, 0).UTC()
-		cmd.cfg.AutoStopClock = func() time.Time { return fixedAt }
-	}
-	return central.Run(ctx, cmd.cfg)
-}
-
-type migrateCommand struct{}
-
-func (*migrateCommand) Name() string { return "migrate" }
-func (*migrateCommand) Description() string {
-	return "基于 go.laravel.com/schema 非交互执行 wattharbor 迁移"
-}
-func (*migrateCommand) Run(ctx context.Context, _ *console.Console) error {
-	return migrations.Run(ctx)
-}
-
-type migrateStatusCommand struct{}
-
-func (*migrateStatusCommand) Name() string { return "migrate:status" }
-func (*migrateStatusCommand) Description() string {
-	return "查看 wattharbor 各 Schema 迁移版本状态"
-}
-func (*migrateStatusCommand) Run(ctx context.Context, c *console.Console) error {
-	statuses, err := migrations.Status(ctx)
-	if err != nil {
-		return err
-	}
-	for _, st := range statuses {
-		state := "pending"
-		if st.Batch > 0 {
-			state = fmt.Sprintf("ran (batch %d)", st.Batch)
-		}
-		c.Infof("%s\t%s", st.Name, state)
 	}
 	return nil
 }
