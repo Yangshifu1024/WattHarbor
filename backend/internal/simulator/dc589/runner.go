@@ -786,6 +786,7 @@ func (inst *Instance) connect(ctx context.Context, b *board, gateway string, inp
 				reply, changed := b.charging.Start(frame, now, at)
 				if changed {
 					b.logEvent(fmt.Sprintf("端口 %d 已启动充电", reply.Data[1]))
+					inst.setSnapshot(b.snapshot(true, period, now))
 				}
 				if err := b.sendFrame(conn, reply, fmt.Sprintf("port=%d code=%d", reply.Data[1], reply.Data[0])); err != nil {
 					return err
@@ -794,12 +795,14 @@ func (inst *Instance) connect(ctx context.Context, b *board, gateway string, inp
 				stateChanged = true
 
 			case frame.Command == dc589.CmdStopCharge:
-				reply, changed, err := b.charging.Stop(frame, time.Now())
+				now := time.Now()
+				reply, changed, err := b.charging.Stop(frame, now)
 				if err != nil {
 					return err
 				}
 				if changed {
 					b.logEvent(fmt.Sprintf("端口 %d 已停机", reply.Data[1]))
+					inst.setSnapshot(b.snapshot(true, period, now))
 				}
 				if err := b.sendFrame(conn, reply, fmt.Sprintf("port=%d code=%d", reply.Data[1], reply.Data[0])); err != nil {
 					return err
@@ -928,6 +931,9 @@ func (inst *Instance) connect(ctx context.Context, b *board, gateway string, inp
 				return err
 			}
 			portsChanged = ch
+			if ch {
+				inst.setSnapshot(b.snapshot(true, period, now))
+			}
 			bands, err := b.charging.UpdateBands(now)
 			if err != nil {
 				return err

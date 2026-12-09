@@ -168,7 +168,7 @@ func TestFaultScenarioQueuesReportsAndReplaysOnReconnect(t *testing.T) {
 		t.Fatalf("故障结束原因码应为 3: got %d", end.Data[40])
 	}
 
-	snap := inst.Snapshot()
+	snap := mustControl(t, inst, ControlEvent{Type: "state"})
 	if len(snap.Charging) != 0 || snap.PendingEnds != 1 || snap.PendingFaults != 1 {
 		t.Fatalf("故障停充待确认计数异常: %+v", snap)
 	}
