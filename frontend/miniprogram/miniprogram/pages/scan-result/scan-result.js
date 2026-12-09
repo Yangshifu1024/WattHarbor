@@ -4,9 +4,15 @@ const { normalizeCode, portView, deviceView } = require('../../utils/scan');
 const { paymentParams, newRequestId } = require('../../utils/payment');
 
 const centsText = (cents) => '¥' + (Math.trunc(cents) / 100).toFixed(2);
+const ALL_MODES = [
+  { key: 'amount', label: '按金额' },
+  { key: 'duration', label: '按时长' },
+  { key: 'energy', label: '按电量' },
+];
 
 function derivedView(data) {
   const freePortCount = (data.ports || []).filter((p) => p.selectable).length;
+  const availableModes = ALL_MODES.filter((mode) => (data.offers || []).some((o) => o.mode === mode.key));
   const hasVisibleOffers = (data.offers || []).some((o) => o.mode === data.offerMode);
   const canChoose = !!(data.selected && data.selected.selectable);
   const payableText = (data.quote && data.quote.payableText) || (data.selectedOffer && data.selectedOffer.priceText) || '';
@@ -19,14 +25,14 @@ function derivedView(data) {
         : !data.selectedOffer
           ? '请选择套餐'
           : '预付 ' + payableText + ' 并充电';
-  return { freePortCount, hasVisibleOffers, submitLabel };
+  return { freePortCount, availableModes, hasVisibleOffers, submitLabel };
 }
 
 Page({
   data: {
     stationName: '', number: '', singlePort: false, deviceId: '', deviceStatus: '',
     deviceStatusLabel: '', deviceNotice: '', ports: [], selected: null, offers: [],
-    selectedOffer: null, offerMode: 'amount', loading: false, error: '', paying: false,
+    selectedOffer: null, offerMode: 'amount', availableModes: [], loading: false, error: '', paying: false,
     paymentNotice: '', paymentNo: '', startAttempted: false, canRetryPayment: false,
     feeText: '', display: {}, stopWhenFull: false, coupons: [], couponGrantId: 0,
     quote: null, quoteError: '', freePortCount: 0, hasVisibleOffers: false, submitLabel: '请选择端口',

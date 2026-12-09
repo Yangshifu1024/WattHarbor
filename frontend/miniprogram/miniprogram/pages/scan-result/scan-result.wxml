@@ -29,25 +29,15 @@
       <notice-card wx:if="{{!ports.length}}">该设备暂无端口信息</notice-card>
       <view class="section-subtitle spaced">充电套餐</view>
       <block wx:if="{{selected && selected.selectable}}">
-        <view class="metal-modes">
+        <view wx:if="{{availableModes.length}}" class="metal-modes">
           <button
-            class="{{offerMode === 'amount' ? 'mode-current' : ''}}"
+            wx:for="{{availableModes}}"
+            wx:key="key"
+            class="{{offerMode === item.key ? 'mode-current' : ''}}"
             disabled="{{loading || paying || startAttempted}}"
-            data-mode="amount"
+            data-mode="{{item.key}}"
             bindtap="selectMode"
-          >按金额</button>
-          <button
-            class="{{offerMode === 'duration' ? 'mode-current' : ''}}"
-            disabled="{{loading || paying || startAttempted}}"
-            data-mode="duration"
-            bindtap="selectMode"
-          >按时长</button>
-          <button
-            class="{{offerMode === 'energy' ? 'mode-current' : ''}}"
-            disabled="{{loading || paying || startAttempted}}"
-            data-mode="energy"
-            bindtap="selectMode"
-          >按电量</button>
+          >{{item.label}}</button>
         </view>
         <view class="metal-offers">
           <block wx:for="{{offers}}" wx:key="id">
@@ -64,7 +54,7 @@
             </button>
           </block>
         </view>
-        <notice-card wx:if="{{!loading && !hasVisibleOffers}}">暂无可用套餐，请切换其他模式</notice-card>
+        <notice-card wx:if="{{!loading && !hasVisibleOffers}}">{{availableModes.length > 1 ? '暂无可用套餐，请切换其他模式' : '暂无可用充电套餐'}}</notice-card>
         <view wx:if="{{selectedOffer}}" class="muted spaced-small">
           {{selectedOffer.ruleText}}
           <view wx:if="{{display.fee_split_inline}}">

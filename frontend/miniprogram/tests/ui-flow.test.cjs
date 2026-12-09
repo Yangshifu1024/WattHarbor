@@ -30,6 +30,7 @@ const mode = value => ({ currentTarget: { dataset: { mode: value } } });
 
 test('mode changes clear old selections and reject offers from another mode', async () => {
  const p = await scanned();
+ assert.deepEqual(Array.from(p.data.availableModes, (m) => m.key), ['amount', 'duration', 'energy']);
  assert.equal(p.data.offerMode, 'amount');
  p.selectOffer(choose(1)); assert.equal(p.data.selectedOffer.id, 1);
  p.selectMode(mode('duration')); assert.equal(p.data.selectedOffer, null);
@@ -40,6 +41,7 @@ test('mode changes clear old selections and reject offers from another mode', as
 });
 test('empty mode cannot pay and mode switching cannot mutate a started operation', async () => {
  const p = await scanned([offers[1]]);
+ assert.deepEqual(Array.from(p.data.availableModes, (m) => m.key), ['duration']);
  assert.equal(p.data.offerMode, 'duration');
  p.selectMode(mode('amount')); await p.pay();
  assert.match(p.data.error, /选择充电方案/);
@@ -57,6 +59,7 @@ test('selecting another port invalidates prior package and chooses an available 
  other.onLoad({ code: 'DEV001' }); other.setData({ deviceId: 'DEV001', selected: port, selectedOffer: offers[0], ports: p.data.ports });
  await other.selectPort(choose('DEV001:4'));
  assert.equal(other.data.selectedOffer, null); assert.equal(other.data.offerMode, 'energy');
+ assert.deepEqual(Array.from(other.data.availableModes, (m) => m.key), ['energy']);
 });
 test('station device selection reaches scan resolver only for an online device', async () => {
  const app = { request: async () => ({ name: '站点', devices: [{ device_id: 'DEV001', online: true }, { device_id: 'DEV002', online: false }, { device_id: 'DEV003', runtime_available: false }] }) };

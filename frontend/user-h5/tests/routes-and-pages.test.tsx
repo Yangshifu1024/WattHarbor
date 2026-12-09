@@ -101,7 +101,61 @@ describe('H5 路由与核心页面交互', () => {
 
     renderAt('/?q=DEV00001%3A1');
     expect(await screen.findByText('充电设备')).toBeInTheDocument();
-    expect(await screen.findByText('按时长')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '按时长' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '按金额' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '按电量' })).not.toBeInTheDocument();
+  });
+
+  it('扫码结果页模式栏仅展示已配置套餐的模式并支持切换', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.endsWith('/user/scan/resolve')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              kind: 'port',
+              device_id: 'DEV00001',
+              device_status: 'enabled',
+              port: {
+                port_id: 'DEV00001:1',
+                device_id: 'DEV00001',
+                port_no: 1,
+                port_status: 'idle',
+                device_status: 'enabled',
+                online: true,
+                available: true,
+              },
+            },
+          });
+        }
+        if (url.endsWith('/user/scan/offers')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              port_id: 'DEV00001:1',
+              items: [
+                { id: 1, name: '2 元充电', mode: 'amount', price_cents: 200, max_minutes: 480 },
+                { id: 3, name: '1 度电量', mode: 'energy', price_cents: 150, energy_wh: 1000 },
+              ],
+            },
+          });
+        }
+        return jsonResponse(200, { code: 0, data: { items: [] } });
+      }),
+    );
+
+    renderAt('/scan-result?code=DEV00001%3A1');
+    expect(await screen.findByRole('button', { name: '按金额' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '按电量' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '按时长' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /2 元充电/ })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '按电量' }));
+    expect(await screen.findByRole('button', { name: /1 度电量/ })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /1 度电量/ }));
+    expect(screen.getByRole('button', { name: '预付 ¥1.50 并充电' })).toBeEnabled();
   });
 
   it('旧 /pages/announcement/list 路径重定向到公告页', async () => {

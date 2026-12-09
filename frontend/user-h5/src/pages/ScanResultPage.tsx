@@ -392,6 +392,7 @@ export function ScanResultPage() {
 
   const locked = paying || startAttempted;
   const canChoose = selected?.selectable;
+  const availableModes = modes.filter((mode) => offers.some((offer) => offer.mode === mode.key));
   const visibleOffers = offers.filter((offer) => offer.mode === offerMode);
   const payableText = quote?.payableText || selectedOffer?.priceText;
   const submitLabel = canRetryPayment
@@ -450,19 +451,21 @@ export function ScanResultPage() {
             <div className="section-subtitle spaced">充电套餐</div>
             {canChoose ? (
               <>
-                <div className="metal-modes">
-                  {modes.map((mode) => (
-                    <button
-                      type="button"
-                      className={offerMode === mode.key ? 'mode-current' : ''}
-                      key={mode.key}
-                      disabled={loading || locked}
-                      onClick={() => selectMode(mode.key)}
-                    >
-                      {mode.label}
-                    </button>
-                  ))}
-                </div>
+                {availableModes.length > 0 && (
+                  <div className="metal-modes">
+                    {availableModes.map((mode) => (
+                      <button
+                        type="button"
+                        className={offerMode === mode.key ? 'mode-current' : ''}
+                        key={mode.key}
+                        disabled={loading || locked}
+                        onClick={() => selectMode(mode.key)}
+                      >
+                        {mode.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <div className="metal-offers">
                   {visibleOffers.map((offer) => (
                     <button
@@ -484,7 +487,9 @@ export function ScanResultPage() {
                     </button>
                   ))}
                 </div>
-                {!loading && !visibleOffers.length && <Notice>暂无可用套餐，请切换其他模式</Notice>}
+                {!loading && !visibleOffers.length && (
+                  <Notice>{availableModes.length > 1 ? '暂无可用套餐，请切换其他模式' : '暂无可用充电套餐'}</Notice>
+                )}
                 {selectedOffer && (
                   <div className="muted spaced-small">
                     {selectedOffer.ruleText}
