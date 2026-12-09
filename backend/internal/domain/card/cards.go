@@ -1,4 +1,4 @@
-// Package card 提供在线卡的用户/后台绑定与状态变更查询。
+// Package card 提供在线卡的用户/后台绑定与状态变更、余额查询、设备刷卡起充与加时，以及 Gateway 卡事件队列同步。
 package card
 
 import (

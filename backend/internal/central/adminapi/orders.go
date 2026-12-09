@@ -15,6 +15,7 @@ import (
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/httpx"
 )
 
 func (s *Service) handleOrdersList(r *web.Request) *web.Response {
@@ -24,18 +25,18 @@ func (s *Service) handleOrdersList(r *web.Request) *web.Response {
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	filters, badMsg := parseAdminOrderFilters(raw)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	items, total, err := charging.ListAdminOrders(r.Context(), s.db, s.gateway, page, filters)
 	if err != nil {
 		slog.Warn("后台订单查询未完成", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":     items,
 		"total":     total,
 		"page":      page.Number,
@@ -110,9 +111,9 @@ func (s *Service) handleOrderDetail(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	orderID, ok := pathPositiveUint64(r, "id")
+	orderID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	var applicant *uint64
 	if profile.Permits(string(rbac.PermOrderRefundCreate)) {
@@ -123,22 +124,22 @@ func (s *Service) handleOrderDetail(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAdminOrderStorageErr(r, err)
 	}
-	return respondOK(r, item)
+	return httpx.OK(r, item)
 }
 
 func (s *Service) handleOrderTimeline(r *web.Request) *web.Response {
 	if _, err := s.requirePermission(r, rbac.PermOrderRead); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	orderID, ok := pathPositiveUint64(r, "id")
+	orderID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	events, err := charging.GetAdminOrderTimeline(r.Context(), s.db, orderID)
 	if err != nil {
 		return respondAdminOrderStorageErr(r, err)
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"order_id": orderID,
 		"timeline": events,
 	})
@@ -148,26 +149,26 @@ func (s *Service) handleOrderProcess(r *web.Request) *web.Response {
 	if _, err := s.requirePermission(r, rbac.PermOrderRead); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	orderID, ok := pathPositiveUint64(r, "id")
+	orderID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	afterID, limit, badMsg := parseAdminProcessQuery(r.Request.URL.RawQuery)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	if s.gateway == nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "充电过程暂时无法读取，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "充电过程暂时无法读取，请稍后重试")
 	}
 	proc, err := charging.GetAdminOrderProcess(r.Context(), s.db, s.gateway, orderID, afterID, limit)
 	if errors.Is(err, sql.ErrNoRows) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
 	if err != nil {
 		slog.Warn("读取 Gateway 订单过程失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "充电过程暂时无法读取，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "充电过程暂时无法读取，请稍后重试")
 	}
-	return respondOK(r, proc)
+	return httpx.OK(r, proc)
 }
 
 func parseAdminProcessQuery(raw string) (uint64, uint16, string) {
@@ -206,8 +207,8 @@ func parseAdminProcessQuery(raw string) (uint64, uint16, string) {
 
 func respondAdminOrderStorageErr(r *web.Request, err error) *web.Response {
 	if errors.Is(err, sql.ErrNoRows) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
 	slog.Warn("后台订单查询未完成", "error", err)
-	return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 }

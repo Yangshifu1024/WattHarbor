@@ -60,7 +60,7 @@ func TestBatch35ExportRoutesAndFileDownload(t *testing.T) {
 				route.Match([]string{http.MethodGet, http.MethodHead}, "/_test/export-download", func(r *web.Request) *web.Response {
 					f, openErr := os.Open(tmpPath)
 					if openErr != nil {
-						return respondWithCode(r, http.StatusInternalServerError, 5003, openErr.Error())
+						return httpx.Error(r, http.StatusInternalServerError, 5003, openErr.Error())
 					}
 					lastOpened = f
 					return serveExportArtifact(r, &export.OpenedArtifact{

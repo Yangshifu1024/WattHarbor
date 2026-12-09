@@ -1,5 +1,6 @@
-// Package cardswipe 实现在线卡余额查询、设备刷卡起充与加时事务，以及 Gateway 卡事件队列同步。
-package cardswipe
+// 本文件实现在线卡余额查询、设备刷卡起充与加时事务，以及 Gateway 卡事件队列同步。
+
+package card
 
 import (
 	"context"
@@ -18,7 +19,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"wattharbor/internal/domain/card"
 	"wattharbor/internal/domain/device"
 	"wattharbor/internal/domain/payment"
 	"wattharbor/internal/domain/pricing"
@@ -172,7 +172,7 @@ func replaySwipe(ctx context.Context, db *sql.DB, input Swipe) (*Operation, erro
 }
 
 func applySwipeTx(ctx context.Context, db *sql.DB, input Swipe, port device.DiscoveryPort, stationID uint64, quote *pricing.CardQuote) (*Operation, error) {
-	if !card.ValidCardNumber(input.CardNo) {
+	if !ValidCardNumber(input.CardNo) {
 		return nil, DeclinedError{Message: declinedMsg}
 	}
 	if num, err := strconv.ParseUint(input.CardNo, 10, 32); err != nil || num == 0 {

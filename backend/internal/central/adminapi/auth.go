@@ -10,6 +10,7 @@ import (
 
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/token"
+	"wattharbor/internal/platform/httpx"
 )
 
 type accessReply struct {
@@ -30,9 +31,9 @@ func (s *Service) handleLogin(r *web.Request) *web.Response {
 	if err := s.sessionRepo.CheckRate(r.Context(), ip); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	req, ok := decodeJSON[loginRequest](r)
+	req, ok := httpx.DecodeJSON[loginRequest](r, 0)
 	if !ok || !fitsRunes(req.Username, 64) || !fitsRunes(req.Password, 72) {
-		return respondBadRequest(r, "请输入用户名和密码")
+		return httpx.Invalid(r, "请输入用户名和密码")
 	}
 	loginRes, err := identity.LoginAdmin(r.Context(), s.db, s.passwords, req.Username, req.Password, ip)
 	if err != nil {
@@ -43,7 +44,7 @@ func (s *Service) handleLogin(r *web.Request) *web.Response {
 		if err != nil {
 			return respondAuthFailure(r, err)
 		}
-		return respondOK(r, map[string]any{
+		return httpx.OK(r, map[string]any{
 			"mfa_required":  true,
 			"mfa_challenge": challenge,
 		})
@@ -52,7 +53,7 @@ func (s *Service) handleLogin(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 type mfaRequest struct {
@@ -65,9 +66,9 @@ func (s *Service) handleVerifyMFA(r *web.Request) *web.Response {
 	if err := s.sessionRepo.CheckRate(r.Context(), ip); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	req, ok := decodeJSON[mfaRequest](r)
+	req, ok := httpx.DecodeJSON[mfaRequest](r, 0)
 	if !ok || !fitsRunes(req.MFAChallenge, 128) || !fitsRunes(req.Code, 16) {
-		return respondBadRequest(r, "请输入验证码")
+		return httpx.Invalid(r, "请输入验证码")
 	}
 	ch, err := s.sessionRepo.ResolveMFA(r.Context(), req.MFAChallenge)
 	if err != nil {
@@ -84,7 +85,7 @@ func (s *Service) handleVerifyMFA(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 type refreshRequest struct {
@@ -96,9 +97,9 @@ func (s *Service) handleRefresh(r *web.Request) *web.Response {
 	if err := s.sessionRepo.CheckRate(r.Context(), ip); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	req, ok := decodeJSON[refreshRequest](r)
+	req, ok := httpx.DecodeJSON[refreshRequest](r, 0)
 	if !ok || !fitsRunes(req.RefreshToken, 256) {
-		return respondBadRequest(r, "invalid refresh token")
+		return httpx.Invalid(r, "invalid refresh token")
 	}
 	rotated, err := s.sessionRepo.Rotate(r.Context(), req.RefreshToken)
 	if err != nil {
@@ -113,7 +114,7 @@ func (s *Service) handleRefresh(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 func (s *Service) handleMe(r *web.Request) *web.Response {
@@ -121,7 +122,7 @@ func (s *Service) handleMe(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	return respondOK(r, profile)
+	return httpx.OK(r, profile)
 }
 
 func (s *Service) handleLogout(r *web.Request) *web.Response {
@@ -132,7 +133,7 @@ func (s *Service) handleLogout(r *web.Request) *web.Response {
 	if err := s.sessionRepo.Remove(r.Context(), sid); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	return respondOK(r, map[string]bool{"revoked": true})
+	return httpx.OK(r, map[string]bool{"revoked": true})
 }
 
 type changePasswordRequest struct {
@@ -145,24 +146,24 @@ func (s *Service) handleChangePassword(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	req, ok := decodeJSON[changePasswordRequest](r)
+	req, ok := httpx.DecodeJSON[changePasswordRequest](r, 0)
 	if !ok ||
 		!fitsRunes(req.OldPassword, 72) ||
 		utf8.RuneCountInString(req.NewPassword) < 12 ||
 		len(req.NewPassword) < 12 || len(req.NewPassword) > 72 ||
 		req.OldPassword == req.NewPassword {
-		return respondBadRequest(r, "新密码须与旧密码不同且长度为 12–72 字节")
+		return httpx.Invalid(r, "新密码须与旧密码不同且长度为 12–72 字节")
 	}
 	ip := s.clientIP(r)
 	err = identity.ChangeAdminPassword(r.Context(), s.db, s.passwords, profile, req.OldPassword, req.NewPassword, ip)
 	if err == nil {
-		return respondOK(r, map[string]bool{
+		return httpx.OK(r, map[string]bool{
 			"changed":          true,
 			"sessions_revoked": true,
 		})
 	}
 	if detail := changePasswordFailureDetail(err); detail != nil {
-		return respondWithCode(r, detail.status, detail.code, detail.message)
+		return httpx.Error(r, detail.status, detail.code, detail.message)
 	}
 	return respondAuthFailure(r, err)
 }

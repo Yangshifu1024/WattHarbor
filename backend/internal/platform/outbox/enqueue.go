@@ -1,5 +1,6 @@
-// Package eventoutbox 提供在业务事务中写入 Central `event_outbox` 的辅助方法。
-package eventoutbox
+// 本文件提供在业务事务中写入 Central `event_outbox` 的辅助方法；发布由同包 Run/PublishBatch 负责。
+
+package outbox
 
 import (
 	"context"

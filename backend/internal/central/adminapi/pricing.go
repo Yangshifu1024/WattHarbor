@@ -22,6 +22,7 @@ import (
 	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/mysql"
 )
 
@@ -156,7 +157,7 @@ func (s *Service) handlePricingTemplatesList(r *web.Request) *web.Response {
 	if err := rows.Err(); err != nil {
 		return respondPricingError(r, err)
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":       items,
 		"permissions": profile.Permissions,
 	})
@@ -190,9 +191,9 @@ func (s *Service) applyPricingTemplate(r *web.Request, hasID bool, method string
 	var targetID uint64
 	if hasID {
 		var ok bool
-		targetID, ok = pathPositiveUint64(r, "id")
+		targetID, ok = httpx.PathPositiveUint64(r, "id")
 		if !ok {
-			return respondBadRequest(r, "ID 必须为正整数")
+			return httpx.Invalid(r, "ID 必须为正整数")
 		}
 	}
 
@@ -205,21 +206,21 @@ func (s *Service) applyPricingTemplate(r *web.Request, hasID bool, method string
 		var badMsg string
 		saveIn, badMsg = decodeStrictJSON[pricingTemplateSaveInput](r, true)
 		if badMsg != "" {
-			return respondBadRequest(r, badMsg)
+			return httpx.Invalid(r, badMsg)
 		}
 		saveIn.Scheme.Name = strings.TrimSpace(saveIn.Scheme.Name)
 		saveIn.Scheme.Normalize()
 		if err := saveIn.Scheme.ValidateInput(); err != nil {
-			return respondBadRequest(r, err.Error())
+			return httpx.Invalid(r, err.Error())
 		}
 	} else {
 		var badMsg string
 		statusIn, badMsg = decodeStrictJSON[pricingTemplateStatusInput](r, true)
 		if badMsg != "" {
-			return respondBadRequest(r, badMsg)
+			return httpx.Invalid(r, badMsg)
 		}
 		if method != http.MethodDelete && statusIn.Status != "active" && statusIn.Status != "disabled" {
-			return respondBadRequest(r, "状态无效")
+			return httpx.Invalid(r, "状态无效")
 		}
 	}
 
@@ -263,7 +264,7 @@ func (s *Service) applyPricingTemplate(r *web.Request, hasID bool, method string
 	if !isStatus {
 		spec, err := pricing.FirstPackageSpec(&saveIn.Scheme)
 		if err != nil {
-			return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg)
+			return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
 		}
 		dispRaw, err := json.Marshal(saveIn.Scheme.Display)
 		if err != nil {
@@ -317,7 +318,7 @@ func (s *Service) applyPricingTemplate(r *web.Request, hasID bool, method string
 		Module:    "pricing_template",
 		Action:    action,
 		TargetID:  targetID,
-		RequestID: requestID(r),
+		RequestID: httpx.RequestID(r),
 		Before:    before,
 		After:     after,
 	}); err != nil {
@@ -326,7 +327,7 @@ func (s *Service) applyPricingTemplate(r *web.Request, hasID bool, method string
 	if err := tx.Commit(); err != nil {
 		return respondPricingError(r, err)
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 func lockTemplateForUpdate(ctx context.Context, tx *sql.Tx, id uint64, expected uint32) (map[string]any, uint32, error) {
@@ -362,21 +363,21 @@ func (s *Service) handlePricingPreview(r *web.Request) *web.Response {
 	if _, err := s.requirePermission(r, rbac.PermPricingRead); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	raw, err := readBoundedBody(r, defaultMaxBodyBytes)
+	raw, err := httpx.ReadBoundedBody(r, httpx.DefaultMaxBodyBytes)
 	if err != nil {
-		return respondBadRequest(r, "请求内容无效或包含未知字段")
+		return httpx.Invalid(r, "请求内容无效或包含未知字段")
 	}
 	var in pricingPreviewInput
 	dec := json.NewDecoder(bytes.NewReader(bytes.TrimSpace(raw)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil {
-		return respondBadRequest(r, "请求内容无效或包含未知字段")
+		return httpx.Invalid(r, "请求内容无效或包含未知字段")
 	}
 	res, err := pricing.PreviewCalculate(&in.Scheme, in.PackageID, in.Meter.toPricing(), in.Scenario, in.WalletCents)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
-	return respondOK(r, res)
+	return httpx.OK(r, res)
 }
 
 func (s *Service) handleDeviceCapabilities(r *web.Request) *web.Response {
@@ -387,11 +388,11 @@ func (s *Service) handleDeviceCapabilities(r *web.Request) *web.Response {
 	raw := r.Request.URL.RawQuery
 	stationID, ok := parseSingleStationQuery(raw)
 	if !ok || stationID == nil {
-		return respondBadRequest(r, "station_id 必须为正整数")
+		return httpx.Invalid(r, "station_id 必须为正整数")
 	}
 	deviceID, _ := paging.QueryFirst(raw, "device_id")
 	if !validPricingDeviceID(deviceID) {
-		return respondBadRequest(r, "请选择设备")
+		return httpx.Invalid(r, "请选择设备")
 	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
@@ -402,13 +403,13 @@ func (s *Service) handleDeviceCapabilities(r *web.Request) *web.Response {
 		return respondPricingError(r, err)
 	}
 	if adapter == "" {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
 	caps, err := pricing.ProtocolCapabilitiesForAdapter(adapter)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"protocol_adapter":        adapter,
 		"reports_energy":          caps.ReportsEnergy,
 		"reports_segmented_power": caps.ReportsSegmentedPower,
@@ -423,10 +424,10 @@ func (s *Service) handlePricingApply(r *web.Request) *web.Response {
 	}
 	input, badMsg := decodeStrictJSON[pricingPublicationInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	if !input.valid() {
-		return respondBadRequest(r, "请选择模板或完整方案，并提供请求编号与站点")
+		return httpx.Invalid(r, "请选择模板或完整方案，并提供请求编号与站点")
 	}
 
 	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
@@ -460,7 +461,7 @@ func (s *Service) handlePricingApply(r *web.Request) *web.Response {
 
 	canonical, err := pricing.GoJSON(input)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	sum := sha256.Sum256([]byte(canonical))
 	hashHex := hex.EncodeToString(sum[:])
@@ -475,12 +476,12 @@ func (s *Service) handlePricingApply(r *web.Request) *web.Response {
 	).Scan(&priorActor, &priorHash, &priorRule, &priorVer)
 	if err == nil {
 		if priorActor != current.ID || priorHash != hashHex {
-			return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg)
+			return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
 		}
 		if err := tx.Commit(); err != nil {
 			return respondPricingError(r, err)
 		}
-		return respondOK(r, pricingPublicationReply{ID: priorRule, Version: priorVer, Replayed: true})
+		return httpx.OK(r, pricingPublicationReply{ID: priorRule, Version: priorVer, Replayed: true})
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return respondPricingError(r, err)
@@ -500,19 +501,19 @@ func (s *Service) handlePricingApply(r *web.Request) *web.Response {
 			return respondPricingError(r, err)
 		}
 		if tplVer != input.TemplateVersion {
-			return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg)
+			return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
 		}
 		var env struct {
 			Scheme *pricing.Scheme `json:"scheme"`
 		}
 		if json.Unmarshal([]byte(specRaw), &env) != nil || env.Scheme == nil {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 		}
 		scheme = *env.Scheme
 	}
 	scheme.Normalize()
 	if err := scheme.ValidateInput(); err != nil {
-		return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg+": "+err.Error())
+		return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg+": "+err.Error())
 	}
 	if err := checkStationRuleAdapters(r.Context(), tx, input.StationID, input.DeviceID); err != nil {
 		return respondPricingError(r, err)
@@ -522,15 +523,15 @@ func (s *Service) handlePricingApply(r *web.Request) *web.Response {
 		return respondPricingError(r, err)
 	}
 	if ver != input.ExpectedVersion {
-		return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg)
+		return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
 	}
 	nextVer := ver + 1
 	if nextVer < ver {
-		return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg)
+		return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
 	}
 	snapshot, err := pricing.FirstPackageSpec(&scheme)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	if err := disableActivePricingRules(r.Context(), tx, input.StationID, input.DeviceID); err != nil {
 		return respondPricingError(r, err)
@@ -555,7 +556,7 @@ func (s *Service) handlePricingApply(r *web.Request) *web.Response {
 		input.RequestID, current.ID, hashHex, ruleID, nextVer,
 	); err != nil {
 		if mysql.IsUniqueViolation(err) {
-			return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg)
+			return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
 		}
 		return respondPricingError(r, err)
 	}
@@ -567,7 +568,7 @@ func (s *Service) handlePricingApply(r *web.Request) *web.Response {
 		Module:    "pricing_rule",
 		Action:    "charging_scheme.apply",
 		TargetID:  uint64(ruleID),
-		RequestID: requestID(r),
+		RequestID: httpx.RequestID(r),
 		Before:    nil,
 		After: map[string]any{
 			"name":        scheme.Name,
@@ -585,7 +586,7 @@ func (s *Service) handlePricingApply(r *web.Request) *web.Response {
 	if err := tx.Commit(); err != nil {
 		return respondPricingError(r, err)
 	}
-	return respondOK(r, pricingPublicationReply{ID: uint64(ruleID), Version: nextVer, Replayed: false})
+	return httpx.OK(r, pricingPublicationReply{ID: uint64(ruleID), Version: nextVer, Replayed: false})
 }
 
 func (s *Service) handleStationPricingGet(r *web.Request) *web.Response {
@@ -593,9 +594,9 @@ func (s *Service) handleStationPricingGet(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	stationID, ok := pathPositiveUint64(r, "id")
+	stationID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	deviceID, _ := paging.QueryFirst(r.Request.URL.RawQuery, "device_id")
 
@@ -608,7 +609,7 @@ func (s *Service) handleStationPricingGet(r *web.Request) *web.Response {
 		return respondPricingError(r, err)
 	}
 	if deviceID != "" && adapter == "" {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
 	ver, err := latestPricingVersion(r.Context(), s.db, stationID, deviceID)
 	if err != nil {
@@ -616,19 +617,19 @@ func (s *Service) handleStationPricingGet(r *web.Request) *web.Response {
 	}
 	rule, err := pricing.LoadActiveRule(r.Context(), s.db, stationID, deviceID)
 	if errors.Is(err, pricing.ErrActiveRuleMissing) {
-		return respondOK(r, map[string]any{
+		return httpx.OK(r, map[string]any{
 			"scheme":    nil,
 			"version":   ver,
 			"inherited": false,
 		})
 	}
 	if errors.Is(err, pricing.ErrActiveRuleInvalid) {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	if err != nil {
 		return respondPricingError(r, err)
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"scheme":      rule.Scheme,
 		"version":     ver,
 		"rule_id":     rule.ID,
@@ -642,16 +643,16 @@ func (s *Service) handleStationPricingInherit(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	stationID, ok := pathPositiveUint64(r, "id")
+	stationID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	input, badMsg := decodeStrictJSON[pricingInheritanceInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	if !validPricingDeviceID(input.DeviceID) {
-		return respondBadRequest(r, "请选择设备")
+		return httpx.Invalid(r, "请选择设备")
 	}
 
 	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
@@ -684,7 +685,7 @@ func (s *Service) handleStationPricingInherit(r *web.Request) *web.Response {
 	}
 	if _, err := pricing.LoadActiveRule(r.Context(), tx, stationID, ""); err != nil {
 		if errors.Is(err, pricing.ErrActiveRuleMissing) || errors.Is(err, pricing.ErrActiveRuleInvalid) {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 		}
 		return respondPricingError(r, err)
 	}
@@ -696,7 +697,7 @@ func (s *Service) handleStationPricingInherit(r *web.Request) *web.Response {
 		return respondPricingError(r, err)
 	}
 	if ver != input.ExpectedVersion {
-		return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg)
+		return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
 	}
 	if err := disableActivePricingRules(r.Context(), tx, stationID, input.DeviceID); err != nil {
 		return respondPricingError(r, err)
@@ -709,7 +710,7 @@ func (s *Service) handleStationPricingInherit(r *web.Request) *web.Response {
 		Module:    "station",
 		Action:    "charging_scheme.inherit",
 		TargetID:  stationID,
-		RequestID: requestID(r),
+		RequestID: httpx.RequestID(r),
 		Before:    nil,
 		After:     input,
 	}); err != nil {
@@ -718,7 +719,7 @@ func (s *Service) handleStationPricingInherit(r *web.Request) *web.Response {
 	if err := tx.Commit(); err != nil {
 		return respondPricingError(r, err)
 	}
-	return respondOK(r, map[string]bool{"inherited": true})
+	return httpx.OK(r, map[string]bool{"inherited": true})
 }
 
 func requirePricingTarget(ctx context.Context, q interface {
@@ -850,13 +851,13 @@ func checkStationRuleAdapters(ctx context.Context, tx *sql.Tx, stationID uint64,
 func respondPricingError(r *web.Request, err error) *web.Response {
 	var coded *codedAccountErr
 	if errors.As(err, &coded) {
-		return respondWithCode(r, coded.status, coded.code, coded.message)
+		return httpx.Error(r, coded.status, coded.code, coded.message)
 	}
 	if errors.Is(err, identity.ErrCredentials) || errors.Is(err, identity.ErrPermission) || errors.Is(err, identity.ErrLocked) {
 		return respondAuthFailure(r, err)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
-	return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 }

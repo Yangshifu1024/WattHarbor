@@ -15,8 +15,8 @@ import (
 
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/kit/dbtime"
-	"wattharbor/internal/platform/eventoutbox"
 	"wattharbor/internal/platform/mysql"
+	"wattharbor/internal/platform/outbox"
 	"wattharbor/internal/platform/serviceclient"
 )
 
@@ -173,7 +173,7 @@ func ApplyEndResult(ctx context.Context, db *sql.DB, res *EndResult) (bool, erro
 	); err != nil {
 		return false, err
 	}
-	if err := eventoutbox.Enqueue(ctx, tx, res.StopCommandID, "charge_ended_stream", res); err != nil {
+	if err := outbox.Enqueue(ctx, tx, res.StopCommandID, "charge_ended_stream", res); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {

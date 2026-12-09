@@ -139,7 +139,7 @@ func (s *Service) handleDeviceImportsList(r *web.Request) *web.Response {
 	if err := rows.Err(); err != nil {
 		return respondImportError(r, err)
 	}
-	return respondOK(r, items)
+	return httpx.OK(r, items)
 }
 
 func (s *Service) handleDeviceImportCreate(r *web.Request) *web.Response {
@@ -149,7 +149,7 @@ func (s *Service) handleDeviceImportCreate(r *web.Request) *web.Response {
 	}
 	input, badMsg := decodeStrictJSON[deviceImportInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	if err := input.validate(); err != nil {
 		return respondImportError(r, err)
@@ -160,9 +160,9 @@ func (s *Service) handleDeviceImportCreate(r *web.Request) *web.Response {
 		return respondImportError(r, err)
 	}
 	if !importDevicesAllowed(ds, input.Devices) {
-		return respondWithCode(r, http.StatusForbidden, 1003, "导入设备的站点或厂商不在您的数据范围内")
+		return httpx.Error(r, http.StatusForbidden, 1003, "导入设备的站点或厂商不在您的数据范围内")
 	}
-	if err := s.fillImportProtocols(r.Context(), requestID(r), input.Devices); err != nil {
+	if err := s.fillImportProtocols(r.Context(), httpx.RequestID(r), input.Devices); err != nil {
 		return respondImportError(r, err)
 	}
 
@@ -196,7 +196,7 @@ func (s *Service) handleDeviceImportCreate(r *web.Request) *web.Response {
 		return respondImportError(r, err)
 	}
 	if !importDevicesAllowed(dsLocked, input.Devices) {
-		return respondWithCode(r, http.StatusForbidden, 1003, "导入设备的站点或厂商不在您的数据范围内")
+		return httpx.Error(r, http.StatusForbidden, 1003, "导入设备的站点或厂商不在您的数据范围内")
 	}
 
 	actor := audit.Actor{
@@ -216,9 +216,9 @@ func (s *Service) handleDeviceImportCreate(r *web.Request) *web.Response {
 		return respondImportError(r, err)
 	}
 	if job.Status == "failed" {
-		return httpx.WebRespond(requestID(r), http.StatusServiceUnavailable, 5003, importGatewayFailMsg, job)
+		return httpx.WebRespond(httpx.RequestID(r), http.StatusServiceUnavailable, 5003, importGatewayFailMsg, job)
 	}
-	return respondOK(r, job)
+	return httpx.OK(r, job)
 }
 
 func (s *Service) handleDeviceImportRetry(r *web.Request) *web.Response {
@@ -228,16 +228,16 @@ func (s *Service) handleDeviceImportRetry(r *web.Request) *web.Response {
 	}
 	importID := r.PathValue("import_id")
 	if !validImportUUID(importID) {
-		return respondBadRequest(r, "导入编号无效")
+		return httpx.Invalid(r, "导入编号无效")
 	}
 	job, err := s.executeDeviceImport(r.Context(), profile, s.clientIP(r), importID)
 	if err != nil {
 		return respondImportError(r, err)
 	}
 	if job.Status == "failed" {
-		return httpx.WebRespond(requestID(r), http.StatusServiceUnavailable, 5003, importGatewayFailMsg, job)
+		return httpx.WebRespond(httpx.RequestID(r), http.StatusServiceUnavailable, 5003, importGatewayFailMsg, job)
 	}
-	return respondOK(r, job)
+	return httpx.OK(r, job)
 }
 
 func (s *Service) fillImportProtocols(ctx context.Context, reqID string, items []deviceImportItem) error {
@@ -607,7 +607,7 @@ func completeImportTx(ctx context.Context, tx *sql.Tx, actor audit.Actor, job de
 func respondImportError(r *web.Request, err error) *web.Response {
 	var coded *codedAccountErr
 	if errors.As(err, &coded) {
-		return respondWithCode(r, coded.status, coded.code, coded.message)
+		return httpx.Error(r, coded.status, coded.code, coded.message)
 	}
 	var remote *gatewayRemoteError
 	if errors.As(err, &remote) {
@@ -617,7 +617,7 @@ func respondImportError(r *web.Request, err error) *web.Response {
 		return respondAuthFailure(r, err)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
-	return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 }

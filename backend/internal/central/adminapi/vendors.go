@@ -77,9 +77,9 @@ func (e *gatewayRemoteError) Error() string { return e.message }
 
 func (e *gatewayRemoteError) respond(r *web.Request) *web.Response {
 	if e.unavailable {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
 	}
-	return httpx.WebRespond(requestID(r), e.status, e.code, e.message, nil)
+	return httpx.WebRespond(httpx.RequestID(r), e.status, e.code, e.message, nil)
 }
 
 func (s *Service) handleVendorsList(r *web.Request) *web.Response {
@@ -102,20 +102,20 @@ func (s *Service) listVendorsOrOptions(r *web.Request, options bool) *web.Respon
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	keyword, _ := paging.QueryFirst(raw, "keyword")
 	status, _ := paging.QueryFirst(raw, "status")
 	keywordTrim := strings.TrimSpace(keyword)
 	if utf8.RuneCountInString(keywordTrim) > 128 || (status != "" && status != "enabled" && status != "disabled") {
-		return respondBadRequest(r, "关键词过长或状态无效")
+		return httpx.Invalid(r, "关键词过长或状态无效")
 	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	if s.gateway == nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
 	}
 
 	q := url.Values{}
@@ -135,7 +135,7 @@ func (s *Service) listVendorsOrOptions(r *web.Request, options bool) *web.Respon
 		q.Set("ids", strings.Join(parts, ","))
 	}
 
-	reply, remoteErr := callGatewayVendor[vendorPageReply](r.Context(), s.gateway, requestID(r), http.MethodGet, []string{"api", "v1", "internal", "vendors"}, q, nil)
+	reply, remoteErr := callGatewayVendor[vendorPageReply](r.Context(), s.gateway, httpx.RequestID(r), http.MethodGet, []string{"api", "v1", "internal", "vendors"}, q, nil)
 	if remoteErr != nil {
 		return remoteErr.respond(r)
 	}
@@ -144,11 +144,11 @@ func (s *Service) listVendorsOrOptions(r *web.Request, options bool) *web.Respon
 		items = []vendorItem{}
 	}
 	if reply.Page == 0 || reply.PageSize < 1 || reply.PageSize > 100 || reply.Total < int64(len(items)) {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
 	}
 	for _, row := range items {
 		if !row.valid() || !ds.AllowsVendor(row.ID) || (options && row.Status != "enabled") {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
 		}
 	}
 
@@ -162,7 +162,7 @@ func (s *Service) listVendorsOrOptions(r *web.Request, options bool) *web.Respon
 		}
 		perms = filtered
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":       items,
 		"total":       reply.Total,
 		"page":        reply.Page,
@@ -176,25 +176,25 @@ func (s *Service) handleVendorDetail(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	vendorID, ok := pathPositiveUint64(r, "id")
+	vendorID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	if !ds.AllowsVendor(vendorID) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "厂商不存在或不在数据范围内")
+		return httpx.Error(r, http.StatusNotFound, 1004, "厂商不存在或不在数据范围内")
 	}
 	if s.gateway == nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
 	}
-	row, remoteErr := getGatewayVendor(r.Context(), s.gateway, requestID(r), vendorID)
+	row, remoteErr := getGatewayVendor(r.Context(), s.gateway, httpx.RequestID(r), vendorID)
 	if remoteErr != nil {
 		return remoteErr.respond(r)
 	}
-	return respondOK(r, row)
+	return httpx.OK(r, row)
 }
 
 func (s *Service) handleVendorCreate(r *web.Request) *web.Response {
@@ -217,29 +217,29 @@ func (s *Service) saveVendor(r *web.Request, isUpdate bool) *web.Response {
 	var vendorID uint64
 	if isUpdate {
 		var ok bool
-		vendorID, ok = pathPositiveUint64(r, "id")
+		vendorID, ok = httpx.PathPositiveUint64(r, "id")
 		if !ok {
-			return respondBadRequest(r, "ID 必须为正整数")
+			return httpx.Invalid(r, "ID 必须为正整数")
 		}
 	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	if isUpdate {
 		if !ds.AllowsVendor(vendorID) {
-			return respondWithCode(r, http.StatusNotFound, 1004, "厂商不存在或不在数据范围内")
+			return httpx.Error(r, http.StatusNotFound, 1004, "厂商不存在或不在数据范围内")
 		}
 	} else if len(ds.VendorIDs()) > 0 {
-		return respondWithCode(r, http.StatusForbidden, 1003, "创建厂商需要不受厂商数据范围限制的账号")
+		return httpx.Error(r, http.StatusForbidden, 1003, "创建厂商需要不受厂商数据范围限制的账号")
 	}
 
 	input, badMsg := decodeStrictJSON[vendorMutationInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	if s.gateway == nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
 	}
 
 	var (
@@ -247,7 +247,7 @@ func (s *Service) saveVendor(r *web.Request, isUpdate bool) *web.Response {
 		segs   = []string{"api", "v1", "internal", "vendors"}
 		action = "create"
 		before any
-		reqID  = requestID(r)
+		reqID  = httpx.RequestID(r)
 	)
 	if isUpdate {
 		orig, remoteErr := getGatewayVendor(r.Context(), s.gateway, reqID, vendorID)
@@ -265,7 +265,7 @@ func (s *Service) saveVendor(r *web.Request, isUpdate bool) *web.Response {
 		return remoteErr.respond(r)
 	}
 	if !row.valid() || (isUpdate && row.ID != vendorID) {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
 	}
 
 	// Gateway 已提交厂商事务，中央审计落库限时尝试且不影响已确认结果。
@@ -290,7 +290,7 @@ func (s *Service) saveVendor(r *web.Request, isUpdate bool) *web.Response {
 			_ = tx.Rollback()
 		}
 	}
-	return respondOK(r, row)
+	return httpx.OK(r, row)
 }
 
 func getGatewayVendor(ctx context.Context, gw *serviceclient.Client, reqID string, vendorID uint64) (*vendorItem, *gatewayRemoteError) {

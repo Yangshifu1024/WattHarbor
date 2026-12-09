@@ -9,14 +9,14 @@ import (
 	"log/slog"
 	"time"
 
-	"wattharbor/internal/domain/funding"
 	"wattharbor/internal/domain/marketing"
+	"wattharbor/internal/domain/payment"
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/domain/wallet"
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/platform/diagnostics"
-	"wattharbor/internal/platform/eventoutbox"
 	"wattharbor/internal/platform/mysql"
+	"wattharbor/internal/platform/outbox"
 )
 
 const (
@@ -623,7 +623,7 @@ func refundSurplus(ctx context.Context, tx *sql.Tx, src *Source, calcNo string, 
 		if err := lockedWallet.Refund(ctx, tx, cents, refundNo, reason); err != nil {
 			return err
 		}
-		ok, err := funding.ConfirmBalanceRefund(ctx, tx, pay.id, src.UserID, id, pay.refunded+cents, pay.paid)
+		ok, err := payment.ConfirmBalanceRefund(ctx, tx, pay.id, src.UserID, id, pay.refunded+cents, pay.paid)
 		if err != nil {
 			return err
 		}
@@ -633,7 +633,7 @@ func refundSurplus(ctx context.Context, tx *sql.Tx, src *Source, calcNo string, 
 		status = "success"
 	} else {
 		evID := EventIDFor("billing-refund", calcNo)
-		if err := eventoutbox.Enqueue(ctx, tx, evID, "refund_required_stream", map[string]any{
+		if err := outbox.Enqueue(ctx, tx, evID, "refund_required_stream", map[string]any{
 			"event_id":        evID,
 			"refund_no":       refundNo,
 			"charge_order_id": id,
@@ -642,7 +642,7 @@ func refundSurplus(ctx context.Context, tx *sql.Tx, src *Source, calcNo string, 
 			return err
 		}
 	}
-	return funding.RecordChargeRefund(ctx, tx, funding.ChargeRefund{
+	return payment.RecordChargeRefund(ctx, tx, payment.ChargeRefund{
 		Number:  refundNo,
 		Payment: pay.id,
 		User:    src.UserID,
@@ -684,7 +684,7 @@ func enqueueSettledEvent(ctx context.Context, tx *sql.Tx, src *Source, calcNo st
 			data["service_cents"] = fee.ServiceCents
 		}
 	}
-	return eventoutbox.Enqueue(ctx, tx, evID, "charge_settled_stream", data)
+	return outbox.Enqueue(ctx, tx, evID, "charge_settled_stream", data)
 }
 
 func recoverBills(ctx context.Context, db *sql.DB) error {

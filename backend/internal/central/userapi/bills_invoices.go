@@ -19,7 +19,7 @@ import (
 )
 
 func respondWithCodeAndData(r *web.Request, status, code int, message string, data any) *web.Response {
-	return httpx.WebRespond(requestID(r), status, uint16(code), message, data)
+	return httpx.WebRespond(httpx.RequestID(r), status, uint16(code), message, data)
 }
 
 // ==================== 用户账单 ====================
@@ -137,12 +137,12 @@ func (s *Service) handleBillsList(r *web.Request) *web.Response {
 	}
 	page, err := paging.Read(r.Request.URL.RawQuery, 20)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	var total int64
 	if err := s.db.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM charge_bill WHERE user_id = ?", userID).Scan(&total); err != nil {
 		slog.Warn("用户账单暂不可读", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "账单暂时无法读取")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "账单暂时无法读取")
 	}
 	rows, err := s.db.QueryContext(
 		r.Context(),
@@ -151,7 +151,7 @@ func (s *Service) handleBillsList(r *web.Request) *web.Response {
 	)
 	if err != nil {
 		slog.Warn("用户账单暂不可读", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "账单暂时无法读取")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "账单暂时无法读取")
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -160,16 +160,16 @@ func (s *Service) handleBillsList(r *web.Request) *web.Response {
 	for rows.Next() {
 		bid, b, err := scanUserBill(rows)
 		if err != nil {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "账单暂时无法读取")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "账单暂时无法读取")
 		}
 		ids = append(ids, bid)
 		items = append(items, b)
 	}
 	if err := rows.Err(); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "账单暂时无法读取")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "账单暂时无法读取")
 	}
 	s.attachBillReadMarks(r, userID, ids, items)
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":     items,
 		"total":     total,
 		"page":      page.Number,
@@ -182,17 +182,17 @@ func (s *Service) handleBillDetail(r *web.Request) *web.Response {
 	if authErr != customer.AuthErrNone {
 		return respondAuthenticatedFailure(r, authErr)
 	}
-	billID, ok := pathPositiveUint64(r, "id")
+	billID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "账单编号无效")
+		return httpx.Invalid(r, "账单编号无效")
 	}
 	bid, item, err := scanUserBill(s.db.QueryRowContext(r.Context(), userBillFields+" WHERE id = ? AND user_id = ? LIMIT 1", billID, userID))
 	if err != nil {
-		return respondWithCode(r, http.StatusNotFound, 1004, "账单不存在")
+		return httpx.Error(r, http.StatusNotFound, 1004, "账单不存在")
 	}
 	items := []userBillItem{item}
 	s.attachBillReadMarks(r, userID, []uint64{bid}, items)
-	return respondOK(r, items[0])
+	return httpx.OK(r, items[0])
 }
 
 func (s *Service) handleBillMarkRead(r *web.Request) *web.Response {
@@ -200,13 +200,13 @@ func (s *Service) handleBillMarkRead(r *web.Request) *web.Response {
 	if authErr != customer.AuthErrNone {
 		return respondAuthenticatedFailure(r, authErr)
 	}
-	billID, ok := pathPositiveUint64(r, "id")
+	billID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "账单编号无效")
+		return httpx.Invalid(r, "账单编号无效")
 	}
 	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
 	if err != nil {
-		return respondWithCode(r, http.StatusNotFound, 1004, "账单不存在")
+		return httpx.Error(r, http.StatusNotFound, 1004, "账单不存在")
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -216,19 +216,19 @@ func (s *Service) handleBillMarkRead(r *web.Request) *web.Response {
 		"SELECT created_month FROM charge_bill WHERE id = ? AND user_id = ? LIMIT 1 FOR SHARE",
 		billID, userID,
 	).Scan(&createdMonth); err != nil {
-		return respondWithCode(r, http.StatusNotFound, 1004, "账单不存在")
+		return httpx.Error(r, http.StatusNotFound, 1004, "账单不存在")
 	}
 	if _, err := tx.ExecContext(
 		r.Context(),
 		"INSERT INTO charge_bill_read (bill_id, created_month, user_id) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE bill_id = bill_id",
 		billID, createdMonth.UTC().Format("2006-01-02"), userID,
 	); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "账单状态暂时无法保存")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "账单状态暂时无法保存")
 	}
 	if err := tx.Commit(); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "账单状态暂时无法保存")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "账单状态暂时无法保存")
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"id":   strconv.FormatUint(billID, 10),
 		"read": true,
 	})
@@ -243,14 +243,14 @@ func (s *Service) handleInvoicesList(r *web.Request) *web.Response {
 	}
 	page, err := paging.Read(r.Request.URL.RawQuery, 20)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	items, total, err := invoice.ListUser(r.Context(), s.db, userID, page)
 	if err != nil {
 		slog.Warn("用户发票列表查询失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "发票记录暂时无法读取")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "发票记录暂时无法读取")
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":     items,
 		"total":     total,
 		"page":      page.Number,
@@ -263,30 +263,30 @@ func (s *Service) handleInvoiceApply(r *web.Request) *web.Response {
 	if authErr != customer.AuthErrNone {
 		return respondAuthenticatedFailure(r, authErr)
 	}
-	in, ok := decodeJSON[invoice.Application](r, 16<<10)
+	in, ok := httpx.DecodeJSON[invoice.Application](r, 16<<10)
 	if !ok {
-		return respondBadRequest(r, "发票申请无效")
+		return httpx.Invalid(r, "发票申请无效")
 	}
 	if badMsg := in.Validate(); badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	if in.InvoiceType == "" {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 	}
 	res, err := invoice.ApplyUser(r.Context(), s.db, userID, in)
 	if err != nil {
 		switch {
 		case errors.Is(err, invoice.ErrOrderMissing):
-			return respondWithCode(r, http.StatusNotFound, 1004, err.Error())
+			return httpx.Error(r, http.StatusNotFound, 1004, err.Error())
 		case errors.Is(err, invoice.ErrOrderUnfinished),
 			errors.Is(err, invoice.ErrOrderUnbilled),
 			errors.Is(err, invoice.ErrOrderZero),
 			errors.Is(err, invoice.ErrDuplicate):
-			return respondWithCode(r, http.StatusConflict, 2009, err.Error())
+			return httpx.Error(r, http.StatusConflict, 2009, err.Error())
 		default:
 			slog.Warn("用户发票申请未保存", "error", err)
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 		}
 	}
-	return respondOK(r, res)
+	return httpx.OK(r, res)
 }

@@ -13,6 +13,7 @@ import (
 	"wattharbor/internal/domain/customer"
 	"wattharbor/internal/domain/identity/session"
 	"wattharbor/internal/domain/identity/token"
+	"wattharbor/internal/platform/httpx"
 )
 
 type userSessionReply struct {
@@ -42,35 +43,35 @@ type loginCodeInput struct {
 }
 
 func (s *Service) handleAuthLogin(r *web.Request) *web.Response {
-	in, ok := decodeJSON[loginCodeInput](r, 16<<10)
+	in, ok := httpx.DecodeJSON[loginCodeInput](r, 16<<10)
 	codeRunes := utf8.RuneCountInString(in.Code)
 	if !ok || codeRunes < 1 || codeRunes > 128 {
-		return respondWithCode(r, http.StatusBadRequest, 1005, "invalid login code")
+		return httpx.Error(r, http.StatusBadRequest, 1005, "invalid login code")
 	}
 	ident, err := s.login.ExchangeLoginCode(r.Context(), in.Code)
 	if err != nil {
-		return respondWithCode(r, http.StatusBadGateway, 3001, "WeChat login failed")
+		return httpx.Error(r, http.StatusBadGateway, 3001, "WeChat login failed")
 	}
 	acc, err := customer.Login(r.Context(), s.db, ident.OpenID, ident.UnionID)
 	if err != nil {
 		if errors.Is(err, customer.ErrFrozen) {
-			return respondWithCode(r, http.StatusForbidden, 1003, "account frozen")
+			return httpx.Error(r, http.StatusForbidden, 1003, "account frozen")
 		}
 		slog.Warn("用户登录写入失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5001, "login storage unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5001, "login storage unavailable")
 	}
 	sid, refresh, err := customer.UserLayout.Create(r.Context(), s.cache, customer.StoredSession{
 		UID:    session.ExactID(acc.ID),
 		OpenID: ident.OpenID,
 	})
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5001, "session storage unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5001, "session storage unavailable")
 	}
 	reply, signed := s.signSession(r.Context(), acc.ID, ident.OpenID, sid, refresh)
 	if !signed {
-		return respondWithCode(r, http.StatusInternalServerError, 5001, "token signing failed")
+		return httpx.Error(r, http.StatusInternalServerError, 5001, "token signing failed")
 	}
-	return respondOK(r, userLoginReply{
+	return httpx.OK(r, userLoginReply{
 		userSessionReply: reply,
 		UserID:           usersIDString(acc.ID),
 		IsNewUser:        acc.IsNew,
@@ -81,34 +82,34 @@ func (s *Service) handleAuthRefresh(r *web.Request) *web.Response {
 	rotated, err := session.Rotate[customer.StoredSession](r.Context(), customer.UserLayout, s.cache, bearerHeaderToken(r))
 	if err != nil {
 		if errors.Is(err, session.ErrInvalid) {
-			return respondWithCode(r, http.StatusUnauthorized, 1001, "refresh token invalid")
+			return httpx.Error(r, http.StatusUnauthorized, 1001, "refresh token invalid")
 		}
-		return respondWithCode(r, http.StatusServiceUnavailable, 5001, "session storage unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5001, "session storage unavailable")
 	}
 	uid := uint64(rotated.Record.UID)
 	active, err := customer.IsActive(r.Context(), s.db, uid)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5001, "user status unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5001, "user status unavailable")
 	}
 	if !active {
 		_ = customer.UserLayout.Revoke(r.Context(), s.cache, rotated.Refresh)
-		return respondWithCode(r, http.StatusForbidden, 1003, "account frozen")
+		return httpx.Error(r, http.StatusForbidden, 1003, "account frozen")
 	}
 	reply, signed := s.signSession(r.Context(), uid, rotated.Record.OpenID, rotated.SID, rotated.Refresh)
 	if !signed {
-		return respondWithCode(r, http.StatusInternalServerError, 5001, "token signing failed")
+		return httpx.Error(r, http.StatusInternalServerError, 5001, "token signing failed")
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 func (s *Service) handleAuthLogout(r *web.Request) *web.Response {
 	if err := customer.UserLayout.Revoke(r.Context(), s.cache, bearerHeaderToken(r)); err != nil {
 		if errors.Is(err, session.ErrInvalid) {
-			return respondWithCode(r, http.StatusUnauthorized, 1001, "refresh token invalid")
+			return httpx.Error(r, http.StatusUnauthorized, 1001, "refresh token invalid")
 		}
-		return respondWithCode(r, http.StatusServiceUnavailable, 5001, "session storage unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5001, "session storage unavailable")
 	}
-	return respondOK(r, map[string]bool{"logged_out": true})
+	return httpx.OK(r, map[string]bool{"logged_out": true})
 }
 
 func (s *Service) handleProfileGet(r *web.Request) *web.Response {
@@ -118,9 +119,9 @@ func (s *Service) handleProfileGet(r *web.Request) *web.Response {
 	}
 	profile, err := customer.LoadProfile(r.Context(), s.db, userID)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5001, "profile storage unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5001, "profile storage unavailable")
 	}
-	return respondOK(r, profile)
+	return httpx.OK(r, profile)
 }
 
 type nicknameInput struct {
@@ -134,7 +135,7 @@ func (s *Service) handleProfileNickname(r *web.Request) *web.Response {
 	}
 	in, ok := decodeStrictJSON[nicknameInput](r, 4<<10)
 	if !ok {
-		return respondBadRequest(r, "昵称请求无效")
+		return httpx.Invalid(r, "昵称请求无效")
 	}
 	rawNick := ""
 	if in.Nickname != nil {
@@ -142,15 +143,15 @@ func (s *Service) handleProfileNickname(r *web.Request) *web.Response {
 	}
 	cleaned, valid := customer.ValidNickname(rawNick)
 	if !valid {
-		return respondBadRequest(r, "昵称须为 1 至 64 个字符且不能包含控制字符或换行")
+		return httpx.Invalid(r, "昵称须为 1 至 64 个字符且不能包含控制字符或换行")
 	}
 	if err := customer.SetNickname(r.Context(), s.db, userID, cleaned); err != nil {
 		if errors.Is(err, customer.ErrFrozen) {
 			return respondAuthenticatedFailure(r, customer.AuthErrFrozen)
 		}
-		return respondWithCode(r, http.StatusServiceUnavailable, 5001, "昵称暂时无法保存")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5001, "昵称暂时无法保存")
 	}
-	return respondOK(r, map[string]string{"nickname": cleaned})
+	return httpx.OK(r, map[string]string{"nickname": cleaned})
 }
 
 type phoneBindInput struct {
@@ -163,9 +164,9 @@ func (s *Service) handlePhoneBind(r *web.Request) *web.Response {
 	if authErr != customer.AuthErrNone {
 		return respondAuthenticatedFailure(r, authErr)
 	}
-	in, ok := decodeJSON[phoneBindInput](r, 16<<10)
+	in, ok := httpx.DecodeJSON[phoneBindInput](r, 16<<10)
 	if !ok {
-		return respondBadRequest(r, "手机号请求无效")
+		return httpx.Invalid(r, "手机号请求无效")
 	}
 	phone := ""
 	if in.Phone != nil {
@@ -177,28 +178,28 @@ func (s *Service) handlePhoneBind(r *web.Request) *web.Response {
 			code = *in.Code
 		}
 		if code == "" || phone != "" {
-			return respondBadRequest(r, "请使用微信手机号授权凭证")
+			return httpx.Invalid(r, "请使用微信手机号授权凭证")
 		}
 		exchanged, err := s.login.ExchangePhone(r.Context(), code)
 		if err != nil {
-			return respondWithCode(r, http.StatusBadRequest, 1004, "手机号授权失败，请重新授权")
+			return httpx.Error(r, http.StatusBadRequest, 1004, "手机号授权失败，请重新授权")
 		}
 		phone = exchanged
 	}
 	phone = strings.TrimSpace(phone)
 	if !customer.ValidPhone(phone) {
-		return respondBadRequest(r, "请输入有效的中国大陆手机号")
+		return httpx.Invalid(r, "请输入有效的中国大陆手机号")
 	}
 	if err := customer.BindPhone(r.Context(), s.db, userID, &phone); err != nil {
 		if errors.Is(err, customer.ErrPhoneTaken) {
-			return respondWithCode(r, http.StatusConflict, 2009, "该手机号已绑定其他账号")
+			return httpx.Error(r, http.StatusConflict, 2009, "该手机号已绑定其他账号")
 		}
 		if errors.Is(err, customer.ErrFrozen) {
 			return respondAuthenticatedFailure(r, customer.AuthErrFrozen)
 		}
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"bound":        true,
 		"phone_masked": phone[:3] + "****" + phone[7:],
 	})
@@ -213,9 +214,9 @@ func (s *Service) handlePhoneUnbind(r *web.Request) *web.Response {
 		if errors.Is(err, customer.ErrFrozen) {
 			return respondAuthenticatedFailure(r, customer.AuthErrFrozen)
 		}
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 	}
-	return respondOK(r, map[string]bool{"bound": false, "unbound": true})
+	return httpx.OK(r, map[string]bool{"bound": false, "unbound": true})
 }
 
 func (s *Service) signSession(ctx context.Context, userID uint64, openID, sid, refresh string) (userSessionReply, bool) {

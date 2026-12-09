@@ -1,5 +1,6 @@
-// Package funding 提供支付单、退款单与充电订单账本状态的事务内共同写入辅助。
-package funding
+// 本文件提供支付单、退款单与充电订单账本状态的事务内共同写入辅助。
+
+package payment
 
 import (
 	"context"

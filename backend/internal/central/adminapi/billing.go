@@ -20,6 +20,7 @@ import (
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/kit/weburl"
+	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/mysql"
 )
 
@@ -32,14 +33,14 @@ func (s *Service) handlePaymentOrdersList(r *web.Request) *web.Response {
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	q := func(k string) string {
 		v, _ := paging.QueryFirst(raw, k)
 		return v
 	}
 	if utf8.RuneCountInString(strings.TrimSpace(q("keyword"))) > 128 || q("status") != "" {
-		return respondBadRequest(r, "关键词过长或状态无效")
+		return httpx.Invalid(r, "关键词过长或状态无效")
 	}
 	orderNo := q("order_no")
 	bizType := q("biz_type")
@@ -49,12 +50,12 @@ func (s *Service) handlePaymentOrdersList(r *web.Request) *web.Response {
 		(bizType != "" && bizType != "charge" && bizType != "wallet_recharge") ||
 		(payMethod != "" && payMethod != "wechat" && payMethod != "balance") ||
 		(payStatus != "" && payStatus != "pending" && payStatus != "paid" && payStatus != "refunded" && payStatus != "partial_refunded") {
-		return respondBadRequest(r, "支付单号、用途、支付方式或支付状态无效")
+		return httpx.Invalid(r, "支付单号、用途、支付方式或支付状态无效")
 	}
 	from, err1 := dbtime.ParseOptionalRFC3339(q("created_from"))
 	to, err2 := dbtime.ParseOptionalRFC3339(q("created_to"))
 	if err1 != nil || err2 != nil {
-		return respondBadRequest(r, "时间格式须为 ISO 8601，且在有效日期范围内")
+		return httpx.Invalid(r, "时间格式须为 ISO 8601，且在有效日期范围内")
 	}
 	for _, dt := range []interface{ Year() int }{from, to} {
 		if dt == nil {
@@ -62,11 +63,11 @@ func (s *Service) handlePaymentOrdersList(r *web.Request) *web.Response {
 		}
 		if (dt == from && from != nil && (from.Year() < 1000 || from.Year() > 9999)) ||
 			(dt == to && to != nil && (to.Year() < 1000 || to.Year() > 9999)) {
-			return respondBadRequest(r, "时间格式须为 ISO 8601，且在有效日期范围内")
+			return httpx.Invalid(r, "时间格式须为 ISO 8601，且在有效日期范围内")
 		}
 	}
 	if from != nil && to != nil && from.After(*to) {
-		return respondBadRequest(r, "开始时间不能晚于结束时间")
+		return httpx.Invalid(r, "开始时间不能晚于结束时间")
 	}
 
 	items, total, err := payment.ViewList(r.Context(), s.db, page, payment.ViewFilter{
@@ -78,9 +79,9 @@ func (s *Service) handlePaymentOrdersList(r *web.Request) *web.Response {
 		To:            to,
 	})
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":     items,
 		"total":     total,
 		"page":      page.Number,
@@ -97,23 +98,23 @@ func (s *Service) handleBillingRefundsList(r *web.Request) *web.Response {
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	status, _ := paging.QueryFirst(raw, "status")
 	kw, _ := paging.QueryFirst(raw, "keyword")
 	if (status != "" && status != "pending" && status != "processing" && status != "success" && status != "failed" && status != "rejected") ||
 		utf8.RuneCountInString(strings.TrimSpace(kw)) > 128 {
-		return respondBadRequest(r, "关键词过长或状态无效")
+		return httpx.Invalid(r, "关键词过长或状态无效")
 	}
 	refundNo, _ := paging.QueryFirst(raw, "refund_no")
 	if len(refundNo) > 64 {
-		return respondBadRequest(r, "退款单号过长")
+		return httpx.Invalid(r, "退款单号过长")
 	}
 	items, total, err := refund.ListAdmin(r.Context(), s.db, page, status, refundNo)
 	if err != nil {
 		return respondBillingRefundErr(r, err, false)
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":     items,
 		"total":     total,
 		"page":      page.Number,
@@ -126,18 +127,18 @@ func (s *Service) handleOrderRefundsList(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	orderID, ok := pathPositiveUint64(r, "id")
+	orderID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	if !profile.Permits(string(rbac.PermOrderRead)) {
-		return respondWithCode(r, http.StatusForbidden, 1003, "当前权限不足")
+		return httpx.Error(r, http.StatusForbidden, 1003, "当前权限不足")
 	}
 	items, err := refund.ListForOrder(r.Context(), s.db, orderID)
 	if err != nil {
 		return respondBillingRefundErr(r, err, false)
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"order_id": orderID,
 		"total":    len(items),
 		"items":    items,
@@ -149,16 +150,16 @@ func (s *Service) handleOrderRefundCreate(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	orderID, ok := pathPositiveUint64(r, "id")
+	orderID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	input, badMsg := decodeStrictJSON[refund.ManualRequest](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	if !input.Valid() {
-		return respondBadRequest(r, "请填写有效请求编号、正整数退款分值和退款原因")
+		return httpx.Invalid(r, "请填写有效请求编号、正整数退款分值和退款原因")
 	}
 
 	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
@@ -194,7 +195,7 @@ func (s *Service) handleOrderRefundCreate(r *web.Request) *web.Response {
 	if err := tx.Commit(); err != nil {
 		return respondBillingRefundErr(r, err, true)
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"created":    created.NewRecordID != nil,
 		"refund_no":  created.Number,
 		"request_id": input.RequestID,
@@ -228,11 +229,11 @@ func (s *Service) handleBillingRefundAction(r *web.Request, kind string) *web.Re
 		return respondAuthFailure(r, err)
 	}
 	if isReview && profile.Role != string(rbac.CustomerFinance) {
-		return respondWithCode(r, http.StatusForbidden, 1003, "须由拥有审核权限的客户财务人员执行")
+		return httpx.Error(r, http.StatusForbidden, 1003, "须由拥有审核权限的客户财务人员执行")
 	}
 	refundNo := r.PathValue("number")
 	if refundNo == "" || len(refundNo) > 64 {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
 
 	var revIn refund.ReviewRequest
@@ -241,23 +242,23 @@ func (s *Service) handleBillingRefundAction(r *web.Request, kind string) *web.Re
 		var badMsg string
 		revIn, badMsg = decodeStrictJSON[refund.ReviewRequest](r, true)
 		if badMsg != "" {
-			return respondBadRequest(r, badMsg)
+			return httpx.Invalid(r, badMsg)
 		}
 		txt := revIn.Reason
 		if kind == "approve" {
 			txt = revIn.ApproveComment
 		}
 		if !refund.ValidReason(txt) {
-			return respondBadRequest(r, "请填写 1–255 字审核意见")
+			return httpx.Invalid(r, "请填写 1–255 字审核意见")
 		}
 	} else {
 		var badMsg string
 		retryIn, badMsg = decodeStrictJSON[refundRetryInput](r, true)
 		if badMsg != "" {
-			return respondBadRequest(r, badMsg)
+			return httpx.Invalid(r, badMsg)
 		}
 		if !refund.ValidReason(retryIn.Reason) {
-			return respondBadRequest(r, "请填写重试原因")
+			return httpx.Invalid(r, "请填写重试原因")
 		}
 	}
 
@@ -272,7 +273,7 @@ func (s *Service) handleBillingRefundAction(r *web.Request, kind string) *web.Re
 		return respondLockedProfileError(r, err)
 	}
 	if isReview && current.Role != string(rbac.CustomerFinance) {
-		return respondWithCode(r, http.StatusForbidden, 1003, "须由拥有审核权限的客户财务人员执行")
+		return httpx.Error(r, http.StatusForbidden, 1003, "须由拥有审核权限的客户财务人员执行")
 	}
 
 	var (
@@ -305,7 +306,7 @@ func (s *Service) handleBillingRefundAction(r *web.Request, kind string) *web.Re
 		Module:    "refund",
 		Action:    action,
 		TargetID:  recordID,
-		RequestID: requestID(r),
+		RequestID: httpx.RequestID(r),
 		Before:    nil,
 		After:     after,
 	}); err != nil {
@@ -314,23 +315,23 @@ func (s *Service) handleBillingRefundAction(r *web.Request, kind string) *web.Re
 	if err := tx.Commit(); err != nil {
 		return respondBillingRefundErr(r, err, false)
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 func respondBillingRefundErr(r *web.Request, err error, creating bool) *web.Response {
 	if errors.Is(err, refund.ErrUnsettled) && creating {
-		return respondWithCode(r, http.StatusConflict, 2000, "订单尚未完成费用结算，请结算后再申请退款")
+		return httpx.Error(r, http.StatusConflict, 2000, "订单尚未完成费用结算，请结算后再申请退款")
 	}
 	if errors.Is(err, refund.ErrUnsettled) || errors.Is(err, refund.ErrConflict) {
-		return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg)
+		return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
 	if mysql.IsUniqueViolation(err) {
-		return respondWithCode(r, http.StatusConflict, 2009, "编码已存在，请使用其他编码")
+		return httpx.Error(r, http.StatusConflict, 2009, "编码已存在，请使用其他编码")
 	}
-	return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 }
 
 // ==================== 后台钱包退款风控审核与解冻 ====================
@@ -377,13 +378,13 @@ func (s *Service) handleWalletRiskList(r *web.Request) *web.Response {
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	status, _ := paging.QueryFirst(raw, "status")
 	kw, _ := paging.QueryFirst(raw, "keyword")
 	if (status != "" && status != "pending" && status != "reviewed") ||
 		utf8.RuneCountInString(strings.TrimSpace(kw)) > 128 {
-		return respondBadRequest(r, "关键词过长或状态无效")
+		return httpx.Invalid(r, "关键词过长或状态无效")
 	}
 	access := wallet.RiskAccess{
 		Review:  profile.Role == string(rbac.CustomerFinance) || profile.Role == string(rbac.CustomerCS),
@@ -393,7 +394,7 @@ func (s *Service) handleWalletRiskList(r *web.Request) *web.Response {
 	if err != nil {
 		return respondWalletRiskErr(r, err)
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":     items,
 		"total":     total,
 		"page":      page.Number,
@@ -407,18 +408,18 @@ func (s *Service) handleWalletRiskReview(r *web.Request) *web.Response {
 		return respondAuthFailure(r, err)
 	}
 	if profile.Role != string(rbac.CustomerFinance) && profile.Role != string(rbac.CustomerCS) {
-		return respondWithCode(r, http.StatusForbidden, 1003, "须由财务或客服风控审核人员操作")
+		return httpx.Error(r, http.StatusForbidden, 1003, "须由财务或客服风控审核人员操作")
 	}
 	input, badMsg := decodeStrictJSON[walletRiskReviewInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	if input.Approved == nil || !validRiskComment(input.Comment) {
-		return respondBadRequest(r, "请填写审核结论及有效依据")
+		return httpx.Invalid(r, "请填写审核结论及有效依据")
 	}
 	reqID, ok := pathRiskRequestID(r)
 	if !ok {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
 	reply, err := wallet.ReviewRisk(r.Context(), s.db, audit.Actor{
 		ID:       profile.ID,
@@ -428,7 +429,7 @@ func (s *Service) handleWalletRiskReview(r *web.Request) *web.Response {
 	if err != nil {
 		return respondWalletRiskErr(r, err)
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 func (s *Service) handleWalletRiskRelease(r *web.Request) *web.Response {
@@ -437,18 +438,18 @@ func (s *Service) handleWalletRiskRelease(r *web.Request) *web.Response {
 		return respondAuthFailure(r, err)
 	}
 	if profile.Role != string(rbac.CustomerFinance) {
-		return respondWithCode(r, http.StatusForbidden, 1003, "须由拥有审核权限的客户财务人员执行")
+		return httpx.Error(r, http.StatusForbidden, 1003, "须由拥有审核权限的客户财务人员执行")
 	}
 	input, badMsg := decodeStrictJSON[walletRiskReleaseInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	if !validRiskComment(input.Comment) {
-		return respondBadRequest(r, "请填写有效解冻依据")
+		return httpx.Invalid(r, "请填写有效解冻依据")
 	}
 	reqID, ok := pathRiskRequestID(r)
 	if !ok {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
 	reply, err := wallet.ReleaseRisk(r.Context(), s.db, audit.Actor{
 		ID:       profile.ID,
@@ -458,17 +459,17 @@ func (s *Service) handleWalletRiskRelease(r *web.Request) *web.Response {
 	if err != nil {
 		return respondWalletRiskErr(r, err)
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 func respondWalletRiskErr(r *web.Request, err error) *web.Response {
 	if errors.Is(err, wallet.ErrRefundConflict) {
-		return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg)
+		return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
-	return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 }
 
 // ==================== 后台发票管理与财务双审 ====================
@@ -486,7 +487,7 @@ func (s *Service) handleBillingInvoicesList(r *web.Request) *web.Response {
 	if err != nil {
 		return respondBillingInvoiceErr(r, err)
 	}
-	return respondOK(r, map[string]any{"items": items})
+	return httpx.OK(r, map[string]any{"items": items})
 }
 
 func (s *Service) handleBillingInvoiceApprove(r *web.Request) *web.Response {
@@ -502,16 +503,16 @@ func (s *Service) handleBillingInvoiceDecision(r *web.Request, approve bool) *we
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	invoiceID, ok := pathPositiveUint64(r, "id")
+	invoiceID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	if profile.Role != string(rbac.CustomerFinance) {
-		return respondWithCode(r, http.StatusForbidden, 1003, "须由拥有审核权限的客户财务人员执行")
+		return httpx.Error(r, http.StatusForbidden, 1003, "须由拥有审核权限的客户财务人员执行")
 	}
 	input, badMsg := decodeStrictJSON[invoiceReviewInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	invURL := ""
 	if input.InvoiceURL != nil {
@@ -528,14 +529,14 @@ func (s *Service) handleBillingInvoiceDecision(r *web.Request, approve bool) *we
 		valid = strings.TrimSpace(reason) != "" && utf8.RuneCountInString(reason) <= 255
 	}
 	if !valid {
-		return respondBadRequest(r, "请填写 HTTPS 发票链接或拒绝原因")
+		return httpx.Invalid(r, "请填写 HTTPS 发票链接或拒绝原因")
 	}
 
 	nextStatus, err := invoice.DecideAdmin(r.Context(), s.db, audit.Actor{
 		ID:       profile.ID,
 		Username: profile.Username,
 		ClientIP: s.clientIP(r),
-	}, invoiceID, requestID(r), invoice.Decision{
+	}, invoiceID, httpx.RequestID(r), invoice.Decision{
 		Approve: approve,
 		URL:     invURL,
 		Reason:  reason,
@@ -543,18 +544,18 @@ func (s *Service) handleBillingInvoiceDecision(r *web.Request, approve bool) *we
 	if err != nil {
 		return respondBillingInvoiceErr(r, err)
 	}
-	return respondOK(r, map[string]string{"review_status": nextStatus})
+	return httpx.OK(r, map[string]string{"review_status": nextStatus})
 }
 
 func respondBillingInvoiceErr(r *web.Request, err error) *web.Response {
 	if errors.Is(err, invoice.ErrConflict) {
-		return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg)
+		return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
 	if mysql.IsUniqueViolation(err) {
-		return respondWithCode(r, http.StatusConflict, 2009, "编码已存在，请使用其他编码")
+		return httpx.Error(r, http.StatusConflict, 2009, "编码已存在，请使用其他编码")
 	}
-	return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 }

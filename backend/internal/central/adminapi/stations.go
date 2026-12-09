@@ -17,6 +17,7 @@ import (
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/mysql"
 )
 
@@ -129,13 +130,13 @@ func (s *Service) handleStationsList(r *web.Request) *web.Response {
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	status, _ := paging.QueryFirst(raw, "status")
 	keywordRaw, _ := paging.QueryFirst(raw, "keyword")
 	keyword := strings.TrimSpace(keywordRaw)
 	if utf8.RuneCountInString(keyword) > 128 || (status != "" && !validStationStatus(status)) {
-		return respondBadRequest(r, "关键词过长或状态无效")
+		return httpx.Invalid(r, "关键词过长或状态无效")
 	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
@@ -182,7 +183,7 @@ func (s *Service) handleStationsList(r *web.Request) *web.Response {
 	if err := rows.Err(); err != nil {
 		return respondStationError(r, err)
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":       items,
 		"total":       total,
 		"page":        page.Number,
@@ -196,22 +197,22 @@ func (s *Service) handleStationDetail(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	stationID, ok := pathPositiveUint64(r, "id")
+	stationID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
 		return respondStationError(r, err)
 	}
 	if !ds.AllowsStation(stationID) {
-		return respondWithCode(r, http.StatusForbidden, 1003, "该站点不在您的数据范围内")
+		return httpx.Error(r, http.StatusForbidden, 1003, "该站点不在您的数据范围内")
 	}
 	item, err := findStation(r.Context(), s.db, stationID, false)
 	if err != nil {
 		return respondStationError(r, err)
 	}
-	return respondOK(r, item)
+	return httpx.OK(r, item)
 }
 
 func (s *Service) handleStationCreate(r *web.Request) *web.Response {
@@ -234,18 +235,18 @@ func (s *Service) saveStation(r *web.Request, isUpdate bool) *web.Response {
 	var stationID uint64
 	if isUpdate {
 		var ok bool
-		stationID, ok = pathPositiveUint64(r, "id")
+		stationID, ok = httpx.PathPositiveUint64(r, "id")
 		if !ok {
-			return respondBadRequest(r, "ID 必须为正整数")
+			return httpx.Invalid(r, "ID 必须为正整数")
 		}
 	}
 	input, badMsg := decodeStrictJSON[stationInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	item, invalidMsg := input.validate(stationID)
 	if invalidMsg != "" {
-		return respondBadRequest(r, invalidMsg)
+		return httpx.Invalid(r, invalidMsg)
 	}
 
 	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
@@ -266,7 +267,7 @@ func (s *Service) saveStation(r *web.Request, isUpdate bool) *web.Response {
 			return respondStationError(r, err)
 		}
 		if !ds.AllowsStation(stationID) {
-			return respondWithCode(r, http.StatusForbidden, 1003, "该站点不在您的数据范围内")
+			return httpx.Error(r, http.StatusForbidden, 1003, "该站点不在您的数据范围内")
 		}
 		prev, err := findStation(r.Context(), tx, stationID, true)
 		if err != nil {
@@ -277,7 +278,7 @@ func (s *Service) saveStation(r *web.Request, isUpdate bool) *web.Response {
 			return respondStationError(r, err)
 		}
 		if !dsLocked.AllowsStation(stationID) {
-			return respondWithCode(r, http.StatusForbidden, 1003, "该站点不在您的数据范围内")
+			return httpx.Error(r, http.StatusForbidden, 1003, "该站点不在您的数据范围内")
 		}
 		before = prev
 	}
@@ -316,7 +317,7 @@ func (s *Service) saveStation(r *web.Request, isUpdate bool) *web.Response {
 		Module:    "station",
 		Action:    action,
 		TargetID:  item.ID,
-		RequestID: requestID(r),
+		RequestID: httpx.RequestID(r),
 		Before:    before,
 		After:     item,
 	}); err != nil {
@@ -325,19 +326,19 @@ func (s *Service) saveStation(r *web.Request, isUpdate bool) *web.Response {
 	if err := tx.Commit(); err != nil {
 		return respondStationError(r, err)
 	}
-	return respondOK(r, item)
+	return httpx.OK(r, item)
 }
 
 func respondStationError(r *web.Request, err error) *web.Response {
 	if errors.Is(err, sql.ErrNoRows) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
-	return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 }
 
 func respondLockedProfileError(r *web.Request, err error) *web.Response {
 	if errors.Is(err, identity.ErrCredentials) || errors.Is(err, identity.ErrPermission) || errors.Is(err, identity.ErrLocked) {
 		return respondAuthFailure(r, err)
 	}
-	return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 }

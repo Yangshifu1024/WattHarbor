@@ -16,8 +16,8 @@ import (
 	"wattharbor/internal/integration/paychannel"
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/platform/diagnostics"
-	"wattharbor/internal/platform/eventoutbox"
 	"wattharbor/internal/platform/mysql"
+	"wattharbor/internal/platform/outbox"
 )
 
 var (
@@ -631,7 +631,7 @@ func confirmChannelRefund(ctx context.Context, db *sql.DB, c claim, providerRefu
 	}
 	sum := sha256.Sum256([]byte("refund-success:" + ref.identity.number))
 	evID := "RS" + hex.EncodeToString(sum[:16])
-	if err := eventoutbox.Enqueue(ctx, tx, evID, "refund_succeeded_stream", map[string]any{
+	if err := outbox.Enqueue(ctx, tx, evID, "refund_succeeded_stream", map[string]any{
 		"event_id":           evID,
 		"refund_no":          ref.identity.number,
 		"payment_order_id":   ref.identity.payment,

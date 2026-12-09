@@ -11,13 +11,12 @@ import (
 	"time"
 	"unicode"
 
-	"wattharbor/internal/domain/funding"
 	"wattharbor/internal/domain/marketing"
 	"wattharbor/internal/domain/wallet"
 	"wattharbor/internal/integration/paychannel"
 	"wattharbor/internal/kit/dbtime"
-	"wattharbor/internal/platform/eventoutbox"
 	"wattharbor/internal/platform/mysql"
+	"wattharbor/internal/platform/outbox"
 )
 
 var (
@@ -263,7 +262,7 @@ func applyChargePayment(ctx context.Context, tx *sql.Tx, payment lockedPayment, 
 	); err != nil {
 		return CallbackReply{}, err
 	}
-	if err := eventoutbox.Enqueue(ctx, tx, evID, "charge_payment_confirmed_stream", map[string]any{
+	if err := outbox.Enqueue(ctx, tx, evID, "charge_payment_confirmed_stream", map[string]any{
 		"event_id":         evID,
 		"charge_order_id":  orderID,
 		"order_no":         orderNo,
@@ -317,7 +316,7 @@ func markLatePaymentRefund(ctx context.Context, tx *sql.Tx, intent lockedIntent,
 	}
 	evID := "R" + dig[:32]
 	refundNo := "REF" + dig[:32]
-	if err := funding.RecordChargeRefund(ctx, tx, funding.ChargeRefund{
+	if err := RecordChargeRefund(ctx, tx, ChargeRefund{
 		Number:  refundNo,
 		Payment: payment.id,
 		User:    intent.userID,
@@ -328,7 +327,7 @@ func markLatePaymentRefund(ctx context.Context, tx *sql.Tx, intent lockedIntent,
 	}); err != nil {
 		return err
 	}
-	return eventoutbox.Enqueue(ctx, tx, evID, "refund_required_stream", map[string]any{
+	return outbox.Enqueue(ctx, tx, evID, "refund_required_stream", map[string]any{
 		"event_id":         evID,
 		"refund_no":        refundNo,
 		"payment_order_id": payment.id,
@@ -437,7 +436,7 @@ func applyRechargePayment(ctx context.Context, tx *sql.Tx, payment lockedPayment
 		}
 	}
 	evID := "W" + dig[:32]
-	if err := eventoutbox.Enqueue(ctx, tx, evID, "wallet_recharge_settled_stream", map[string]any{
+	if err := outbox.Enqueue(ctx, tx, evID, "wallet_recharge_settled_stream", map[string]any{
 		"event_id":            evID,
 		"user_id":             userID,
 		"payment_order_id":    payment.id,

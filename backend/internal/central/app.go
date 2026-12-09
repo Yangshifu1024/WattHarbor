@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
 	"wattharbor/internal/platform/server"
 
 	goredis "github.com/redis/go-redis/v9"
@@ -25,7 +26,7 @@ import (
 	"wattharbor/internal/central/internalapi"
 	"wattharbor/internal/central/userapi"
 	"wattharbor/internal/domain/alert"
-	"wattharbor/internal/domain/cardswipe"
+	"wattharbor/internal/domain/card"
 	"wattharbor/internal/domain/charging"
 	"wattharbor/internal/domain/export"
 	"wattharbor/internal/domain/identity"
@@ -34,10 +35,10 @@ import (
 	"wattharbor/internal/integration/paychannel"
 	"wattharbor/internal/integration/wechat"
 	"wattharbor/internal/platform/diagnostics"
-	"wattharbor/internal/platform/eventoutbox"
 	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/metrics"
 	"wattharbor/internal/platform/mysql"
+	"wattharbor/internal/platform/outbox"
 	"wattharbor/internal/platform/redis"
 	"wattharbor/internal/platform/scheduler"
 	"wattharbor/internal/platform/serviceclient"
@@ -345,10 +346,10 @@ func Run(ctx context.Context, cfg Config) error {
 			return fmt.Errorf("连接业务事件流失败: %w", err)
 		}
 		defer func() { _ = stream.Close() }()
-		if err := eventoutbox.QueueUser.Validate(ctx, db); err != nil {
+		if err := outbox.QueueUser.Validate(ctx, db); err != nil {
 			return err
 		}
-		if err := eventoutbox.QueueAdmin.Validate(ctx, db); err != nil {
+		if err := outbox.QueueAdmin.Validate(ctx, db); err != nil {
 			return err
 		}
 	}
@@ -459,13 +460,13 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 
 	if stream != nil {
-		launchWorker(func() { eventoutbox.Run(workerCtx, db, eventoutbox.QueueUser, stream, scanners) })
-		launchWorker(func() { eventoutbox.Run(workerCtx, db, eventoutbox.QueueAdmin, stream, scanners) })
+		launchWorker(func() { outbox.Run(workerCtx, db, outbox.QueueUser, stream, scanners) })
+		launchWorker(func() { outbox.Run(workerCtx, db, outbox.QueueAdmin, stream, scanners) })
 	}
 	if gatewayClient != nil && syncReady != nil {
 		launchWorker(func() { alertSync.Run(workerCtx, scanners) })
 		launchWorker(func() { autoStop.Run(workerCtx, scanners) })
-		launchWorker(func() { cardswipe.RunWorker(workerCtx, db, gatewayClient, scanners) })
+		launchWorker(func() { card.RunWorker(workerCtx, db, gatewayClient, scanners) })
 		launchWorker(func() { charging.RunSync(workerCtx, db, gatewayClient, syncReady, scanners) })
 	}
 	launchWorker(func() { charging.RunBilling(workerCtx, db, scanners) })

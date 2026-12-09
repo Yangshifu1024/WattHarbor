@@ -13,12 +13,11 @@ import (
 	"strconv"
 	"time"
 
-	"wattharbor/internal/domain/funding"
 	"wattharbor/internal/domain/payment"
 	"wattharbor/internal/domain/wallet"
 	"wattharbor/internal/kit/dbtime"
-	"wattharbor/internal/platform/eventoutbox"
 	"wattharbor/internal/platform/mysql"
+	"wattharbor/internal/platform/outbox"
 	"wattharbor/internal/platform/serviceclient"
 	"wattharbor/internal/protocol/dc589"
 )
@@ -256,7 +255,7 @@ func ApplyStartResult(ctx context.Context, db *sql.DB, res *StartResult) (bool, 
 	}
 	outRes := *res
 	outRes.OccurredAt = occurredUTC
-	if err := eventoutbox.Enqueue(ctx, tx, res.CommandID, streamName, outRes); err != nil {
+	if err := outbox.Enqueue(ctx, tx, res.CommandID, streamName, outRes); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -360,14 +359,14 @@ func rejectStart(ctx context.Context, tx *sql.Tx, res *StartResult, payID, payUs
 			if err := lockedWallet.Refund(ctx, tx, remaining, refundNo, reason); err != nil {
 				return err
 			}
-			ok, err := funding.ConfirmBalanceRefund(ctx, tx, payID, payUser, res.ChargeOrderID, paid, paid)
+			ok, err := payment.ConfirmBalanceRefund(ctx, tx, payID, payUser, res.ChargeOrderID, paid, paid)
 			if err != nil {
 				return err
 			}
 			if !ok {
 				return ErrConflict
 			}
-			if err := funding.RecordChargeRefund(ctx, tx, funding.ChargeRefund{
+			if err := payment.RecordChargeRefund(ctx, tx, payment.ChargeRefund{
 				Number:  refundNo,
 				Payment: payID,
 				User:    payUser,
@@ -406,7 +405,7 @@ func rejectStart(ctx context.Context, tx *sql.Tx, res *StartResult, payID, payUs
 	suffix := hex.EncodeToString(h.Sum(nil)[:16])
 	refundNo := "RF" + suffix
 	eventID := "R" + suffix
-	if err := funding.RecordChargeRefund(ctx, tx, funding.ChargeRefund{
+	if err := payment.RecordChargeRefund(ctx, tx, payment.ChargeRefund{
 		Number:  refundNo,
 		Payment: payID,
 		User:    payUser,
@@ -417,7 +416,7 @@ func rejectStart(ctx context.Context, tx *sql.Tx, res *StartResult, payID, payUs
 	}); err != nil {
 		return err
 	}
-	return eventoutbox.Enqueue(ctx, tx, eventID, "refund_required_stream", map[string]any{
+	return outbox.Enqueue(ctx, tx, eventID, "refund_required_stream", map[string]any{
 		"event_id":         eventID,
 		"refund_no":        refundNo,
 		"payment_order_id": payID,

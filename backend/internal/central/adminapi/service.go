@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -25,8 +24,6 @@ import (
 	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/serviceclient"
 )
-
-const defaultMaxBodyBytes int64 = 64 << 10
 
 // Dependencies 描述管理后台装配面所需的运行期依赖集合。
 type Dependencies struct {
@@ -135,71 +132,37 @@ func (s *Service) clientIP(r *web.Request) string {
 	).String()
 }
 
-func requestID(r *web.Request) string {
-	return httpx.RequestIDFromContext(r.Context())
-}
-
-func respondOK(r *web.Request, data any) *web.Response {
-	return httpx.WebRespond(requestID(r), http.StatusOK, 0, "ok", data)
-}
-
-func respondBadRequest(r *web.Request, message string) *web.Response {
-	return httpx.WebRespond(requestID(r), http.StatusBadRequest, 1005, message, nil)
-}
-
-func respondWithCode(r *web.Request, status, code int, message string) *web.Response {
-	return httpx.WebRespond(requestID(r), status, uint16(code), message, nil)
-}
-
 func respondRateLimited(r *web.Request, message string) *web.Response {
-	return httpx.WebRespond(requestID(r), http.StatusTooManyRequests, 4291, message, nil).
+	return httpx.WebRespond(httpx.RequestID(r), http.StatusTooManyRequests, 4291, message, nil).
 		WithHeader("Retry-After", "60")
 }
 
 func respondAuthFailure(r *web.Request, err error) *web.Response {
 	switch {
 	case errors.Is(err, identity.ErrCredentials):
-		return respondWithCode(r, http.StatusUnauthorized, 1001, "用户名或密码错误，或登录已失效")
+		return httpx.Error(r, http.StatusUnauthorized, 1001, "用户名或密码错误，或登录已失效")
 	case errors.Is(err, identity.ErrLocked):
-		return respondWithCode(r, http.StatusLocked, 2006, "账号已锁定，请在 30 分钟后重试")
+		return httpx.Error(r, http.StatusLocked, 2006, "账号已锁定，请在 30 分钟后重试")
 	case errors.Is(err, identity.ErrInvalidTotp):
-		return respondWithCode(r, http.StatusUnauthorized, 1001, "验证码无效或已过期")
+		return httpx.Error(r, http.StatusUnauthorized, 1001, "验证码无效或已过期")
 	case errors.Is(err, identity.ErrUsedTotp):
-		return respondWithCode(r, http.StatusUnauthorized, 1001, "该验证码已使用，请等待下一个验证码")
+		return httpx.Error(r, http.StatusUnauthorized, 1001, "该验证码已使用，请等待下一个验证码")
 	case errors.Is(err, identity.ErrChallenge):
-		return respondWithCode(r, http.StatusUnauthorized, 1001, "登录已失效，请重新登录")
+		return httpx.Error(r, http.StatusUnauthorized, 1001, "登录已失效，请重新登录")
 	case errors.Is(err, errAuthRateLimited):
 		return respondRateLimited(r, "登录过于频繁，请稍后重试")
 	case errors.Is(err, identity.ErrPermission):
-		return respondWithCode(r, http.StatusForbidden, 1003, "没有操作权限")
+		return httpx.Error(r, http.StatusForbidden, 1003, "没有操作权限")
 	default:
 		slog.Warn("管理端认证或查询失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "登录服务暂不可用")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "登录服务暂不可用")
 	}
-}
-
-func readBoundedBody(r *web.Request, limit int64) ([]byte, error) {
-	if limit <= 0 {
-		limit = defaultMaxBodyBytes
-	}
-	req := r.Request
-	if req == nil || req.Body == nil {
-		return nil, errors.New("请求体为空")
-	}
-	raw, err := io.ReadAll(io.LimitReader(req.Body, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(raw)) > limit {
-		return nil, errors.New("请求体过大")
-	}
-	return raw, nil
 }
 
 // decodeStrictJSON 按未知字段拒绝且仅允许单一 JSON 对象或 null（对应空请求体返回零值）。
 func decodeStrictJSON[T any](r *web.Request, allowEmptyNull bool) (T, string) {
 	var zero T
-	raw, err := readBoundedBody(r, defaultMaxBodyBytes)
+	raw, err := httpx.ReadBoundedBody(r, httpx.DefaultMaxBodyBytes)
 	if err != nil {
 		return zero, "请求内容无效或包含未知字段"
 	}
@@ -222,7 +185,7 @@ func decodeStrictJSON[T any](r *web.Request, allowEmptyNull bool) (T, string) {
 // decodeJSON 解析允许宽松扩展字段的单一 JSON 对象。
 func decodeJSON[T any](r *web.Request) (T, bool) {
 	var zero T
-	raw, err := readBoundedBody(r, defaultMaxBodyBytes)
+	raw, err := httpx.ReadBoundedBody(r, httpx.DefaultMaxBodyBytes)
 	if err != nil {
 		return zero, false
 	}
@@ -234,21 +197,4 @@ func decodeJSON[T any](r *web.Request) (T, bool) {
 
 func fitsRunes(s string, maxRunes int) bool {
 	return s != "" && utf8.RuneCountInString(s) <= maxRunes
-}
-
-func pathPositiveUint64(r *web.Request, param string) (uint64, bool) {
-	raw := r.PathValue(param)
-	if raw == "" {
-		return 0, false
-	}
-	for i := 0; i < len(raw); i++ {
-		if raw[i] < '0' || raw[i] > '9' {
-			return 0, false
-		}
-	}
-	val, err := strconv.ParseUint(raw, 10, 64)
-	if err != nil || val == 0 {
-		return 0, false
-	}
-	return val, true
 }

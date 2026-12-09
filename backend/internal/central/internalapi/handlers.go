@@ -14,7 +14,6 @@ import (
 	"go.laravel.com/web"
 
 	"wattharbor/internal/domain/card"
-	"wattharbor/internal/domain/cardswipe"
 	"wattharbor/internal/domain/charging"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/diagnostics"
@@ -38,7 +37,7 @@ func (s *Service) handleCardsBalance(r *web.Request) *web.Response {
 	if s.db == nil {
 		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "卡状态及余额暂不可读取", nil)
 	}
-	bal, err := cardswipe.GetBalance(r.Context(), s.db, cardNo)
+	bal, err := card.GetBalance(r.Context(), s.db, cardNo)
 	if err != nil {
 		slog.Warn("读取设备在线卡余额失败", "error", err)
 		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "卡状态及余额暂不可读取", nil)
@@ -52,17 +51,17 @@ func (s *Service) handleCardsSwipe(r *web.Request) *web.Response {
 	if err != nil || len(raw) > (16<<10) {
 		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "刷卡事件、卡号、端口无效", nil)
 	}
-	var in cardswipe.Swipe
+	var in card.Swipe
 	if err := json.Unmarshal(raw, &in); err != nil || !in.Valid() {
 		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "刷卡事件、卡号、端口无效", nil)
 	}
 	if s.db == nil {
 		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5003, "刷卡请求暂不可读取或保存", nil)
 	}
-	op, err := cardswipe.ApplySwipe(r.Context(), s.db, s.gateway, in)
+	op, err := card.ApplySwipe(r.Context(), s.db, s.gateway, in)
 	if err != nil {
-		var confErr cardswipe.ConflictError
-		var decErr cardswipe.DeclinedError
+		var confErr card.ConflictError
+		var decErr card.DeclinedError
 		switch {
 		case errors.As(err, &confErr):
 			return httpx.WebRespond(reqID, http.StatusConflict, 2009, confErr.Message, nil)

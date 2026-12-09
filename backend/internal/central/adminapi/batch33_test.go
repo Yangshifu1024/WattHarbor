@@ -16,6 +16,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	grant "github.com/shipfastlabs/grant/src/go"
+
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/domain/identity/token"

@@ -14,6 +14,7 @@ import (
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/platform/diagnostics"
+	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/mysql"
 	"wattharbor/internal/platform/serviceclient"
 )
@@ -27,9 +28,9 @@ func (s *Service) handleDiagnosticsRead(r *web.Request) *web.Response {
 	defer cancel()
 
 	ip := s.clientIP(r)
-	if err := s.recordDiagnosticsAudit(ctx, profile, ip, requestID(r)); err != nil {
+	if err := s.recordDiagnosticsAudit(ctx, profile, ip, httpx.RequestID(r)); err != nil {
 		slog.Warn("运行诊断审计未保存", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 
 	var localSnap diagnostics.SnapshotPayload
@@ -64,7 +65,7 @@ func (s *Service) handleDiagnosticsRead(r *web.Request) *web.Response {
 		localSnap.Unavailable = append(localSnap.Unavailable, "gateway")
 	}
 
-	return respondOK(r, localSnap)
+	return httpx.OK(r, localSnap)
 }
 
 func (s *Service) recordDiagnosticsAudit(ctx context.Context, profile *identity.AdminProfile, ip, reqID string) error {

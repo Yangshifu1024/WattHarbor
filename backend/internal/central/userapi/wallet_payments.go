@@ -21,6 +21,7 @@ import (
 	"wattharbor/internal/domain/wallet"
 	"wattharbor/internal/integration/paychannel"
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/httpx"
 )
 
 // ==================== 扫码预支付与优惠券报价 ====================
@@ -31,23 +32,23 @@ func (s *Service) handleScanStart(r *web.Request) *web.Response {
 		return respondAuthenticatedFailure(r, authErr)
 	}
 	if s.paymentProvider == nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "payment provider unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "payment provider unavailable")
 	}
 	in, ok := decodeStrictJSON[payment.CheckoutInput](r, 16<<10)
 	if !ok || len(in.ClientRequestID) > 36 || !device.CodeValid(in.PortID) {
-		return respondBadRequest(r, "invalid payment request")
+		return httpx.Invalid(r, "invalid payment request")
 	}
 	if _, err := uuid.Parse(in.ClientRequestID); err != nil {
-		return respondBadRequest(r, "invalid payment request")
+		return httpx.Invalid(r, "invalid payment request")
 	}
 	if in.OfferID == 0 {
-		return respondBadRequest(r, "请选择后台发布的充电方案")
+		return httpx.Invalid(r, "请选择后台发布的充电方案")
 	}
 	reply, err := payment.StartCheckout(r.Context(), s.db, s.gateway, s.paymentProvider, userID, in)
 	if err != nil {
 		return respondCheckoutErr(r, err)
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 func (s *Service) handleScanCouponQuote(r *web.Request) *web.Response {
@@ -57,55 +58,55 @@ func (s *Service) handleScanCouponQuote(r *web.Request) *web.Response {
 	}
 	in, ok := decodeStrictJSON[payment.CheckoutInput](r, 16<<10)
 	if !ok || !device.CodeValid(in.PortID) {
-		return respondBadRequest(r, "invalid coupon quote")
+		return httpx.Invalid(r, "invalid coupon quote")
 	}
 	if in.ClientRequestID != "" {
 		if len(in.ClientRequestID) > 36 {
-			return respondBadRequest(r, "invalid coupon quote")
+			return httpx.Invalid(r, "invalid coupon quote")
 		}
 		if _, err := uuid.Parse(in.ClientRequestID); err != nil {
-			return respondBadRequest(r, "invalid coupon quote")
+			return httpx.Invalid(r, "invalid coupon quote")
 		}
 	}
 	if in.OfferID == 0 {
-		return respondBadRequest(r, "请选择后台发布的充电方案")
+		return httpx.Invalid(r, "请选择后台发布的充电方案")
 	}
 	reply, err := payment.QuoteCheckout(r.Context(), s.db, s.gateway, userID, in)
 	if err != nil {
 		return respondCheckoutErr(r, err)
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 func respondCheckoutErr(r *web.Request, err error) *web.Response {
 	var holdErr *payment.HoldErr
 	if errors.As(err, &holdErr) {
-		return respondWithCode(r, http.StatusConflict, 2001, holdErr.Reason)
+		return httpx.Error(r, http.StatusConflict, 2001, holdErr.Reason)
 	}
 	switch {
 	case errors.Is(err, pricing.ErrCheckoutNotFound):
-		return respondWithCode(r, http.StatusNotFound, 1004, "port not found")
+		return httpx.Error(r, http.StatusNotFound, 1004, "port not found")
 	case errors.Is(err, pricing.ErrCheckoutGateway):
 		slog.Warn("扫码下单读取设备失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "gateway unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "gateway unavailable")
 	case errors.Is(err, pricing.ErrCheckoutPaused):
-		return respondWithCode(r, http.StatusConflict, 2001, "设备已暂停服务，请选择其他设备")
+		return httpx.Error(r, http.StatusConflict, 2001, "设备已暂停服务，请选择其他设备")
 	case errors.Is(err, pricing.ErrCheckoutPort):
-		return respondWithCode(r, http.StatusConflict, 2001, "port unavailable")
+		return httpx.Error(r, http.StatusConflict, 2001, "port unavailable")
 	case errors.Is(err, pricing.ErrCheckoutPricing):
-		return respondWithCode(r, http.StatusConflict, 2004, "pricing unavailable")
+		return httpx.Error(r, http.StatusConflict, 2004, "pricing unavailable")
 	case errors.Is(err, pricing.ErrCheckoutOffer):
-		return respondWithCode(r, http.StatusConflict, 2004, "充电方案已下架")
+		return httpx.Error(r, http.StatusConflict, 2004, "充电方案已下架")
 	case errors.Is(err, pricing.ErrCheckoutEstimate):
-		return respondBadRequest(r, "invalid charging estimate")
+		return httpx.Invalid(r, "invalid charging estimate")
 	case errors.Is(err, payment.ErrPrepayDisabled), payment.IsPrepayChannelError(err):
 		slog.Warn("充电预支付暂不可用", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 3001, "payment prepay unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 3001, "payment prepay unavailable")
 	case errors.Is(err, payment.ErrConflict):
-		return respondWithCode(r, http.StatusConflict, 2001, "payment intent unavailable")
+		return httpx.Error(r, http.StatusConflict, 2001, "payment intent unavailable")
 	default:
 		slog.Warn("保存扫码支付申请失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5001, "payment storage unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5001, "payment storage unavailable")
 	}
 }
 
@@ -116,9 +117,9 @@ func (s *Service) handleWalletRechargeCreate(r *web.Request) *web.Response {
 	if authErr != customer.AuthErrNone {
 		return respondAuthenticatedFailure(r, authErr)
 	}
-	in, ok := decodeJSON[payment.RechargeInput](r, 16<<10)
+	in, ok := httpx.DecodeJSON[payment.RechargeInput](r, 16<<10)
 	if !ok {
-		return respondBadRequest(r, "请求体无效")
+		return httpx.Invalid(r, "请求体无效")
 	}
 	type fieldErr struct {
 		Field string `json:"field"`
@@ -140,22 +141,22 @@ func (s *Service) handleWalletRechargeCreate(r *web.Request) *web.Response {
 	reply, err := payment.CreateRecharge(r.Context(), s.db, s.paymentProvider, userID, in)
 	if err != nil {
 		if errors.Is(err, payment.ErrConflict) {
-			return respondWithCode(r, http.StatusConflict, 2009, "请求号冲突或钱包已冻结")
+			return httpx.Error(r, http.StatusConflict, 2009, "请求号冲突或钱包已冻结")
 		}
 		if errors.Is(err, sql.ErrNoRows) {
-			return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在")
+			return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在")
 		}
 		if errors.Is(err, payment.ErrPrepayDisabled) {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "支付渠道未配置")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "支付渠道未配置")
 		}
 		if payment.IsPrepayChannelError(err) {
 			slog.Warn("充值预支付暂不可用", "error", err)
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "支付渠道暂不可用，请重试同一充值单")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "支付渠道暂不可用，请重试同一充值单")
 		}
 		slog.Warn("保存充值申请失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 type simConfirmInput struct {
@@ -167,9 +168,9 @@ func (s *Service) handleDevelopmentPaymentConfirm(r *web.Request) *web.Response 
 	if authErr != customer.AuthErrNone {
 		return respondAuthenticatedFailure(r, authErr)
 	}
-	in, ok := decodeJSON[simConfirmInput](r, 16<<10)
+	in, ok := httpx.DecodeJSON[simConfirmInput](r, 16<<10)
 	if !ok || len(in.MerchantOrderNo) < 1 || len(in.MerchantOrderNo) > 64 {
-		return respondWithCode(r, http.StatusBadRequest, 1005, "invalid payment request")
+		return httpx.Error(r, http.StatusBadRequest, 1005, "invalid payment request")
 	}
 	var payID uint64
 	var openidBytes []byte
@@ -183,10 +184,10 @@ func (s *Service) handleDevelopmentPaymentConfirm(r *web.Request) *web.Response 
 		in.MerchantOrderNo, userID,
 	).Scan(&payID, &openidBytes, &cents, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "payment not found")
+		return httpx.Error(r, http.StatusNotFound, 1004, "payment not found")
 	}
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5001, "payment unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5001, "payment unavailable")
 	}
 
 	var providerName sql.NullString
@@ -196,10 +197,10 @@ func (s *Service) handleDevelopmentPaymentConfirm(r *web.Request) *web.Response 
 		payID,
 	).Scan(&providerName)
 	if err != nil || !providerName.Valid || providerName.String != "simulation" {
-		return respondWithCode(r, http.StatusConflict, 3001, "payment is not a simulated checkout")
+		return httpx.Error(r, http.StatusConflict, 3001, "payment is not a simulated checkout")
 	}
 	if s.appID == "" || len(openidBytes) == 0 {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5001, "simulation persistence unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5001, "simulation persistence unavailable")
 	}
 
 	reply, err := payment.ApplyVerifiedPayment(r.Context(), s.db, paychannel.VerifiedPayment{
@@ -214,32 +215,32 @@ func (s *Service) handleDevelopmentPaymentConfirm(r *web.Request) *web.Response 
 	})
 	if err != nil {
 		if errors.Is(err, payment.ErrConflict) {
-			return respondWithCode(r, http.StatusConflict, 3001, "simulation payment conflict")
+			return httpx.Error(r, http.StatusConflict, 3001, "simulation payment conflict")
 		}
 		slog.Warn("模拟支付到账失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5001, "simulation persistence unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5001, "simulation persistence unavailable")
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 func (s *Service) handleWechatCallback(r *web.Request) *web.Response {
 	if s.paymentProvider == nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "payment callback unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "payment callback unavailable")
 	}
-	raw, err := readBoundedBody(r, 1<<20)
+	raw, err := httpx.ReadBoundedBody(r, 1<<20)
 	if err != nil {
-		return respondWithCode(r, http.StatusBadRequest, 3001, "invalid payment notification")
+		return httpx.Error(r, http.StatusBadRequest, 3001, "invalid payment notification")
 	}
 	verified, err := s.paymentProvider.VerifyPayment(r.Context(), r.Request.Header, raw)
 	if err != nil {
-		return respondWithCode(r, http.StatusBadRequest, 3001, "invalid payment notification")
+		return httpx.Error(r, http.StatusBadRequest, 3001, "invalid payment notification")
 	}
 	if _, err := payment.ApplyVerifiedPayment(r.Context(), s.db, verified); err != nil {
 		if errors.Is(err, payment.ErrConflict) {
-			return respondWithCode(r, http.StatusConflict, 3001, "payment does not match intent")
+			return httpx.Error(r, http.StatusConflict, 3001, "payment does not match intent")
 		}
 		slog.Warn("支付通知到账失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5001, "payment persistence unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5001, "payment persistence unavailable")
 	}
 	return &web.Response{Status: http.StatusNoContent}
 }
@@ -260,10 +261,10 @@ func (s *Service) handleWalletBalance(r *web.Request) *web.Response {
 	).Scan(&balance, &frozen, &status)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		slog.Warn("读取用户钱包失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "钱包暂时无法读取")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "钱包暂时无法读取")
 	}
 	avail := max(balance-frozen, 0)
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"balance_cents":   balance,
 		"frozen_cents":    frozen,
 		"available_cents": avail,
@@ -294,12 +295,12 @@ func (s *Service) handleWalletTransactions(r *web.Request) *web.Response {
 	raw := r.Request.URL.RawQuery
 	page, err := paging.Read(raw, 20)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	dirRaw, _ := paging.QueryFirst(raw, "direction")
 	dir := strings.TrimSpace(dirRaw)
 	if dir != "" && dir != "in" && dir != "out" {
-		return respondBadRequest(r, "收支方向无效")
+		return httpx.Invalid(r, "收支方向无效")
 	}
 	where := " FROM wallet_txn WHERE user_id = ?"
 	args := []any{userID}
@@ -310,7 +311,7 @@ func (s *Service) handleWalletTransactions(r *web.Request) *web.Response {
 	var total int64
 	if err := s.db.QueryRowContext(r.Context(), "SELECT COUNT(*)"+where, args...).Scan(&total); err != nil {
 		slog.Warn("读取用户钱包流水计数失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "资金流水暂时无法读取")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "资金流水暂时无法读取")
 	}
 	rows, err := s.db.QueryContext(
 		r.Context(),
@@ -321,7 +322,7 @@ func (s *Service) handleWalletTransactions(r *web.Request) *web.Response {
 	)
 	if err != nil {
 		slog.Warn("读取用户钱包流水失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "资金流水暂时无法读取")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "资金流水暂时无法读取")
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -335,7 +336,7 @@ func (s *Service) handleWalletTransactions(r *web.Request) *web.Response {
 			&it.AmountCents, &it.BalanceAfterCents, &it.BizType,
 			&bizRef, &note, &createdMonth, &createdAt,
 		); err != nil {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "资金流水暂时无法读取")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "资金流水暂时无法读取")
 		}
 		if bizRef.Valid {
 			v := bizRef.String
@@ -350,9 +351,9 @@ func (s *Service) handleWalletTransactions(r *web.Request) *web.Response {
 		items = append(items, it)
 	}
 	if err := rows.Err(); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "资金流水暂时无法读取")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "资金流水暂时无法读取")
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":     items,
 		"total":     total,
 		"page":      page.Number,
@@ -376,7 +377,7 @@ func (s *Service) handleWalletRecharges(r *web.Request) *web.Response {
 	}
 	page, err := paging.Read(r.Request.URL.RawQuery, 20)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	var total int64
 	if err := s.db.QueryRowContext(
@@ -385,7 +386,7 @@ func (s *Service) handleWalletRecharges(r *web.Request) *web.Response {
 		userID,
 	).Scan(&total); err != nil {
 		slog.Warn("读取用户钱包充值计数失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 	}
 	rows, err := s.db.QueryContext(
 		r.Context(),
@@ -396,7 +397,7 @@ func (s *Service) handleWalletRecharges(r *web.Request) *web.Response {
 	)
 	if err != nil {
 		slog.Warn("读取用户钱包充值列表失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -407,7 +408,7 @@ func (s *Service) handleWalletRecharges(r *web.Request) *web.Response {
 		var createdAt time.Time
 		var exp sql.NullTime
 		if err := rows.Scan(&it.RequestID, &it.AmountCents, &createdAt, &it.Status, &exp); err != nil {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 		}
 		it.CreatedAt = createdAt.UTC()
 		if exp.Valid {
@@ -418,9 +419,9 @@ func (s *Service) handleWalletRecharges(r *web.Request) *web.Response {
 		items = append(items, it)
 	}
 	if err := rows.Err(); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"user_id":   strconv.FormatUint(userID, 10),
 		"items":     items,
 		"total":     total,
@@ -461,12 +462,12 @@ func (s *Service) handleWalletRefunds(r *web.Request) *web.Response {
 	}
 	page, err := paging.Read(r.Request.URL.RawQuery, 20)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	var total int64
 	if err := s.db.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM wallet_refund_request WHERE user_id = ?", userID).Scan(&total); err != nil {
 		slog.Warn("读取用户钱包退款计数失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 	}
 	rows, err := s.db.QueryContext(
 		r.Context(),
@@ -479,7 +480,7 @@ func (s *Service) handleWalletRefunds(r *web.Request) *web.Response {
 	)
 	if err != nil {
 		slog.Warn("读取用户钱包退款列表失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -499,7 +500,7 @@ func (s *Service) handleWalletRefunds(r *web.Request) *web.Response {
 			&it.RequestID, &it.AmountCents, &reason, &createdAt,
 			&revApproved, &revComment, &revActor, &freezeID,
 		); err != nil {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 		}
 		it.CreatedAt = createdAt.UTC()
 		it.Status = "pending"
@@ -519,7 +520,7 @@ func (s *Service) handleWalletRefunds(r *web.Request) *web.Response {
 		list = append(list, rowWithFreeze{item: it, frozen: freezeID.Valid})
 	}
 	if err := rows.Err(); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 	}
 
 	partsMap := make(map[string][]walletRefundPartItem)
@@ -539,7 +540,7 @@ func (s *Service) handleWalletRefunds(r *web.Request) *web.Response {
 			args...,
 		)
 		if err != nil {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 		}
 		defer func() { _ = pRows.Close() }()
 		for pRows.Next() {
@@ -548,7 +549,7 @@ func (s *Service) handleWalletRefunds(r *web.Request) *web.Response {
 			var failReason sql.NullString
 			var compAt sql.NullTime
 			if err := pRows.Scan(&reqID, &pt.RefundNo, &pt.RefundCents, &pt.Status, &failReason, &compAt); err != nil {
-				return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+				return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 			}
 			if failReason.Valid {
 				v := failReason.String
@@ -561,7 +562,7 @@ func (s *Service) handleWalletRefunds(r *web.Request) *web.Response {
 			partsMap[reqID] = append(partsMap[reqID], pt)
 		}
 		if err := pRows.Err(); err != nil {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 		}
 	}
 
@@ -596,7 +597,7 @@ func (s *Service) handleWalletRefunds(r *web.Request) *web.Response {
 		out[i] = it
 	}
 
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"user_id":   strconv.FormatUint(userID, 10),
 		"items":     out,
 		"total":     total,
@@ -610,9 +611,9 @@ func (s *Service) handleWalletRefundApply(r *web.Request) *web.Response {
 	if authErr != customer.AuthErrNone {
 		return respondAuthenticatedFailure(r, authErr)
 	}
-	in, ok := decodeJSON[wallet.RefundRequest](r, 16<<10)
+	in, ok := httpx.DecodeJSON[wallet.RefundRequest](r, 16<<10)
 	if !ok {
-		return respondBadRequest(r, "请求体无效")
+		return httpx.Invalid(r, "请求体无效")
 	}
 	type fieldErr struct {
 		Field string `json:"field"`
@@ -638,19 +639,19 @@ func (s *Service) handleWalletRefundApply(r *web.Request) *web.Response {
 	if err != nil {
 		switch {
 		case errors.Is(err, wallet.ErrRefundInsufficient):
-			return respondWithCode(r, http.StatusConflict, 2009, "可用余额不足")
+			return httpx.Error(r, http.StatusConflict, 2009, "可用余额不足")
 		case errors.Is(err, wallet.ErrRefundConflict):
-			return respondWithCode(r, http.StatusConflict, 2009, "申请冲突或原充值可退额度不足")
+			return httpx.Error(r, http.StatusConflict, 2009, "申请冲突或原充值可退额度不足")
 		case errors.Is(err, wallet.ErrRefundFrozen):
-			return respondWithCode(r, http.StatusConflict, 2009, "钱包已冻结，请等待审核")
+			return httpx.Error(r, http.StatusConflict, 2009, "钱包已冻结，请等待审核")
 		case errors.Is(err, sql.ErrNoRows):
-			return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在")
+			return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在")
 		default:
 			slog.Warn("保存钱包退款申请失败", "error", err)
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试")
 		}
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 func respondWithData(r *web.Request, status, code int, message string, data any) *web.Response {

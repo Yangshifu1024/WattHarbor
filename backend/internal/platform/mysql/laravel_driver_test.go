@@ -10,6 +10,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	grant "github.com/shipfastlabs/grant/src/go"
+
 	"wattharbor/internal/domain/identity/rbac"
 )
 

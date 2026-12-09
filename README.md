@@ -323,7 +323,7 @@ flowchart TB
     Session -->|"不满足"| Refuse --> Denied
 ```
 
-实现入口：[刷卡投递](backend/internal/domain/cardswipe/cardswipe.go)、[刷卡用例](backend/internal/central/internalapi/handlers.go)、[加时判断](backend/internal/domain/cardswipe/cardswipe.go)。新事件超过 30 秒不再扣款，已处理事件可重放原结果。加时不下发新的 B7；原生报文无事件序号，实机须保证一次放卡只上报一次，移开重刷才产生新事件。
+实现入口：[刷卡投递](backend/internal/domain/card/swipe.go)、[刷卡用例](backend/internal/central/internalapi/handlers.go)、[加时判断](backend/internal/domain/card/swipe.go)。新事件超过 30 秒不再扣款，已处理事件可重放原结果。加时不下发新的 B7；原生报文无事件序号，实机须保证一次放卡只上报一次，移开重刷才产生新事件。
 
 ### 7. 钱包充值与原路退款
 

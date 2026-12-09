@@ -18,6 +18,7 @@ import (
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/mysql"
 )
 
@@ -54,20 +55,20 @@ func (s *Service) handleAdminUsersList(r *web.Request) *web.Response {
 	rawQuery := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(rawQuery, 20, 1_000_000)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	kw, _ := paging.QueryFirst(rawQuery, "keyword")
 	keyword := strings.TrimSpace(kw)
 	status, _ := paging.QueryFirst(rawQuery, "status")
 	if utf8.RuneCountInString(keyword) > 128 || (status != "" && status != "active" && status != "disabled" && status != "locked") {
-		return respondBadRequest(r, "关键词过长或状态无效")
+		return httpx.Invalid(r, "关键词过长或状态无效")
 	}
 
 	items, total, err := s.listAdminUsers(r.Context(), page, keyword, status)
 	if err != nil {
 		return respondAccountError(r, err)
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":     items,
 		"total":     total,
 		"page":      page.Number,
@@ -168,14 +169,14 @@ func (s *Service) handleAdminUserCreate(r *web.Request) *web.Response {
 	}
 	req, errMsg := decodeStrictJSON[createAdminUserRequest](r, true)
 	if errMsg != "" {
-		return respondBadRequest(r, errMsg)
+		return httpx.Invalid(r, errMsg)
 	}
 	if !validAdminUsername(req.Username) ||
 		!validAdminPassword(req.Password) ||
 		utf8.RuneCountInString(req.DisplayName) > 64 ||
 		len(req.Phone) > 32 ||
 		req.RoleID == 0 {
-		return respondBadRequest(r, "用户名须为 3–64 位英文/数字，密码须为 12–72 字节，并选择有效角色")
+		return httpx.Invalid(r, "用户名须为 3–64 位英文/数字，密码须为 12–72 字节，并选择有效角色")
 	}
 
 	hash, err := s.passwords.Hash(r.Context(), req.Password)
@@ -221,7 +222,7 @@ func (s *Service) handleAdminUserCreate(r *web.Request) *web.Response {
 		Module:    "admin_user",
 		Action:    "create",
 		TargetID:  uint64(id),
-		RequestID: requestID(r),
+		RequestID: httpx.RequestID(r),
 		Before:    nil,
 		After: map[string]any{
 			"username": req.Username,
@@ -233,7 +234,7 @@ func (s *Service) handleAdminUserCreate(r *web.Request) *web.Response {
 	if err := tx.Commit(); err != nil {
 		return respondAccountError(r, err)
 	}
-	return respondOK(r, map[string]int64{"id": id})
+	return httpx.OK(r, map[string]int64{"id": id})
 }
 
 type updateAdminUserRequest struct {
@@ -249,31 +250,31 @@ func (s *Service) handleAdminUserUpdate(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	targetID, ok := pathPositiveUint64(r, "id")
+	targetID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	req, errMsg := decodeStrictJSON[updateAdminUserRequest](r, true)
 	if errMsg != "" {
-		return respondBadRequest(r, errMsg)
+		return httpx.Invalid(r, errMsg)
 	}
 	if req.DisplayName != nil && utf8.RuneCountInString(*req.DisplayName) > 128 {
-		return respondBadRequest(r, "显示名称过长")
+		return httpx.Invalid(r, "显示名称过长")
 	}
 	if req.Phone != nil && len(*req.Phone) > 32 {
-		return respondBadRequest(r, "手机号过长")
+		return httpx.Invalid(r, "手机号过长")
 	}
 	if req.Email != nil && (len(*req.Email) > 128 || (*req.Email != "" && !strings.Contains(*req.Email, "@"))) {
-		return respondBadRequest(r, "邮箱格式无效")
+		return httpx.Invalid(r, "邮箱格式无效")
 	}
 	if req.Status != nil && *req.Status != "active" && *req.Status != "disabled" {
-		return respondBadRequest(r, "账号状态无效")
+		return httpx.Invalid(r, "账号状态无效")
 	}
 	if req.DisplayName == nil && req.Phone == nil && req.Email == nil && req.RoleID == nil && req.Status == nil {
-		return respondBadRequest(r, "没有可更新的字段")
+		return httpx.Invalid(r, "没有可更新的字段")
 	}
 
-	reply, err := s.applyAdminUserMutation(r.Context(), profile, targetID, rbac.PermAdminUserUpdate, s.clientIP(r), requestID(r),
+	reply, err := s.applyAdminUserMutation(r.Context(), profile, targetID, rbac.PermAdminUserUpdate, s.clientIP(r), httpx.RequestID(r),
 		func(tx *sql.Tx, actor *identity.AdminProfile, before *adminSnapshot) (string, any, any, error) {
 			var newRoleID *uint64
 			if req.RoleID != nil && (before.RoleID == nil || *req.RoleID != *before.RoleID) {
@@ -324,7 +325,7 @@ func (s *Service) handleAdminUserUpdate(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAccountError(r, err)
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 func (s *Service) handleAdminUserDelete(r *web.Request) *web.Response {
@@ -332,15 +333,15 @@ func (s *Service) handleAdminUserDelete(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	targetID, ok := pathPositiveUint64(r, "id")
+	targetID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	if targetID == profile.ID {
-		return respondWithCode(r, http.StatusConflict, 2009, "不能删除当前登录账号")
+		return httpx.Error(r, http.StatusConflict, 2009, "不能删除当前登录账号")
 	}
 
-	reply, err := s.applyAdminUserMutation(r.Context(), profile, targetID, rbac.PermAdminUserDelete, s.clientIP(r), requestID(r),
+	reply, err := s.applyAdminUserMutation(r.Context(), profile, targetID, rbac.PermAdminUserDelete, s.clientIP(r), httpx.RequestID(r),
 		func(tx *sql.Tx, actor *identity.AdminProfile, before *adminSnapshot) (string, any, any, error) {
 			if err := protectLastAdmin(r.Context(), tx, before); err != nil {
 				return "", nil, nil, err
@@ -361,7 +362,7 @@ func (s *Service) handleAdminUserDelete(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAccountError(r, err)
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 func (s *Service) handleAdminUserUnlock(r *web.Request) *web.Response {
@@ -369,12 +370,12 @@ func (s *Service) handleAdminUserUnlock(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	targetID, ok := pathPositiveUint64(r, "id")
+	targetID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 
-	reply, err := s.applyAdminUserMutation(r.Context(), profile, targetID, rbac.PermAdminUserUpdate, s.clientIP(r), requestID(r),
+	reply, err := s.applyAdminUserMutation(r.Context(), profile, targetID, rbac.PermAdminUserUpdate, s.clientIP(r), httpx.RequestID(r),
 		func(tx *sql.Tx, _ *identity.AdminProfile, before *adminSnapshot) (string, any, any, error) {
 			inc := uint8(0)
 			if before.Status != "active" {
@@ -393,7 +394,7 @@ func (s *Service) handleAdminUserUnlock(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAccountError(r, err)
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 type resetPasswordRequest struct {
@@ -405,23 +406,23 @@ func (s *Service) handleAdminUserResetPassword(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	targetID, ok := pathPositiveUint64(r, "id")
+	targetID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	req, errMsg := decodeStrictJSON[resetPasswordRequest](r, true)
 	if errMsg != "" {
-		return respondBadRequest(r, errMsg)
+		return httpx.Invalid(r, errMsg)
 	}
 	if !validAdminPassword(req.NewPassword) {
-		return respondBadRequest(r, "新密码须为 12–72 字节")
+		return httpx.Invalid(r, "新密码须为 12–72 字节")
 	}
 	hashed, err := s.passwords.Hash(r.Context(), req.NewPassword)
 	if err != nil {
 		return respondAccountError(r, err)
 	}
 
-	reply, err := s.applyAdminUserMutation(r.Context(), profile, targetID, rbac.PermAdminUserResetPassword, s.clientIP(r), requestID(r),
+	reply, err := s.applyAdminUserMutation(r.Context(), profile, targetID, rbac.PermAdminUserResetPassword, s.clientIP(r), httpx.RequestID(r),
 		func(tx *sql.Tx, _ *identity.AdminProfile, before *adminSnapshot) (string, any, any, error) {
 			if _, err := tx.ExecContext(
 				r.Context(),
@@ -436,7 +437,7 @@ func (s *Service) handleAdminUserResetPassword(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAccountError(r, err)
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 type adminMFARequest struct {
@@ -450,31 +451,31 @@ func (s *Service) handleAdminUserMFA(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	targetID, ok := pathPositiveUint64(r, "id")
+	targetID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	req, errMsg := decodeStrictJSON[adminMFARequest](r, true)
 	if errMsg != "" {
-		return respondBadRequest(r, errMsg)
+		return httpx.Invalid(r, errMsg)
 	}
 	if targetID == profile.ID {
-		return respondWithCode(r, http.StatusConflict, 2009, "请使用本人账号的安全设置修改双因素认证")
+		return httpx.Error(r, http.StatusConflict, 2009, "请使用本人账号的安全设置修改双因素认证")
 	}
 	if req.Action == nil {
-		return respondBadRequest(r, "请指定 enrol、confirm 或 disable")
+		return httpx.Invalid(r, "请指定 enrol、confirm 或 disable")
 	}
 	switch *req.Action {
 	case "enrol", "disable":
 	case "confirm":
 		if req.Secret == nil || *req.Secret == "" || req.Code == nil || *req.Code == "" {
-			return respondBadRequest(r, "请提供密钥和验证码")
+			return httpx.Invalid(r, "请提供密钥和验证码")
 		}
 	default:
-		return respondBadRequest(r, "请指定 enrol、confirm 或 disable")
+		return httpx.Invalid(r, "请指定 enrol、confirm 或 disable")
 	}
 
-	reply, err := s.applyAdminUserMutation(r.Context(), profile, targetID, rbac.PermAdminUserUpdate, s.clientIP(r), requestID(r),
+	reply, err := s.applyAdminUserMutation(r.Context(), profile, targetID, rbac.PermAdminUserUpdate, s.clientIP(r), httpx.RequestID(r),
 		func(tx *sql.Tx, _ *identity.AdminProfile, before *adminSnapshot) (string, any, any, error) {
 			account, err := identity.LockAdminAccount(r.Context(), tx, before.ID)
 			if err != nil {
@@ -569,7 +570,7 @@ func (s *Service) handleAdminUserMFA(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAccountError(r, err)
 	}
-	return respondOK(r, reply)
+	return httpx.OK(r, reply)
 }
 
 func (s *Service) applyAdminUserMutation(
@@ -752,13 +753,13 @@ func respondAccountError(r *web.Request, err error) *web.Response {
 	}
 	var ce *codedAccountErr
 	if errors.As(err, &ce) {
-		return respondWithCode(r, ce.status, ce.code, ce.message)
+		return httpx.Error(r, ce.status, ce.code, ce.message)
 	}
 	if mysql.IsUniqueViolation(err) {
-		return respondWithCode(r, http.StatusConflict, 2009, "编码已存在，请使用其他编码")
+		return httpx.Error(r, http.StatusConflict, 2009, "编码已存在，请使用其他编码")
 	}
 	slog.Warn("后台账号操作未完成", "error", err)
-	return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 }
 
 func validAdminUsername(u string) bool {

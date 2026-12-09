@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 
 	goredis "github.com/redis/go-redis/v9"
@@ -21,8 +20,6 @@ import (
 	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/serviceclient"
 )
-
-const defaultMaxBodyBytes int64 = 64 << 10
 
 // Dependencies 描述 C 端用户装配面所需的运行期依赖集合。
 type Dependencies struct {
@@ -66,22 +63,6 @@ func NewService(deps Dependencies) (*Service, error) {
 	}, nil
 }
 
-func requestID(r *web.Request) string {
-	return httpx.RequestIDFromContext(r.Context())
-}
-
-func respondOK(r *web.Request, data any) *web.Response {
-	return httpx.WebRespond(requestID(r), http.StatusOK, 0, "ok", data)
-}
-
-func respondBadRequest(r *web.Request, message string) *web.Response {
-	return httpx.WebRespond(requestID(r), http.StatusBadRequest, 1005, message, nil)
-}
-
-func respondWithCode(r *web.Request, status, code int, message string) *web.Response {
-	return httpx.WebRespond(requestID(r), status, uint16(code), message, nil)
-}
-
 func (s *Service) authenticate(r *web.Request) (uint64, customer.AuthErrKind) {
 	if s == nil {
 		return 0, customer.AuthErrUserUnavailable
@@ -92,62 +73,32 @@ func (s *Service) authenticate(r *web.Request) (uint64, customer.AuthErrKind) {
 func respondProfileAuthFailure(r *web.Request, kind customer.AuthErrKind) *web.Response {
 	switch kind {
 	case customer.AuthErrInvalidToken:
-		return respondWithCode(r, http.StatusUnauthorized, 1001, "access token invalid")
+		return httpx.Error(r, http.StatusUnauthorized, 1001, "access token invalid")
 	case customer.AuthErrExpired:
-		return respondWithCode(r, http.StatusUnauthorized, 1001, "session expired")
+		return httpx.Error(r, http.StatusUnauthorized, 1001, "session expired")
 	case customer.AuthErrSessionUnavailable:
-		return respondWithCode(r, http.StatusServiceUnavailable, 5001, "session storage unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5001, "session storage unavailable")
 	case customer.AuthErrFrozen:
-		return respondWithCode(r, http.StatusForbidden, 1003, "account frozen")
+		return httpx.Error(r, http.StatusForbidden, 1003, "account frozen")
 	default:
-		return respondWithCode(r, http.StatusServiceUnavailable, 5001, "user status unavailable")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5001, "user status unavailable")
 	}
 }
 
 func respondAuthenticatedFailure(r *web.Request, kind customer.AuthErrKind) *web.Response {
 	switch kind {
 	case customer.AuthErrInvalidToken, customer.AuthErrExpired:
-		return respondWithCode(r, http.StatusUnauthorized, 1001, "登录已失效，请重新登录")
+		return httpx.Error(r, http.StatusUnauthorized, 1001, "登录已失效，请重新登录")
 	case customer.AuthErrFrozen:
-		return respondWithCode(r, http.StatusForbidden, 1003, "账号已冻结")
+		return httpx.Error(r, http.StatusForbidden, 1003, "账号已冻结")
 	default:
-		return respondWithCode(r, http.StatusServiceUnavailable, 5001, "认证服务暂时不可用，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5001, "认证服务暂时不可用，请稍后重试")
 	}
-}
-
-func readBoundedBody(r *web.Request, limit int64) ([]byte, error) {
-	if limit <= 0 {
-		limit = defaultMaxBodyBytes
-	}
-	req := r.Request
-	if req == nil || req.Body == nil {
-		return nil, errors.New("请求体为空")
-	}
-	raw, err := io.ReadAll(io.LimitReader(req.Body, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(raw)) > limit {
-		return nil, errors.New("请求体过大")
-	}
-	return raw, nil
-}
-
-func decodeJSON[T any](r *web.Request, limit int64) (T, bool) {
-	var zero T
-	raw, err := readBoundedBody(r, limit)
-	if err != nil {
-		return zero, false
-	}
-	if err := json.Unmarshal(raw, &zero); err != nil {
-		return zero, false
-	}
-	return zero, true
 }
 
 func decodeStrictJSON[T any](r *web.Request, limit int64) (T, bool) {
 	var zero T
-	raw, err := readBoundedBody(r, limit)
+	raw, err := httpx.ReadBoundedBody(r, limit)
 	if err != nil {
 		return zero, false
 	}
@@ -161,23 +112,6 @@ func decodeStrictJSON[T any](r *web.Request, limit int64) (T, bool) {
 		return zero, false
 	}
 	return zero, true
-}
-
-func pathPositiveUint64(r *web.Request, param string) (uint64, bool) {
-	raw := r.PathValue(param)
-	if raw == "" {
-		return 0, false
-	}
-	for i := 0; i < len(raw); i++ {
-		if raw[i] < '0' || raw[i] > '9' {
-			return 0, false
-		}
-	}
-	v, err := strconv.ParseUint(raw, 10, 64)
-	if err != nil || v == 0 {
-		return 0, false
-	}
-	return v, true
 }
 
 func bearerHeaderToken(r *web.Request) string {

@@ -3,12 +3,13 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
-	"go.laravel.com/config"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"go.laravel.com/config"
 
 	"wattharbor/internal/gateway/tcp"
 	"wattharbor/internal/platform/httpx"

@@ -8,6 +8,7 @@ import (
 	"go.laravel.com/web"
 
 	"wattharbor/internal/domain/identity/rbac"
+	"wattharbor/internal/platform/httpx"
 )
 
 type roleListItem struct {
@@ -30,9 +31,9 @@ func (s *Service) handleRolesList(r *web.Request) *web.Response {
 	items, err := s.readStaticRoles(r.Context())
 	if err != nil {
 		slog.Warn("后台角色列表读取失败", "error", err)
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, map[string]any{"items": items})
+	return httpx.OK(r, map[string]any{"items": items})
 }
 
 func (s *Service) readStaticRoles(ctx context.Context) ([]roleListItem, error) {
@@ -100,5 +101,5 @@ func (s *Service) handlePermissionsList(r *web.Request) *web.Response {
 	if _, err := s.requirePermission(r, rbac.PermAdminUserRead); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	return respondOK(r, map[string]any{"items": rbac.PermissionCatalog()})
+	return httpx.OK(r, map[string]any{"items": rbac.PermissionCatalog()})
 }

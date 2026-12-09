@@ -27,6 +27,7 @@ import (
 	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/mysql"
 )
 
@@ -38,9 +39,9 @@ func (s *Service) handleAnnouncementsList(r *web.Request) *web.Response {
 	}
 	items, err := announcement.ListAdmin(r.Context(), s.db)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, map[string]any{"items": items})
+	return httpx.OK(r, map[string]any{"items": items})
 }
 
 func (s *Service) handleAnnouncementCreate(r *web.Request) *web.Response {
@@ -50,15 +51,15 @@ func (s *Service) handleAnnouncementCreate(r *web.Request) *web.Response {
 	}
 	input, badMsg := decodeStrictJSON[announcement.PublishInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	start, err := input.Validate()
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -68,7 +69,7 @@ func (s *Service) handleAnnouncementCreate(r *web.Request) *web.Response {
 	}
 	id, err := input.Insert(r.Context(), tx, current.ID, start)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	if err := audit.Append(r.Context(), tx, audit.Actor{
 		ID:       current.ID,
@@ -78,16 +79,16 @@ func (s *Service) handleAnnouncementCreate(r *web.Request) *web.Response {
 		Module:    "announcement",
 		Action:    "create",
 		TargetID:  id,
-		RequestID: requestID(r),
+		RequestID: httpx.RequestID(r),
 		Before:    nil,
 		After:     input.AuditSnapshot(current.ID),
 	}); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	if err := tx.Commit(); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, map[string]any{"id": id, "status": "published"})
+	return httpx.OK(r, map[string]any{"id": id, "status": "published"})
 }
 
 // ==================== 设备告警 ====================
@@ -108,7 +109,7 @@ func (s *Service) handleAlertsList(r *web.Request) *web.Response {
 	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	query := "SELECT a.id, a.device_id, CAST(a.severity AS CHAR) AS severity, a.metric, CAST(a.status AS CHAR) AS status, a.created_at FROM alert_event a"
 	var args []any
@@ -122,7 +123,7 @@ func (s *Service) handleAlertsList(r *web.Request) *web.Response {
 
 	rows, err := s.db.QueryContext(r.Context(), query, args...)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -130,15 +131,15 @@ func (s *Service) handleAlertsList(r *web.Request) *web.Response {
 	for rows.Next() {
 		var it alertItem
 		if err := rows.Scan(&it.ID, &it.DeviceID, &it.Severity, &it.Metric, &it.Status, &it.CreatedAt); err != nil {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 		}
 		it.CreatedAt = it.CreatedAt.UTC()
 		items = append(items, it)
 	}
 	if err := rows.Err(); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, map[string]any{"items": items})
+	return httpx.OK(r, map[string]any{"items": items})
 }
 
 func (s *Service) handleAlertAck(r *web.Request) *web.Response {
@@ -146,14 +147,14 @@ func (s *Service) handleAlertAck(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	alertID, ok := pathPositiveUint64(r, "id")
+	alertID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 
 	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -169,14 +170,14 @@ func (s *Service) handleAlertAck(r *web.Request) *web.Response {
 		alertID,
 	).Scan(&deviceID, &status, &createdMonth)
 	if errors.Is(err, sql.ErrNoRows) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	ds, err := scope.Lock(r.Context(), tx, current.ID)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	if !ds.Unrestricted {
 		scFrag, scArgs := scopeDeviceSQL(ds)
@@ -187,10 +188,10 @@ func (s *Service) handleAlertAck(r *web.Request) *web.Response {
 			append([]any{deviceID}, scArgs...)...,
 		).Scan(&hit)
 		if errors.Is(err, sql.ErrNoRows) {
-			return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+			return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 		}
 		if err != nil {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 		}
 	}
 
@@ -200,7 +201,7 @@ func (s *Service) handleAlertAck(r *web.Request) *web.Response {
 			"UPDATE alert_event SET status = 'acknowledged', acked_by = ?, acked_at = UTC_TIMESTAMP(3) WHERE id = ? AND created_month = ?",
 			current.ID, alertID, createdMonth.UTC().Format("2006-01-02"),
 		); err != nil {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 		}
 		if err := audit.Append(r.Context(), tx, audit.Actor{
 			ID:       current.ID,
@@ -210,19 +211,19 @@ func (s *Service) handleAlertAck(r *web.Request) *web.Response {
 			Module:    "alert",
 			Action:    "ack",
 			TargetID:  alertID,
-			RequestID: requestID(r),
+			RequestID: httpx.RequestID(r),
 			Before:    map[string]string{"status": "active"},
 			After:     map[string]string{"status": "acknowledged"},
 		}); err != nil {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 		}
 		if err := tx.Commit(); err != nil {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 		}
 	} else if status != "acknowledged" {
-		return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg)
+		return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
 	}
-	return respondOK(r, map[string]bool{"acknowledged": true})
+	return httpx.OK(r, map[string]bool{"acknowledged": true})
 }
 
 // ==================== 报修工单 ====================
@@ -254,13 +255,13 @@ func (s *Service) handleFaultsList(r *web.Request) *web.Response {
 	}
 	page, status, badMsg := parseFaultQueryParams(r.Request.URL.RawQuery, false)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	items, total, err := fault.ListAdmin(r.Context(), s.db, profile.ID, page, status)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":     items,
 		"total":     total,
 		"page":      page.Number,
@@ -273,22 +274,22 @@ func (s *Service) handleFaultHistory(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	reportID, ok := pathPositiveUint64(r, "id")
+	reportID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	page, _, badMsg := parseFaultQueryParams(r.Request.URL.RawQuery, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	items, total, err := fault.HistoryAdmin(r.Context(), s.db, profile.ID, reportID, page)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+			return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 		}
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":     items,
 		"total":     total,
 		"page":      page.Number,
@@ -301,23 +302,23 @@ func (s *Service) handleFaultDispatch(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	reportID, ok := pathPositiveUint64(r, "id")
+	reportID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	input, badMsg := decodeStrictJSON[fault.DispatchInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	err = fault.DispatchApply(r.Context(), s.db, audit.Actor{
 		ID:       profile.ID,
 		Username: profile.Username,
 		ClientIP: s.clientIP(r),
-	}, reportID, requestID(r), input)
+	}, reportID, httpx.RequestID(r), input)
 	if err != nil {
 		return respondFaultError(r, err)
 	}
-	return respondOK(r, map[string]any{"assigned_to": input.AssignedTo, "status": "dispatched"})
+	return httpx.OK(r, map[string]any{"assigned_to": input.AssignedTo, "status": "dispatched"})
 }
 
 func (s *Service) handleFaultResolve(r *web.Request) *web.Response {
@@ -325,37 +326,37 @@ func (s *Service) handleFaultResolve(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	reportID, ok := pathPositiveUint64(r, "id")
+	reportID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	input, badMsg := decodeStrictJSON[fault.ResolutionInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	err = fault.ResolveApply(r.Context(), s.db, audit.Actor{
 		ID:       profile.ID,
 		Username: profile.Username,
 		ClientIP: s.clientIP(r),
-	}, reportID, requestID(r), input)
+	}, reportID, httpx.RequestID(r), input)
 	if err != nil {
 		return respondFaultError(r, err)
 	}
-	return respondOK(r, map[string]any{"status": input.Status})
+	return httpx.OK(r, map[string]any{"status": input.Status})
 }
 
 func respondFaultError(r *web.Request, err error) *web.Response {
 	var inErr fault.InputErr
 	if errors.As(err, &inErr) {
-		return respondBadRequest(r, inErr.Error())
+		return httpx.Invalid(r, inErr.Error())
 	}
 	if errors.Is(err, fault.ErrConflict) {
-		return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg)
+		return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
-	return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 }
 
 // ==================== 用户评价 ====================
@@ -367,19 +368,19 @@ func (s *Service) handleFeedbackList(r *web.Request) *web.Response {
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	status, _ := paging.QueryFirst(raw, "status")
 	keyword, _ := paging.QueryFirst(raw, "keyword")
 	if (status != "" && status != "pending" && status != "processed" && status != "closed") ||
 		utf8.RuneCountInString(strings.TrimSpace(keyword)) > 128 {
-		return respondBadRequest(r, "关键词过长或状态无效")
+		return httpx.Invalid(r, "关键词过长或状态无效")
 	}
 	items, total, err := feedback.ListAdmin(r.Context(), s.db, page, status)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":     items,
 		"total":     total,
 		"page":      page.Number,
@@ -392,32 +393,32 @@ func (s *Service) handleFeedbackReply(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	fbID, ok := pathPositiveUint64(r, "id")
+	fbID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	input, badMsg := decodeStrictJSON[feedback.ReplyInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	if !input.Validate() {
-		return respondBadRequest(r, "请填写 1–2000 字回复或关闭反馈")
+		return httpx.Invalid(r, "请填写 1–2000 字回复或关闭反馈")
 	}
 	err = feedback.ApplyReply(r.Context(), s.db, audit.Actor{
 		ID:       profile.ID,
 		Username: profile.Username,
 		ClientIP: s.clientIP(r),
-	}, fbID, requestID(r), input)
+	}, fbID, httpx.RequestID(r), input)
 	if err != nil {
 		if errors.Is(err, feedback.ErrConflict) {
-			return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg)
+			return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
 		}
 		if errors.Is(err, sql.ErrNoRows) {
-			return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+			return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 		}
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, map[string]bool{"saved": true})
+	return httpx.OK(r, map[string]bool{"saved": true})
 }
 
 // ==================== 优惠券模板与人工发放 ====================
@@ -586,7 +587,7 @@ func (s *Service) handleCouponsList(r *web.Request) *web.Response {
 	}
 	rows, err := s.db.QueryContext(r.Context(), couponCols+" ORDER BY id DESC")
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -594,14 +595,14 @@ func (s *Service) handleCouponsList(r *web.Request) *web.Response {
 	for rows.Next() {
 		c, err := scanCoupon(rows)
 		if err != nil {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 		}
 		items = append(items, c)
 	}
 	if err := rows.Err(); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, map[string]any{"items": items})
+	return httpx.OK(r, map[string]any{"items": items})
 }
 
 func (s *Service) handleCouponCreate(r *web.Request) *web.Response {
@@ -611,16 +612,16 @@ func (s *Service) handleCouponCreate(r *web.Request) *web.Response {
 	}
 	rawIn, badMsg := decodeStrictJSON[couponCreateRaw](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	item, invalidMsg := rawIn.validate()
 	if invalidMsg != "" {
-		return respondBadRequest(r, invalidMsg)
+		return httpx.Invalid(r, invalidMsg)
 	}
 
 	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -644,11 +645,11 @@ func (s *Service) handleCouponCreate(r *web.Request) *web.Response {
 		item.MinChargeCents, item.ValidHours, item.TotalQuota, item.PerUserQuota, startParam, endParam,
 	)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	item.ID = uint64(id)
 	if err := audit.Append(r.Context(), tx, audit.Actor{
@@ -659,16 +660,16 @@ func (s *Service) handleCouponCreate(r *web.Request) *web.Response {
 		Module:    "coupon",
 		Action:    "create",
 		TargetID:  item.ID,
-		RequestID: requestID(r),
+		RequestID: httpx.RequestID(r),
 		Before:    nil,
 		After:     item,
 	}); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	if err := tx.Commit(); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, item)
+	return httpx.OK(r, item)
 }
 
 type couponUpdateInput struct {
@@ -681,22 +682,22 @@ func (s *Service) handleCouponUpdate(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	couponID, ok := pathPositiveUint64(r, "id")
+	couponID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	input, badMsg := decodeStrictJSON[couponUpdateInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	if strings.TrimSpace(input.Name) == "" || utf8.RuneCountInString(input.Name) > 128 ||
 		(input.Status != "active" && input.Status != "disabled") {
-		return respondBadRequest(r, "名称或状态无效")
+		return httpx.Invalid(r, "名称或状态无效")
 	}
 
 	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -706,13 +707,13 @@ func (s *Service) handleCouponUpdate(r *web.Request) *web.Response {
 	}
 	before, err := scanCoupon(tx.QueryRowContext(r.Context(), couponCols+" AND id = ? FOR UPDATE", couponID))
 	if errors.Is(err, sql.ErrNoRows) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	if _, err := tx.ExecContext(r.Context(), "UPDATE coupon SET name = ?, status = ? WHERE id = ?", input.Name, input.Status, couponID); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	if err := audit.Append(r.Context(), tx, audit.Actor{
 		ID:       current.ID,
@@ -722,32 +723,32 @@ func (s *Service) handleCouponUpdate(r *web.Request) *web.Response {
 		Module:    "coupon",
 		Action:    "update",
 		TargetID:  couponID,
-		RequestID: requestID(r),
+		RequestID: httpx.RequestID(r),
 		Before:    before,
 		After:     input,
 	}); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	if err := tx.Commit(); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, input)
+	return httpx.OK(r, input)
 }
 
 func (s *Service) handleCouponStats(r *web.Request) *web.Response {
 	if _, err := s.requirePermission(r, rbac.PermCouponRead); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	couponID, ok := pathPositiveUint64(r, "id")
+	couponID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	var totalQuota uint32
 	if err := s.db.QueryRowContext(r.Context(), "SELECT total_quota FROM coupon WHERE id = ? AND deleted_at IS NULL", couponID).Scan(&totalQuota); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+			return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 		}
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	var granted, unused, used, expired int64
 	if err := s.db.QueryRowContext(
@@ -759,13 +760,13 @@ func (s *Service) handleCouponStats(r *web.Request) *web.Response {
 		 FROM coupon_grant WHERE coupon_id = ?`,
 		couponID,
 	).Scan(&granted, &unused, &used, &expired); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	rate := 0.0
 	if granted > 0 {
 		rate = float64(used) / float64(granted)
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"total_quota":   totalQuota,
 		"granted_count": granted,
 		"unused_count":  unused,
@@ -800,22 +801,22 @@ func (s *Service) handleCouponGrant(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	couponID, ok := pathPositiveUint64(r, "id")
+	couponID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	input, badMsg := decodeStrictJSON[couponGrantInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	userID, uOK := parseFlexibleDecimalUint64(input.UserID)
 	if !uOK || len(input.RequestID) != 36 || !validImportUUID(input.RequestID) {
-		return respondBadRequest(r, "请求编号或用户编号无效")
+		return httpx.Invalid(r, "请求编号或用户编号无效")
 	}
 
 	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -845,7 +846,7 @@ func (s *Service) handleCouponGrant(r *web.Request) *web.Response {
 	if err := tx.Commit(); err != nil {
 		return respondCouponError(r, err)
 	}
-	return respondOK(r, map[string]any{"coupon_grant_id": grantID, "request_id": input.RequestID})
+	return httpx.OK(r, map[string]any{"coupon_grant_id": grantID, "request_id": input.RequestID})
 }
 
 func grantCouponOrReplay(ctx context.Context, tx *sql.Tx, couponID, userID uint64, reqID string) (uint64, error) {
@@ -933,15 +934,15 @@ func checkCouponGrantReplay(ctx context.Context, tx *sql.Tx, couponID, userID ui
 func respondCouponError(r *web.Request, err error) *web.Response {
 	var coded *codedAccountErr
 	if errors.As(err, &coded) {
-		return respondWithCode(r, coded.status, coded.code, coded.message)
+		return httpx.Error(r, coded.status, coded.code, coded.message)
 	}
 	if mysql.IsUniqueViolation(err) {
-		return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg)
+		return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
-	return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 }
 
 // ==================== 营销活动规则 ====================
@@ -1048,16 +1049,16 @@ func (s *Service) handleCouponActivitiesList(r *web.Request) *web.Response {
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	status, _ := paging.QueryFirst(raw, "status")
 	keywordRaw, _ := paging.QueryFirst(raw, "keyword")
 	keyword := strings.TrimSpace(keywordRaw)
 	if utf8.RuneCountInString(keyword) > 128 || (status != "" && status != "active" && status != "disabled") {
-		return respondBadRequest(r, "关键词过长或状态无效")
+		return httpx.Invalid(r, "关键词过长或状态无效")
 	}
 	if page.Number > 100_000 {
-		return respondBadRequest(r, "分页或活动状态无效")
+		return httpx.Invalid(r, "分页或活动状态无效")
 	}
 
 	where := " FROM coupon_activity_rule r LEFT JOIN coupon c ON c.id = r.coupon_id WHERE r.deleted_at IS NULL"
@@ -1136,7 +1137,7 @@ func (s *Service) handleCouponActivitiesList(r *web.Request) *web.Response {
 			items[i].GrantedCount = counts[items[i].CouponID]
 		}
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":     items,
 		"total":     total,
 		"page":      page.Number,
@@ -1161,21 +1162,21 @@ func (s *Service) saveCouponActivity(r *web.Request, isUpdate bool) *web.Respons
 	var targetID uint64
 	if isUpdate {
 		var ok bool
-		targetID, ok = pathPositiveUint64(r, "id")
+		targetID, ok = httpx.PathPositiveUint64(r, "id")
 		if !ok {
-			return respondBadRequest(r, "ID 必须为正整数")
+			return httpx.Invalid(r, "ID 必须为正整数")
 		}
 	}
 	input, badMsg := decodeStrictJSON[activityInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	start, end, ok := input.parse(time.Now().UTC())
 	if !ok {
 		if isUpdate {
-			return respondBadRequest(r, "活动规则无效")
+			return httpx.Invalid(r, "活动规则无效")
 		}
-		return respondBadRequest(r, actInvalidMsg)
+		return httpx.Invalid(r, actInvalidMsg)
 	}
 
 	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
@@ -1192,13 +1193,13 @@ func (s *Service) saveCouponActivity(r *web.Request, isUpdate bool) *web.Respons
 	if isUpdate {
 		prev, err := scanActivity(tx.QueryRowContext(r.Context(), activityCols+", NULL AS coupon_name, NULL AS created_at FROM coupon_activity_rule r WHERE r.id = ? AND r.deleted_at IS NULL FOR UPDATE", targetID))
 		if errors.Is(err, sql.ErrNoRows) {
-			return respondWithCode(r, http.StatusNotFound, 1004, "活动规则不存在")
+			return httpx.Error(r, http.StatusNotFound, 1004, "活动规则不存在")
 		}
 		if err != nil {
 			return respondCouponError(r, err)
 		}
 		if prev.TriggerType != input.TriggerType {
-			return respondBadRequest(r, "活动触发类型不可修改")
+			return httpx.Invalid(r, "活动触发类型不可修改")
 		}
 		before = prev
 	}
@@ -1219,10 +1220,10 @@ func (s *Service) saveCouponActivity(r *web.Request, isUpdate bool) *web.Respons
 		}
 	}
 	if !usable[input.CouponID] {
-		return respondBadRequest(r, "活动券不存在或已停用")
+		return httpx.Invalid(r, "活动券不存在或已停用")
 	}
 	if input.InviterCouponID != nil && *input.InviterCouponID != 0 && !usable[*input.InviterCouponID] {
-		return respondBadRequest(r, "邀请人券不存在或已停用")
+		return httpx.Invalid(r, "邀请人券不存在或已停用")
 	}
 
 	action := "create"
@@ -1239,7 +1240,7 @@ func (s *Service) saveCouponActivity(r *web.Request, isUpdate bool) *web.Respons
 			return respondCouponError(r, err)
 		}
 		if aff, _ := res.RowsAffected(); aff != 1 {
-			return respondWithCode(r, http.StatusNotFound, 1004, "活动规则不存在")
+			return httpx.Error(r, http.StatusNotFound, 1004, "活动规则不存在")
 		}
 	} else {
 		res, err := tx.ExecContext(
@@ -1266,7 +1267,7 @@ func (s *Service) saveCouponActivity(r *web.Request, isUpdate bool) *web.Respons
 		Module:    "coupon_activity",
 		Action:    action,
 		TargetID:  targetID,
-		RequestID: requestID(r),
+		RequestID: httpx.RequestID(r),
 		Before:    before,
 		After:     input,
 	}); err != nil {
@@ -1275,7 +1276,7 @@ func (s *Service) saveCouponActivity(r *web.Request, isUpdate bool) *web.Respons
 	if err := tx.Commit(); err != nil {
 		return respondCouponError(r, err)
 	}
-	return respondOK(r, map[string]any{"id": targetID})
+	return httpx.OK(r, map[string]any{"id": targetID})
 }
 
 // ==================== 终端用户列表与详情（充值分页） ====================
@@ -1438,13 +1439,13 @@ func (s *Service) handleEndUsersList(r *web.Request) *web.Response {
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	status, _ := paging.QueryFirst(raw, "status")
 	keywordRaw, _ := paging.QueryFirst(raw, "keyword")
 	keyword := strings.TrimSpace(keywordRaw)
 	if utf8.RuneCountInString(keyword) > 128 || (status != "" && status != "active" && status != "frozen") {
-		return respondBadRequest(r, "关键词过长或状态无效")
+		return httpx.Invalid(r, "关键词过长或状态无效")
 	}
 
 	where := " WHERE deleted_at IS NULL"
@@ -1464,7 +1465,7 @@ func (s *Service) handleEndUsersList(r *web.Request) *web.Response {
 
 	var total int64
 	if err := s.db.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM `user`"+where, args...).Scan(&total); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	rows, err := s.db.QueryContext(
 		r.Context(),
@@ -1472,7 +1473,7 @@ func (s *Service) handleEndUsersList(r *web.Request) *web.Response {
 		append(slices.Clone(args), page.Size, page.Offset())...,
 	)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -1481,18 +1482,18 @@ func (s *Service) handleEndUsersList(r *web.Request) *web.Response {
 	for rows.Next() {
 		uid, item, err := scanEndUser(rows)
 		if err != nil {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 		}
 		ids = append(ids, uid)
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	if err := s.decorateEndUsers(r, ids, items); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":       items,
 		"total":       total,
 		"page":        page.Number,
@@ -1505,20 +1506,20 @@ func (s *Service) handleEndUserDetail(r *web.Request) *web.Response {
 	if _, err := s.requirePermission(r, rbac.PermUserRead); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	userID, ok := pathPositiveUint64(r, "id")
+	userID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	uid, item, err := scanEndUser(s.db.QueryRowContext(r.Context(), adminEndUserCols+" WHERE id = ? AND deleted_at IS NULL", userID))
 	if errors.Is(err, sql.ErrNoRows) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	items := []adminEndUserItem{item}
 	if err := s.decorateEndUsers(r, []uint64{uid}, items); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	var walletStatus string
 	_ = s.db.QueryRowContext(r.Context(), "SELECT CAST(status AS CHAR) FROM wallet_account WHERE user_id = ? AND deleted_at IS NULL LIMIT 1", userID).Scan(&walletStatus)
@@ -1533,7 +1534,7 @@ func (s *Service) handleEndUserDetail(r *web.Request) *web.Response {
 		userID,
 	)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	defer func() { _ = oRows.Close() }()
 	orders := make([]adminEndUserOrder, 0)
@@ -1542,7 +1543,7 @@ func (s *Service) handleEndUserDetail(r *web.Request) *web.Response {
 		var stID, tot sql.NullInt64
 		var startAt sql.NullTime
 		if err := oRows.Scan(&o.OrderID, &o.OrderNo, &o.DeviceID, &stID, &o.BusinessState, &o.PaymentStatus, &tot, &o.CreatedAt, &startAt); err != nil {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 		}
 		o.CreatedAt = o.CreatedAt.UTC()
 		if stID.Valid {
@@ -1560,7 +1561,7 @@ func (s *Service) handleEndUserDetail(r *web.Request) *web.Response {
 		orders = append(orders, o)
 	}
 	if err := oRows.Err(); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 
 	var granted, unused, faultsCount int64
@@ -1571,10 +1572,10 @@ func (s *Service) handleEndUserDetail(r *web.Request) *web.Response {
 		 (SELECT COUNT(*) FROM device_fault_report WHERE user_id = ? AND deleted_at IS NULL)`,
 		userID, userID, userID,
 	).Scan(&granted, &unused, &faultsCount); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 
-	return respondOK(r, struct {
+	return httpx.OK(r, struct {
 		adminEndUserItem
 		WalletStatus  string              `json:"wallet_status"`
 		RecentOrders  []adminEndUserOrder `json:"recent_orders"`
@@ -1659,20 +1660,20 @@ func (s *Service) handleEndUserRecharges(r *web.Request) *web.Response {
 	if _, err := s.requirePermission(r, rbac.PermUserRead); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	userID, ok := pathPositiveUint64(r, "id")
+	userID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	page, badMsg := parseStrictPageOnly(r.Request.URL.RawQuery)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	var hit uint64
 	if err := s.db.QueryRowContext(r.Context(), "SELECT id FROM `user` WHERE id = ? AND deleted_at IS NULL", userID).Scan(&hit); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+			return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 		}
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 
 	var total int64
@@ -1681,7 +1682,7 @@ func (s *Service) handleEndUserRecharges(r *web.Request) *web.Response {
 		"SELECT COUNT(*) FROM payment_order WHERE deleted_at IS NULL AND user_id = ? AND biz_type = 'wallet_recharge'",
 		userID,
 	).Scan(&total); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	rows, err := s.db.QueryContext(
 		r.Context(),
@@ -1694,7 +1695,7 @@ func (s *Service) handleEndUserRecharges(r *web.Request) *web.Response {
 		userID, page.Size, page.Offset(),
 	)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -1708,7 +1709,7 @@ func (s *Service) handleEndUserRecharges(r *web.Request) *web.Response {
 			&p.AmountCents, &p.DiscountCents, &p.CashAmountCents, &p.ChannelTradeNo,
 			&refAt, &p.Status, &paidAt, &p.CreatedAt,
 		); err != nil {
-			return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 		}
 		p.UserID = strconv.FormatUint(uid, 10)
 		p.CreatedAt = p.CreatedAt.UTC()
@@ -1723,9 +1724,9 @@ func (s *Service) handleEndUserRecharges(r *web.Request) *web.Response {
 		items = append(items, p)
 	}
 	if err := rows.Err(); err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":     items,
 		"total":     total,
 		"page":      page.Number,
@@ -1764,9 +1765,9 @@ func (s *Service) handleOnlineCardsList(r *web.Request) *web.Response {
 	}
 	items, err := card.ListAdmin(r.Context(), s.db)
 	if err != nil {
-		return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":       items,
 		"permissions": profile.Permissions,
 	})
@@ -1779,7 +1780,7 @@ func (s *Service) handleOnlineCardBind(r *web.Request) *web.Response {
 	}
 	input, badMsg := decodeStrictJSON[adminOnlineCardBindInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	cardNo := ""
 	if input.CardNo != nil {
@@ -1788,13 +1789,13 @@ func (s *Service) handleOnlineCardBind(r *web.Request) *web.Response {
 	userID, uOK := parseFlexibleDecimalUint64(input.UserID)
 	reason, rOK := validCardReason(input.Reason)
 	if !card.ValidCardNumber(cardNo) || !uOK || !rOK {
-		return respondBadRequest(r, "请填写32位十进制卡号、用户及核验绑定依据")
+		return httpx.Invalid(r, "请填写32位十进制卡号、用户及核验绑定依据")
 	}
 	cardID, err := card.AdminBind(r.Context(), s.db, profile.ID, cardNo, userID, reason)
 	if err != nil {
 		return respondCardError(r, err)
 	}
-	return respondOK(r, map[string]any{"id": cardID})
+	return httpx.OK(r, map[string]any{"id": cardID})
 }
 
 func (s *Service) handleOnlineCardStatus(r *web.Request) *web.Response {
@@ -1802,13 +1803,13 @@ func (s *Service) handleOnlineCardStatus(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	cardID, ok := pathPositiveUint64(r, "id")
+	cardID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return respondBadRequest(r, "ID 必须为正整数")
+		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 	input, badMsg := decodeStrictJSON[adminOnlineCardChangeInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	status := ""
 	if input.Status != nil {
@@ -1816,23 +1817,23 @@ func (s *Service) handleOnlineCardStatus(r *web.Request) *web.Response {
 	}
 	reason, rOK := validCardReason(input.Reason)
 	if (status != "active" && status != "lost" && status != "disabled" && status != "unbound") || !rOK {
-		return respondBadRequest(r, "卡状态与依据无效")
+		return httpx.Invalid(r, "卡状态与依据无效")
 	}
 	if err := card.AdminChangeStatus(r.Context(), s.db, profile.ID, cardID, status, reason); err != nil {
 		return respondCardError(r, err)
 	}
-	return respondOK(r, map[string]any{"id": cardID})
+	return httpx.OK(r, map[string]any{"id": cardID})
 }
 
 func respondCardError(r *web.Request, err error) *web.Response {
 	if errors.Is(err, card.ErrCardBound) || errors.Is(err, card.ErrCardUnbound) {
-		return respondWithCode(r, http.StatusConflict, 2009, err.Error())
+		return httpx.Error(r, http.StatusConflict, 2009, err.Error())
 	}
 	if mysql.IsUniqueViolation(err) {
-		return respondWithCode(r, http.StatusConflict, 2009, "编码已存在，请使用其他编码")
+		return httpx.Error(r, http.StatusConflict, 2009, "编码已存在，请使用其他编码")
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
-	return respondWithCode(r, http.StatusServiceUnavailable, 5003, fmt.Sprintf("数据暂时无法读取或保存，请稍后重试"))
+	return httpx.Error(r, http.StatusServiceUnavailable, 5003, fmt.Sprintf("数据暂时无法读取或保存，请稍后重试"))
 }

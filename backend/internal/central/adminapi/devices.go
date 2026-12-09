@@ -22,6 +22,7 @@ import (
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/mysql"
 )
 
@@ -315,25 +316,25 @@ func (s *Service) handleDevicesList(r *web.Request) *web.Response {
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
-		return respondBadRequest(r, err.Error())
+		return httpx.Invalid(r, err.Error())
 	}
 	status, _ := paging.QueryFirst(raw, "status")
 	keywordRaw, _ := paging.QueryFirst(raw, "keyword")
 	keyword := strings.TrimSpace(keywordRaw)
 	if utf8.RuneCountInString(keyword) > 128 ||
 		(status != "" && status != "enabled" && status != "disabled" && status != "retired" && status != "fault") {
-		return respondBadRequest(r, "关键词过长或状态无效")
+		return httpx.Invalid(r, "关键词过长或状态无效")
 	}
 	stationID, ok := parseSingleStationQuery(raw)
 	if !ok {
-		return respondBadRequest(r, "station_id 必须为正整数")
+		return httpx.Invalid(r, "station_id 必须为正整数")
 	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
 		return respondDeviceError(r, err)
 	}
 	if stationID != nil && !ds.AllowsStation(*stationID) {
-		return respondWithCode(r, http.StatusForbidden, 1003, "该站点不在您的数据范围内")
+		return httpx.Error(r, http.StatusForbidden, 1003, "该站点不在您的数据范围内")
 	}
 
 	scFrag, scArgs := scopeDeviceSQL(ds)
@@ -379,7 +380,7 @@ func (s *Service) handleDevicesList(r *web.Request) *web.Response {
 		return respondDeviceError(r, err)
 	}
 	s.enrichDevices(r.Context(), items)
-	return respondOK(r, map[string]any{
+	return httpx.OK(r, map[string]any{
 		"items":       items,
 		"total":       total,
 		"page":        page.Number,
@@ -395,10 +396,10 @@ func (s *Service) handleDeviceDetail(r *web.Request) *web.Response {
 	}
 	deviceID := r.PathValue("id")
 	if deviceID == "" {
-		return respondBadRequest(r, "设备编号无效")
+		return httpx.Invalid(r, "设备编号无效")
 	}
 	if len(deviceID) > 64 {
-		return respondBadRequest(r, "设备编号过长")
+		return httpx.Invalid(r, "设备编号过长")
 	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
@@ -410,17 +411,17 @@ func (s *Service) handleDeviceDetail(r *web.Request) *web.Response {
 	}
 	items := []deviceItem{row}
 	s.enrichDevices(r.Context(), items)
-	return respondOK(r, items[0])
+	return httpx.OK(r, items[0])
 }
 
 func (s *Service) handleDeviceUpdate(r *web.Request) *web.Response {
 	input, badMsg := decodeStrictJSON[deviceUpdateInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	model, serialNo, warranty, tags, expected, invalidMsg := input.parse()
 	if invalidMsg != "" {
-		return respondBadRequest(r, invalidMsg)
+		return httpx.Invalid(r, invalidMsg)
 	}
 	return s.saveDeviceMutation(r, false, "", model, serialNo, warranty, tags, expected)
 }
@@ -428,10 +429,10 @@ func (s *Service) handleDeviceUpdate(r *web.Request) *web.Response {
 func (s *Service) handleDeviceStatus(r *web.Request) *web.Response {
 	input, badMsg := decodeStrictJSON[deviceStatusInput](r, true)
 	if badMsg != "" {
-		return respondBadRequest(r, badMsg)
+		return httpx.Invalid(r, badMsg)
 	}
 	if input.Status == nil || (*input.Status != "enabled" && *input.Status != "disabled") {
-		return respondBadRequest(r, "运营状态只允许启用或禁用")
+		return httpx.Invalid(r, "运营状态只允许启用或禁用")
 	}
 	return s.saveDeviceMutation(r, true, *input.Status, nil, nil, nil, nil, time.Time{})
 }
@@ -451,7 +452,7 @@ func (s *Service) saveDeviceMutation(
 	}
 	deviceID := r.PathValue("id")
 	if deviceID == "" || len(deviceID) > 64 {
-		return respondBadRequest(r, "设备编号无效")
+		return httpx.Invalid(r, "设备编号无效")
 	}
 
 	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
@@ -477,21 +478,21 @@ func (s *Service) saveDeviceMutation(
 		return respondDeviceError(r, err)
 	}
 	if !dsLocked.AllowsDevice(row.StationID, row.VendorID) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
 
 	if isStatus {
 		if row.Status != "enabled" && row.Status != "disabled" {
-			return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg)
+			return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
 		}
 	} else if !row.UpdatedAt.Equal(expectedUpdatedAt) {
-		return respondWithCode(r, http.StatusConflict, 2009, "当前记录状态不允许此操作，请刷新后重试：设备资料已被修改，请刷新后重试")
+		return httpx.Error(r, http.StatusConflict, 2009, "当前记录状态不允许此操作，请刷新后重试：设备资料已被修改，请刷新后重试")
 	}
 
 	before := row
 	nextTS := row.UpdatedAt.Add(time.Millisecond)
 	if nextTS.Year() > 9999 {
-		return respondWithCode(r, http.StatusConflict, 2009, deviceConflictMsg)
+		return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
 	}
 	nowTS := dbtime.UTCMillis(time.Now().UTC())
 	if nowTS.After(nextTS) {
@@ -541,7 +542,7 @@ func (s *Service) saveDeviceMutation(
 		Module:    "device",
 		Action:    action,
 		TargetID:  row.ID,
-		RequestID: requestID(r),
+		RequestID: httpx.RequestID(r),
 		Before:    before,
 		After:     row,
 	}); err != nil {
@@ -555,12 +556,12 @@ func (s *Service) saveDeviceMutation(
 	if !isStatus {
 		s.enrichDevices(r.Context(), items)
 	}
-	return respondOK(r, items[0])
+	return httpx.OK(r, items[0])
 }
 
 func respondDeviceError(r *web.Request, err error) *web.Response {
 	if errors.Is(err, sql.ErrNoRows) {
-		return respondWithCode(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
-	return respondWithCode(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 }
