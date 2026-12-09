@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { build } from 'vite';
+import { ADMIN_SESSION_EVENT } from '../src/api/session.ts';
 
 const [{ output: [{ code: compiled }] }] = await build({
   configFile: false,
@@ -181,6 +182,7 @@ function createHarness({ postImpl, meResult = { admin_user_id: 1, username: 'adm
       if (name === 'react-router-dom') return { useNavigate: () => (to, opts) => navigations.push({ to, opts }) };
       if (name === 'react/jsx-runtime') return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'Fragment' };
       if (name === '../components/LoadError') return { LoadError: 'LoadError' };
+      if (name === '../api/session') return { ADMIN_SESSION_EVENT };
       if (name === '../api/client') {
         return {
           adminSession: {
@@ -232,7 +234,7 @@ function createHarness({ postImpl, meResult = { admin_user_id: 1, username: 'adm
     messages,
     setEpoch(next) {
       currentEpoch = next;
-      for (const fn of listeners.get('cp-session') || []) fn();
+      for (const fn of listeners.get(ADMIN_SESSION_EVENT) || []) fn();
     },
   };
 }

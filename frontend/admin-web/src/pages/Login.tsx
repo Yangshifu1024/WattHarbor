@@ -1,8 +1,12 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { Alert, Form, Input, Button, Typography, App, Card } from 'antd';
 import { UserOutlined, LockOutlined, SafetyOutlined } from '@ant-design/icons';
 import { apiPost, adminSession } from '../api/client';
+import { errorText } from '../api/errorMessage';
+import { useAdminSession } from '../context/AdminSessionContext';
+import { resolveDefaultPath } from '../routes/navConfig';
+import { resolveLoginRedirect } from '../utils/loginRedirect';
 
 const { Title } = Typography;
 
@@ -18,9 +22,16 @@ interface LoginResp {
 
 export default function LoginPage() {
   const nav = useNavigate();
+  const location = useLocation();
   const { message } = App.useApp();
   const [loading, setLoading] = useState(false);
   const [challenge, setChallenge] = useState('');
+  const { token, permissions } = useAdminSession();
+
+  const fromState = (location.state as { from?: unknown } | null)?.from;
+  if (token) {
+    return <Navigate to={resolveLoginRedirect(fromState, resolveDefaultPath(permissions))} replace />;
+  }
 
   const onFinish = async (vals: { username: string; password: string; code?: string }) => {
     setLoading(true);
@@ -37,9 +48,10 @@ export default function LoginPage() {
       if (!data.token) throw new Error('登录响应缺少令牌');
       await adminSession.login(data as { token: string; refresh_token: string; admin_user_id: number; role: string; permissions: string[] }, vals.username);
       message.success('登录成功');
-      nav('/', { replace: true });
-    } catch (e: any) {
-      message.error(e?.message || '登录失败');
+      const fallback = resolveDefaultPath(new Set(Array.isArray(data.permissions) ? data.permissions : []));
+      nav(resolveLoginRedirect(fromState, fallback), { replace: true });
+    } catch (e: unknown) {
+      message.error(errorText(e, '登录失败'));
     } finally {
       setLoading(false);
     }

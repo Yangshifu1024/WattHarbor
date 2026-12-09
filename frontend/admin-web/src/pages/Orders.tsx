@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { Dayjs } from 'dayjs';
 import { type ApiEnvelope, http } from '../api/client';
+import { ADMIN_SESSION_EVENT } from '../api/session';
 import { LoadError } from '../components/LoadError';
 import OrderStationSelect from './orders/OrderStationSelect';
 import ChargeUserProfileDrawer from './chargeUsers/ChargeUserProfileDrawer';
@@ -56,10 +57,10 @@ export default function OrdersPage() {
   useEffect(() => { setProfileUser(null); }, [selected]);
   useEffect(() => {
     const updatePermissions = () => setPermissions(cachedPermissions());
-    window.addEventListener('cp-session', updatePermissions);
+    window.addEventListener(ADMIN_SESSION_EVENT, updatePermissions);
     window.addEventListener('storage', updatePermissions);
     return () => {
-      window.removeEventListener('cp-session', updatePermissions);
+      window.removeEventListener(ADMIN_SESSION_EVENT, updatePermissions);
       window.removeEventListener('storage', updatePermissions);
     };
   }, []);

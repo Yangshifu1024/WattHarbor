@@ -483,11 +483,33 @@ func (s *Service) handleBillingInvoicesList(r *web.Request) *web.Response {
 	if _, err := s.requirePermission(r, rbac.PermFinanceRead); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	items, err := invoice.ListAdmin(r.Context(), s.db)
+	page, filters, badMsg := parseStrictListQuery(r.Request.URL.RawQuery, 20, "review_status", "keyword")
+	if badMsg != "" {
+		return httpx.Invalid(r, badMsg)
+	}
+	reviewStatus := filters["review_status"]
+	if reviewStatus != "" && reviewStatus != "pending" && reviewStatus != "awaiting_second" &&
+		reviewStatus != "approved" && reviewStatus != "rejected" && reviewStatus != "issued" {
+		return httpx.Invalid(r, "发票审核状态无效")
+	}
+	keyword := strings.TrimSpace(filters["keyword"])
+	if utf8.RuneCountInString(keyword) > 128 {
+		return httpx.Invalid(r, "关键词过长")
+	}
+	items, total, err := invoice.ListAdmin(r.Context(), s.db, invoice.AdminListRequest{
+		Page:         page,
+		ReviewStatus: reviewStatus,
+		Keyword:      keyword,
+	})
 	if err != nil {
 		return respondBillingInvoiceErr(r, err)
 	}
-	return httpx.OK(r, map[string]any{"items": items})
+	return httpx.OK(r, map[string]any{
+		"items":     items,
+		"total":     total,
+		"page":      page.Number,
+		"page_size": page.Size,
+	})
 }
 
 func (s *Service) handleBillingInvoiceApprove(r *web.Request) *web.Response {

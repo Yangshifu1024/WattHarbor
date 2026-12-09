@@ -282,14 +282,27 @@ type ImportJobEntity struct {
 	Attempts  uint32  `json:"attempts"`
 }
 
-// ListImports 返回最近创建的 100 个导入批次（无数据时为空切片）。
-func ListImports(ctx context.Context, db *sql.DB) ([]ImportJobEntity, error) {
+// ListImports 按状态分页返回导入批次（无数据时为空切片）。
+func ListImports(ctx context.Context, db *sql.DB, page paging.Page, status string) ([]ImportJobEntity, int64, error) {
+	fromWhere := " FROM device_import WHERE 1=1"
+	var args []any
+	if status != "" {
+		fromWhere += " AND status = ?"
+		args = append(args, status)
+	}
+
+	var total int64
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+fromWhere, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
 	rows, err := db.QueryContext(
 		ctx,
-		"SELECT import_id, CAST(status AS CHAR) AS status, last_error, actor_id, attempts FROM device_import ORDER BY created_at DESC LIMIT 100",
+		"SELECT import_id, CAST(status AS CHAR) AS status, last_error, actor_id, attempts"+fromWhere+" ORDER BY created_at DESC, import_id DESC LIMIT ? OFFSET ?",
+		append(slices.Clone(args), page.Size, page.Offset())...,
 	)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -298,7 +311,7 @@ func ListImports(ctx context.Context, db *sql.DB) ([]ImportJobEntity, error) {
 		var j ImportJobEntity
 		var lastErr sql.NullString
 		if err := rows.Scan(&j.ImportID, &j.Status, &lastErr, &j.ActorID, &j.Attempts); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if lastErr.Valid {
 			v := lastErr.String
@@ -307,9 +320,9 @@ func ListImports(ctx context.Context, db *sql.DB) ([]ImportJobEntity, error) {
 		items = append(items, j)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return items, nil
+	return items, total, nil
 }
 
 // InsertImport 在调用方事务内登记导入批次（status=pending）；批次已存在时不覆盖。

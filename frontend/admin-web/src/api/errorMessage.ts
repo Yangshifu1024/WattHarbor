@@ -27,8 +27,24 @@ export function isClientError(cause: unknown): boolean {
  */
 export function isAbortError(cause: unknown): boolean {
   if (!cause || typeof cause !== 'object') return false;
+  if ('__CANCEL__' in cause) return true;
   const record = cause as { code?: unknown; name?: unknown };
   return record.code === 'ERR_CANCELED' || record.name === 'CanceledError' || record.name === 'AbortError';
+}
+
+/** 判断是否为 Ant Design 表单校验拒绝对象，避免重复弹出请求错误提示。 */
+export function isFormValidationError(cause: unknown): boolean {
+  return Boolean(cause && typeof cause === 'object' && 'errorFields' in cause);
+}
+
+/** 从未知异常对象中提取安全可读的错误文本。 */
+export function errorText(cause: unknown, fallback: string): string {
+  if (cause instanceof Error && cause.message) return cause.message;
+  if (cause && typeof cause === 'object' && 'message' in cause) {
+    const text = (cause as { message?: unknown }).message;
+    if (typeof text === 'string' && text.trim()) return text;
+  }
+  return fallback;
 }
 
 export function apiErrorMessage(status: number | undefined, data: unknown, code?: string): string {

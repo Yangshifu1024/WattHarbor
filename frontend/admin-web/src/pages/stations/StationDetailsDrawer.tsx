@@ -1,6 +1,7 @@
 import { Drawer } from 'antd';
 import { useEffect, useRef } from 'react';
 import { adminSession } from '../../api/client';
+import { ADMIN_SESSION_EVENT } from '../../api/session';
 import StationWorkspace, { type StationRecord } from './StationWorkspace';
 
 export type StationReference = { id: number; name?: string | null };
@@ -18,10 +19,10 @@ export default function StationDetailsDrawer({ station, permissions, initialDevi
     if (!station) return;
     const session = adminSession.epoch();
     const closeExpired = () => { if (session !== adminSession.epoch()) closeRef.current(); };
-    window.addEventListener('cp-session', closeExpired);
+    window.addEventListener(ADMIN_SESSION_EVENT, closeExpired);
     window.addEventListener('storage', closeExpired);
     return () => {
-      window.removeEventListener('cp-session', closeExpired);
+      window.removeEventListener(ADMIN_SESSION_EVENT, closeExpired);
       window.removeEventListener('storage', closeExpired);
     };
   }, [station?.id]);

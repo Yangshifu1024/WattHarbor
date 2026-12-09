@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Card, Col, Row, Space, Spin, Statistic, Typography } from 'antd';
 import { ReloadOutlined, ThunderboltOutlined, DollarOutlined, UserOutlined, AlertOutlined, ShoppingCartOutlined, TeamOutlined, UserAddOutlined, EnvironmentOutlined, ToolOutlined } from '@ant-design/icons';
 import { apiGet } from '../api/client';
+import { isAbortError } from '../api/errorMessage';
 import { LoadError } from '../components/LoadError';
 
 const { Text } = Typography;
@@ -67,29 +68,36 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const generation = useRef(0);
+  const controllerRef = useRef<AbortController | null>(null);
 
-  // 后发请求覆盖先发结果；离开页面后不再写入已过期的响应。
-  const load = async () => {
+  // 后发请求覆盖先发结果；离开页面或重发时取消过期请求。
+  const load = useCallback(async () => {
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
     const current = ++generation.current;
     setLoading(true);
     setError('');
     try {
-      const next = await apiGet<DashboardMetrics>('/api/v1/admin/dashboard');
-      if (current !== generation.current) return;
+      const next = await apiGet<DashboardMetrics>('/api/v1/admin/dashboard', undefined, controller.signal);
+      if (current !== generation.current || controller.signal.aborted) return;
       setMetrics(next);
-    } catch (failure: any) {
-      if (current !== generation.current) return;
+    } catch (failure: unknown) {
+      if (isAbortError(failure) || current !== generation.current || controller.signal.aborted) return;
       setMetrics(null);
-      setError(failure?.message || '仪表盘数据读取失败');
+      setError(failure instanceof Error ? failure.message : '仪表盘数据读取失败');
     } finally {
-      if (current === generation.current) setLoading(false);
+      if (current === generation.current && !controller.signal.aborted) setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     void load();
-    return () => { generation.current += 1; };
-  }, []);
+    return () => {
+      generation.current += 1;
+      controllerRef.current?.abort();
+    };
+  }, [load]);
   const trend = metrics?.daily_trend || [];
   const updated = metrics?.updated_at ? new Date(metrics.updated_at).toLocaleString() : '';
 

@@ -3,6 +3,7 @@ import axios from 'axios';
 import dayjs, { type Dayjs } from 'dayjs';
 import { useEffect, useRef, useState } from 'react';
 import { adminSession, apiGet, apiPut } from '../api/client';
+import { ADMIN_SESSION_EVENT } from '../api/session';
 import { LoadError } from '../components/LoadError';
 
 type DeviceDetails = {
@@ -83,12 +84,12 @@ export default function DeviceEdit({ deviceID, onClose, onComplete }: {
         onCloseRef.current();
       }
     };
-    // cp-session 只在本页派发。其他标签页登出或换号改的是 localStorage，本页只能从 storage 收到。
-    window.addEventListener('cp-session', closeExpiredEditor);
+    // ADMIN_SESSION_EVENT 只在本页派发。其他标签页登出或换号改的是 localStorage，本页只能从 storage 收到。
+    window.addEventListener(ADMIN_SESSION_EVENT, closeExpiredEditor);
     window.addEventListener('storage', closeExpiredEditor);
     return () => {
       generation.current++;
-      window.removeEventListener('cp-session', closeExpiredEditor);
+      window.removeEventListener(ADMIN_SESSION_EVENT, closeExpiredEditor);
       window.removeEventListener('storage', closeExpiredEditor);
     };
   }, [deviceID]);

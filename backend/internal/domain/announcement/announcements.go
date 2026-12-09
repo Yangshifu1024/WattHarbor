@@ -11,7 +11,16 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"wattharbor/internal/kit/paging"
 )
+
+// AdminListRequest 描述后台公告分页与筛选条件。
+type AdminListRequest struct {
+	Page   paging.Page
+	Status string
+	Scope  string
+}
 
 const activeFilter = "deleted_at IS NULL AND status = 'published' AND start_at <= UTC_TIMESTAMP(3) AND (end_at IS NULL OR end_at >= UTC_TIMESTAMP(3))"
 
@@ -178,16 +187,32 @@ func ListActive(ctx context.Context, db *sql.DB, limit, offset uint32, stationID
 	return items, rows.Err()
 }
 
-// ListAdmin 返回未删除的全部后台公告列表。
-func ListAdmin(ctx context.Context, db *sql.DB) ([]Admin, error) {
+// ListAdmin 按状态与范围分页返回未删除的后台公告列表。
+func ListAdmin(ctx context.Context, db *sql.DB, req AdminListRequest) ([]Admin, int64, error) {
+	fromWhere := " FROM announcement WHERE deleted_at IS NULL"
+	var args []any
+	if req.Status != "" {
+		fromWhere += " AND status = ?"
+		args = append(args, req.Status)
+	}
+	if req.Scope != "" {
+		fromWhere += " AND scope = ?"
+		args = append(args, req.Scope)
+	}
+
+	var total int64
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+fromWhere, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
 	rows, err := db.QueryContext(
 		ctx,
 		`SELECT id, title, content, CAST(scope AS CHAR) AS scope, target_ids,
-		 CAST(status AS CHAR) AS status, start_at, end_at FROM announcement
-		 WHERE deleted_at IS NULL ORDER BY id DESC`,
+		 CAST(status AS CHAR) AS status, start_at, end_at`+fromWhere+` ORDER BY id DESC LIMIT ? OFFSET ?`,
+		append(slices.Clone(args), req.Page.Size, req.Page.Offset())...,
 	)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -197,7 +222,7 @@ func ListAdmin(ctx context.Context, db *sql.DB) ([]Admin, error) {
 		var targets sql.NullString
 		var endAt sql.NullTime
 		if err := rows.Scan(&row.ID, &row.Title, &row.Content, &row.Scope, &targets, &row.Status, &row.StartAt, &endAt); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		row.StartAt = row.StartAt.UTC()
 		if endAt.Valid {
@@ -211,7 +236,10 @@ func ListAdmin(ctx context.Context, db *sql.DB) ([]Admin, error) {
 		}
 		items = append(items, row)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
 }
 
 func validText(s string, maxRunes int) bool {

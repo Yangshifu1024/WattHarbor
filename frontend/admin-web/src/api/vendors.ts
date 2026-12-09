@@ -11,8 +11,8 @@ export type Vendor = {
 
 export type VendorPage = { items: Vendor[]; total: number; page: number; page_size: number; permissions?: string[] };
 
-export const listVendors = (query: Record<string, unknown>, optionsOnly = false) =>
-  apiGet<VendorPage>(optionsOnly ? '/api/v1/admin/vendor-options' : '/api/v1/admin/vendors', query);
+export const listVendors = (query: Record<string, unknown>, optionsOnly = false, signal?: AbortSignal) =>
+  apiGet<VendorPage>(optionsOnly ? '/api/v1/admin/vendor-options' : '/api/v1/admin/vendors', query, signal);
 
 export const vendorProtocolLabel = (vendor: Pick<Vendor, 'adapter_class' | 'protocol'>) =>
   vendor.adapter_class === 'dc589' && vendor.protocol === 'tcp'

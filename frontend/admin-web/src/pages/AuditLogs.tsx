@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { Dayjs } from 'dayjs';
 import { Table, Typography, Tag, Space, Button, Input, Select, DatePicker, Drawer, Descriptions } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { apiGet } from '../api/client';
@@ -37,7 +38,7 @@ export default function AuditLogsPage() {
   const [module, setModule] = useState('');
   const [actorInput, setActorInput] = useState('');
   const [actor, setActor] = useState('');
-  const [range, setRange] = useState<[any, any] | null>(null);
+  const [range, setRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
   const [detail, setDetail] = useState<AuditRow | null>(null);
   const [reload, setReload] = useState(0);
   const actorQuery = useRef('');
@@ -103,7 +104,7 @@ export default function AuditLogsPage() {
           options={['auth', 'coupon', 'coupon_activity', 'station', 'device', 'admin_user', 'refund',
             'invoice', 'wallet_risk', 'export_task', 'alert', 'pricing_template', 'pricing_rule']
             .map(v => ({ value: v, label: v }))} allowClear />
-        <DatePicker.RangePicker onChange={v => { setRange(v as any); setPage(1); }} />
+        <DatePicker.RangePicker onChange={v => { setRange(v); setPage(1); }} />
       </Space>
       {error && <LoadError title="审计日志加载失败" detail={error} onRetry={() => setReload((value) => value + 1)} />}
       <Paragraph type="secondary">

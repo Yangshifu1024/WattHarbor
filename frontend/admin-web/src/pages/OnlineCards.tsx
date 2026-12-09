@@ -1,10 +1,11 @@
-import { TABLE_PAGINATION } from '../utils/tablePagination';
-import { useEffect, useRef, useState } from 'react';
+import { useTablePagination } from '../utils/tablePagination';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, App, Button, Form, Input, Modal, Select, Space, Table, Tag } from 'antd';
-import { adminSession, apiGet, apiPost } from '../api/client';
+import { adminSession } from '../api/client';
+import { errorText, isAbortError, isFormValidationError } from '../api/errorMessage';
+import { bindOnlineCard, listOnlineCards, updateOnlineCardStatus, type OnlineCardItem as Card } from '../api/onlineCards';
 import { isChargeUserID } from '../utils/chargeUserID';
 
-type Card = { id: number; card_no: string; user_id: string; status: string };
 const labels: Record<string, string> = {
   active: '正常',
   lost: '挂失',
@@ -15,6 +16,15 @@ const labels: Record<string, string> = {
 export default function OnlineCards() {
   const { message } = App.useApp();
   const [rows, setRows] = useState<Card[]>([]);
+  const [total, setTotal] = useState(0);
+  const { pagination, tablePagination, setPagination } = useTablePagination();
+  const [statusFilter, setStatusFilter] = useState('');
+  const [cardNoInput, setCardNoInput] = useState('');
+  const [cardNo, setCardNo] = useState('');
+  const [userIdInput, setUserIdInput] = useState('');
+  const [userIdFilter, setUserIdFilter] = useState('');
+  const [reload, setReload] = useState(0);
+  const [loading, setLoading] = useState(false);
   const [permissions, setPermissions] = useState<string[]>([]);
   const [error, setError] = useState('');
   const [formError, setFormError] = useState('');
@@ -32,28 +42,44 @@ export default function OnlineCards() {
   // busy 要等下一次渲染才挡住按钮。flight 在进入保存时同步占用，避免连点发出两次写入。
   const flight = useRef(false);
 
-  async function load() {
+  const load = useCallback(async (signal?: AbortSignal) => {
     const current = ++generation.current;
+    setLoading(true);
     try {
-      const data = await apiGet<{ items: Card[]; permissions: string[] }>(
-        '/api/v1/admin/online-cards',
+      const data = await listOnlineCards(
+        {
+          page: pagination.page,
+          page_size: pagination.page_size,
+          ...(statusFilter ? { status: statusFilter } : {}),
+          ...(cardNo ? { card_no: cardNo } : {}),
+          ...(userIdFilter ? { user_id: userIdFilter } : {}),
+        },
+        signal,
       );
-      if (current === generation.current) {
-        setRows(data.items);
-        setPermissions(data.permissions);
+      if (current === generation.current && !signal?.aborted) {
+        setRows(data.items || []);
+        setTotal(data.total || 0);
+        setPermissions(data.permissions || []);
         setError('');
       }
-    } catch (cause: any) {
-      if (current === generation.current) setError(cause.message);
+    } catch (cause: unknown) {
+      if (isAbortError(cause) || signal?.aborted) return;
+      if (current === generation.current) {
+        setError(cause instanceof Error ? cause.message : '在线卡读取失败');
+      }
+    } finally {
+      if (current === generation.current && !signal?.aborted) setLoading(false);
     }
-  }
+  }, [pagination, statusFilter, cardNo, userIdFilter]);
 
   useEffect(() => {
-    void load();
+    const controller = new AbortController();
+    void load(controller.signal);
     return () => {
       generation.current++;
+      controller.abort();
     };
-  }, []);
+  }, [load, reload]);
 
   function edit(card?: Card) {
     setSelected(card);
@@ -72,18 +98,17 @@ export default function OnlineCards() {
     try {
       const values = await form.validateFields();
       if (session.current !== adminSession.epoch()) throw new Error('账号已变化，请重新打开');
-      await apiPost(
-        selected
-          ? `/api/v1/admin/online-cards/${selected.id}/status`
-          : '/api/v1/admin/online-cards/bind',
-        values,
-      );
+      if (selected) {
+        await updateOnlineCardStatus(selected.id, values);
+      } else {
+        await bindOnlineCard(values);
+      }
       message.success('卡信息已保存');
       setOpen(false);
       await load();
-    } catch (cause: any) {
+    } catch (cause: unknown) {
       // 校验失败留在表单上。保存失败写在弹窗内，避免被遮罩挡住。
-      if (!cause?.errorFields) setFormError(cause?.message || '保存失败');
+      if (!isFormValidationError(cause)) setFormError(errorText(cause, '保存失败'));
     } finally {
       flight.current = false;
       setBusy(false);
@@ -96,17 +121,60 @@ export default function OnlineCards() {
         type="info"
         message="在线卡绑定用户钱包；一个用户可绑定多张卡。解绑只解除绑定，余额仍属于原用户。"
       />
-      <Space style={{ margin: '16px 0' }}>
+      <Space style={{ margin: '16px 0' }} wrap>
         {permissions.includes('online_card.manage') && (
           <Button type="primary" onClick={() => edit()}>
             核验并绑定卡
           </Button>
         )}
-        <Button onClick={() => void load()}>刷新</Button>
+        <Select
+          allowClear
+          placeholder="全部状态"
+          style={{ width: 120 }}
+          value={statusFilter || undefined}
+          onChange={(v) => { setStatusFilter(v || ''); setPagination((p) => ({ ...p, page: 1 })); }}
+          options={Object.entries(labels).map(([value, label]) => ({ value, label }))}
+        />
+        <Input.Search
+          allowClear
+          placeholder="卡号关键词"
+          style={{ width: 200 }}
+          maxLength={64}
+          value={cardNoInput}
+          onChange={(e) => {
+            const val = e.target.value;
+            setCardNoInput(val);
+            if (!val) { setCardNo(''); setPagination((p) => ({ ...p, page: 1 })); }
+          }}
+          onSearch={(val) => { setCardNo(val.trim()); setPagination((p) => ({ ...p, page: 1 })); }}
+        />
+        <Input.Search
+          allowClear
+          placeholder="用户 ID"
+          style={{ width: 180 }}
+          inputMode="numeric"
+          value={userIdInput}
+          onChange={(e) => {
+            const val = e.target.value;
+            setUserIdInput(val);
+            if (!val) { setUserIdFilter(''); setPagination((p) => ({ ...p, page: 1 })); }
+          }}
+          onSearch={(val) => {
+            const trimmed = val.trim();
+            if (trimmed && !isChargeUserID(trimmed)) {
+              message.warning('用户 ID 须为纯数字');
+              return;
+            }
+            setUserIdFilter(trimmed);
+            setPagination((p) => ({ ...p, page: 1 }));
+          }}
+        />
+        <Button onClick={() => setReload((n) => n + 1)} loading={loading}>刷新</Button>
       </Space>
       {error && <Alert type="error" message={error} />}
       <Table
-        pagination={TABLE_PAGINATION}
+        pagination={{ ...tablePagination, total, showTotal: (t) => `共 ${t} 条` }}
+        loading={loading}
         size="middle"
         rowKey="id"
         dataSource={rows}

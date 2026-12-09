@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strings"
+	"unicode/utf8"
 
 	"go.laravel.com/web"
 
@@ -23,15 +25,41 @@ func (s *Service) handleAlertsList(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
+	page, filters, badMsg := parseStrictListQuery(r.Request.URL.RawQuery, 20, "status", "severity", "device_id")
+	if badMsg != "" {
+		return httpx.Invalid(r, badMsg)
+	}
+	status := filters["status"]
+	if status != "" && status != "active" && status != "acknowledged" && status != "resolved" && status != "auto_resolved" {
+		return httpx.Invalid(r, "告警状态无效")
+	}
+	severity := filters["severity"]
+	if severity != "" && severity != "warning" && severity != "critical" && severity != "fatal" {
+		return httpx.Invalid(r, "告警严重程度无效")
+	}
+	deviceID := strings.TrimSpace(filters["device_id"])
+	if utf8.RuneCountInString(deviceID) > 64 {
+		return httpx.Invalid(r, "设备编号过长")
+	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
 		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	items, err := alert.ListAdmin(r.Context(), s.db, ds)
+	items, total, err := alert.ListAdmin(r.Context(), s.db, ds, alert.AdminListRequest{
+		Page:     page,
+		Status:   status,
+		Severity: severity,
+		DeviceID: deviceID,
+	})
 	if err != nil {
 		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return httpx.OK(r, map[string]any{"items": items})
+	return httpx.OK(r, map[string]any{
+		"items":     items,
+		"total":     total,
+		"page":      page.Number,
+		"page_size": page.Size,
+	})
 }
 
 func (s *Service) handleAlertAck(r *web.Request) *web.Response {

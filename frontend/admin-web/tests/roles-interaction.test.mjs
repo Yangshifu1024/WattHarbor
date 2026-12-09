@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { build } from 'vite';
+import { ADMIN_PROFILE_KEY, ADMIN_SESSION_EVENT } from '../src/api/session.ts';
 
 const [{ output: [{ code: compiled }] }] = await build({
   configFile: false,
@@ -142,9 +143,10 @@ function createHarness({
   vm.runInNewContext(compiled, {
     module,
     exports: module.exports,
+    AbortController,
     window: windowObj,
     localStorage: {
-      getItem: (key) => (key === 'cp_admin' ? JSON.stringify(currentAdmin) : null),
+      getItem: (key) => (key === ADMIN_PROFILE_KEY ? JSON.stringify(currentAdmin) : null),
     },
     require(name) {
       if (name === 'react') return react;
@@ -152,6 +154,20 @@ function createHarness({
       if (name === '@ant-design/icons') return { ReloadOutlined: 'ReloadOutlined' };
       if (name === 'react/jsx-runtime') return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'Fragment' };
       if (name === '../components/LoadError') return { LoadError: 'LoadError' };
+      if (name === '../api/errorMessage') return { isAbortError: () => false };
+      if (name === '../context/AdminSessionContext') return {
+        useAdminSession: () => ({
+          token: 't',
+          profile: currentAdmin,
+          permissions: new Set(Array.isArray(currentAdmin?.permissions) ? currentAdmin.permissions : []),
+          sessionEpoch: currentEpoch,
+          hasPermission: (req) => {
+            const set = new Set(Array.isArray(currentAdmin?.permissions) ? currentAdmin.permissions : []);
+            return typeof req === 'string' ? set.has(req) : req.some((c) => set.has(c));
+          },
+        }),
+      };
+      if (name === '../api/session') return { ADMIN_PROFILE_KEY, ADMIN_SESSION_EVENT };
       if (name === '../api/client') {
         return {
           adminSession: {
@@ -219,7 +235,7 @@ function createHarness({
     setEpoch(epoch, admin) {
       currentEpoch = epoch;
       if (admin) currentAdmin = admin;
-      for (const fn of listeners.get('cp-session') || []) fn();
+      for (const fn of listeners.get(ADMIN_SESSION_EVENT) || []) fn();
     },
   };
 }

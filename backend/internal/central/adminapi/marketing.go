@@ -122,11 +122,28 @@ func (s *Service) handleCouponsList(r *web.Request) *web.Response {
 	if _, err := s.requirePermission(r, rbac.PermCouponRead); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	items, err := marketing.ListAdminCoupons(r.Context(), s.db)
+	page, filters, badMsg := parseStrictListQuery(r.Request.URL.RawQuery, 20, "status", "keyword")
+	if badMsg != "" {
+		return httpx.Invalid(r, badMsg)
+	}
+	status := filters["status"]
+	if status != "" && status != "active" && status != "disabled" {
+		return httpx.Invalid(r, "优惠券状态无效")
+	}
+	keyword := strings.TrimSpace(filters["keyword"])
+	if utf8.RuneCountInString(keyword) > 128 {
+		return httpx.Invalid(r, "关键词过长")
+	}
+	items, total, err := marketing.ListAdminCoupons(r.Context(), s.db, page, status, keyword)
 	if err != nil {
 		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
-	return httpx.OK(r, map[string]any{"items": items})
+	return httpx.OK(r, map[string]any{
+		"items":     items,
+		"total":     total,
+		"page":      page.Number,
+		"page_size": page.Size,
+	})
 }
 
 func (s *Service) handleCouponCreate(r *web.Request) *web.Response {

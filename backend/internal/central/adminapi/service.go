@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 
@@ -20,6 +21,7 @@ import (
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/domain/identity/token"
+	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/diagnostics"
 	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/serviceclient"
@@ -197,4 +199,57 @@ func decodeJSON[T any](r *web.Request) (T, bool) {
 
 func fitsRunes(s string, maxRunes int) bool {
 	return s != "" && utf8.RuneCountInString(s) <= maxRunes
+}
+
+// parseStrictListQuery 严格解析分页参数（page/page_size）与白名单筛选键，拒绝未知、重复或格式无效的查询参数。
+func parseStrictListQuery(raw string, defaultSize uint32, allowedKeys ...string) (paging.Page, map[string]string, string) {
+	if strings.ContainsRune(raw, ';') {
+		return paging.Page{}, nil, "查询参数格式无效"
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '%' {
+			if i+2 >= len(raw) || !isHexDigit(raw[i+1]) || !isHexDigit(raw[i+2]) {
+				return paging.Page{}, nil, "查询参数格式无效"
+			}
+		}
+	}
+	allowed := make(map[string]struct{}, len(allowedKeys)+2)
+	allowed["page"] = struct{}{}
+	allowed["page_size"] = struct{}{}
+	for _, k := range allowedKeys {
+		allowed[k] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(allowed))
+	values := make(map[string]string, len(allowedKeys))
+	if raw != "" {
+		for _, pair := range strings.Split(raw, "&") {
+			if pair == "" {
+				continue
+			}
+			rawKey, rawVal, hasEq := strings.Cut(pair, "=")
+			key, kErr := url.QueryUnescape(rawKey)
+			if kErr != nil || !hasEq {
+				return paging.Page{}, nil, "查询参数格式无效"
+			}
+			if _, ok := allowed[key]; !ok {
+				return paging.Page{}, nil, "包含不支持的查询参数"
+			}
+			if _, dup := seen[key]; dup {
+				return paging.Page{}, nil, "查询参数不可重复"
+			}
+			seen[key] = struct{}{}
+			val, vErr := url.QueryUnescape(rawVal)
+			if vErr != nil {
+				return paging.Page{}, nil, "查询参数格式无效"
+			}
+			if key != "page" && key != "page_size" {
+				values[key] = val
+			}
+		}
+	}
+	page, err := paging.ReadLimit(raw, defaultSize, 100_000)
+	if err != nil {
+		return paging.Page{}, nil, err.Error()
+	}
+	return page, values, ""
 }

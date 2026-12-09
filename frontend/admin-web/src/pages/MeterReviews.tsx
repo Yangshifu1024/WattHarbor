@@ -17,6 +17,9 @@ import {
 } from 'antd';
 import dayjs from 'dayjs';
 import { adminSession, apiGet, apiPost } from '../api/client';
+import { errorText, isAbortError, isFormValidationError } from '../api/errorMessage';
+import { useAdminSession } from '../context/AdminSessionContext';
+import { canReviewMeter } from '../utils/adminPermissions';
 import { money } from './schemes/model';
 import { LoadError } from '../components/LoadError';
 import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
@@ -85,31 +88,32 @@ export default function MeterReviews() {
     [epoch, setEpoch] = useState<string | null>(null);
   const [form] = Form.useForm();
   const [amountForm] = Form.useForm();
-  let actor = 0,
-    canReview = false;
-  try {
-    const p = JSON.parse(localStorage.getItem('cp_admin') || 'null');
-    actor = Number(p?.admin_user_id);
-    canReview = p?.role === 'customer_finance' && p?.permissions?.includes('billing.meter.review');
-  } catch {}
-  async function load() {
+  const { profile } = useAdminSession();
+  const actor = Number(profile?.admin_user_id || 0);
+  const canReview = canReviewMeter(profile);
+  async function load(signal?: AbortSignal) {
     setLoading(true);
     setError('');
     try {
       const data = await apiGet<{ items: Entry[]; total: number }>(
         '/api/v1/admin/billing/meter-reviews',
         { page, page_size: pageSize, status, keyword },
+        signal,
       );
+      if (signal?.aborted) return;
       setRows(data.items);
       setTotal(data.total);
-    } catch (e: any) {
-      setError(e.message || '核实队列读取失败');
+    } catch (e: unknown) {
+      if (isAbortError(e) || signal?.aborted) return;
+      setError(errorText(e, '核实队列读取失败'));
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }
   useEffect(() => {
-    void load();
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
   }, [page, pageSize, status]);
   const latest = selected?.reviews[0];
   function open(row: Entry) {
@@ -153,8 +157,8 @@ export default function MeterReviews() {
       setSelected(null);
       setEditing(false);
       await load();
-    } catch (e: any) {
-      if (!e.errorFields) message.error(e.message || '提交失败');
+    } catch (e: unknown) {
+      if (!isFormValidationError(e)) message.error(errorText(e, '提交失败'));
     } finally {
       setSaving(false);
     }
@@ -173,8 +177,8 @@ export default function MeterReviews() {
       setSelected(null);
       setRejecting(false);
       await load();
-    } catch (e: any) {
-      message.error(e.message || '审核失败');
+    } catch (e: unknown) {
+      message.error(errorText(e, '审核失败'));
     } finally {
       setSaving(false);
     }
@@ -198,8 +202,8 @@ export default function MeterReviews() {
       setAmountOpen(false);
       setSelected(null);
       await load();
-    } catch (e: any) {
-      if (!e.errorFields) message.error(e.message);
+    } catch (e: unknown) {
+      if (!isFormValidationError(e)) message.error(errorText(e, '结算提交失败'));
     } finally {
       setSaving(false);
     }

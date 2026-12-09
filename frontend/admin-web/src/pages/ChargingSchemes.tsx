@@ -2,6 +2,7 @@ import { TABLE_PAGINATION } from '../utils/tablePagination';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, App, Button, Drawer, Popconfirm, Space, Table, Tag } from 'antd';
 import { adminSession, apiDelete, apiGet, apiPost, apiPut } from '../api/client';
+import { errorText, isAbortError } from '../api/errorMessage';
 import SchemeEditor from './schemes/SchemeEditor';
 import { Scheme, Template, blankScheme, modes } from './schemes/model';
 
@@ -14,29 +15,37 @@ export default function ChargingSchemes() {
   const [error, setError] = useState('');
   const loadedSession = useRef(adminSession.epoch());
   const loadVersion = useRef(0);
+  const loadController = useRef<AbortController | null>(null);
   const assertSession = () => {
     if (loadedSession.current !== adminSession.epoch())
       throw new Error('账号已变化，请重新打开页面');
   };
   const load = async () => {
+    loadController.current?.abort();
+    const controller = new AbortController();
+    loadController.current = controller;
     const current = ++loadVersion.current;
     try {
       assertSession();
       const data = await apiGet<{ items: Template[]; permissions: string[] }>(
         '/api/v1/admin/settings/charging-schemes',
+        undefined,
+        controller.signal,
       );
-      if (current !== loadVersion.current) return;
+      if (current !== loadVersion.current || controller.signal.aborted) return;
       setRows(data.items);
       setPermissions(data.permissions);
       setError('');
-    } catch (e: any) {
-      if (current === loadVersion.current) setError(e.message);
+    } catch (e: unknown) {
+      if (isAbortError(e) || controller.signal.aborted) return;
+      if (current === loadVersion.current) setError(errorText(e, '计费方案读取失败'));
     }
   };
   useEffect(() => {
     void load();
     return () => {
       loadVersion.current++;
+      loadController.current?.abort();
     };
   }, []);
   const save = async (scheme: Scheme) => {
@@ -65,8 +74,8 @@ export default function ChargingSchemes() {
         status: row.status === 'active' ? 'disabled' : 'active',
       });
       await load();
-    } catch (e: any) {
-      message.error(e.message);
+    } catch (e: unknown) {
+      message.error(errorText(e, '状态更新失败'));
     }
   };
   return (
@@ -136,8 +145,8 @@ export default function ChargingSchemes() {
                           expected_version: r.version,
                         });
                         await load();
-                      } catch (e: any) {
-                        message.error(e.message);
+                      } catch (e: unknown) {
+                        message.error(errorText(e, '删除失败'));
                       }
                     }}
                   >

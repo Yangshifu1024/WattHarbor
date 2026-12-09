@@ -5,10 +5,20 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strconv"
 
+	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/mysql"
 )
+
+// AdminListRequest 描述后台在线卡分页与筛选条件。
+type AdminListRequest struct {
+	Page   paging.Page
+	CardNo string
+	UserID *uint64
+	Status string
+}
 
 var (
 	// ErrCardBound 表示卡已被其他用户绑定或卡状态不允许直接覆盖。
@@ -89,17 +99,42 @@ func ChangeUserStatus(ctx context.Context, db *sql.DB, cardNo string, userID uin
 	return tx.Commit()
 }
 
-// ListAdmin 查询管理端最近 500 条在线卡记录。
-func ListAdmin(ctx context.Context, db *sql.DB) ([]Card, error) {
+// ListAdmin 按卡号、用户编号与状态分页查询管理端在线卡记录。
+func ListAdmin(ctx context.Context, db *sql.DB, req AdminListRequest) ([]Card, int64, error) {
+	fromWhere := " FROM online_card WHERE 1=1"
+	var args []any
+	if req.CardNo != "" {
+		fromWhere += " AND card_no LIKE ? ESCAPE '!'"
+		args = append(args, paging.LikePattern(req.CardNo))
+	}
+	if req.UserID != nil {
+		fromWhere += " AND user_id = ?"
+		args = append(args, *req.UserID)
+	}
+	if req.Status != "" {
+		fromWhere += " AND status = ?"
+		args = append(args, req.Status)
+	}
+
+	var total int64
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+fromWhere, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
 	rows, err := db.QueryContext(
 		ctx,
-		"SELECT id, card_no, user_id, CAST(status AS CHAR) AS status FROM online_card ORDER BY id DESC LIMIT 500",
+		"SELECT id, card_no, user_id, CAST(status AS CHAR) AS status"+fromWhere+" ORDER BY id DESC LIMIT ? OFFSET ?",
+		append(slices.Clone(args), req.Page.Size, req.Page.Offset())...,
 	)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() { _ = rows.Close() }()
-	return scanCards(rows)
+	items, err := scanCards(rows)
+	if err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
 }
 
 // AdminBind 核验目标启用用户并原子绑定在线卡（支持同用户 active 幂等重放与 unbound 改绑）。

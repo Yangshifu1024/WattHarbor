@@ -1,11 +1,11 @@
-import { Alert, Button, Descriptions, Drawer, Space, Spin, Table, Tabs, Tag, Timeline, Tooltip, Typography } from 'antd';
+import { Alert, Button, Descriptions, Drawer, Space, Spin, Tabs, Tag, Timeline, Tooltip, Typography } from 'antd';
 import { CreditCardOutlined, QrcodeOutlined, WalletOutlined } from '@ant-design/icons';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import dayjs from 'dayjs';
 import axios from 'axios';
 import { adminSession, type ApiEnvelope, http } from '../../api/client';
+import { ADMIN_SESSION_EVENT, readAdminProfile } from '../../api/session';
 import { LoadError } from '../../components/LoadError';
-import { TABLE_PAGINATION } from '../../utils/tablePagination';
 import { isChargeUserID } from '../../utils/chargeUserID';
 import ManualRefund from '../ManualRefund';
 import StationDetailsDrawer, { type StationReference } from '../stations/StationDetailsDrawer';
@@ -86,10 +86,8 @@ const startSourceIcons = { payment: <QrcodeOutlined />, balance: <WalletOutlined
 export const startSourceTag = (source: Order['start_source']) => source && startSources[source]
   ? <Tag icon={startSourceIcons[source]}>{startSources[source]}</Tag> : '—';
 export function cachedPermissions(): string[] {
-  try {
-    const permissions = JSON.parse(localStorage.getItem('cp_admin') || 'null')?.permissions;
-    return Array.isArray(permissions) ? permissions.filter((permission): permission is string => typeof permission === 'string') : [];
-  } catch { return []; }
+  const permissions = readAdminProfile()?.permissions;
+  return Array.isArray(permissions) ? permissions.filter((permission): permission is string => typeof permission === 'string') : [];
 }
 
 export interface OrderDetailsDrawerProps {
@@ -142,12 +140,12 @@ function OrderDetailsContent({ orderID, onClose, onChanged, onUserSelect, childr
       setExpired(true); setDetail(null); setTimeline(null); setOrderStation(null);
       closeRef.current();
     };
-    window.addEventListener('cp-session', updateSession);
+    window.addEventListener(ADMIN_SESSION_EVENT, updateSession);
     window.addEventListener('storage', updateSession);
     return () => {
       mounted.current = false;
       request.current?.abort();
-      window.removeEventListener('cp-session', updateSession);
+      window.removeEventListener(ADMIN_SESSION_EVENT, updateSession);
       window.removeEventListener('storage', updateSession);
     };
   }, []);

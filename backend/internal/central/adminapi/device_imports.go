@@ -79,11 +79,24 @@ func (s *Service) handleDeviceImportsList(r *web.Request) *web.Response {
 	if _, err := s.requirePermission(r, rbac.PermDeviceImport); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	items, err := device.ListImports(r.Context(), s.db)
+	page, filters, badMsg := parseStrictListQuery(r.Request.URL.RawQuery, 20, "status")
+	if badMsg != "" {
+		return httpx.Invalid(r, badMsg)
+	}
+	status := filters["status"]
+	if status != "" && status != "pending" && status != "completed" && status != "failed" {
+		return httpx.Invalid(r, "导入批次状态无效")
+	}
+	items, total, err := device.ListImports(r.Context(), s.db, page, status)
 	if err != nil {
 		return respondImportError(r, err)
 	}
-	return httpx.OK(r, items)
+	return httpx.OK(r, map[string]any{
+		"items":     items,
+		"total":     total,
+		"page":      page.Number,
+		"page_size": page.Size,
+	})
 }
 
 func (s *Service) handleDeviceImportCreate(r *web.Request) *web.Response {

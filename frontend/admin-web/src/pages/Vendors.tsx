@@ -2,6 +2,7 @@ import { Alert, App, Button, Form, Input, Modal, Select, Space, Table, Tag, Typo
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPost, apiPut } from '../api/client';
+import { isAbortError } from '../api/errorMessage';
 import { listVendors, vendorProtocolLabel, type Vendor } from '../api/vendors';
 import { LoadError } from '../components/LoadError';
 import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
@@ -22,6 +23,7 @@ export default function VendorsPage() {
   const [status, setStatus] = useState('');
   const [query, setQuery] = useState({ page: 1, page_size: DEFAULT_PAGE_SIZE, keyword: '', status: '' });
   const generation = useRef(0);
+  const loadController = useRef<AbortController | null>(null);
 
   const [form] = Form.useForm<VendorForm>();
   const [open, setOpen] = useState(false);
@@ -35,21 +37,25 @@ export default function VendorsPage() {
   const legacyProtocol = editing && (editing.adapter_class !== 'dc589' || editing.protocol !== 'tcp') ? editing : null;
 
   const load = async () => {
+    loadController.current?.abort();
+    const controller = new AbortController();
+    loadController.current = controller;
     const current = ++generation.current;
     setLoading(true); setError(''); setPermissions([]);
     try {
-      const result = await listVendors(query);
-      if (current !== generation.current) return;
+      const result = await listVendors(query, false, controller.signal);
+      if (current !== generation.current || controller.signal.aborted) return;
       setData(result.items || []); setTotal(result.total); setPermissions(result.permissions || []);
     } catch (cause: unknown) {
+      if (isAbortError(cause) || controller.signal.aborted) return;
       if (current === generation.current) {
         setData([]); setTotal(0); setError(errorMessage(cause));
       }
     } finally {
-      if (current === generation.current) setLoading(false);
+      if (current === generation.current && !controller.signal.aborted) setLoading(false);
     }
   };
-  useEffect(() => { void load(); return () => { generation.current++; }; }, [query]);
+  useEffect(() => { void load(); return () => { generation.current++; loadController.current?.abort(); }; }, [query]);
 
   const showEditor = async (vendor?: Vendor) => {
     if (pendingID !== null) return;

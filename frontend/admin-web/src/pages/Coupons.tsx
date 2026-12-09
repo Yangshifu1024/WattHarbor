@@ -2,18 +2,25 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { App, Tabs, Table, Typography, Tag, Space, Button, Modal, Form, Input, InputNumber, Select, DatePicker } from 'antd';
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
-import { apiGet, apiPost, apiPut } from '../api/client';
-import { isClientError } from '../api/errorMessage';
-import { holdsPermission, readAdminPermissions } from '../utils/adminPermissions';
+import {
+  createCoupon,
+  createCouponActivity,
+  getCouponStats,
+  grantCoupon as grantCouponApi,
+  listCouponActivities,
+  listCoupons,
+  updateCoupon,
+  updateCouponActivity,
+  type CouponItem as Coupon,
+  type CouponStatsReply,
+} from '../api/marketing';
+import { errorText, isAbortError, isClientError, isFormValidationError } from '../api/errorMessage';
+import { useAdminSession } from '../context/AdminSessionContext';
 import { LoadError } from '../components/LoadError';
-import { TABLE_PAGINATION, useTablePagination } from '../utils/tablePagination';
+import { useTablePagination } from '../utils/tablePagination';
 import { isChargeUserID } from '../utils/chargeUserID';
 
 const { Title } = Typography;
-
-interface Coupon { id: number; name: string; discount_type: string;
-  discount_value_cents?: number; discount_percent?: number; free_minutes?: number;
-  min_charge_cents: number; total_quota: number; per_user_quota: number; status: string; }
 
 /** formatCouponBenefit 把券模板的优惠参数显示成可读文本。
  * 入参 row 为列表行。time_free 使用 free_minutes，单位为分钟；满减使用分；百分比使用百分数。
@@ -29,11 +36,18 @@ function formatCouponBenefit(row: Coupon): string {
 export default function CouponsPage() {
   const { message } = App.useApp();
   const [data, setData] = useState<Coupon[]>([]);
+  const [couponTotal, setCouponTotal] = useState(0);
+  const { pagination: couponPagination, tablePagination: couponTablePagination, setPagination: setCouponPagination } = useTablePagination();
+  const [couponStatus, setCouponStatus] = useState('');
+  const [couponKeywordInput, setCouponKeywordInput] = useState('');
+  const [couponKeyword, setCouponKeyword] = useState('');
+  const [couponReload, setCouponReload] = useState(0);
+  const [activeCoupons, setActiveCoupons] = useState<Coupon[]>([]);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState(false);
   const [grantCoupon, setGrantCoupon] = useState<Coupon | null>(null);
   const [editCoupon, setEditCoupon] = useState<Coupon | null>(null);
-  const [couponStats, setCouponStats] = useState<any>(null);
+  const [couponStats, setCouponStats] = useState<CouponStatsReply | null>(null);
   const [statsError, setStatsError] = useState<string | null>(null);
   // 记住正在看哪张券的统计，否则失败后没有可重试的目标。
   const [statsTarget, setStatsTarget] = useState<Coupon | null>(null);
@@ -41,9 +55,9 @@ export default function CouponsPage() {
   const [grantForm] = Form.useForm<{ user_id: string }>();
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editForm] = Form.useForm();
-  const permissions = readAdminPermissions();
-  const canReadCoupons = holdsPermission(permissions, 'coupon.read');
-  const canReadActivities = holdsPermission(permissions, 'coupon.activity.read');
+  const { hasPermission } = useAdminSession();
+  const canReadCoupons = hasPermission('coupon.read');
+  const canReadActivities = hasPermission('coupon.activity.read');
   const [tab, setTab] = useState('');
   const activeTab = (tab === 'coupons' && canReadCoupons) || (tab === 'activities' && canReadActivities)
     ? tab
@@ -53,20 +67,73 @@ export default function CouponsPage() {
   const grantCouponRef = useRef<Coupon | null>(null);
   const [granting, setGranting] = useState(false);
   const statsGeneration = useRef(0);
+  const activeCouponsController = useRef<AbortController | null>(null);
   grantCouponRef.current = grantCoupon;
 
-  const load = async () => {
-    if (!holdsPermission(readAdminPermissions(), 'coupon.read')) return;
+  const load = useCallback(async (signal?: AbortSignal) => {
+    if (!canReadCoupons) return;
     setLoading(true);
     setLoadError(null);
-    try { setData((await apiGet<{ items: Coupon[] }>('/api/v1/admin/coupons')).items || []); }
-    catch (error: any) { setLoadError(error?.message || '优惠券读取失败'); } finally { setLoading(false); }
-  };
+    try {
+      const result = await listCoupons(
+        {
+          page: couponPagination.page,
+          page_size: couponPagination.page_size,
+          ...(couponStatus ? { status: couponStatus } : {}),
+          ...(couponKeyword ? { keyword: couponKeyword } : {}),
+        },
+        signal,
+      );
+      if (signal?.aborted) return;
+      setData(result?.items || []);
+      setCouponTotal(result?.total || 0);
+    } catch (error: unknown) {
+      if (isAbortError(error) || signal?.aborted) return;
+      setLoadError(errorText(error, '优惠券读取失败'));
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, [canReadCoupons, couponPagination, couponStatus, couponKeyword]);
+
+  const loadActiveCoupons = useCallback(async () => {
+    if (!canReadCoupons) return;
+    activeCouponsController.current?.abort();
+    const controller = new AbortController();
+    activeCouponsController.current = controller;
+    try {
+      const collected: Coupon[] = [];
+      let page = 1;
+      for (; page <= 20; page++) {
+        const res = await listCoupons(
+          { status: 'active', page, page_size: 100 },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        const batch = res?.items || [];
+        collected.push(...batch);
+        if (collected.length >= (res?.total || 0) || batch.length < 100) break;
+      }
+      if (!controller.signal.aborted) setActiveCoupons(collected);
+    } catch (error: unknown) {
+      if (!isAbortError(error)) {
+        // 奖品券选项单独拉取失败时不阻塞当前活动规则列表渲染。
+      }
+    }
+  }, [canReadCoupons]);
+
+  useEffect(() => () => activeCouponsController.current?.abort(), []);
 
   useEffect(() => {
     if (activeTab !== 'coupons') return;
-    void load();
-  }, [activeTab]);
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [activeTab, load, couponReload]);
+
+  useEffect(() => {
+    if (activeTab !== 'activities') return;
+    void loadActiveCoupons();
+  }, [activeTab, loadActiveCoupons]);
 
   const onCreate = async () => {
     try {
@@ -75,9 +142,9 @@ export default function CouponsPage() {
       else if (v.discount_type === 'percentage') { v.discount_value_cents = undefined; v.free_minutes = undefined; }
       else { v.discount_percent = undefined; v.discount_value_cents = undefined; }
       if (!v.start_at) delete v.start_at; if (!v.end_at) delete v.end_at;
-      await apiPost('/api/v1/admin/coupons', v);
-      message.success('已创建'); setOpen(false); form.resetFields(); load();
-    } catch (e: any) { if (e?.errorFields) return; message.error(e?.message || '失败'); }
+      await createCoupon(v);
+      message.success('已创建'); setOpen(false); form.resetFields(); setCouponReload((n) => n + 1);
+    } catch (e: unknown) { if (isFormValidationError(e)) return; message.error(errorText(e, '失败')); }
   };
 
   const onGrant = async () => {
@@ -93,15 +160,15 @@ export default function CouponsPage() {
       storageKey = `cp_coupon_grant:${coupon.id}:${values.user_id}`;
       const requestId = localStorage.getItem(storageKey) || crypto.randomUUID();
       localStorage.setItem(storageKey, requestId);
-      await apiPost(`/api/v1/admin/coupons/${coupon.id}/grants`, { request_id: requestId, user_id: values.user_id });
+      await grantCouponApi(coupon.id, { request_id: requestId, user_id: values.user_id });
       localStorage.removeItem(storageKey);
-      message.success('优惠券已发放'); setGrantCoupon(null); grantForm.resetFields(); void load();
-    } catch (error: any) {
-      if (error?.errorFields) return;
+      message.success('优惠券已发放'); setGrantCoupon(null); grantForm.resetFields(); setCouponReload((n) => n + 1);
+    } catch (error: unknown) {
+      if (isFormValidationError(error)) return;
       // 4xx 表示服务端已拒绝且发放事务未提交。保留该幂等键只会重复同一次失败。
       const rejected = isClientError(error);
       if (storageKey && rejected) localStorage.removeItem(storageKey);
-      message.error(error?.message || (rejected ? '发券失败' : '发券失败；网络结果未确认，请保持此窗口用相同请求重试'));
+      message.error(errorText(error, rejected ? '发券失败' : '发券失败；网络结果未确认，请保持此窗口用相同请求重试'));
     } finally {
       grantLock.current = false;
       setGranting(false);
@@ -111,9 +178,9 @@ export default function CouponsPage() {
   const onUpdate = async () => {
     try {
       const v = await editForm.validateFields();
-      await apiPut(`/api/v1/admin/coupons/${editCoupon!.id}`, v);
-      message.success('优惠券已更新'); setEditCoupon(null); load();
-    } catch (error: any) { if (error?.errorFields) return; message.error(error?.message || '更新失败'); }
+      await updateCoupon(editCoupon!.id, v);
+      message.success('优惠券已更新'); setEditCoupon(null); setCouponReload((n) => n + 1);
+    } catch (error: unknown) { if (isFormValidationError(error)) return; message.error(errorText(error, '更新失败')); }
   };
 
   const showStats = async (coupon: Coupon) => {
@@ -122,12 +189,12 @@ export default function CouponsPage() {
     setCouponStats(null);
     setStatsError(null);
     try {
-      const stats = await apiGet(`/api/v1/admin/coupons/${coupon.id}/stats`);
+      const stats = await getCouponStats(coupon.id);
       if (current !== statsGeneration.current) return;
       setCouponStats(stats);
-    } catch (error: any) {
+    } catch (error: unknown) {
       if (current !== statsGeneration.current) return;
-      setStatsError(error?.message || '统计读取失败');
+      setStatsError(errorText(error, '统计读取失败'));
     }
   };
 
@@ -138,12 +205,33 @@ export default function CouponsPage() {
         : <Tabs activeKey={activeTab} onChange={setTab} destroyOnHidden items={[
         ...(canReadCoupons ? [{ key: 'coupons', label: '优惠券', children: (
       <>
-      <Space style={{ marginBottom: 12 }}>
-        <Button icon={<ReloadOutlined />} onClick={load}>刷新</Button>
+      <Space style={{ marginBottom: 12 }} wrap>
+        <Select
+          allowClear
+          placeholder="全部状态"
+          style={{ width: 120 }}
+          value={couponStatus || undefined}
+          onChange={(v) => { setCouponStatus(v || ''); setCouponPagination((p) => ({ ...p, page: 1 })); }}
+          options={[{ value: 'active', label: '启用' }, { value: 'disabled', label: '停用' }]}
+        />
+        <Input.Search
+          allowClear
+          placeholder="按券名称搜索"
+          style={{ width: 220 }}
+          maxLength={128}
+          value={couponKeywordInput}
+          onChange={(e) => {
+            const val = e.target.value;
+            setCouponKeywordInput(val);
+            if (!val) { setCouponKeyword(''); setCouponPagination((p) => ({ ...p, page: 1 })); }
+          }}
+          onSearch={(val) => { setCouponKeyword(val.trim()); setCouponPagination((p) => ({ ...p, page: 1 })); }}
+        />
+        <Button icon={<ReloadOutlined />} onClick={() => setCouponReload((n) => n + 1)} loading={loading}>刷新</Button>
         <Button type="primary" icon={<PlusOutlined />} onClick={() => setOpen(true)}>新建</Button>
       </Space>
-      {loadError && <LoadError title="优惠券列表加载失败" detail={loadError} onRetry={() => void load()} />}
-      <Table size="middle" rowKey="id" loading={loading} dataSource={data} pagination={TABLE_PAGINATION}
+      {loadError && <LoadError title="优惠券列表加载失败" detail={loadError} onRetry={() => setCouponReload((n) => n + 1)} />}
+      <Table size="middle" rowKey="id" loading={loading} dataSource={data} pagination={{ ...couponTablePagination, total: couponTotal, showTotal: (t) => `共 ${t} 条` }}
         columns={[
           { title: '名称', dataIndex: 'name' },
           { title: '类型', dataIndex: 'discount_type', width: 100 },
@@ -211,7 +299,7 @@ export default function CouponsPage() {
       </Modal>
       </>
         ) }] : []),
-        ...(canReadActivities ? [{ key: 'activities', label: '活动规则', children: <ActivityRules coupons={data} reloadCoupons={load} /> }] : []),
+        ...(canReadActivities ? [{ key: 'activities', label: '活动规则', children: <ActivityRules coupons={activeCoupons.length > 0 ? activeCoupons : data} reloadCoupons={loadActiveCoupons} /> }] : []),
       ]} />}
     </div>
   );
@@ -348,17 +436,27 @@ function ActivityRules({ coupons, reloadCoupons }: { coupons: Coupon[]; reloadCo
   const [form] = Form.useForm<ActivityFormValues>();
   const trigger = Form.useWatch('trigger_type', form);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setLoadError(null);
     try {
-      const result = await apiGet<{ items: ActivityRule[]; total: number }>('/api/v1/admin/coupon-activities', pagination);
+      const result = await listCouponActivities<ActivityRule>(pagination, signal);
+      if (signal?.aborted) return;
       setRows(result.items || []); setTotal(result.total);
     }
-    catch (e: any) { setLoadError(e?.message || '活动规则读取失败'); } finally { setLoading(false); }
+    catch (e: unknown) {
+      if (isAbortError(e) || signal?.aborted) return;
+      setLoadError(errorText(e, '活动规则读取失败'));
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
   }, [pagination]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
 
   /**
    * openActivity 打开创建或编辑弹窗，二者共用同一表单。
@@ -414,12 +512,12 @@ function ActivityRules({ coupons, reloadCoupons }: { coupons: Coupon[]; reloadCo
     try {
       const values = await form.validateFields();
       setSaving(true);
-      await apiPost('/api/v1/admin/coupon-activities', activityBody(values, values.trigger_type, '', 0));
+      await createCouponActivity(activityBody(values, values.trigger_type, '', 0));
       message.success('已创建活动规则');
       finishActivity();
-    } catch (e: any) {
-      if (e?.errorFields) return;
-      message.error(e?.message || '创建失败');
+    } catch (e: unknown) {
+      if (isFormValidationError(e)) return;
+      message.error(errorText(e, '创建失败'));
     } finally {
       submitting.current = false;
       setSaving(false);
@@ -439,12 +537,12 @@ function ActivityRules({ coupons, reloadCoupons }: { coupons: Coupon[]; reloadCo
     try {
       const values = await form.validateFields();
       setSaving(true);
-      await apiPut(`/api/v1/admin/coupon-activities/${editing.id}`, activityBody(values, editing.trigger_type, editing.status, editing.threshold_cents));
+      await updateCouponActivity(editing.id, activityBody(values, editing.trigger_type, editing.status, editing.threshold_cents));
       message.success('活动规则已更新');
       finishActivity();
-    } catch (e: any) {
-      if (e?.errorFields) return;
-      message.error(e?.message || '更新失败');
+    } catch (e: unknown) {
+      if (isFormValidationError(e)) return;
+      message.error(errorText(e, '更新失败'));
     } finally {
       submitting.current = false;
       setSaving(false);
@@ -457,7 +555,7 @@ function ActivityRules({ coupons, reloadCoupons }: { coupons: Coupon[]; reloadCo
       return;
     }
     try {
-      await apiPut(`/api/v1/admin/coupon-activities/${row.id}`, {
+      await updateCouponActivity(row.id, {
         name: row.name, trigger_type: row.trigger_type, coupon_id: row.coupon_id,
         inviter_coupon_id: row.inviter_coupon_id ?? undefined, threshold_cents: row.threshold_cents,
         max_grants: row.max_grants, per_user_limit: row.per_user_limit, status,
@@ -465,7 +563,7 @@ function ActivityRules({ coupons, reloadCoupons }: { coupons: Coupon[]; reloadCo
       });
       message.success(status === 'active' ? '已启用' : '已停用');
       void load();
-    } catch (e: any) { message.error(e?.message || '操作失败'); }
+    } catch (e: unknown) { message.error(errorText(e, '操作失败')); }
   };
 
   const couponOptions = couponChoices(coupons, editing ? [editing.coupon_id, editing.inviter_coupon_id] : []);

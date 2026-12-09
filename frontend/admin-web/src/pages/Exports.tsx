@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, App, Button, DatePicker, Form, Modal, Select, Space, Table, Tag, Typography } from 'antd';
 import { DownloadOutlined, ReloadOutlined } from '@ant-design/icons';
 import { apiDownloadBlob, apiGet, apiPost } from '../api/client';
+import { errorText, isAbortError, isFormValidationError } from '../api/errorMessage';
+import { useAdminSession } from '../context/AdminSessionContext';
 import { formatTime } from '../utils/time';
 import { LoadError } from '../components/LoadError';
 import { useTablePagination } from '../utils/tablePagination';
@@ -76,46 +78,53 @@ export default function ExportsPage() {
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
 
+  const { hasPermission } = useAdminSession();
   // 查看导出列表需要 finance.read，新建和下载需要 export.create，分别检查权限。
-  const canCreate = (() => {
-    try {
-      return !!JSON.parse(localStorage.getItem('cp_admin') || 'null')?.permissions?.includes('export.create');
-    } catch {
-      return false;
-    }
-  })();
+  const canCreate = hasPermission('export.create');
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError('');
     try {
-      const tasks = await apiGet<{ items: ExportTask[]; total: number }>(`${endpoint}?page=${pagination.page}&page_size=${pagination.page_size}`);
+      const tasks = await apiGet<{ items: ExportTask[]; total: number }>(`${endpoint}?page=${pagination.page}&page_size=${pagination.page_size}`, undefined, signal);
+      if (signal?.aborted) return;
       setRows(tasks.items || []);
       setTotal(tasks.total || 0);
-    } catch (cause: any) {
-      setError(cause?.message || '导出记录读取失败');
+    } catch (cause: unknown) {
+      if (isAbortError(cause) || signal?.aborted) return;
+      setError(errorText(cause, '导出记录读取失败'));
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [pagination.page, pagination.page_size]);
 
   // 资源清单只用于创建导出，接口要求 export.create。查看列表的账号没有该权限时不请求。
-  const loadResources = useCallback(async () => {
+  const loadResources = useCallback(async (signal?: AbortSignal) => {
     if (!canCreate) return;
     try {
-      const resources = await apiGet<{ items: string[]; formats?: string[]; max_rows: number }>(`${endpoint}/resources`);
+      const resources = await apiGet<{ items: string[]; formats?: string[]; max_rows: number }>(`${endpoint}/resources`, undefined, signal);
+      if (signal?.aborted) return;
       setAllowed(resources.items || []);
       setFormats(normalizeFormats(resources.formats));
       setMaxRows(resources.max_rows || 0);
-    } catch {
+    } catch (cause: unknown) {
+      if (isAbortError(cause) || signal?.aborted) return;
       setAllowed([]);
       setFormats([...exportFormats]);
       setMaxRows(0);
     }
   }, [canCreate]);
 
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => { void loadResources(); }, [loadResources]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadResources(controller.signal);
+    return () => controller.abort();
+  }, [loadResources]);
 
   const create = async () => {
     try {
@@ -132,8 +141,8 @@ export default function ExportsPage() {
       setCreating(false);
       form.resetFields();
       await load();
-    } catch (e: any) {
-      if (!e?.errorFields) message.error(e?.message || '导出失败');
+    } catch (e: unknown) {
+      if (!isFormValidationError(e)) message.error(errorText(e, '导出失败'));
     } finally {
       setSaving(false);
     }
@@ -152,8 +161,8 @@ export default function ExportsPage() {
       link.remove();
       // 延后回收 Blob URL，让浏览器先开始下载。
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (e: any) {
-      message.error(e?.message || '下载失败');
+    } catch (e: unknown) {
+      message.error(errorText(e, '下载失败'));
     }
   };
 

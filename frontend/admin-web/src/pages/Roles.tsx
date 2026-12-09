@@ -4,6 +4,9 @@ import {
 } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { apiGet, adminSession } from '../api/client';
+import { isAbortError } from '../api/errorMessage';
+import { ADMIN_SESSION_EVENT } from '../api/session';
+import { useAdminSession } from '../context/AdminSessionContext';
 import { LoadError } from '../components/LoadError';
 
 const { Text } = Typography;
@@ -77,19 +80,7 @@ const MODULE_LABELS: Record<string, string> = {
   audit: '审计日志',
 };
 
-/** 从本地会话缓存读取当前管理员角色编码与权限集合。 */
-function readActorSession(): { role: string; permissions: Set<string> } {
-  try {
-    const info = JSON.parse(localStorage.getItem('cp_admin') || 'null');
-    const role = typeof info?.role === 'string' ? info.role : '';
-    const permissions = Array.isArray(info?.permissions)
-      ? info.permissions.filter((item: unknown): item is string => typeof item === 'string' && item.length > 0)
-      : [];
-    return { role, permissions: new Set(permissions) };
-  } catch {
-    return { role: '', permissions: new Set() };
-  }
-}
+/** 按 moduleLabels 映射所属模块展示名称。 */
 
 /** 从异常对象提取可读错误描述，缺失时回落到指定默认文案。 */
 function extractErrorMessage(cause: unknown, fallback: string): string {
@@ -191,8 +182,9 @@ export default function RolesPage() {
 
   const sessionEpoch = useRef(adminSession.epoch());
   const generation = useRef(0);
-
-  const actor = readActorSession();
+  const controllerRef = useRef<AbortController | null>(null);
+  const { profile, permissions: actorPermissions } = useAdminSession();
+  const actor = { role: profile?.role || '', permissions: actorPermissions };
 
   const isCurrentRequest = (current: number) =>
     current === generation.current && sessionEpoch.current === adminSession.epoch();
@@ -213,22 +205,25 @@ export default function RolesPage() {
 
   const load = useCallback(async () => {
     if (sessionEpoch.current !== adminSession.epoch()) return;
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
     const current = ++generation.current;
     setLoading(true);
     setError('');
     try {
       const [rolesResult, permissionsResult] = await Promise.all([
-        apiGet<{ items: AdminRole[] }>('/api/v1/admin/roles'),
-        apiGet<{ items: PermissionItem[] }>('/api/v1/admin/permissions'),
+        apiGet<{ items: AdminRole[] }>('/api/v1/admin/roles', undefined, controller.signal),
+        apiGet<{ items: PermissionItem[] }>('/api/v1/admin/permissions', undefined, controller.signal),
       ]);
-      if (!isCurrentRequest(current)) return;
+      if (!isCurrentRequest(current) || controller.signal.aborted) return;
       setRoles(Array.isArray(rolesResult?.items) ? rolesResult.items : []);
       setPermissions(Array.isArray(permissionsResult?.items) ? permissionsResult.items : []);
     } catch (cause: unknown) {
-      if (!isCurrentRequest(current)) return;
+      if (isAbortError(cause) || controller.signal.aborted || !isCurrentRequest(current)) return;
       setError(extractErrorMessage(cause, '角色与权限列表读取失败'));
     } finally {
-      if (isCurrentRequest(current)) setLoading(false);
+      if (isCurrentRequest(current) && !controller.signal.aborted) setLoading(false);
     }
   }, []);
 
@@ -238,6 +233,7 @@ export default function RolesPage() {
       bumpSession((value) => value + 1);
       if (sessionEpoch.current !== adminSession.epoch()) {
         generation.current++;
+        controllerRef.current?.abort();
         setViewingRole(null);
         setRoles([]);
         setPermissions([]);
@@ -246,11 +242,12 @@ export default function RolesPage() {
         setError('登录账号已变化，请重新打开角色权限页面');
       }
     };
-    window.addEventListener('cp-session', handleSessionChange);
+    window.addEventListener(ADMIN_SESSION_EVENT, handleSessionChange);
     window.addEventListener('storage', handleSessionChange);
     return () => {
       generation.current++;
-      window.removeEventListener('cp-session', handleSessionChange);
+      controllerRef.current?.abort();
+      window.removeEventListener(ADMIN_SESSION_EVENT, handleSessionChange);
       window.removeEventListener('storage', handleSessionChange);
     };
   }, [load, form]);

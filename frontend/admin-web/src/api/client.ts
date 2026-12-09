@@ -1,6 +1,12 @@
 import axios, { type AxiosError, type AxiosInstance } from 'axios';
 import { apiErrorMessage } from './errorMessage';
-import { createSessionManager, SessionExpired, type SessionTokens } from './session';
+import {
+  ADMIN_SESSION_EVENT,
+  ADMIN_TOKEN_KEY,
+  createSessionManager,
+  SessionExpired,
+  type SessionTokens,
+} from './session';
 import type { InternalAxiosRequestConfig } from 'axios';
 
 const BASE = import.meta.env?.VITE_API_BASE || '';
@@ -24,7 +30,7 @@ const sessionLock = async <T,>(action: () => Promise<T>): Promise<T> => {
   sessionQueue = next.catch(() => undefined);
   return next;
 };
-export const adminSession = createSessionManager(localStorage, sessionLock, () => window.dispatchEvent(new Event('cp-session')), () => crypto.randomUUID());
+export const adminSession = createSessionManager(localStorage, sessionLock, () => window.dispatchEvent(new Event(ADMIN_SESSION_EVENT)), () => crypto.randomUUID());
 type SessionRequest = InternalAxiosRequestConfig & { sessionEpoch?: string | null; sentToken?: string; retried?: boolean };
 const createsSession = (url?: string) => url === '/api/v1/admin/auth/login' || url === '/api/v1/admin/auth/mfa';
 const isExpiredSession = (error: unknown) => error instanceof SessionExpired || (axios.isAxiosError(error) && error.response?.status === 401);
@@ -34,7 +40,8 @@ const requestSessionTokens = async (refresh: string): Promise<SessionTokens> => 
   return response.data.data;
 };
 const expireSession = async (expected: string | null) => {
-  if (await adminSession.clear(expected)) window.location.href = '/admin/login';
+  // 清理后由 RequireAuth 经 React Router 跳转 /login，避免整页刷新并保留原访问路径。
+  await adminSession.clear(expected);
 };
 
 http.interceptors.request.use(async (cfg: SessionRequest) => {
@@ -50,7 +57,7 @@ http.interceptors.request.use(async (cfg: SessionRequest) => {
     }
   }
   if (cfg.sessionEpoch !== adminSession.epoch()) throw new Error('登录账号已变化，请重新打开页面');
-  const t = localStorage.getItem('cp_token');
+  const t = localStorage.getItem(ADMIN_TOKEN_KEY);
   if (t) cfg.headers.Authorization = `Bearer ${t}`;
   cfg.sentToken = t || '';
   return cfg;
@@ -65,9 +72,9 @@ http.interceptors.response.use(
     if (cfg.responseType === 'blob' && resp.data instanceof Blob) return resp;
     const env = resp.data as ApiEnvelope;
     if (env && env.code !== 0) {
-      const err = new Error(env.message || 'api error');
-      (err as any).code = env.code;
-      (err as any).request_id = env.request_id;
+      const err = new Error(env.message || 'api error') as Error & { code?: number; request_id?: string };
+      err.code = env.code;
+      err.request_id = env.request_id;
       throw err;
     }
     return resp;

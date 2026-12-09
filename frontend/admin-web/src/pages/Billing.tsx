@@ -1,43 +1,30 @@
-import { useEffect, useRef, useState } from 'react';
-import { App, Button, Form, Input, Modal, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { App, Button, Form, Input, Modal, Select, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
-import { adminSession, apiGet, apiPost } from '../api/client';
-import { holdsPermission, readAdminPermissions } from '../utils/adminPermissions';
+import { adminSession } from '../api/client';
+import { approveInvoice, listInvoices, rejectInvoice, type InvoiceItem as Invoice } from '../api/billing';
+import { errorText, isAbortError, isFormValidationError } from '../api/errorMessage';
+import { useAdminSession } from '../context/AdminSessionContext';
+import { canReviewInvoice } from '../utils/adminPermissions';
 import Refunds from './Refunds';
 import MeterReviews from './MeterReviews';
 import WalletRisks from './WalletRisks';
 import { LoadError } from '../components/LoadError';
-import { TABLE_PAGINATION } from '../utils/tablePagination';
+import { useTablePagination } from '../utils/tablePagination';
 
 const { Text } = Typography;
-const invoiceEndpoint = '/api/v1/admin/billing/invoices';
-
-interface Invoice {
-  invoice_request_id: number;
-  invoice_no: string;
-  user_id: string;
-  biz_type: string;
-  biz_id: number;
-  total_cents: number;
-  invoice_type: string;
-  title: string;
-  tax_no: string | null;
-  email: string | null;
-  review_status: string;
-  queue_review_status: string;
-  queue_reject_reason: string | null;
-  first_reviewer_id: string | null;
-  second_reviewer_id: string | null;
-  reject_reason: string | null;
-  invoice_url: string | null;
-  created_at: string;
-}
 
 const statusLabel: Record<string, string> = { pending: '待首次审核', awaiting_second: '待第二人复核', approved: '已复核并开具', rejected: '已拒绝', issued: '已开具' };
 
 export default function BillingPage() {
   const { message } = App.useApp();
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [invoiceTotal, setInvoiceTotal] = useState(0);
+  const { pagination: invoicePagination, tablePagination: invoiceTablePagination, setPagination: setInvoicePagination } = useTablePagination();
+  const [invoiceStatus, setInvoiceStatus] = useState('');
+  const [invoiceKeywordInput, setInvoiceKeywordInput] = useState('');
+  const [invoiceKeyword, setInvoiceKeyword] = useState('');
+  const [invoiceReload, setInvoiceReload] = useState(0);
   const [loadingInvoices, setLoadingInvoices] = useState(false);
   const [invoiceError, setInvoiceError] = useState('');
   const [selected, setSelected] = useState<Invoice | null>(null);
@@ -47,27 +34,36 @@ export default function BillingPage() {
   const [form] = Form.useForm();
   const decisionEpoch = useRef<string | null>(null);
   const submitting = useRef(false);
-  let currentRole = '';
-  let currentAdminId = '';
-  try { const profile = JSON.parse(localStorage.getItem('cp_admin') || 'null'); currentAdminId = String(profile?.admin_user_id || ''); currentRole = profile?.role || ''; } catch { currentAdminId = ''; }
+  const { profile: currentProfile, hasPermission } = useAdminSession();
+  const currentAdminId = String(currentProfile?.admin_user_id || '');
 
-  const loadInvoices = async () => {
+  const loadInvoices = useCallback(async (signal?: AbortSignal) => {
     setLoadingInvoices(true);
     setInvoiceError('');
     try {
-      const result = await apiGet<{ items: Invoice[] }>(invoiceEndpoint);
+      const result = await listInvoices(
+        {
+          page: invoicePagination.page,
+          page_size: invoicePagination.page_size,
+          ...(invoiceStatus ? { review_status: invoiceStatus } : {}),
+          ...(invoiceKeyword ? { keyword: invoiceKeyword } : {}),
+        },
+        signal,
+      );
+      if (signal?.aborted) return;
       setInvoices(Array.isArray(result?.items) ? result.items : []);
-    } catch (error: any) {
-      setInvoiceError(error?.message || '发票队列读取失败');
+      setInvoiceTotal(result?.total || 0);
+    } catch (error: unknown) {
+      if (isAbortError(error) || signal?.aborted) return;
+      setInvoiceError(errorText(error, '发票队列读取失败'));
     } finally {
-      setLoadingInvoices(false);
+      if (!signal?.aborted) setLoadingInvoices(false);
     }
-  };
+  }, [invoicePagination, invoiceStatus, invoiceKeyword]);
 
-  const permissions = readAdminPermissions();
-  const canReadFinance = holdsPermission(permissions, 'finance.read');
-  const canReviewWallet = holdsPermission(permissions, 'finance.wallet_risk.review');
-  const canReadRefunds = holdsPermission(permissions, 'finance.refund.read');
+  const canReadFinance = hasPermission('finance.read');
+  const canReviewWallet = hasPermission('finance.wallet_risk.review');
+  const canReadRefunds = hasPermission('finance.refund.read');
   const activeTab = (
     (tab === 'wallet-risks' && canReviewWallet)
     || (tab === 'refunds' && canReadRefunds)
@@ -80,9 +76,11 @@ export default function BillingPage() {
 
   useEffect(() => {
     // 发票列表要求 finance.read。只在打开发票页签时请求，避免进入财务页就拉取无关队列。
-    if (activeTab !== 'invoices' || !holdsPermission(readAdminPermissions(), 'finance.read')) return;
-    void loadInvoices();
-  }, [activeTab]);
+    if (activeTab !== 'invoices' || !canReadFinance) return;
+    const controller = new AbortController();
+    void loadInvoices(controller.signal);
+    return () => controller.abort();
+  }, [activeTab, canReadFinance, loadInvoices, invoiceReload]);
 
   const openDecision = (invoice: Invoice, next: 'approve' | 'reject') => {
     decisionEpoch.current = adminSession.epoch();
@@ -114,9 +112,9 @@ export default function BillingPage() {
       setSaving(true);
       let result: { review_status?: string } | null = null;
       if (decision === 'approve') {
-        result = await apiPost<{ review_status?: string }>(`${invoiceEndpoint}/${selected.invoice_request_id}/approve`, { invoice_url: values.invoice_url.trim() });
+        result = await approveInvoice(selected.invoice_request_id, values.invoice_url.trim());
       } else {
-        await apiPost(`${invoiceEndpoint}/${selected.invoice_request_id}/reject`, { reason: values.reason.trim() });
+        await rejectInvoice(selected.invoice_request_id, values.reason.trim());
       }
       if (decision === 'approve') {
         message.success(result?.review_status === 'awaiting_second' ? '首次审核已保存，等待另一名财务复核' : '第二人复核完成，发票已登记开具');
@@ -125,9 +123,9 @@ export default function BillingPage() {
       setSelected(null);
       setDecision(null);
       await loadInvoices();
-    } catch (error: any) {
+    } catch (error: unknown) {
       if (decisionEpoch.current !== adminSession.epoch()) return;
-      if (!error?.errorFields) message.error(error?.message || '审核失败');
+      if (!isFormValidationError(error)) message.error(errorText(error, '审核失败'));
     } finally {
       submitting.current = false;
       setSaving(false);
@@ -141,11 +139,32 @@ export default function BillingPage() {
     ...(canReadFinance ? [{
           key: 'invoices', label: '发票审核', children: (
             <>
-              <Space style={{ marginBottom: 12 }}>
-                <Button icon={<ReloadOutlined />} onClick={() => void loadInvoices()} loading={loadingInvoices}>刷新</Button>
-                {invoiceError && <LoadError title="发票队列加载失败" detail={invoiceError} onRetry={() => void loadInvoices()} />}
+              <Space style={{ marginBottom: 12 }} wrap>
+                <Select
+                  allowClear
+                  placeholder="全部状态"
+                  style={{ width: 150 }}
+                  value={invoiceStatus || undefined}
+                  onChange={(v) => { setInvoiceStatus(v || ''); setInvoicePagination((p) => ({ ...p, page: 1 })); }}
+                  options={Object.entries(statusLabel).map(([value, label]) => ({ value, label }))}
+                />
+                <Input.Search
+                  allowClear
+                  placeholder="搜索发票号或抬头"
+                  style={{ width: 220 }}
+                  maxLength={128}
+                  value={invoiceKeywordInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setInvoiceKeywordInput(val);
+                    if (!val) { setInvoiceKeyword(''); setInvoicePagination((p) => ({ ...p, page: 1 })); }
+                  }}
+                  onSearch={(val) => { setInvoiceKeyword(val.trim()); setInvoicePagination((p) => ({ ...p, page: 1 })); }}
+                />
+                <Button icon={<ReloadOutlined />} onClick={() => setInvoiceReload((n) => n + 1)} loading={loadingInvoices}>刷新</Button>
+                {invoiceError && <LoadError title="发票队列加载失败" detail={invoiceError} onRetry={() => setInvoiceReload((n) => n + 1)} />}
               </Space>
-              <Table size="middle" rowKey="invoice_request_id" loading={loadingInvoices} dataSource={invoices} scroll={{ x: 1120 }} pagination={TABLE_PAGINATION} columns={[
+              <Table size="middle" rowKey="invoice_request_id" loading={loadingInvoices} dataSource={invoices} scroll={{ x: 1120 }} pagination={{ ...invoiceTablePagination, total: invoiceTotal, showTotal: (t) => `共 ${t} 条` }} columns={[
                 { title: '申请单', dataIndex: 'invoice_no', width: 190 },
                 { title: '抬头 / 税号', render: (_: unknown, row: Invoice) => <><div>{row.title}</div><Text type="secondary">{row.tax_no || '个人抬头'}</Text></> },
                 { title: '用户', dataIndex: 'user_id', width: 90 },
@@ -156,7 +175,7 @@ export default function BillingPage() {
                 { title: '拒绝原因', width: 180, render: (_: unknown, row: Invoice) => row.queue_reject_reason || row.reject_reason },
                 { title: '操作', fixed: 'right', width: 190, render: (_: unknown, row: Invoice) => {
                   const status = row.queue_review_status || row.review_status;
-                  if (['pending','awaiting_second'].includes(status) && currentRole !== 'customer_finance') return <Text type="secondary">等待财务审核</Text>;
+                  if (['pending','awaiting_second'].includes(status) && !canReviewInvoice(currentProfile)) return <Text type="secondary">等待财务审核</Text>;
                   if (status === 'pending') return <Space><Button type="link" onClick={() => openDecision(row, 'approve')}>首次审核</Button><Button type="link" danger onClick={() => openDecision(row, 'reject')}>拒绝</Button></Space>;
                   if (status === 'awaiting_second') return row.first_reviewer_id === currentAdminId
                     ? <Text type="secondary">等待其他财务复核</Text>

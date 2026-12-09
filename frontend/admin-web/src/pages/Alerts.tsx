@@ -1,12 +1,11 @@
-import { TABLE_PAGINATION } from '../utils/tablePagination';
-import { useEffect, useState } from 'react';
-import { Table, Tag, Space, Button, App } from 'antd';
+import { useTablePagination } from '../utils/tablePagination';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Table, Tag, Space, Button, App, Select, Input } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
-import { apiGet, apiPost } from '../api/client';
+import { ackAlert, listAlerts, type AlertItem as Alert } from '../api/alerts';
+import { isAbortError } from '../api/errorMessage';
 import { formatTime } from '../utils/time';
 import { LoadError } from '../components/LoadError';
-
-interface Alert { id: number; device_id: string; severity: string; metric: string; status: string; created_at?: string; }
 
 const sevColor: Record<string, string> = {
   warning: 'gold', critical: 'orange', fatal: 'red',
@@ -21,40 +20,101 @@ const displayMetric = (metric: string) => metricLabel[metric] || (metric.startsW
 
 export default function AlertsPage() {
   const [data, setData] = useState<Alert[]>([]);
+  const [total, setTotal] = useState(0);
+  const { pagination, tablePagination, setPagination } = useTablePagination();
+  const [status, setStatus] = useState<string>('');
+  const [severity, setSeverity] = useState<string>('');
+  const [deviceInput, setDeviceInput] = useState('');
+  const [deviceID, setDeviceID] = useState('');
+  const [reload, setReload] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const { message } = App.useApp();
+  const controllerRef = useRef<AbortController | null>(null);
 
-  // 加载失败时显示错误，避免空表格被误认为没有告警。
-  const load = async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      setData((await apiGet<{ items: Alert[] }>('/api/v1/admin/alerts')).items || []);
+      const result = await listAlerts(
+        {
+          page: pagination.page,
+          page_size: pagination.page_size,
+          ...(status ? { status } : {}),
+          ...(severity ? { severity } : {}),
+          ...(deviceID ? { device_id: deviceID } : {}),
+        },
+        signal,
+      );
+      if (signal?.aborted) return;
+      setData(result?.items || []);
+      setTotal(result?.total || 0);
       setLoadError(null);
-    } catch (e: any) {
-      setData([]); setLoadError(e?.message || '告警列表读取失败');
-    } finally { setLoading(false); }
-  };
+    } catch (e: unknown) {
+      if (isAbortError(e) || signal?.aborted) return;
+      setData([]);
+      setTotal(0);
+      setLoadError(e instanceof Error ? e.message : '告警列表读取失败');
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, [pagination, status, severity, deviceID]);
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load, reload]);
 
   const onAck = async (id: number) => {
     try {
-      await apiPost(`/api/v1/admin/alerts/${id}/ack`);
+      await ackAlert(id);
       message.success('已确认告警');
-      load();
-    } catch (e: any) {
-      message.error(e?.message || '失败');
+      setReload((n) => n + 1);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '失败');
     }
   };
 
   return (
     <div className="page-container">
-      <Space style={{ marginBottom: 12 }}>
-        <Button icon={<ReloadOutlined />} onClick={load}>刷新</Button>
+      <Space style={{ marginBottom: 12 }} wrap>
+        <Select
+          allowClear
+          placeholder="全部状态"
+          style={{ width: 130 }}
+          value={status || undefined}
+          onChange={(v) => { setStatus(v || ''); setPagination((p) => ({ ...p, page: 1 })); }}
+          options={Object.entries(statusLabel).map(([value, label]) => ({ value, label }))}
+        />
+        <Select
+          allowClear
+          placeholder="全部级别"
+          style={{ width: 120 }}
+          value={severity || undefined}
+          onChange={(v) => { setSeverity(v || ''); setPagination((p) => ({ ...p, page: 1 })); }}
+          options={Object.entries(severityLabel).map(([value, label]) => ({ value, label }))}
+        />
+        <Input.Search
+          allowClear
+          placeholder="按设备编号搜索"
+          style={{ width: 220 }}
+          maxLength={64}
+          value={deviceInput}
+          onChange={(e) => {
+            const val = e.target.value;
+            setDeviceInput(val);
+            if (!val) { setDeviceID(''); setPagination((p) => ({ ...p, page: 1 })); }
+          }}
+          onSearch={(val) => { setDeviceID(val.trim()); setPagination((p) => ({ ...p, page: 1 })); }}
+        />
+        <Button icon={<ReloadOutlined />} onClick={() => setReload((n) => n + 1)} loading={loading}>刷新</Button>
       </Space>
-      {loadError && <LoadError title="告警列表加载失败" detail={loadError} onRetry={load} />}
-      <Table pagination={TABLE_PAGINATION} size="middle"
+      {loadError && <LoadError title="告警列表加载失败" detail={loadError} onRetry={() => setReload((n) => n + 1)} />}
+      <Table
+        pagination={{ ...tablePagination, total, showTotal: (t) => `共 ${t} 条` }}
+        size="middle"
         rowKey="id"
         loading={loading}
         dataSource={data}

@@ -78,12 +78,12 @@ describe('SessionStore 会话与并发保护', () => {
     );
 
     await expect(store.request('GET', '/user/a')).rejects.toThrow(/offline/);
-    expect(window.localStorage.getItem('cp_refresh_token')).toBe('old-refresh');
+    expect(window.localStorage.getItem('wh_user_refresh_token')).toBe('old-refresh');
 
     permanent = true;
     await expect(store.request('GET', '/user/a')).rejects.toThrow(/expired/);
     expect(store.token).toBe('');
-    expect(window.localStorage.getItem('cp_refresh_token')).toBeNull();
+    expect(window.localStorage.getItem('wh_user_refresh_token')).toBeNull();
   });
 
   it('logout 即使在注销接口失败时也递增代际并清理本地会话', async () => {
@@ -97,8 +97,8 @@ describe('SessionStore 会话与并发保护', () => {
     await store.logout();
     expect(store.generation).toBe(prevGen + 1);
     expect(store.token).toBe('');
-    expect(window.localStorage.getItem('cp_token')).toBeNull();
-    expect(window.localStorage.getItem('cp_refresh_token')).toBeNull();
+    expect(window.localStorage.getItem('wh_user_token')).toBeNull();
+    expect(window.localStorage.getItem('wh_user_refresh_token')).toBeNull();
   });
 
   it('executeH5Payment 非模拟支付直接拒绝，取消不请求服务端', async () => {

@@ -2,6 +2,7 @@ import { App, Table, Tag, Space, Button, Input, Select, Popconfirm, Alert, Toolt
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiGet, apiPut, adminSession } from '../api/client';
+import { errorText, isAbortError } from '../api/errorMessage';
 import DeviceImport from './DeviceImport';
 import DeviceCreate from './DeviceCreate';
 import DeviceEdit from './DeviceEdit';
@@ -60,6 +61,7 @@ export default function DevicesPage({ station, embedded = false, onConfigure }: 
   const [status,setStatus]=useState('');
   const [query,setQuery]=useState({page:1,page_size:DEFAULT_PAGE_SIZE,keyword:'',status:''});
   const generation=useRef(0);
+  const loadController=useRef<AbortController|null>(null);
   const [operating,setOperating]=useState<string>();
   const [editing,setEditing]=useState<string>();
   const operatingRef=useRef(false);
@@ -72,18 +74,24 @@ export default function DevicesPage({ station, embedded = false, onConfigure }: 
       if(current!==generation.current||session!==adminSession.epoch())return;
       message.success(device.status==='enabled'?'设备已禁用':'设备已启用');
       await load();
-    }catch(e:any){if(current===generation.current&&session===adminSession.epoch())message.error(e?.response?.data?.message||e.message||'运营状态保存失败');}
+    }catch(e: unknown){if(current===generation.current&&session===adminSession.epoch())message.error(errorText(e,'运营状态保存失败'));}
     finally{operatingRef.current=false;setOperating(undefined);}
   };
   const load=async(background = false)=>{
+    loadController.current?.abort();
+    const controller = new AbortController();
+    loadController.current = controller;
     const current=++generation.current;
     setError('');
     if (!background) { setLoading(true);setData([]);setTotal(0);setPermissions([]); }
     try {
-      const result=await apiGet<{items:Device[];total:number;permissions:string[]}>('/api/v1/admin/devices',{...query, station_id:station?.id});
-      if(current===generation.current){setData(result.items);setTotal(result.total);setPermissions(result.permissions);setNow(Date.now());}
-    } catch(e:any){if(current===generation.current)setError(e?.response?.data?.message || e.message || '设备读取失败');}
-    finally{if(current===generation.current)setLoading(false);}
+      const result=await apiGet<{items:Device[];total:number;permissions:string[]}>('/api/v1/admin/devices',{...query, station_id:station?.id},controller.signal);
+      if(current===generation.current && !controller.signal.aborted){setData(result.items);setTotal(result.total);setPermissions(result.permissions);setNow(Date.now());}
+    } catch(e: unknown){
+      if(isAbortError(e) || controller.signal.aborted) return;
+      if(current===generation.current)setError(errorText(e, '设备读取失败'));
+    }
+    finally{if(current===generation.current && !controller.signal.aborted)setLoading(false);}
   };
   useEffect(()=>{
     void load();
@@ -91,7 +99,7 @@ export default function DevicesPage({ station, embedded = false, onConfigure }: 
       setNow(Date.now());
       if (!operatingRef.current) void load(true);
     }, 60_000);
-    return()=>{generation.current++;window.clearInterval(timer);};
+    return()=>{generation.current++;loadController.current?.abort();window.clearInterval(timer);};
   },[query,station?.id]);
   const search=()=>setQuery({...query,page:1,keyword,status});
   const openStation = (device: Device, configure = false) => {

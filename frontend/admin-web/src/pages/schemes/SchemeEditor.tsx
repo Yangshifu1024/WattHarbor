@@ -22,11 +22,14 @@ import {
   theme,
 } from 'antd';
 import { apiPost } from '../../api/client';
+import { errorText } from '../../api/errorMessage';
 import {
   Algorithm,
   AmountDrafts,
   PackageMode,
+  Period,
   Scheme,
+  Tier,
   clock,
   displayLabels,
   validateScheme,
@@ -36,6 +39,40 @@ import {
   switchAmountAlgorithm,
 } from './model';
 import PeriodTimeInput from './PeriodTimeInput';
+
+interface PreviewSegment {
+  started_at: string;
+  ended_at: string;
+  energy_wh: number;
+  peak_w: number;
+  power_w: number;
+}
+
+interface PreviewFragment {
+  started_at: string;
+  ended_at: string;
+  power_w: number;
+  quantity: number | string;
+  unit: string;
+  electric_rate: number;
+  service_rate: number;
+  electric_cents: number;
+  service_cents: number;
+}
+
+interface PreviewResult {
+  status: string;
+  reason: string;
+  operations?: string[];
+  wallet_after?: number;
+  cutoff_at?: string;
+  paid_cents: number;
+  package: { name: string };
+  raw_fee?: { total_cents: number; fragments?: PreviewFragment[] };
+  policy_fee?: { total_cents: number };
+  settlement: { electric_cents: number; service_cents: number; total_cents: number };
+  refund_cents: number;
+}
 
 export default function SchemeEditor({
   value: initial,
@@ -68,10 +105,10 @@ export default function SchemeEditor({
   const [preview, setPreview] = useState(false);
   const [scenario, setScenario] = useState('ordinary');
   const [packageID, setPackageID] = useState<number>();
-  const [result, setResult] = useState<any>();
+  const [result, setResult] = useState<PreviewResult>();
   const [walletCents, setWalletCents] = useState(1000);
   const [previewing, setPreviewing] = useState(false);
-  const [process, setProcess] = useState<any[]>([]);
+  const [process, setProcess] = useState<PreviewSegment[]>([]);
   const [timeErrors, setTimeErrors] = useState<Record<number, string>>({});
   const issues = [
     ...validateScheme(scheme),
@@ -129,7 +166,7 @@ export default function SchemeEditor({
     setTimeErrors({});
     patch({ amount: next.amount });
   };
-  const updatePeriod = (i: number, p: any) =>
+  const updatePeriod = (i: number, p: Period) =>
     patch({
       amount: {
         ...scheme.amount!,
@@ -151,8 +188,8 @@ export default function SchemeEditor({
     if (!validate()) return;
     try {
       await onSave(scheme);
-    } catch (e: any) {
-      setError(e.message || '保存失败');
+    } catch (e: unknown) {
+      setError(errorText(e, '保存失败'));
     }
   };
   const runPreview = async () => {
@@ -221,7 +258,7 @@ export default function SchemeEditor({
         meter.segments = [];
       }
       setProcess(segments);
-      const data = await apiPost<any>('/api/v1/admin/settings/charging-schemes/preview', {
+      const data = await apiPost<PreviewResult>('/api/v1/admin/settings/charging-schemes/preview', {
         scheme,
         package_id: selected.id,
         meter,
@@ -229,9 +266,9 @@ export default function SchemeEditor({
         wallet_cents: walletCents,
       });
       setResult(data);
-      if (data.cutoff_at) setProcess(segments.filter((s) => s.ended_at <= data.cutoff_at));
-    } catch (e: any) {
-      setError(e.message || '无法预览');
+      if (data.cutoff_at) setProcess(segments.filter((s) => s.ended_at <= data.cutoff_at!));
+    } catch (e: unknown) {
+      setError(errorText(e, '无法预览'));
     } finally {
       setPreviewing(false);
     }
@@ -720,7 +757,7 @@ export default function SchemeEditor({
                           },
                           ...(['electric_cents', 'service_cents'] as const).map((key) => ({
                             title: key === 'electric_cents' ? '电费 · 元/小时' : '服务费 · 元/小时',
-                            render: (_: unknown, t: any) =>
+                            render: (_: unknown, t: Tier & { tierIndex: number }) =>
                               rateInput(
                                 `amount.periods.${i}.tiers.${t.tierIndex}.${key}`,
                                 t[key],
@@ -1114,7 +1151,7 @@ export default function SchemeEditor({
                 columns={[
                   {
                     title: '起止',
-                    render: (_, p: any) =>
+                    render: (_: unknown, p: PreviewSegment) =>
                       `${new Date(p.started_at).toLocaleTimeString()}～${new Date(p.ended_at).toLocaleTimeString()}`,
                   },
                   { title: '功率W', dataIndex: 'power_w' },
@@ -1133,21 +1170,21 @@ export default function SchemeEditor({
                         columns={[
                           {
                             title: '计费片段',
-                            render: (_, f: any) =>
+                            render: (_: unknown, f: PreviewFragment) =>
                               new Date(f.started_at).toLocaleTimeString() +
                               '～' +
                               new Date(f.ended_at).toLocaleTimeString(),
                           },
                           { title: '档位 / 峰值W', dataIndex: 'power_w' },
-                          { title: '计费用量', render: (_, f: any) => f.quantity + f.unit },
+                          { title: '计费用量', render: (_: unknown, f: PreviewFragment) => f.quantity + f.unit },
                           {
                             title: '电费 / 服务费单价',
-                            render: (_, f: any) =>
+                            render: (_: unknown, f: PreviewFragment) =>
                               money(f.electric_rate) + ' / ' + money(f.service_rate),
                           },
                           {
                             title: '原始电费 / 服务费（未取整分）',
-                            render: (_, f: any) => f.electric_cents + ' / ' + f.service_cents,
+                            render: (_: unknown, f: PreviewFragment) => f.electric_cents + ' / ' + f.service_cents,
                           },
                         ]}
                       />

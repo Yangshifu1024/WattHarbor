@@ -2,6 +2,7 @@ import { Table, Tag, Tooltip, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import dayjs from 'dayjs';
 import { adminSession, http, type ApiEnvelope } from '../../api/client';
+import { ADMIN_SESSION_EVENT } from '../../api/session';
 import { LoadError } from '../../components/LoadError';
 import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../../utils/tablePagination';
 import { paymentStatusColors, paymentStatusInfo, refundedAmount } from '../orders/presentation';
@@ -46,7 +47,7 @@ export default function ChargeUserRecharges({ userID }: { userID: string }) {
       controller.abort();
       setPage(null); setError(''); setLoading(false);
     };
-    window.addEventListener('cp-session', invalidate);
+    window.addEventListener(ADMIN_SESSION_EVENT, invalidate);
     window.addEventListener('storage', invalidate);
     setPage(null); setError(''); setLoading(true);
     const request = { signal: controller.signal, params: pagination, sessionEpoch: epoch };
@@ -62,7 +63,7 @@ export default function ChargeUserRecharges({ userID }: { userID: string }) {
     }).finally(() => { if (current()) setLoading(false); });
     return () => {
       controller.abort();
-      window.removeEventListener('cp-session', invalidate);
+      window.removeEventListener(ADMIN_SESSION_EVENT, invalidate);
       window.removeEventListener('storage', invalidate);
     };
   }, [userID, pagination, reload]);

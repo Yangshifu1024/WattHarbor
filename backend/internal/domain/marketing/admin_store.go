@@ -51,9 +51,11 @@ func TrimDecimalZeros(s string) string {
 	return strings.TrimRight(s, ".")
 }
 
-const couponCols = `SELECT id, name, CAST(discount_type AS CHAR) AS discount_type, discount_value_cents,
+const couponSelectCols = `SELECT id, name, CAST(discount_type AS CHAR) AS discount_type, discount_value_cents,
  CAST(discount_percent AS CHAR) AS discount_percent, free_minutes, min_charge_cents, valid_hours,
- total_quota, per_user_quota, CAST(status AS CHAR) AS status, start_at, end_at FROM coupon WHERE deleted_at IS NULL`
+ total_quota, per_user_quota, CAST(status AS CHAR) AS status, start_at, end_at`
+
+const couponCols = couponSelectCols + ` FROM coupon WHERE deleted_at IS NULL`
 
 func scanCoupon(scanner interface {
 	Scan(dest ...any) error
@@ -91,11 +93,31 @@ func scanCoupon(scanner interface {
 	return c, nil
 }
 
-// ListAdminCoupons 按编号倒序返回全部未删除券模板；无数据时返回空切片。
-func ListAdminCoupons(ctx context.Context, db *sql.DB) ([]CouponEntity, error) {
-	rows, err := db.QueryContext(ctx, couponCols+" ORDER BY id DESC")
+// ListAdminCoupons 按状态与名称关键词分页查询未删除券模板，返回当前页与总数。
+func ListAdminCoupons(ctx context.Context, db *sql.DB, page paging.Page, status, keyword string) ([]CouponEntity, int64, error) {
+	where := " FROM coupon WHERE deleted_at IS NULL"
+	var args []any
+	if status != "" {
+		where += " AND status = ?"
+		args = append(args, status)
+	}
+	if keyword != "" {
+		where += " AND name LIKE ? ESCAPE '!'"
+		args = append(args, paging.LikePattern(keyword))
+	}
+
+	var total int64
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	rows, err := db.QueryContext(
+		ctx,
+		couponSelectCols+where+" ORDER BY id DESC LIMIT ? OFFSET ?",
+		append(slices.Clone(args), page.Size, page.Offset())...,
+	)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -103,14 +125,14 @@ func ListAdminCoupons(ctx context.Context, db *sql.DB) ([]CouponEntity, error) {
 	for rows.Next() {
 		c, err := scanCoupon(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		items = append(items, c)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return items, nil
+	return items, total, nil
 }
 
 // InsertCoupon 在调用方事务内新增状态为 active 的券模板并返回自增编号；

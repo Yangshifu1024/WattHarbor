@@ -4,14 +4,23 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strconv"
 	"time"
 
 	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
+	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/mysql"
 )
+
+// AdminListRequest 描述后台发票管理队列分页与筛选入参。
+type AdminListRequest struct {
+	Page         paging.Page
+	ReviewStatus string
+	Keyword      string
+}
 
 // ErrConflict 表示发票当前状态不满足审核条件或双签人员/链接冲突。
 var ErrConflict = errors.New("发票状态或审核签名冲突")
@@ -45,8 +54,25 @@ type Decision struct {
 	Reason  string
 }
 
-// ListAdmin 查询全部未删除的发票及财务双审排队状态。
-func ListAdmin(ctx context.Context, db *sql.DB) ([]AdminReply, error) {
+// ListAdmin 按审核状态与关键词分页查询未删除的发票及财务双审排队状态。
+func ListAdmin(ctx context.Context, db *sql.DB, req AdminListRequest) ([]AdminReply, int64, error) {
+	fromWhere := " FROM invoice_request i LEFT JOIN invoice_admin_review r ON r.invoice_request_id = i.id WHERE i.deleted_at IS NULL"
+	var args []any
+	if req.ReviewStatus != "" {
+		fromWhere += " AND COALESCE(CAST(r.review_status AS CHAR), CAST(i.review_status AS CHAR)) = ?"
+		args = append(args, req.ReviewStatus)
+	}
+	if req.Keyword != "" {
+		pat := paging.LikePattern(req.Keyword)
+		fromWhere += " AND (i.invoice_no LIKE ? ESCAPE '!' OR i.title LIKE ? ESCAPE '!')"
+		args = append(args, pat, pat)
+	}
+
+	var total int64
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+fromWhere, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
 	rows, err := db.QueryContext(
 		ctx,
 		`SELECT i.id AS invoice_request_id, i.invoice_no, i.user_id, CAST(i.biz_type AS CHAR) AS biz_type,
@@ -54,12 +80,12 @@ func ListAdmin(ctx context.Context, db *sql.DB) ([]AdminReply, error) {
 		 CAST(i.review_status AS CHAR) AS review_status,
 		 COALESCE(CAST(r.review_status AS CHAR), CAST(i.review_status AS CHAR)) AS queue_review_status,
 		 r.reject_reason AS queue_reject_reason, r.first_reviewer_id, r.second_reviewer_id,
-		 i.reject_reason, COALESCE(r.invoice_url, i.invoice_url) AS invoice_url, i.created_at
-		 FROM invoice_request i LEFT JOIN invoice_admin_review r ON r.invoice_request_id = i.id
-		 WHERE i.deleted_at IS NULL ORDER BY i.id DESC`,
+		 i.reject_reason, COALESCE(r.invoice_url, i.invoice_url) AS invoice_url, i.created_at`+
+			fromWhere+` ORDER BY i.id DESC LIMIT ? OFFSET ?`,
+		append(slices.Clone(args), req.Page.Size, req.Page.Offset())...,
 	)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -75,7 +101,7 @@ func ListAdmin(ctx context.Context, db *sql.DB) ([]AdminReply, error) {
 			&it.TotalCents, &it.InvoiceType, &it.Title, &tax, &email,
 			&it.ReviewStatus, &it.QueueReviewStatus, &qRej, &r1, &r2, &rej, &url, &createdAt,
 		); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		it.UserID = strconv.FormatUint(uid, 10)
 		it.CreatedAt = createdAt.UTC()
@@ -109,7 +135,10 @@ func ListAdmin(ctx context.Context, db *sql.DB) ([]AdminReply, error) {
 		}
 		items = append(items, it)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
 }
 
 // DecideAdmin 在事务中执行发票一审/二审批准或驳回并写入审计记录。

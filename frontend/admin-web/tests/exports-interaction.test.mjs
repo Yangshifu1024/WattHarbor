@@ -5,6 +5,8 @@ import vm from 'node:vm';
 import { build } from 'vite';
 import dayjs from 'dayjs';
 
+import { ADMIN_PROFILE_KEY, ADMIN_TOKEN_KEY } from '../src/api/session.ts';
+
 const [{ output: [{ code: compiled }] }] = await build({
   configFile: false,
   logLevel: 'silent',
@@ -42,10 +44,11 @@ function harness(values, options = {}) {
   };
   const module = { exports: {} };
   vm.runInNewContext(compiled, {
-    module, exports: module.exports, crypto: { randomUUID: () => '11111111-1111-4111-8111-111111111111' },
+    module, exports: module.exports, AbortController, crypto: { randomUUID: () => '11111111-1111-4111-8111-111111111111' },
     localStorage: { getItem: key => {
-      if (key === 'cp_token') throw new Error('下载不得读取 cp_token');
-      return JSON.stringify({ permissions: options.permissions ?? ['export.create'] });
+      if (key === ADMIN_TOKEN_KEY) throw new Error('下载不得读取令牌');
+      if (key === ADMIN_PROFILE_KEY) return JSON.stringify({ permissions: options.permissions ?? ['export.create'] });
+      return null;
     } },
     URL: { createObjectURL: () => 'blob:export', revokeObjectURL() {} },
     document: {
@@ -70,6 +73,25 @@ function harness(values, options = {}) {
           requests.push({ path, body: null });
           return { blob: { kind: 'file' }, filename: options.filename ?? null };
         },
+      };
+      if (name === '../api/session') return { ADMIN_PROFILE_KEY };
+      if (name === '../context/AdminSessionContext') return {
+        useAdminSession: () => {
+          const perms = options.permissions ?? ['export.create'];
+          const set = new Set(perms);
+          return {
+            token: null,
+            profile: { permissions: perms },
+            permissions: set,
+            sessionEpoch: null,
+            hasPermission: (req) => (typeof req === 'string' ? set.has(req) : req.some((c) => set.has(c))),
+          };
+        },
+      };
+      if (name === '../api/errorMessage') return {
+        isAbortError: () => false,
+        isFormValidationError: (cause) => Boolean(cause && typeof cause === 'object' && 'errorFields' in cause),
+        errorText: (cause, fallback) => (cause instanceof Error && cause.message ? cause.message : fallback),
       };
       if (name === '../utils/time') return { formatTime: value => value };
       if (name === '../components/LoadError') return { LoadError: 'LoadError' };

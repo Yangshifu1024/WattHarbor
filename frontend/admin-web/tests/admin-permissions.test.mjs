@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { holdsPermission, readAdminPermissions } from '../src/utils/adminPermissions.ts';
+import { canReviewInvoice, canReviewMeter, holdsPermission, readAdminPermissions } from '../src/utils/adminPermissions.ts';
+import { ADMIN_PROFILE_KEY } from '../src/api/session.ts';
 
 function installStorage(entries) {
   const store = new Map(Object.entries(entries));
@@ -15,7 +16,7 @@ function installStorage(entries) {
 }
 
 test('权限缓存只保留非空字符串', () => {
-  installStorage({ cp_admin: JSON.stringify({ permissions: ['finance.read', '', 1, null, 'fault.read'] }) });
+  installStorage({ [ADMIN_PROFILE_KEY]: JSON.stringify({ permissions: ['finance.read', '', 1, null, 'fault.read'] }) });
   const granted = readAdminPermissions();
   assert.deepEqual([...granted], ['finance.read', 'fault.read']);
   assert.equal(holdsPermission(granted, 'finance.read'), true);
@@ -24,8 +25,16 @@ test('权限缓存只保留非空字符串', () => {
 });
 
 test('权限缓存损坏时按空集合处理', () => {
-  installStorage({ cp_admin: '{not-json' });
+  installStorage({ [ADMIN_PROFILE_KEY]: '{not-json' });
   assert.equal(readAdminPermissions().size, 0);
   installStorage({});
   assert.equal(holdsPermission(readAdminPermissions(), 'finance.read'), false);
+});
+
+test('复合财务权限要求角色与权限码同时满足', () => {
+  assert.equal(canReviewInvoice({ role: 'customer_finance', permissions: ['invoice.review'] }), true);
+  assert.equal(canReviewInvoice({ role: 'customer_finance', permissions: ['finance.read'] }), false);
+  assert.equal(canReviewInvoice({ role: 'customer_admin', permissions: ['invoice.review'] }), false);
+  assert.equal(canReviewMeter({ role: 'customer_finance', permissions: ['billing.meter.review'] }), true);
+  assert.equal(canReviewMeter({ role: 'customer_ops', permissions: ['billing.meter.review'] }), false);
 });

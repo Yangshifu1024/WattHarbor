@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Input, Modal, Select, Space, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { apiGet, apiPost } from '../api/client';
+import { isAbortError } from '../api/errorMessage';
+import { ADMIN_SESSION_EPOCH_KEY } from '../api/session';
 import { LoadError } from '../components/LoadError';
 import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
 
@@ -69,27 +71,33 @@ export default function WalletRisks() {
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
     let current = true;
     setLoading(true);
     setError('');
     setItems([]);
     apiGet<{ items: Risk[]; total: number }>(
       `/api/v1/admin/billing/wallet-risks?page=${page}&page_size=${pageSize}&status=${status}`,
+      undefined,
+      controller.signal,
     ).then(result => {
-      if (current) {
+      if (current && !controller.signal.aborted) {
         setItems(result.items);
         setTotal(result.total);
       }
     }).catch((cause: Error) => {
-      if (current) setError(cause.message || '风控记录读取失败');
+      if (current && !controller.signal.aborted && !isAbortError(cause)) setError(cause.message || '风控记录读取失败');
     }).finally(() => {
-      if (current) setLoading(false);
+      if (current && !controller.signal.aborted) setLoading(false);
     });
-    return () => { current = false; };
+    return () => {
+      current = false;
+      controller.abort();
+    };
   }, [page, pageSize, reload, status]);
 
   const open = (item: Risk, action: Action) => {
-    session.current = localStorage.getItem('cp_session_epoch') || '';
+    session.current = localStorage.getItem(ADMIN_SESSION_EPOCH_KEY) || '';
     setSelected({ item, action });
     setComment('');
     setSubmitError('');
@@ -110,7 +118,7 @@ export default function WalletRisks() {
       setSubmitError('依据不得超过 255 个字符或包含控制字符');
       return;
     }
-    if (session.current !== (localStorage.getItem('cp_session_epoch') || '')) {
+    if (session.current !== (localStorage.getItem(ADMIN_SESSION_EPOCH_KEY) || '')) {
       setSubmitError('登录账号已变化，请关闭窗口后刷新');
       return;
     }
@@ -128,7 +136,7 @@ export default function WalletRisks() {
           comment: reason,
         });
       }
-      if (alive.current && session.current === (localStorage.getItem('cp_session_epoch') || '')) {
+      if (alive.current && session.current === (localStorage.getItem(ADMIN_SESSION_EPOCH_KEY) || '')) {
         setSelected(null);
         setNotice(action === 'release'
           ? '已解除该退款频次冻结，钱包余额和退款预留保持不变。'
@@ -138,7 +146,7 @@ export default function WalletRisks() {
         setReload(value => value + 1);
       }
     } catch (cause) {
-      if (alive.current && session.current === (localStorage.getItem('cp_session_epoch') || '')) {
+      if (alive.current && session.current === (localStorage.getItem(ADMIN_SESSION_EPOCH_KEY) || '')) {
         setSubmitError(cause instanceof Error ? cause.message : '操作结果未确认，请使用相同依据重试');
       }
     } finally {

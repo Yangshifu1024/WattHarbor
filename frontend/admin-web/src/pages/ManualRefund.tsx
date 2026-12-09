@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Input, Modal } from 'antd';
 import axios from 'axios';
 import { apiPost } from '../api/client';
+import { ADMIN_SESSION_EPOCH_KEY } from '../api/session';
 interface Request {
   request_id: string;
   amount_cents: number;
@@ -38,7 +39,7 @@ export default function ManualRefund({
   function show() {
     setError('');
     setNotice('');
-    session.current = localStorage.getItem('cp_session_epoch');
+    session.current = localStorage.getItem(ADMIN_SESSION_EPOCH_KEY);
     try {
       const saved = localStorage.getItem(key);
       const value = saved ? (JSON.parse(saved) as Request) : null;
@@ -59,7 +60,7 @@ export default function ManualRefund({
   }
   async function submit() {
     if (flight.current) return;
-    if (session.current !== localStorage.getItem('cp_session_epoch')) {
+    if (session.current !== localStorage.getItem(ADMIN_SESSION_EPOCH_KEY)) {
       setError('登录状态已变化，请重新打开申请');
       return;
     }
@@ -83,7 +84,7 @@ export default function ManualRefund({
       requestEpoch = session.current;
     const current = () =>
       requestGeneration === generation.current &&
-      requestEpoch === localStorage.getItem('cp_session_epoch');
+      requestEpoch === localStorage.getItem(ADMIN_SESSION_EPOCH_KEY);
     try {
       const body = pending || {
         request_id: crypto.randomUUID(),

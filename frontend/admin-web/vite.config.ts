@@ -9,19 +9,15 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          if (id.includes('/node_modules/antd/') || id.includes('/node_modules/@ant-design/icons/')) {
-            return 'antd';
-          }
-          if (
-            id.includes('/node_modules/react/')
-            || id.includes('/node_modules/react-dom/')
-            || id.includes('/node_modules/react-router-dom/')
-          ) {
-            return 'react';
-          }
+        codeSplitting: {
+          groups: [
+            { name: 'react', test: /\/node_modules\/(react|react-dom|react-router-dom|react-router)\//, priority: 30 },
+            { name: 'antd-icons', test: /\/node_modules\/(@ant-design\/icons|@ant-design\/icons-svg)\//, priority: 25 },
+            { name: 'rc-vendor', test: /\/node_modules\/(@rc-component|rc-)\//, priority: 20, maxSize: 450_000 },
+            { name: 'antd', test: /\/node_modules\/antd\//, priority: 15, maxSize: 450_000 },
+          ],
         },
       },
     },

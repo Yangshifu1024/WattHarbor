@@ -13,8 +13,12 @@ const values=new Map();
 const storage={getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value),removeItem:key=>values.delete(key)};
 Object.defineProperty(globalThis,'localStorage',{value:storage,configurable:true});
 Object.defineProperty(globalThis,'navigator',{value:{},configurable:true});
-globalThis.window={dispatchEvent(){},location:{href:'/'}};
+globalThis.window={dispatchEvent(event){events.push(event.type);},location:{href:'/'}};
+const events=[];
 const {http,adminSession,apiGet,apiPost,apiDownloadBlob}=await import(clientURL);
+const {
+ ADMIN_TOKEN_KEY,ADMIN_REFRESH_KEY,ADMIN_PROFILE_KEY,ADMIN_SESSION_EPOCH_KEY,ADMIN_SESSION_EVENT,
+}=await import(new URL('../src/api/session.ts',import.meta.url).href);
 
 const NOW=1_800_000_000_000;
 const jwt=expiresAt=>`${Buffer.from('{"alg":"HS256"}').toString('base64url')}.${Buffer.from(JSON.stringify({exp:expiresAt/1000})).toString('base64url')}.test-signature`;
@@ -25,7 +29,7 @@ function rejectHTTP(config,status){const result=response(config,null,status);thr
 function deferred(){let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};}
 async function setup(t,expiresAt){
  t.mock.method(Date,'now',()=>NOW);
- values.clear();window.location.href='/';
+ values.clear();events.length=0;window.location.href='/';
  await adminSession.login(session(expiresAt),'admin');
  const calls=[];
  return {calls,useAdapter(handler){
@@ -77,14 +81,14 @@ test('a preflight refresh 401 expires the original session without recursively r
  const {calls,useAdapter}=await setup(t,NOW);
  useAdapter(config=>rejectHTTP(config,401));
  await assert.rejects(apiGet(mePath));
- assert.deepEqual(calls,[refreshPath]);assert.equal(values.size,0);assert.equal(window.location.href,'/admin/login');
+ assert.deepEqual(calls,[refreshPath]);assert.equal(values.size,0);assert.ok(events.includes(ADMIN_SESSION_EVENT));assert.equal(window.location.href,'/');
 });
 
 test('an expired access without refresh credentials is cleared before sending a request',async t=>{
- const {calls,useAdapter}=await setup(t,NOW);values.delete('cp_refresh');
+ const {calls,useAdapter}=await setup(t,NOW);values.delete(ADMIN_REFRESH_KEY);
  useAdapter(config=>response(config,account));
  await assert.rejects(apiGet(mePath),/登录已过期/);
- assert.equal(calls.length,0);assert.equal(values.size,0);assert.equal(window.location.href,'/admin/login');
+ assert.equal(calls.length,0);assert.equal(values.size,0);assert.ok(events.includes(ADMIN_SESSION_EVENT));assert.equal(window.location.href,'/');
 });
 
 test('server rejection of an unexpired access retains one refresh and one retry',async t=>{
@@ -98,7 +102,7 @@ test('server rejection of an unexpired access retains one refresh and one retry'
 });
 
 test('an access token without a readable expiry retains the server 401 fallback',async t=>{
- const {calls,useAdapter}=await setup(t);values.set('cp_token','test-legacy-access');let attempts=0;
+ const {calls,useAdapter}=await setup(t);values.set(ADMIN_TOKEN_KEY,'test-legacy-access');let attempts=0;
  useAdapter(config=>{
   if(config.url===refreshPath)return response(config,session());
   if(++attempts===1)return rejectHTTP(config,401);
@@ -111,7 +115,7 @@ test('a revoked session is cleared when its refresh is rejected',async t=>{
  const {calls,useAdapter}=await setup(t);
  useAdapter(config=>rejectHTTP(config,401));
  await assert.rejects(apiGet(mePath));
- assert.deepEqual(calls,[mePath,refreshPath]);assert.equal(values.size,0);assert.equal(window.location.href,'/admin/login');
+ assert.deepEqual(calls,[mePath,refreshPath]);assert.equal(values.size,0);assert.ok(events.includes(ADMIN_SESSION_EVENT));assert.equal(window.location.href,'/');
 });
 
 test('a retried protected request that remains unauthorized clears the session without a second refresh',async t=>{
@@ -134,7 +138,7 @@ test('a preflight response cannot overwrite credentials replaced by another acco
  useAdapter(async config=>{started.resolve();await finish.promise;return response(config,session());});
  const request=apiGet(mePath);await started.promise;
  const replacement={...session(NOW+9*60*60*1000),admin_user_id:2,username:'other',refresh_token:'other-refresh'};
- values.set('cp_session_epoch','other-epoch');values.set('cp_token',replacement.token);values.set('cp_refresh',replacement.refresh_token);values.set('cp_admin',JSON.stringify(replacement));
+ values.set(ADMIN_SESSION_EPOCH_KEY,'other-epoch');values.set(ADMIN_TOKEN_KEY,replacement.token);values.set(ADMIN_REFRESH_KEY,replacement.refresh_token);values.set(ADMIN_PROFILE_KEY,JSON.stringify(replacement));
  const before=new Map(values);finish.resolve();
  await assert.rejects(request,/登录账号已变化/);
  assert.deepEqual(values,before);assert.deepEqual(calls,[refreshPath]);assert.equal(window.location.href,'/');

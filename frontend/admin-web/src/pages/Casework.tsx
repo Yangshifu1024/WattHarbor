@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { App, Button, Form, Image, Input, Modal, Select, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { apiGet, apiPost } from '../api/client';
+import { errorText, isAbortError, isFormValidationError } from '../api/errorMessage';
+import { useAdminSession } from '../context/AdminSessionContext';
 import { formatTime } from '../utils/time';
 import { LoadError } from '../components/LoadError';
-import { holdsPermission, readAdminPermissions } from '../utils/adminPermissions';
 import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
 
 const { Text } = Typography;
@@ -93,34 +94,60 @@ export default function CaseworkPage() {
   const [resolveForm] = Form.useForm();
   const [saving, setSaving] = useState(false);
   const [tab, setTab] = useState('');
-  let currentAdminId = '';
-  try { currentAdminId = String(JSON.parse(localStorage.getItem('cp_admin') || 'null')?.admin_user_id || ''); } catch { currentAdminId = ''; }
+  const feedbackController = useRef<AbortController | null>(null);
+  const faultController = useRef<AbortController | null>(null);
+  const historyController = useRef<AbortController | null>(null);
+  const { profile, hasPermission } = useAdminSession();
+  const currentAdminId = String(profile?.admin_user_id || '');
 
-  const loadFeedback = async () => {
+  const loadFeedback = async (signal?: AbortSignal) => {
+    feedbackController.current?.abort();
+    const controller = signal ? null : new AbortController();
+    if (controller) feedbackController.current = controller;
+    const activeSignal = signal ?? controller?.signal;
     setFeedbackLoading(true);
     try {
-      const result = await apiGet<ListResult<Feedback>>(feedbackEndpoint, { page: feedbackPage, page_size: feedbackPageSize, ...(feedbackStatusFilter ? { status: feedbackStatusFilter } : {}) });
+      const result = await apiGet<ListResult<Feedback>>(
+        feedbackEndpoint,
+        { page: feedbackPage, page_size: feedbackPageSize, ...(feedbackStatusFilter ? { status: feedbackStatusFilter } : {}) },
+        activeSignal,
+      );
+      if (activeSignal?.aborted) return;
       setFeedback(Array.isArray(result?.items) ? result.items : []);
       setFeedbackTotal(result?.total || 0);
       setFeedbackError(null);
-    } catch (error: any) { setFeedback([]); setFeedbackTotal(0); setFeedbackError(error?.message || '反馈队列读取失败'); }
-    finally { setFeedbackLoading(false); }
+    } catch (error: unknown) {
+      if (isAbortError(error) || activeSignal?.aborted) return;
+      setFeedback([]); setFeedbackTotal(0); setFeedbackError(errorText(error, '反馈队列读取失败'));
+    }
+    finally { if (!activeSignal?.aborted) setFeedbackLoading(false); }
   };
 
-  const loadFaults = async () => {
+  const loadFaults = async (signal?: AbortSignal) => {
+    faultController.current?.abort();
+    const controller = signal ? null : new AbortController();
+    if (controller) faultController.current = controller;
+    const activeSignal = signal ?? controller?.signal;
     setFaultLoading(true);
     try {
-      const result = await apiGet<ListResult<Fault>>(faultsEndpoint, { page: faultPage, page_size: faultPageSize, ...(faultStatusFilter ? { status: faultStatusFilter } : {}) });
+      const result = await apiGet<ListResult<Fault>>(
+        faultsEndpoint,
+        { page: faultPage, page_size: faultPageSize, ...(faultStatusFilter ? { status: faultStatusFilter } : {}) },
+        activeSignal,
+      );
+      if (activeSignal?.aborted) return;
       setFaults(Array.isArray(result?.items) ? result.items : []);
       setFaultTotal(result?.total || 0);
       setFaultError(null);
-    } catch (error: any) { setFaults([]); setFaultTotal(0); setFaultError(error?.message || '报修队列读取失败'); }
-    finally { setFaultLoading(false); }
+    } catch (error: unknown) {
+      if (isAbortError(error) || activeSignal?.aborted) return;
+      setFaults([]); setFaultTotal(0); setFaultError(errorText(error, '报修队列读取失败'));
+    }
+    finally { if (!activeSignal?.aborted) setFaultLoading(false); }
   };
 
-  const permissions = readAdminPermissions();
-  const canFeedback = holdsPermission(permissions, 'feedback.read');
-  const canFaults = holdsPermission(permissions, 'fault.read');
+  const canFeedback = hasPermission('feedback.read');
+  const canFaults = hasPermission('fault.read');
   const activeTab = (tab === 'feedback' && canFeedback) || (tab === 'faults' && canFaults)
     ? tab
     : canFeedback ? 'feedback' : canFaults ? 'faults' : '';
@@ -128,13 +155,20 @@ export default function CaseworkPage() {
   useEffect(() => {
     // 评价列表要求 feedback.read。未打开该页签时不请求，避免只有报修权限的账号收到 403。
     if (activeTab !== 'feedback') return;
-    void loadFeedback();
+    const controller = new AbortController();
+    feedbackController.current = controller;
+    void loadFeedback(controller.signal);
+    return () => controller.abort();
   }, [activeTab, feedbackStatusFilter, feedbackPage, feedbackPageSize]);
   useEffect(() => {
     // 报修列表要求 fault.read。未打开该页签时不请求，避免只有评价权限的账号收到 403。
     if (activeTab !== 'faults') return;
-    void loadFaults();
+    const controller = new AbortController();
+    faultController.current = controller;
+    void loadFaults(controller.signal);
+    return () => controller.abort();
   }, [activeTab, faultStatusFilter, faultPage, faultPageSize]);
+  useEffect(() => () => historyController.current?.abort(), []);
 
   const submitReply = async () => {
     if (!replying || saving) return;
@@ -145,7 +179,7 @@ export default function CaseworkPage() {
       message.success('回复已保存');
       setReplying(null);
       await loadFeedback();
-    } catch (error: any) { if (!error?.errorFields) message.error(error?.message || '回复失败'); }
+    } catch (error: unknown) { if (!isFormValidationError(error)) message.error(errorText(error, '回复失败')); }
     finally { setSaving(false); }
   };
 
@@ -156,8 +190,8 @@ export default function CaseworkPage() {
         await apiPost(`${feedbackEndpoint}/${item.id}/reply`, { action: 'close' });
         message.success('反馈已关闭');
         await loadFeedback();
-      } catch (error: any) {
-        message.error(error?.message || '关闭失败');
+      } catch (error: unknown) {
+        message.error(errorText(error, '关闭失败'));
         throw error;
       }
     },
@@ -169,8 +203,8 @@ export default function CaseworkPage() {
       const result = await apiGet<{ items: AdminUser[] }>('/api/v1/admin/admin-users?page_size=100');
       setAdmins((result.items || []).filter((user) => user.status === 'active'));
       setAdminsError(null);
-    } catch (error: any) {
-      setAdmins([]); setAdminsError(error?.message || '巡检人员列表读取失败');
+    } catch (error: unknown) {
+      setAdmins([]); setAdminsError(errorText(error, '巡检人员列表读取失败'));
     }
   };
 
@@ -188,7 +222,7 @@ export default function CaseworkPage() {
       setSaving(true);
       await apiPost(`${faultsEndpoint}/${assigning.id}/dispatch`, { assigned_to: values.assigned_to, note: values.note?.trim() || null });
       message.success('报修已派单'); setAssigning(null); await loadFaults();
-    } catch (error: any) { if (!error?.errorFields) message.error(error?.message || '派单失败'); }
+    } catch (error: unknown) { if (!isFormValidationError(error)) message.error(errorText(error, '派单失败')); }
     finally { setSaving(false); }
   };
 
@@ -205,23 +239,26 @@ export default function CaseworkPage() {
       await apiPost(`${faultsEndpoint}/${resolving.fault.id}/resolve`, { status: resolving.status, note: values.note?.trim() || null });
       message.success(resolving.status === 'fixed' ? '报修已标记修复' : '报修已关闭');
       setResolving(null); await loadFaults();
-    } catch (error: any) { if (!error?.errorFields) message.error(error?.message || '处理失败'); }
+    } catch (error: unknown) { if (!isFormValidationError(error)) message.error(errorText(error, '处理失败')); }
     finally { setSaving(false); }
   };
 
   const openFaultHistory = async (fault: Fault) => {
-    // 连续打开不同报修时，只采纳最后一次处理记录，避免旧响应覆盖新选择。
+    // 连续打开不同报修时取消旧请求并只采纳最后一次处理记录，避免旧响应覆盖新选择。
+    historyController.current?.abort();
+    const controller = new AbortController();
+    historyController.current = controller;
     const current = ++historyGeneration.current;
     setHistoryFault(fault); setHistory([]); setHistoryError(null); setHistoryLoading(true);
     try {
-      const result = await apiGet<ListResult<FaultEvent>>(`${faultsEndpoint}/${fault.id}/history`, { page: 1, page_size: 100 });
-      if (current !== historyGeneration.current) return;
+      const result = await apiGet<ListResult<FaultEvent>>(`${faultsEndpoint}/${fault.id}/history`, { page: 1, page_size: 100 }, controller.signal);
+      if (current !== historyGeneration.current || controller.signal.aborted) return;
       setHistory(Array.isArray(result?.items) ? result.items : []);
-    } catch (error: any) {
-      if (current !== historyGeneration.current) return;
-      setHistoryError(error?.message || '处理记录读取失败');
+    } catch (error: unknown) {
+      if (isAbortError(error) || controller.signal.aborted || current !== historyGeneration.current) return;
+      setHistoryError(errorText(error, '处理记录读取失败'));
     } finally {
-      if (current === historyGeneration.current) setHistoryLoading(false);
+      if (current === historyGeneration.current && !controller.signal.aborted) setHistoryLoading(false);
     }
   };
 

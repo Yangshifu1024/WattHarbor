@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Input, Modal, Select, Table } from 'antd';
 import { adminSession, apiGet, apiPost } from '../api/client';
+import { isAbortError } from '../api/errorMessage';
 import { LoadError } from '../components/LoadError';
 import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
 import { refundRecordStatuses, refundRecordStatusLabel } from './orders/presentation';
@@ -101,6 +102,7 @@ export default function Refunds() {
     }
   }
   useEffect(() => {
+    const controller = new AbortController();
     let active = true;
     setLoading(true);
     setError('');
@@ -112,21 +114,22 @@ export default function Refunds() {
     });
     if (query.status) params.set('status', query.status);
     if (query.refund_no) params.set('refund_no', query.refund_no);
-    apiGet<{ items: Refund[]; total: number }>('/api/v1/admin/billing/refunds?' + params)
+    apiGet<{ items: Refund[]; total: number }>('/api/v1/admin/billing/refunds?' + params, undefined, controller.signal)
       .then((data) => {
-        if (active) {
+        if (active && !controller.signal.aborted) {
           setItems(data.items);
           setTotal(data.total);
         }
       })
       .catch((e) => {
-        if (active) setError(e.message || '退款记录读取失败');
+        if (active && !controller.signal.aborted && !isAbortError(e)) setError(e.message || '退款记录读取失败');
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active && !controller.signal.aborted) setLoading(false);
       });
     return () => {
       active = false;
+      controller.abort();
     };
   }, [query, reload]);
   return (

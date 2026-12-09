@@ -3,7 +3,9 @@ import { Alert, App, Button, Form, Input, Modal, Popconfirm, Select, Space, Tabl
 import { KeyOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { apiDelete, apiGet, apiPost, apiPut, adminSession } from '../api/client';
-import type { SessionProfile } from '../api/session';
+import { errorText, isAbortError, isFormValidationError } from '../api/errorMessage';
+import { type SessionProfile } from '../api/session';
+import { useAdminSession } from '../context/AdminSessionContext';
 import { formatTime } from '../utils/time';
 import { LoadError } from '../components/LoadError';
 import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
@@ -55,37 +57,48 @@ export default function UsersPage() {
   const [editForm] = Form.useForm();
   const [resetForm] = Form.useForm();
   const [mfaForm] = Form.useForm();
-  const isSelf = (row: AdminUser) => {
-    try { return JSON.parse(localStorage.getItem('cp_admin') || 'null')?.admin_user_id === row.id; }
-    catch { return false; }
-  };
+  const { profile } = useAdminSession();
+  const isSelf = (row: AdminUser) => profile?.admin_user_id === row.id;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError('');
     try {
-      const data = await apiGet<{ items: AdminUser[]; total: number }>(`/api/v1/admin/admin-users?page=${page}&page_size=${pageSize}`);
+      const data = await apiGet<{ items: AdminUser[]; total: number }>(`/api/v1/admin/admin-users?page=${page}&page_size=${pageSize}`, undefined, signal);
+      if (signal?.aborted) return;
       setRows(data.items || []);
       setTotal(data.total || 0);
-    } catch (e: any) {
-      setError(e?.message || '管理员列表读取失败');
+    } catch (e: unknown) {
+      if (isAbortError(e) || signal?.aborted) return;
+      setError(errorText(e, '管理员列表读取失败'));
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [page, pageSize]);
 
   // 角色加载失败时显示错误，避免空下拉被误认为没有角色。
-  const loadRoles = useCallback(async () => {
+  const loadRoles = useCallback(async (signal?: AbortSignal) => {
     try {
-      setRoles((await apiGet<{ items: Role[] }>('/api/v1/admin/roles')).items || []);
+      const data = await apiGet<{ items: Role[] }>('/api/v1/admin/roles', undefined, signal);
+      if (signal?.aborted) return;
+      setRoles(data.items || []);
       setRolesError(null);
-    } catch (e: any) {
-      setRoles([]); setRolesError(e?.message || '角色列表读取失败');
+    } catch (e: unknown) {
+      if (isAbortError(e) || signal?.aborted) return;
+      setRoles([]); setRolesError(errorText(e, '角色列表读取失败'));
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => { void loadRoles(); }, [loadRoles]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadRoles(controller.signal);
+    return () => controller.abort();
+  }, [loadRoles]);
 
   const create = async () => {
     if (saving || rowBusy) return;
@@ -97,8 +110,8 @@ export default function UsersPage() {
       setCreating(false);
       createForm.resetFields();
       await load();
-    } catch (e: any) {
-      if (!e?.errorFields) message.error(e?.message || '创建失败');
+    } catch (e: unknown) {
+      if (!isFormValidationError(e)) message.error(errorText(e, '创建失败'));
     } finally {
       setSaving(false);
     }
@@ -114,8 +127,8 @@ export default function UsersPage() {
       setEditing(null);
       await load();
       void adminSession.syncProfile(() => apiGet<SessionProfile>('/api/v1/admin/auth/me')).catch(() => undefined);
-    } catch (e: any) {
-      if (!e?.errorFields) message.error(e?.message || '更新失败');
+    } catch (e: unknown) {
+      if (!isFormValidationError(e)) message.error(errorText(e, '更新失败'));
     } finally {
       setSaving(false);
     }
@@ -127,8 +140,8 @@ export default function UsersPage() {
       await apiDelete(`/api/v1/admin/admin-users/${row.id}`);
       message.success('账号已删除');
       await load();
-    } catch (e: any) {
-      message.error(e?.message || '删除失败');
+    } catch (e: unknown) {
+      message.error(errorText(e, '删除失败'));
     } finally {
       setSaving(false);
     }
@@ -141,8 +154,8 @@ export default function UsersPage() {
       await apiPost(`/api/v1/admin/admin-users/${row.id}/unlock`, {});
       message.success('账号已解锁');
       await load();
-    } catch (e: any) {
-      message.error(e?.message || '解锁失败');
+    } catch (e: unknown) {
+      message.error(errorText(e, '解锁失败'));
     } finally {
       setRowBusy(null);
     }
@@ -158,8 +171,8 @@ export default function UsersPage() {
       setResetting(null);
       resetForm.resetFields();
       await load();
-    } catch (e: any) {
-      if (!e?.errorFields) message.error(e?.message || '重置失败');
+    } catch (e: unknown) {
+      if (!isFormValidationError(e)) message.error(errorText(e, '重置失败'));
     } finally {
       setSaving(false);
     }
@@ -174,8 +187,8 @@ export default function UsersPage() {
       setMfa({ user: row, secret: result.secret, uri: result.otpauth_uri });
       mfaForm.resetFields();
       mfaForm.setFieldsValue({ secret: result.secret });
-    } catch (e: any) {
-      message.error(e?.message || '生成密钥失败');
+    } catch (e: unknown) {
+      message.error(errorText(e, '生成密钥失败'));
     } finally {
       setRowBusy(null);
     }
@@ -190,8 +203,8 @@ export default function UsersPage() {
       message.success('双因素认证已启用');
       setMfa(null);
       await load();
-    } catch (e: any) {
-      if (!e?.errorFields) message.error(e?.message || '确认失败');
+    } catch (e: unknown) {
+      if (!isFormValidationError(e)) message.error(errorText(e, '确认失败'));
     } finally {
       setSaving(false);
     }
@@ -204,8 +217,8 @@ export default function UsersPage() {
       await apiPost(`/api/v1/admin/admin-users/${row.id}/mfa`, { action: 'disable' });
       message.success('双因素认证已关闭');
       await load();
-    } catch (e: any) {
-      message.error(e?.message || '关闭失败');
+    } catch (e: unknown) {
+      message.error(errorText(e, '关闭失败'));
     } finally {
       setRowBusy(null);
     }

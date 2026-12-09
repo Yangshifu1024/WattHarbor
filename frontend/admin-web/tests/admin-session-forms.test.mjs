@@ -3,6 +3,22 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { build } from 'vite';
+import {
+  ADMIN_PROFILE_KEY,
+  ADMIN_SESSION_EPOCH_KEY,
+  ADMIN_SESSION_EVENT,
+  ADMIN_TOKEN_KEY,
+} from '../src/api/session.ts';
+import { DASHBOARD_NAV, NAV_LINKS, NAV_SECTIONS } from '../src/routes/navConfig.ts';
+
+const sessionStub = { ADMIN_PROFILE_KEY, ADMIN_SESSION_EPOCH_KEY, ADMIN_SESSION_EVENT, ADMIN_TOKEN_KEY };
+const navConfigStub = { DASHBOARD_NAV, NAV_LINKS, NAV_SECTIONS, resolveDefaultPath: (granted) => {
+  for (const link of NAV_LINKS) {
+    const req = link.permission;
+    if (typeof req === 'string' ? granted.has(req) : req.some((c) => granted.has(c))) return link.key;
+  }
+  return '/security';
+} };
 
 async function compile(rel) {
   const [{ output: [{ code }] }] = await build({
@@ -38,6 +54,8 @@ function renderPage(code, setup, props) {
     },
     useCallback(fn) { return fn; },
     useMemo(fn) { return fn(); },
+    lazy(fn) { return fn; },
+    Suspense: 'Suspense',
   };
   const jsx = (type, props, key) => ({ type, props, key });
   const env = setup({ react, jsx });
@@ -90,6 +108,24 @@ const permissionModule = {
     const codes = typeof required === 'string' ? [required] : required;
     return codes.some((code) => granted.has(code));
   },
+  canReviewInvoice: (profile) =>
+    profile?.role === 'customer_finance' && Array.isArray(profile.permissions) && profile.permissions.includes('invoice.review'),
+};
+
+const errorMessageStub = {
+  isAbortError: () => false,
+  isFormValidationError: (cause) => Boolean(cause && typeof cause === 'object' && 'errorFields' in cause),
+  errorText: (cause, fallback) => (cause instanceof Error && cause.message ? cause.message : fallback),
+};
+const sessionContextStub = {
+  AdminSessionProvider: 'AdminSessionProvider',
+  useAdminSession: () => ({
+    token: 't',
+    profile: { admin_user_id: 1, role: 'customer_admin', permissions: [...permissions.current] },
+    permissions: permissions.current,
+    sessionEpoch: null,
+    hasPermission: (req) => permissionModule.holdsPermission(permissions.current, req),
+  }),
 };
 
 test('财务页只挂载当前有权限的页签，发票在打开该页签后才请求', async () => {
@@ -105,18 +141,29 @@ test('财务页只挂载当前有权限的页签，发票在打开该页签后�
       if (name === 'antd') return {
         App: { useApp: () => ({ message: { error(text) { posts.push({ error: String(text) }); }, success() {} } }) },
         Button: 'Button', Form: Object.assign(() => {}, { Item: 'Form.Item', useForm: () => [{ resetFields() {}, setFieldsValue() {}, async validateFields() { return { invoice_url: 'https://example.test/a', reason: 'no' }; } }] }),
-        Input: Object.assign('Input', { TextArea: 'TextArea' }), Modal: 'Modal', Space: 'Space', Table: 'Table', Tabs: 'Tabs', Tag: 'Tag',
+        Input: Object.assign('Input', { TextArea: 'TextArea', Search: 'Search' }), Modal: 'Modal', Select: 'Select', Space: 'Space', Table: 'Table', Tabs: 'Tabs', Tag: 'Tag',
         Typography: { Text: 'Text' }, message: { error(text) { posts.push({ error: String(text) }); }, success() {} },
       };
       if (name === '@ant-design/icons') return {};
       if (name === '../api/client') return {
         adminSession: { epoch: () => epoch },
-        apiGet: async (path) => { gets.push(path); return { items: [] }; },
+        apiGet: async (path) => { gets.push(path); return { items: [], total: 0 }; },
         apiPost: async (path) => { posts.push({ path }); return {}; },
       };
+      if (name === '../api/billing') return {
+        listInvoices: async (q) => { gets.push('/api/v1/admin/billing/invoices?' + JSON.stringify(q)); return { items: [], total: 0 }; },
+        approveInvoice: async (id) => { posts.push({ path: `/api/v1/admin/billing/invoices/${id}/approve` }); return {}; },
+        rejectInvoice: async (id) => { posts.push({ path: `/api/v1/admin/billing/invoices/${id}/reject` }); return {}; },
+      };
+      if (name === '../api/errorMessage') return errorMessageStub;
+      if (name === '../context/AdminSessionContext') return sessionContextStub;
+      if (name === '../api/session') return sessionStub;
       if (name === '../utils/adminPermissions') return permissionModule;
       if (name === '../components/LoadError') return { LoadError: 'LoadError' };
-      if (name === '../utils/tablePagination') return { TABLE_PAGINATION: {} };
+      if (name === '../utils/tablePagination') return {
+        TABLE_PAGINATION: {},
+        useTablePagination: () => ({ pagination: { page: 1, page_size: 10 }, tablePagination: {}, setPagination: () => {} }),
+      };
       if (name === './Refunds') return { default: function Refunds() { return 'refunds'; } };
       if (name === './MeterReviews') return { default: function MeterReviews() { return 'meter-reviews'; } };
       if (name === './WalletRisks') return { default: function WalletRisks() { return 'wallet-risks'; } };
@@ -141,14 +188,25 @@ test('财务页只挂载当前有权限的页签，发票在打开该页签后�
       if (name === 'antd') return {
         App: { useApp: () => ({ message: { error() {}, success() {} } }) },
         Button: 'Button', Form: Object.assign(() => {}, { Item: 'Form.Item', useForm: () => [{ resetFields() {}, setFieldsValue() {}, async validateFields() { return {}; } }] }),
-        Input: Object.assign('Input', { TextArea: 'TextArea' }), Modal: 'Modal', Space: 'Space', Table: 'Table', Tabs: 'Tabs', Tag: 'Tag',
+        Input: Object.assign('Input', { TextArea: 'TextArea', Search: 'Search' }), Modal: 'Modal', Select: 'Select', Space: 'Space', Table: 'Table', Tabs: 'Tabs', Tag: 'Tag',
         Typography: { Text: 'Text' }, message: { error() {}, success() {} },
       };
       if (name === '@ant-design/icons') return {};
       if (name === '../api/client') return { adminSession: { epoch: () => epoch }, apiGet: async () => { throw Error('不应请求'); }, apiPost: async () => { throw Error('不应请求'); } };
+      if (name === '../api/billing') return {
+        listInvoices: async (q) => { gets.push('/api/v1/admin/billing/invoices?' + JSON.stringify(q)); return { items: [], total: 0 }; },
+        approveInvoice: async (id) => { posts.push({ path: `/api/v1/admin/billing/invoices/${id}/approve` }); return {}; },
+        rejectInvoice: async (id) => { posts.push({ path: `/api/v1/admin/billing/invoices/${id}/reject` }); return {}; },
+      };
+      if (name === '../api/errorMessage') return errorMessageStub;
+      if (name === '../context/AdminSessionContext') return sessionContextStub;
+      if (name === '../api/session') return sessionStub;
       if (name === '../utils/adminPermissions') return permissionModule;
       if (name === '../components/LoadError') return { LoadError: 'LoadError' };
-      if (name === '../utils/tablePagination') return { TABLE_PAGINATION: {} };
+      if (name === '../utils/tablePagination') return {
+        TABLE_PAGINATION: {},
+        useTablePagination: () => ({ pagination: { page: 1, page_size: 10 }, tablePagination: {}, setPagination: () => {} }),
+      };
       if (name === './Refunds') return { default: function Refunds() { return 'refunds'; } };
       if (name === './MeterReviews') return { default: function MeterReviews() { return 'meter-reviews'; } };
       if (name === './WalletRisks') return { default: function WalletRisks() { return 'wallet-risks'; } };
@@ -176,8 +234,11 @@ test('反馈报修只请求当前页签对应权限的列表', async () => {
       };
       if (name === '@ant-design/icons') return {};
       if (name === '../api/client') return { apiGet: async (path) => { gets.push(path); return { items: [], total: 0 }; }, apiPost: async () => ({}) };
+      if (name === '../api/errorMessage') return errorMessageStub;
+      if (name === '../context/AdminSessionContext') return sessionContextStub;
       if (name === '../utils/time') return { formatTime: (value) => value };
       if (name === '../components/LoadError') return { LoadError: 'LoadError' };
+      if (name === '../api/session') return sessionStub;
       if (name === '../utils/adminPermissions') return permissionModule;
       if (name === '../utils/tablePagination') return { DEFAULT_PAGE_SIZE: 20, TABLE_PAGINATION: {} };
       throw Error(name);
@@ -231,6 +292,17 @@ test('管理员校验失败不产生未处理拒绝，MFA 不预填验证码，�
         apiPut: async () => ({ sessions_revoked: false }),
         apiDelete: async () => ({}),
       };
+      if (name === '../api/errorMessage') return errorMessageStub;
+      if (name === '../context/AdminSessionContext') return {
+        useAdminSession: () => ({
+          token: 't',
+          profile: { admin_user_id: 9, role: 'customer_admin', permissions: [] },
+          permissions: new Set(),
+          sessionEpoch: null,
+          hasPermission: () => false,
+        }),
+      };
+      if (name === '../api/session') return sessionStub;
       if (name === '../utils/time') return { formatTime: (value) => value };
       if (name === '../components/LoadError') return { LoadError: 'LoadError' };
       if (name === '../utils/tablePagination') return { DEFAULT_PAGE_SIZE: 20, TABLE_PAGINATION: {} };
@@ -302,6 +374,7 @@ test('退款提交发现会话代际变化时不发送审核请求', async () =>
         apiGet: async () => ({ items: [{ id: '1', refund_no: 'R1', refund_cents: 100, can_approve: true, can_reject: false, can_retry: false }], total: 1 }),
         apiPost: async (path) => { posts.push(path); return {}; },
       };
+      if (name === '../api/errorMessage') return { isAbortError: () => false };
       if (name === '../components/LoadError') return { LoadError: 'LoadError' };
       if (name === '../utils/tablePagination') return { DEFAULT_PAGE_SIZE: 20, TABLE_PAGINATION: {} };
       if (name === './orders/presentation') return { refundRecordStatuses: { pending: '待处理' }, refundRecordStatusLabel: (value) => value };
@@ -392,16 +465,25 @@ test('在线卡保存失败显示在弹窗内，连点只发一次请求', async
           Item: 'Form.Item',
           useForm: () => [{ resetFields() {}, setFieldsValue() {}, async validateFields() { return { card_no: 'C1', user_id: '1', reason: '核对' }; } }],
         }),
-        Input: Object.assign('Input', { TextArea: 'TextArea' }), Modal: 'Modal', Select: 'Select', Space: 'Space', Table: 'Table', Tag: 'Tag',
-        message: { success() {} },
+        Input: Object.assign('Input', { TextArea: 'TextArea', Search: 'Search' }), Modal: 'Modal', Select: 'Select', Space: 'Space', Table: 'Table', Tag: 'Tag',
+        message: { success() {}, warning() {} },
       };
       if (name === '../api/client') return {
         adminSession: { epoch: () => epoch },
-        apiGet: async () => ({ items: [], permissions: ['online_card.manage'] }),
+        apiGet: async () => ({ items: [], total: 0, permissions: ['online_card.manage'] }),
         apiPost: async () => { posts += 1; throw Object.assign(new Error('卡号已绑定'), { response: { status: 409 } }); },
       };
+      if (name === '../api/onlineCards') return {
+        listOnlineCards: async () => ({ items: [], total: 0, permissions: ['online_card.manage'] }),
+        bindOnlineCard: async () => { posts += 1; throw Object.assign(new Error('卡号已绑定'), { response: { status: 409 } }); },
+        updateOnlineCardStatus: async () => { posts += 1; throw Object.assign(new Error('卡号已绑定'), { response: { status: 409 } }); },
+      };
+      if (name === '../api/errorMessage') return errorMessageStub;
       if (name === '../utils/chargeUserID') return { isChargeUserID: () => true };
-      if (name === '../utils/tablePagination') return { TABLE_PAGINATION: {} };
+      if (name === '../utils/tablePagination') return {
+        TABLE_PAGINATION: {},
+        useTablePagination: () => ({ pagination: { page: 1, page_size: 10 }, tablePagination: {}, setPagination: () => {} }),
+      };
       throw Error(name);
     },
   }));
@@ -431,16 +513,31 @@ test('无令牌时进入登录页，Outlet 使用会话代际作为 key', async 
   const navigated = [];
   const app = renderPage(appCode, ({ react, jsx }) => ({
     globals: {
-      localStorage: { getItem: (key) => key === 'cp_token' ? token : null },
+      localStorage: { getItem: (key) => key === ADMIN_TOKEN_KEY ? token : null },
       window: { addEventListener() {}, removeEventListener() {} },
     },
     require(name) {
       if (name === 'react') return react;
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
+      if (name === 'antd') return { Button: 'Button', Result: 'Result', Spin: 'Spin' };
       if (name === 'react-router-dom') return {
         useLocation: () => ({ pathname: '/billing' }),
+        useNavigate: () => () => {},
         Routes: 'Routes', Route: 'Route', Navigate: 'Navigate',
       };
+      if (name === './api/session') return sessionStub;
+      if (name === './context/AdminSessionContext') return {
+        AdminSessionProvider: 'AdminSessionProvider',
+        useAdminSession: () => ({
+          token,
+          profile: null,
+          permissions: permissions.current,
+          sessionEpoch: epoch,
+          hasPermission: (req) => permissionModule.holdsPermission(permissions.current, req),
+        }),
+      };
+      if (name === './utils/adminPermissions') return permissionModule;
+      if (name === './routes/navConfig') return navConfigStub;
       if (name.startsWith('./')) return { default: () => null };
       throw Error(name);
     },
@@ -452,7 +549,7 @@ test('无令牌时进入登录页，Outlet 使用会话代际作为 key', async 
 
   const layout = renderPage(layoutCode, ({ react, jsx }) => ({
     globals: {
-      localStorage: { getItem: (key) => key === 'cp_token' ? token : key === 'cp_admin' ? JSON.stringify({ permissions: ['dashboard.read'] }) : epoch },
+      localStorage: { getItem: (key) => key === ADMIN_TOKEN_KEY ? token : key === ADMIN_PROFILE_KEY ? JSON.stringify({ permissions: ['dashboard.read'] }) : epoch },
       window: { addEventListener() {}, removeEventListener() {} },
     },
     require(name) {
@@ -470,6 +567,18 @@ test('无令牌时进入登录页，Outlet 使用会话代际作为 key', async 
       };
       if (name === '@ant-design/icons') return new Proxy({}, { get: () => 'Icon' });
       if (name === '../api/client') return { apiGet: async () => ({}), apiPost: async () => ({}), adminSession: { epoch: () => epoch, syncProfile: async () => false } };
+      if (name === '../api/session') return sessionStub;
+      if (name === '../context/AdminSessionContext') return {
+        useAdminSession: () => ({
+          token,
+          profile: { permissions: [...permissions.current] },
+          permissions: permissions.current,
+          sessionEpoch: epoch,
+          hasPermission: (req) => permissionModule.holdsPermission(permissions.current, req),
+        }),
+      };
+      if (name === '../routes/navConfig') return navConfigStub;
+      if (name === '../components/ErrorBoundary') return { ErrorBoundary: ({ children }) => children };
       if (name === '../utils/adminPermissions') return permissionModule;
       throw Error(name);
     },
@@ -510,12 +619,13 @@ test('设备编辑监听其他标签页的 storage 并关闭过期会话', async
       if (name === 'axios') return { isAxiosError: () => false };
       if (name === 'dayjs') return () => ({ isValid: () => true });
       if (name === '../api/client') return { adminSession: { epoch: () => epoch }, apiGet: () => new Promise(() => {}), apiPut: async () => ({}) };
+      if (name === '../api/session') return sessionStub;
       if (name === '../components/LoadError') return { LoadError: 'LoadError' };
       throw Error(name);
     },
   }), { deviceID: 'D1', onClose: () => { closed += 1; }, onComplete() {} });
   assert.equal(listeners.storage?.length, 1);
-  assert.equal(listeners['cp-session']?.length, 1);
+  assert.equal(listeners[ADMIN_SESSION_EVENT]?.length, 1);
   listeners.storage[0]();
   assert.equal(closed, 0);
   epoch = 'epoch-b';

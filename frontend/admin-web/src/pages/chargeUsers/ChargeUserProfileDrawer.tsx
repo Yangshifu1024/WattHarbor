@@ -3,6 +3,7 @@ import { EyeOutlined } from '@ant-design/icons';
 import { useEffect, useRef, useState } from 'react';
 import dayjs from 'dayjs';
 import { adminSession, http, type ApiEnvelope } from '../../api/client';
+import { ADMIN_SESSION_EVENT, readAdminProfile } from '../../api/session';
 import { LoadError } from '../../components/LoadError';
 import { TABLE_PAGINATION } from '../../utils/tablePagination';
 import { isChargeUserID } from '../../utils/chargeUserID';
@@ -66,10 +67,8 @@ export function ChargeUserPhone({ chargeUser }: { chargeUser: Pick<ChargeUser, '
 type ProfileState = { userID: string | null; detail: ChargeUserDetail | null; error: string; loading: boolean };
 type SelectedOrder = { orderID: number; userID: string; epoch: string | null };
 const cachedCanReadOrders = () => {
-  try {
-    const permissions = JSON.parse(localStorage.getItem('cp_admin') || 'null')?.permissions;
-    return Array.isArray(permissions) && permissions.includes('order.read');
-  } catch { return false; }
+  const permissions = readAdminProfile()?.permissions;
+  return Array.isArray(permissions) && permissions.includes('order.read');
 };
 
 export default function ChargeUserProfileDrawer({ userID, onClose }: { userID: string | null; onClose: () => void }) {
@@ -89,10 +88,10 @@ export default function ChargeUserProfileDrawer({ userID, onClose }: { userID: s
       setCanReadOrders(allowed);
       if (!allowed) setSelectedOrder(null);
     };
-    window.addEventListener('cp-session', updatePermissions);
+    window.addEventListener(ADMIN_SESSION_EVENT, updatePermissions);
     window.addEventListener('storage', updatePermissions);
     return () => {
-      window.removeEventListener('cp-session', updatePermissions);
+      window.removeEventListener(ADMIN_SESSION_EVENT, updatePermissions);
       window.removeEventListener('storage', updatePermissions);
     };
   }, []);
@@ -117,7 +116,7 @@ export default function ChargeUserProfileDrawer({ userID, onClose }: { userID: s
         closeRef.current();
       }
     };
-    window.addEventListener('cp-session', closeExpired);
+    window.addEventListener(ADMIN_SESSION_EVENT, closeExpired);
     window.addEventListener('storage', closeExpired);
     setState(previous => ({ userID, detail: previous.userID === userID ? previous.detail : null, error: '', loading: true }));
     const request = { signal: controller.signal, sessionEpoch: epoch };
@@ -135,7 +134,7 @@ export default function ChargeUserProfileDrawer({ userID, onClose }: { userID: s
       });
     return () => {
       controller.abort();
-      window.removeEventListener('cp-session', closeExpired);
+      window.removeEventListener(ADMIN_SESSION_EVENT, closeExpired);
       window.removeEventListener('storage', closeExpired);
     };
   }, [userID, reload]);

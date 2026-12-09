@@ -30,7 +30,7 @@ function loadCouponsModule({ apiGet, apiPost, apiPut, message, useStateImpl, use
       useForm: () => [formRef.current],
       useWatch: (name) => formRef.store[name],
     }),
-    Input: Object.assign('Input', {}),
+    Input: Object.assign('Input', { Search: 'Search' }),
     InputNumber: 'InputNumber',
     Select: 'Select',
     DatePicker: 'DatePicker',
@@ -46,6 +46,7 @@ function loadCouponsModule({ apiGet, apiPost, apiPut, message, useStateImpl, use
   vm.runInNewContext(compiled, {
     module,
     exports: module.exports,
+    AbortController,
     require(name) {
       if (name === 'react') return react;
       if (name === 'antd') return components;
@@ -53,11 +54,37 @@ function loadCouponsModule({ apiGet, apiPost, apiPut, message, useStateImpl, use
       if (name === 'dayjs') return dayjs;
       if (name === 'react/jsx-runtime') return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'Fragment' };
       if (name === '../api/client') return { apiGet, apiPost, apiPut };
+      if (name === '../api/marketing') return {
+        listCoupons: (q) => apiGet('/api/v1/admin/coupons', q),
+        createCoupon: (body) => apiPost('/api/v1/admin/coupons', body),
+        updateCoupon: (id, body) => apiPut(`/api/v1/admin/coupons/${id}`, body),
+        grantCoupon: (id, body) => apiPost(`/api/v1/admin/coupons/${id}/grants`, body),
+        getCouponStats: (id) => apiGet(`/api/v1/admin/coupons/${id}/stats`),
+        listCouponActivities: (q) => apiGet('/api/v1/admin/coupon-activities', q),
+        createCouponActivity: (body) => apiPost('/api/v1/admin/coupon-activities', body),
+        updateCouponActivity: (id, body) => apiPut(`/api/v1/admin/coupon-activities/${id}`, body),
+      };
       if (name === '../api/errorMessage') return {
+        isAbortError: () => false,
+        isFormValidationError: (cause) => Boolean(cause && typeof cause === 'object' && 'errorFields' in cause),
+        errorText: (cause, fallback) => (cause instanceof Error && cause.message ? cause.message : fallback),
         isClientError: (cause) => {
           const status = cause?.response?.status;
           return typeof status === 'number' && status >= 400 && status < 500;
         },
+      };
+      if (name === '../context/AdminSessionContext') return {
+        useAdminSession: () => ({
+          token: 't',
+          profile: null,
+          permissions: new Set(['coupon.read', 'coupon.activity.read']),
+          sessionEpoch: null,
+          hasPermission: (required) => {
+            const codes = typeof required === 'string' ? [required] : required;
+            const granted = new Set(['coupon.read', 'coupon.activity.read']);
+            return codes.some((code) => granted.has(code));
+          },
+        }),
       };
       if (name === '../utils/adminPermissions') return {
         readAdminPermissions: () => new Set(['coupon.read', 'coupon.activity.read']),
@@ -67,7 +94,7 @@ function loadCouponsModule({ apiGet, apiPost, apiPut, message, useStateImpl, use
         },
       };
       if (name === '../components/LoadError') return { LoadError: 'LoadError' };
-      if (name === '../utils/tablePagination') return { TABLE_PAGINATION: {}, useTablePagination: () => ({ pagination: { page: 1, page_size: 10 }, tablePagination: {} }) };
+      if (name === '../utils/tablePagination') return { TABLE_PAGINATION: {}, useTablePagination: () => ({ pagination: { page: 1, page_size: 10 }, tablePagination: {}, setPagination: () => {} }) };
       if (name === '../utils/chargeUserID') return { isChargeUserID: () => true };
       throw Error(`unexpected import: ${name}`);
     },

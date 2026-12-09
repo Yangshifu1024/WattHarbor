@@ -3,7 +3,7 @@ import axios from 'axios';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { adminSession, apiGet, apiPost } from '../api/client';
-import type { SessionProfile } from '../api/session';
+import { ADMIN_SESSION_EVENT, type SessionProfile } from '../api/session';
 import { LoadError } from '../components/LoadError';
 
 type Enrollment = { enrollment_id: string; secret: string; otpauth_uri: string; expires_in: number };
@@ -78,11 +78,11 @@ export default function SecurityPage() {
         setLoadError('登录账号已变化，请重新打开账号安全页面');
       }
     };
-    window.addEventListener('cp-session', invalidate);
+    window.addEventListener(ADMIN_SESSION_EVENT, invalidate);
     window.addEventListener('storage', invalidate);
     return () => {
       generation.current++;
-      window.removeEventListener('cp-session', invalidate);
+      window.removeEventListener(ADMIN_SESSION_EVENT, invalidate);
       window.removeEventListener('storage', invalidate);
     };
   }, []);

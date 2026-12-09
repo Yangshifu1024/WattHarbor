@@ -3,10 +3,20 @@ package alert
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"time"
 
 	"wattharbor/internal/domain/identity/scope"
+	"wattharbor/internal/kit/paging"
 )
+
+// AdminListRequest 描述后台告警分页筛选条件。
+type AdminListRequest struct {
+	Page     paging.Page
+	Status   string
+	Severity string
+	DeviceID string
+}
 
 // AlertEntity 为后台告警列表行；CreatedAt 为 UTC。
 type AlertEntity struct {
@@ -25,21 +35,41 @@ type AckTargetEntity struct {
 	CreatedMonth time.Time
 }
 
-// ListAdmin 按数据范围列出告警（编号倒序）；受限范围通过 device_meta 关联过滤，无数据返回空切片。
-func ListAdmin(ctx context.Context, db *sql.DB, ds scope.DataScope) ([]AlertEntity, error) {
-	query := "SELECT a.id, a.device_id, CAST(a.severity AS CHAR) AS severity, a.metric, CAST(a.status AS CHAR) AS status, a.created_at FROM alert_event a"
+// ListAdmin 按数据范围与筛选条件分页列出告警（编号倒序）；受限范围通过 device_meta 关联过滤，无数据返回空切片。
+func ListAdmin(ctx context.Context, db *sql.DB, ds scope.DataScope, req AdminListRequest) ([]AlertEntity, int64, error) {
+	fromWhere := " FROM alert_event a"
 	var args []any
 	if !ds.Unrestricted {
-		query += " JOIN device_meta d ON d.live_device_id = a.device_id WHERE TRUE"
+		fromWhere += " JOIN device_meta d ON d.live_device_id = a.device_id WHERE TRUE"
 		scFrag, scArgs := ds.RestrictDevices("d")
-		query += scFrag
+		fromWhere += scFrag
 		args = append(args, scArgs...)
+	} else {
+		fromWhere += " WHERE TRUE"
 	}
-	query += " ORDER BY a.id DESC"
+	if req.Status != "" {
+		fromWhere += " AND a.status = ?"
+		args = append(args, req.Status)
+	}
+	if req.Severity != "" {
+		fromWhere += " AND a.severity = ?"
+		args = append(args, req.Severity)
+	}
+	if req.DeviceID != "" {
+		fromWhere += " AND a.device_id LIKE ? ESCAPE '!'"
+		args = append(args, paging.LikePattern(req.DeviceID))
+	}
 
-	rows, err := db.QueryContext(ctx, query, args...)
+	var total int64
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+fromWhere, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	query := "SELECT a.id, a.device_id, CAST(a.severity AS CHAR) AS severity, a.metric, CAST(a.status AS CHAR) AS status, a.created_at" +
+		fromWhere + " ORDER BY a.id DESC LIMIT ? OFFSET ?"
+	rows, err := db.QueryContext(ctx, query, append(slices.Clone(args), req.Page.Size, req.Page.Offset())...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -47,15 +77,15 @@ func ListAdmin(ctx context.Context, db *sql.DB, ds scope.DataScope) ([]AlertEnti
 	for rows.Next() {
 		var it AlertEntity
 		if err := rows.Scan(&it.ID, &it.DeviceID, &it.Severity, &it.Metric, &it.Status, &it.CreatedAt); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		it.CreatedAt = it.CreatedAt.UTC()
 		items = append(items, it)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return items, nil
+	return items, total, nil
 }
 
 // LockForAck 在调用方事务内以 FOR UPDATE 锁定告警行；不存在时返回 sql.ErrNoRows。

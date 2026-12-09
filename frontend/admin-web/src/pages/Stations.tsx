@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { App, Table, Space, Button, Modal, Form, Input, InputNumber, Select, Tag, Typography } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { apiGet, apiPost } from '../api/client';
+import { errorText, isFormValidationError } from '../api/errorMessage';
 import { LoadError } from '../components/LoadError';
 import { stationStatuses, type StationRecord as Station } from './stations/StationWorkspace';
 import StationDetailsDrawer from './stations/StationDetailsDrawer';
@@ -62,7 +63,7 @@ export default function StationsPage() {
     const current = ++generation.current;
     setLoading(true); setError(''); setPermissions([]);
     try { const result = await apiGet<{items:Station[];permissions:string[];total:number}>('/api/v1/admin/stations',query); if(current === generation.current){setData(result.items);setPermissions(result.permissions);setTotal(result.total);} }
-    catch(e:any) { if(current === generation.current){setData([]);setTotal(0);setError(e?.response?.data?.message || e.message || '站点读取失败');} }
+    catch(e: unknown) { if(current === generation.current){setData([]);setTotal(0);setError(errorText(e, '站点读取失败'));} }
     finally { if(current === generation.current)setLoading(false); }
   };
   useEffect(() => { load(); return () => { generation.current++; }; }, [query]);
@@ -79,7 +80,7 @@ export default function StationsPage() {
       await apiPost('/api/v1/admin/stations',values);
       message.success('已创建'); setOpen(false);
       setQuery({...query,page:1});
-    } catch(e:any) { if(!e?.errorFields)message.error(e?.response?.data?.message || e.message || '保存失败'); }
+    } catch(e: unknown) { if(!isFormValidationError(e))message.error(errorText(e, '保存失败')); }
     finally {setSaving(false);}
   };
 

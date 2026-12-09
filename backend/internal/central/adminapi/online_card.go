@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -46,12 +47,40 @@ func (s *Service) handleOnlineCardsList(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	items, err := card.ListAdmin(r.Context(), s.db)
+	page, filters, badMsg := parseStrictListQuery(r.Request.URL.RawQuery, 20, "card_no", "user_id", "status")
+	if badMsg != "" {
+		return httpx.Invalid(r, badMsg)
+	}
+	status := filters["status"]
+	if status != "" && status != "active" && status != "lost" && status != "disabled" && status != "unbound" {
+		return httpx.Invalid(r, "在线卡状态无效")
+	}
+	cardNo := strings.TrimSpace(filters["card_no"])
+	if utf8.RuneCountInString(cardNo) > 64 {
+		return httpx.Invalid(r, "卡号过长")
+	}
+	var userID *uint64
+	if rawUser := strings.TrimSpace(filters["user_id"]); rawUser != "" {
+		parsed, pErr := strconv.ParseUint(rawUser, 10, 64)
+		if pErr != nil || parsed == 0 {
+			return httpx.Invalid(r, "用户编号必须为正整数")
+		}
+		userID = &parsed
+	}
+	items, total, err := card.ListAdmin(r.Context(), s.db, card.AdminListRequest{
+		Page:   page,
+		CardNo: cardNo,
+		UserID: userID,
+		Status: status,
+	})
 	if err != nil {
 		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 	return httpx.OK(r, map[string]any{
 		"items":       items,
+		"total":       total,
+		"page":        page.Number,
+		"page_size":   page.Size,
 		"permissions": profile.Permissions,
 	})
 }

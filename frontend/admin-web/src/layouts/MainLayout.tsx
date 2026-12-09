@@ -8,9 +8,12 @@ import {
   FundOutlined, DownloadOutlined, ShopOutlined, WarningOutlined, CustomerServiceOutlined,
   UserSwitchOutlined, SafetyOutlined, AuditOutlined, MonitorOutlined,
 } from '@ant-design/icons';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { apiGet, apiPost, adminSession } from '../api/client';
-import type { SessionProfile } from '../api/session';
+import { type SessionProfile } from '../api/session';
+import { useAdminSession } from '../context/AdminSessionContext';
+import { DASHBOARD_NAV, NAV_LINKS, NAV_SECTIONS, resolveDefaultPath } from '../routes/navConfig';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import { holdsPermission } from '../utils/adminPermissions';
 
 const { Header, Content } = Layout;
@@ -19,66 +22,65 @@ const { Text } = Typography;
 type NavLink = { key: string; icon?: ReactNode; label: string; permission: string | readonly string[] };
 type NavSection = { key: string; icon: ReactNode; label: string; children: NavLink[] };
 
-const dashboard: NavLink = { key: '/', icon: <DashboardOutlined />, label: '仪表盘', permission: 'dashboard.read' };
-const sections: NavSection[] = [
-  { key: 'charge', icon: <ThunderboltOutlined />, label: '充电运营', children: [
-    { key: '/orders', icon: <ShoppingCartOutlined />, label: '充电订单', permission: 'order.read' },
-    { key: '/payment-orders', icon: <PayCircleOutlined />, label: '支付订单', permission: 'order.read' },
-    { key: '/stations', icon: <EnvironmentOutlined />, label: '站点', permission: 'station.read' },
-    { key: '/devices', icon: <ToolOutlined />, label: '设备', permission: 'device.read' },
-    { key: '/templates', icon: <LayoutOutlined />, label: '模板', permission: 'pricing.read' },
-  ] },
-  { key: 'users', icon: <GiftOutlined />, label: '用户运营', children: [
-    { key: '/users', icon: <TeamOutlined />, label: '充电用户', permission: 'user.read' },
-    { key: '/online-cards', icon: <CreditCardOutlined />, label: '在线卡', permission: 'user.read' },
-    // 优惠券与活动规则是两项权限。持有任一项即可进入，页面再按页签请求。
-    { key: '/coupons', icon: <TagOutlined />, label: '优惠券', permission: ['coupon.read', 'coupon.activity.read'] },
-    { key: '/announcements', icon: <NotificationOutlined />, label: '公告', permission: 'announcement.read' },
-  ] },
-  { key: 'finance', icon: <AccountBookOutlined />, label: '财务管理', children: [
-    // 钱包风控、退款队列和财务只读分属不同权限，入口按并集显示。
-    { key: '/billing', icon: <FundOutlined />, label: '财务', permission: ['finance.read', 'finance.wallet_risk.review', 'finance.refund.read'] },
-    { key: '/exports', icon: <DownloadOutlined />, label: '数据导出', permission: 'finance.read' },
-  ] },
-  { key: 'device-ops', icon: <AlertOutlined />, label: '设备运维', children: [
-    { key: '/vendors', icon: <ShopOutlined />, label: '厂商', permission: 'vendor.read' },
-    { key: '/alerts', icon: <WarningOutlined />, label: '告警', permission: 'alert.read' },
-    { key: '/casework', icon: <CustomerServiceOutlined />, label: '反馈报修', permission: ['feedback.read', 'fault.read'] },
-  ] },
-  { key: 'system', icon: <SettingOutlined />, label: '系统管理', children: [
-    { key: '/admin-users', icon: <UserSwitchOutlined />, label: '管理员', permission: 'admin_user.read' },
-    { key: '/roles', icon: <SafetyOutlined />, label: '角色权限', permission: 'admin_user.read' },
-    { key: '/audit-logs', icon: <AuditOutlined />, label: '审计日志', permission: 'audit.read' },
-    { key: '/diagnostics', icon: <MonitorOutlined />, label: '运行诊断', permission: 'audit.read' },
-  ] },
-];
-const links = [dashboard, ...sections.flatMap(section => section.children)];
+const sectionIcons: Record<string, ReactNode> = {
+  charge: <ThunderboltOutlined />,
+  users: <GiftOutlined />,
+  finance: <AccountBookOutlined />,
+  'device-ops': <AlertOutlined />,
+  system: <SettingOutlined />,
+};
+
+const linkIcons: Record<string, ReactNode> = {
+  '/': <DashboardOutlined />,
+  '/orders': <ShoppingCartOutlined />,
+  '/payment-orders': <PayCircleOutlined />,
+  '/stations': <EnvironmentOutlined />,
+  '/devices': <ToolOutlined />,
+  '/templates': <LayoutOutlined />,
+  '/users': <TeamOutlined />,
+  '/online-cards': <CreditCardOutlined />,
+  '/coupons': <TagOutlined />,
+  '/announcements': <NotificationOutlined />,
+  '/billing': <FundOutlined />,
+  '/exports': <DownloadOutlined />,
+  '/vendors': <ShopOutlined />,
+  '/alerts': <WarningOutlined />,
+  '/casework': <CustomerServiceOutlined />,
+  '/admin-users': <UserSwitchOutlined />,
+  '/roles': <SafetyOutlined />,
+  '/audit-logs': <AuditOutlined />,
+  '/diagnostics': <MonitorOutlined />,
+};
+
+const dashboard: NavLink = { ...DASHBOARD_NAV, icon: linkIcons[DASHBOARD_NAV.key] };
+const sections: NavSection[] = NAV_SECTIONS.map((section) => ({
+  key: section.key,
+  icon: sectionIcons[section.key],
+  label: section.label,
+  children: section.children.map((link) => ({ ...link, icon: linkIcons[link.key] })),
+}));
+const links: NavLink[] = NAV_LINKS.map((link) => ({ ...link, icon: linkIcons[link.key] }));
 
 export default function MainLayout() {
-  const [, sessionChanged] = useState(0);
-  useEffect(() => { const update = () => sessionChanged(v => v + 1); window.addEventListener('cp-session', update); window.addEventListener('storage', update); return () => { window.removeEventListener('cp-session', update); window.removeEventListener('storage', update); }; }, []);
+  const { token, profile: adminInfo, permissions } = useAdminSession();
   const sessionEpoch = adminSession.epoch();
   useEffect(() => {
     // 进入会话时同步身份；登录和续期响应已经包含最新权限，无需按窗口焦点重复查询。
     void adminSession.syncProfile(() => apiGet<SessionProfile>('/api/v1/admin/auth/me')).catch(() => undefined);
   }, [sessionEpoch]);
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname } = location;
   useEffect(() => {
-    // 其他标签页清掉令牌后，storage 会更新 sessionEpoch，此处立即离开后台。
-    if (!localStorage.getItem('cp_token')) navigate('/login', { replace: true });
-  }, [sessionEpoch, navigate]);
+    // 其他标签页或拦截器清掉令牌后，storage/会话事件会更新 token，此处立即离开后台并保留来源路径。
+    if (!token) navigate('/login', { state: { from: location }, replace: true });
+  }, [token, sessionEpoch, navigate, location]);
 
   const onLogout = async () => {
     const epoch = adminSession.epoch();
     await apiPost('/api/v1/admin/auth/logout').catch(() => undefined);
     if (await adminSession.clear(epoch)) navigate('/login', { replace: true });
   };
-
-  const adminInfo = (() => {
-    try { return JSON.parse(localStorage.getItem('cp_admin') || 'null'); } catch { return null; }
-  })();
-  const permissions = new Set<string>(Array.isArray(adminInfo?.permissions) ? adminInfo.permissions : []);
   const allowed = (required: string | readonly string[]) => holdsPermission(permissions, required);
   const visibleSections = sections.map(section => ({ ...section, children: section.children.filter(link => allowed(link.permission)) }))
     .filter(section => section.children.length > 0);
@@ -173,7 +175,12 @@ export default function MainLayout() {
       </Header>
       <Content>
         {/* 会话代际变化表示其他标签页已登出或换号，更换 key 卸掉上一账号挂载的页面数据。 */}
-        <Outlet key={sessionEpoch ?? 'anon'} />
+        <ErrorBoundary
+          resetKey={`${sessionEpoch ?? 'anon'}:${pathname}`}
+          onHome={() => navigate(resolveDefaultPath(permissions), { replace: true })}
+        >
+          <Outlet key={sessionEpoch ?? 'anon'} />
+        </ErrorBoundary>
       </Content>
     </Layout>
   );

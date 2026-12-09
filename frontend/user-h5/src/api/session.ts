@@ -15,9 +15,9 @@ export class ApiError extends Error {
 
 export type HttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
 
-const TOKEN_KEY = 'cp_token';
-const REFRESH_TOKEN_KEY = 'cp_refresh_token';
-const USER_KEY = 'cp_user';
+const TOKEN_KEY = 'wh_user_token';
+const REFRESH_TOKEN_KEY = 'wh_user_refresh_token';
+const USER_KEY = 'wh_user_profile';
 
 export interface SessionSnapshot {
   token: string;

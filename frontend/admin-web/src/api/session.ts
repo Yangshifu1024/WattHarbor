@@ -1,3 +1,9 @@
+export const ADMIN_TOKEN_KEY = 'wh_admin_token';
+export const ADMIN_REFRESH_KEY = 'wh_admin_refresh';
+export const ADMIN_PROFILE_KEY = 'wh_admin_profile';
+export const ADMIN_SESSION_EPOCH_KEY = 'wh_admin_session_epoch';
+export const ADMIN_SESSION_EVENT = 'wh-admin-session';
+
 export interface SessionProfile {
   username?: string;
   display_name?: string | null;
@@ -16,6 +22,36 @@ export class SessionExpired extends Error {}
 type StoragePort = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 type LockPort = <T>(action: () => Promise<T>) => Promise<T>;
 type RefreshRequest = (refresh: string) => Promise<SessionTokens>;
+
+/** 读取当前浏览器管理端访问令牌；存储不可用或为空时返回 null。 */
+export function readAdminToken(): string | null {
+  try {
+    return localStorage.getItem(ADMIN_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** 读取当前浏览器管理端会话身份快照；缺失或格式无效时返回 null。 */
+export function readAdminProfile(): SessionProfile | null {
+  try {
+    const raw = localStorage.getItem(ADMIN_PROFILE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as SessionProfile) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 读取当前浏览器管理端会话代际标识。 */
+export function readAdminSessionEpoch(): string | null {
+  try {
+    return localStorage.getItem(ADMIN_SESSION_EPOCH_KEY);
+  } catch {
+    return null;
+  }
+}
 
 // exp 仅用于提前续期；令牌有效性和会话授权仍由服务端校验。
 function tokenExpiresAt(token: string): number | null {
@@ -36,10 +72,10 @@ export function createSessionManager(
   changed: () => void,
   newEpoch: () => string,
 ) {
-  const epoch = () => storage.getItem('cp_session_epoch');
+  const epoch = () => storage.getItem(ADMIN_SESSION_EPOCH_KEY);
   const accountId = () => {
     try {
-      return JSON.parse(storage.getItem('cp_admin') || 'null')?.admin_user_id as number | undefined;
+      return JSON.parse(storage.getItem(ADMIN_PROFILE_KEY) || 'null')?.admin_user_id as number | undefined;
     } catch {
       return undefined;
     }
@@ -48,10 +84,10 @@ export function createSessionManager(
     | { epoch: string | null; token: string; accountId: number; promise: Promise<boolean> }
     | undefined;
   const write = (data: SessionTokens, username?: string) => {
-    storage.setItem('cp_token', data.token);
-    storage.setItem('cp_refresh', data.refresh_token);
+    storage.setItem(ADMIN_TOKEN_KEY, data.token);
+    storage.setItem(ADMIN_REFRESH_KEY, data.refresh_token);
     storage.setItem(
-      'cp_admin',
+      ADMIN_PROFILE_KEY,
       JSON.stringify({
         username: data.username || username,
         display_name: data.display_name,
@@ -65,7 +101,7 @@ export function createSessionManager(
     changed();
   };
   const rotate = async (expected: string | null, request: RefreshRequest) => {
-    const refresh = storage.getItem('cp_refresh');
+    const refresh = storage.getItem(ADMIN_REFRESH_KEY);
     if (!expected || !refresh) throw new SessionExpired('登录已过期，请重新登录');
     const result = await request(refresh);
     if (epoch() !== expected) throw new SessionChanged('登录账号已变化，请重新打开页面');
@@ -76,7 +112,7 @@ export function createSessionManager(
     epoch,
     syncProfile: (request: () => Promise<SessionProfile>): Promise<boolean> => {
       const expected = epoch(),
-        token = storage.getItem('cp_token'),
+        token = storage.getItem(ADMIN_TOKEN_KEY),
         id = accountId();
       if (!token || !Number.isSafeInteger(id) || !id || id < 0) return Promise.resolve(false);
       if (
@@ -90,7 +126,7 @@ export function createSessionManager(
         .then(request)
         .then((profile) =>
           lock(async () => {
-            if (epoch() !== expected || storage.getItem('cp_token') !== token || accountId() !== id)
+            if (epoch() !== expected || storage.getItem(ADMIN_TOKEN_KEY) !== token || accountId() !== id)
               return false;
             if (
               !profile ||
@@ -118,8 +154,8 @@ export function createSessionManager(
               admin_user_id: profile.admin_user_id,
               permissions: profile.permissions,
             });
-            if (storage.getItem('cp_admin') !== value) {
-              storage.setItem('cp_admin', value);
+            if (storage.getItem(ADMIN_PROFILE_KEY) !== value) {
+              storage.setItem(ADMIN_PROFILE_KEY, value);
               changed();
             }
             return true;
@@ -133,13 +169,13 @@ export function createSessionManager(
     },
     login: (data: SessionTokens, username: string) =>
       lock(async () => {
-        storage.setItem('cp_session_epoch', newEpoch());
+        storage.setItem(ADMIN_SESSION_EPOCH_KEY, newEpoch());
         write(data, username);
       }),
     clear: (expected: string | null) =>
       lock(async () => {
         if (epoch() !== expected) return false;
-        for (const key of ['cp_token', 'cp_refresh', 'cp_admin', 'cp_session_epoch'])
+        for (const key of [ADMIN_TOKEN_KEY, ADMIN_REFRESH_KEY, ADMIN_PROFILE_KEY, ADMIN_SESSION_EPOCH_KEY])
           storage.removeItem(key);
         changed();
         return true;
@@ -147,7 +183,7 @@ export function createSessionManager(
     ensureFresh: (expected: string | null, request: RefreshRequest) =>
       lock(async () => {
         if (epoch() !== expected) throw new SessionChanged('登录账号已变化，请重新打开页面');
-        const current = storage.getItem('cp_token');
+        const current = storage.getItem(ADMIN_TOKEN_KEY);
         if (!current) return '';
         const expiresAt = tokenExpiresAt(current);
         // 锁内复核到期时间，使并发请求复用已续期的令牌；30 秒余量覆盖请求传输时间。
@@ -157,7 +193,7 @@ export function createSessionManager(
     refresh: (failedToken: string, expected: string | null, request: RefreshRequest) =>
       lock(async () => {
         if (epoch() !== expected) throw new SessionChanged('登录账号已变化，请重新打开页面');
-        const current = storage.getItem('cp_token');
+        const current = storage.getItem(ADMIN_TOKEN_KEY);
         if (current && current !== failedToken) return current;
         return rotate(expected, request);
       }),

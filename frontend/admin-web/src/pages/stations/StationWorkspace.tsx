@@ -82,8 +82,10 @@ export default function StationWorkspace({ station, permissions, revision = 0, i
       if (!valid()) return;
       const updated = response.data.data || { ...detail, ...values };
       setDetail(updated); setEditing(false); message.success('已保存'); onSaved(updated);
-    } catch (cause: any) {
-      if (valid() && !cause?.errorFields) setSaveError(cause instanceof Error ? cause.message : '保存失败');
+    } catch (cause: unknown) {
+      if (valid() && !(cause && typeof cause === 'object' && 'errorFields' in cause)) {
+        setSaveError(cause instanceof Error ? cause.message : '保存失败');
+      }
     } finally { if (valid()) setSaving(false); }
   };
 

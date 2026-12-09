@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { build } from 'vite';
+import { ADMIN_SESSION_EPOCH_KEY } from '../src/api/session.ts';
 
 // 执行真实组件的事件处理器；轻量 hook/JSX 宿主只保存状态、依赖与卸载清理，不模拟退款业务。
 // 这覆盖组件逻辑，不替代浏览器布局、键盘或真实支付验收。
@@ -33,6 +34,7 @@ function harness(storage, requests, props) {
       if (name === 'axios') return { isAxiosError: value => !!value?.response };
       if (name === 'react/jsx-runtime') return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'Fragment' };
       if (name === '../api/client') return { apiPost: (path, body) => new Promise((resolve, reject) => requests.push({ path, body, resolve, reject })) };
+      if (name === '../api/session') return { ADMIN_SESSION_EPOCH_KEY };
       throw Error(name);
     },
   });
@@ -51,7 +53,7 @@ function harness(storage, requests, props) {
   };
 }
 function setup() {
-  const saved = new Map([['cp_session_epoch', 'session-a']]), requests = []; let created = 0;
+  const saved = new Map([[ADMIN_SESSION_EPOCH_KEY, 'session-a']]), requests = []; let created = 0;
   const storage = { getItem: key => saved.get(key) ?? null, setItem: (key, v) => saved.set(key, v), removeItem: key => saved.delete(key) };
   const component = actorId => harness(storage, requests, { orderId: 123, orderNo: 'C-123', actorId, onCreated: () => created++ });
   return { saved, requests, component, get created() { return created; } };
@@ -69,7 +71,7 @@ test('两管理员各自恢复草稿，网络失败重试复用金额、理由�
 for (const result of ['success', '400', '409', '422', 'network']) {
   test(`会话切换后旧 ${result} 响应不删草稿、不回写状态、不通知创建`, async () => {
     const f = setup(), a = f.component('a'); a.prepare(); const p = a.submit(), before = a.writes;
-    f.saved.set('cp_session_epoch', 'session-b');
+    f.saved.set(ADMIN_SESSION_EPOCH_KEY, 'session-b');
     const r = f.requests[0];
     if (result === 'success') r.resolve({ refund_no: 'R-1', request_id: r.body.request_id, created: true });
     else r.reject(result === 'network' ? Error('网络中断') : { response: { status: Number(result) } });

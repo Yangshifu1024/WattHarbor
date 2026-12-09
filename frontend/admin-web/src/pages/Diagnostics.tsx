@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Space, Table, Tag } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { apiGet } from '../api/client';
+import { isAbortError } from '../api/errorMessage';
 import { LoadError } from '../components/LoadError';
 
 interface Scanner {
@@ -43,26 +44,33 @@ export default function DiagnosticsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const generation = useRef(0);
-  // 刷新连点时只保留最后一次诊断结果，避免较慢的旧响应覆盖新数据。
+  const controllerRef = useRef<AbortController | null>(null);
+  // 刷新连点时取消过期请求并只保留最后一次诊断结果，避免较慢的旧响应覆盖新数据。
   const load = useCallback(async () => {
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
     const current = ++generation.current;
     setLoading(true);
     setError('');
     try {
-      const next = await apiGet<Diagnostics>('/api/v1/admin/diagnostics');
-      if (current !== generation.current) return;
+      const next = await apiGet<Diagnostics>('/api/v1/admin/diagnostics', undefined, controller.signal);
+      if (current !== generation.current || controller.signal.aborted) return;
       setData(next);
     } catch (err) {
-      if (current !== generation.current) return;
+      if (isAbortError(err) || controller.signal.aborted || current !== generation.current) return;
       setData(undefined);
       setError(err instanceof Error ? err.message : '诊断读取失败');
     } finally {
-      if (current === generation.current) setLoading(false);
+      if (current === generation.current && !controller.signal.aborted) setLoading(false);
     }
   }, []);
   useEffect(() => {
     void load();
-    return () => { generation.current += 1; };
+    return () => {
+      generation.current += 1;
+      controllerRef.current?.abort();
+    };
   }, [load]);
 
   const scanners = Object.entries(data?.scanners ?? {}).sort(([a], [b]) => a.localeCompare(b))

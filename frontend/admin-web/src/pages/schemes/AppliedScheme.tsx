@@ -84,8 +84,8 @@ export default function AppliedScheme({
       setEffective(data);
       setTemplates(list.items.filter((t) => t.status === 'active'));
       setPermissions(list.permissions);
-    } catch (e: any) {
-      if (current === epoch.current) setError(e.message);
+    } catch (e: unknown) {
+      if (current === epoch.current) setError(e instanceof Error ? e.message : '充电方案读取失败');
     }
   };
   useEffect(() => {
@@ -121,9 +121,9 @@ export default function AppliedScheme({
         const items = Array.isArray(devs?.items) ? devs.items : [];
         setDevices(items);
         setDeviceTotal(typeof devs?.total === 'number' ? devs.total : items.length);
-      } catch (e: any) {
+      } catch (e: unknown) {
         if (current !== deviceEpoch.current) return;
-        setDevicesError(e?.message || '设备列表读取失败');
+        setDevicesError(e instanceof Error ? e.message : '设备列表读取失败');
       } finally {
         if (current === deviceEpoch.current) setDevicesLoading(false);
       }
@@ -157,8 +157,8 @@ export default function AppliedScheme({
       setEditing(undefined);
       message.success('完整方案已应用，新订单使用此副本');
       await load();
-    } catch (e: any) {
-      setError(e.message);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : '方案应用失败');
       throw e;
     } finally {
       setBusy(false);
@@ -275,8 +275,8 @@ export default function AppliedScheme({
                           { device_id: deviceId, expected_version: effective.version },
                         );
                         await load();
-                      } catch (e: any) {
-                        setError(e.message);
+                      } catch (e: unknown) {
+                        setError(e instanceof Error ? e.message : '恢复继承失败');
                       } finally {
                         setBusy(false);
                       }
