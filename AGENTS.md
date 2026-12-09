@@ -22,7 +22,8 @@
 - 后端目录分层为 `cmd`（入口）、`internal/{central,gateway}`（进程组合根与接口面）、`internal/domain`（业务模块）、`internal/integration`（外部适配器）、`internal/platform`（基础设施）、`internal/kit`（纯工具）、`internal/protocol`、`internal/simulator` 与 `internal/devtools`；依赖方向与接口层直连数据库的存量预算由 [架构守卫](backend/internal/archtest/arch_test.go) 断言，预算只降不升。（检查：check）
 - 领域规则与契约保持纯计算，I/O、框架调用和表映射由适配层负责。处理器负责鉴权、绑定、调用用例及响应映射。表访问和业务写入由所属用例负责，SQL 和列映射集中在所属仓储或持久化模型。新增跨用例依赖需记录理由、数据归属和事务边界，由评审核对依赖方向及循环；架构和归属由评审核对。（本条无对应检查）
 - 充电的启动、停止和结束用例保持独立，共用计量转换和纯领域规则。用例定义所需的窄接口，由入口注入实现。服务间调用使用专用客户端，保留内部令牌校验。业务用例和前端不得持有服务令牌，后台任务经所属用例及既有内部接口执行业务操作。（本条无对应检查）
-- 跨模块请求 DTO 用 `Request` 后缀，响应 DTO 用 `Reply` 后缀。变更接口时同步核对注册、调用方、鉴权、错误映射、JSON 字段、类型、单位和空值语义，并更新对应契约测试与受影响的文档。新增环境变量须核对加载、消费、Compose 注入及模板。（本条无对应检查）
+- 数据结构命名：请求与入参用 `Request` 后缀，响应与出参（含列表元素、视图）用 `Reply` 后缀，业务实体与表映射模型用 `Entity` 后缀，如 `LoginRequest`、`LoginReply`、`UserEntity`，未导出类型同理；禁用 `Input`、`Params`、`Result`、`Response`、`View`、`DTO`、`Row`、`Record` 等替代后缀，由 [架构守卫](backend/internal/archtest/arch_test.go) 断言。只改类型名，JSON 字段保持不变。（检查：check）
+- 变更接口时同步核对注册、调用方、鉴权、错误映射、JSON 字段、类型、单位和空值语义，并更新对应契约测试与受影响的文档。新增环境变量须核对加载、消费、Compose 注入及模板。（本条无对应检查）
 - 新增和修改的代码使用简练准确的中文注释，不逐行复述语法；说明字段来源、单位、范围与空值语义，以及函数契约、错误和副作用。涉及事务、锁顺序、幂等、取消、资源生命周期与反直觉业务决策时，在代码附近说明约束和依据，并与 SQL `COMMENT` 及 DTO 保持一致。（本条无对应检查）
 - Go 工具链以 `backend/go.mod` 为准，Gateway TCP 网关使用 `gnet/v2`。前端用 `npm ci` 与已提交的锁文件，保留小程序的 `.npmrc`。新增 Taro 页面只登记 `frontend/miniprogram/src/app.config.ts`，修改后重启 `user-h5` 以重建路由表。（本条无对应检查）
 

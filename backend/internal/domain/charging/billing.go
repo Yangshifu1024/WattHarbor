@@ -24,7 +24,7 @@ const (
 	billingRetryMsg   = "计费依赖暂不可用，等待重试"
 )
 
-type frozenResultPayload struct {
+type frozenResultEntity struct {
 	CalculationNo string  `json:"calculation_no"`
 	Source        *Source `json:"source"`
 	pricing.Fee
@@ -240,7 +240,7 @@ func freezeBillingCalculation(ctx context.Context, tx *sql.Tx, src *Source, rule
 	}
 
 	calcNo := CalculationNumber(src.OrderNo, id)
-	payload := frozenResultPayload{
+	payload := frozenResultEntity{
 		CalculationNo: calcNo,
 		Source:        src,
 		Fee:           fee,
@@ -417,7 +417,7 @@ func applyFeeDelivery(ctx context.Context, db *sql.DB, orderID uint64) (bool, er
 		return false, nil
 	}
 
-	var frozen frozenResultPayload
+	var frozen frozenResultEntity
 	if err := json.Unmarshal(payloadRaw, &frozen); err != nil {
 		return false, err
 	}

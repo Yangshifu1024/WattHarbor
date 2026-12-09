@@ -62,7 +62,7 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	return simdc589.Run(ctx, *gateway, *once, simdc589.Args{
+	return simdc589.Run(ctx, *gateway, *once, simdc589.Options{
 		BoardID:               *boardID,
 		HardwareVersion:       *hardware,
 		SoftwareID:            *softwareID,

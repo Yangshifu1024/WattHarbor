@@ -56,8 +56,8 @@ type PrepayRequest struct {
 	ExpiresAt time.Time
 }
 
-// PrepayParams 保持与小程序前端及历史预付表兼容的小驼峰 + prepay_id 混合 JSON 字段名。
-type PrepayParams struct {
+// PrepayReply 保持与小程序前端及历史预付表兼容的小驼峰 + prepay_id 混合 JSON 字段名。
+type PrepayReply struct {
 	Provider  string `json:"provider"`
 	PrepayID  string `json:"prepay_id"`
 	AppID     string `json:"appId"`
@@ -119,17 +119,17 @@ func (p *Provider) IsWechatDirect() bool {
 }
 
 // Prepay 发起渠道预支付并生成小程序调起参数。
-func (p *Provider) Prepay(ctx context.Context, req PrepayRequest) (PrepayParams, error) {
+func (p *Provider) Prepay(ctx context.Context, req PrepayRequest) (PrepayReply, error) {
 	if p == nil {
-		return PrepayParams{}, errors.New("支付渠道未配置")
+		return PrepayReply{}, errors.New("支付渠道未配置")
 	}
 	if p.mode == ModeWechatDirect {
 		return p.wechat.Prepay(ctx, req)
 	}
 	if !validSimOrderNo(req.OrderNo) || req.OpenID == "" || req.Cents <= 0 {
-		return PrepayParams{}, errors.New("模拟预支付参数无效")
+		return PrepayReply{}, errors.New("模拟预支付参数无效")
 	}
-	return PrepayParams{
+	return PrepayReply{
 		Provider: "simulation",
 		PrepayID: "SIM" + req.OrderNo,
 	}, nil

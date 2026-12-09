@@ -130,7 +130,7 @@ func startSim(t *testing.T, gateway, statePath string, power uint16, control, sc
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
-	args := Args{
+	args := Options{
 		BoardID:               "5348240514082652",
 		HardwareVersion:       "SH10HP01",
 		SoftwareID:            "DC589SW1",

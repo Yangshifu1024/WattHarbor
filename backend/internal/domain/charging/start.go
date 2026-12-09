@@ -128,7 +128,7 @@ func AuthorizeStart(ctx context.Context, db *sql.DB, orderNo string) (*StartAuth
 }
 
 // ApplyStartResult 在 READ COMMITTED 事务中按钱包->卡会话->订单->支付次序加锁并持久化启动回执；精确重放返回 true。
-func ApplyStartResult(ctx context.Context, db *sql.DB, res *StartResult) (bool, error) {
+func ApplyStartResult(ctx context.Context, db *sql.DB, res *StartReply) (bool, error) {
 	if res == nil || res.PortID > math.MaxInt64 || res.ResultCode > 3 || res.Success != (res.ResultCode == 0) {
 		return false, ErrConflict
 	}
@@ -264,7 +264,7 @@ func ApplyStartResult(ctx context.Context, db *sql.DB, res *StartResult) (bool, 
 	return false, nil
 }
 
-func acceptStart(ctx context.Context, tx *sql.Tx, res *StartResult, order *lockedOrder, at time.Time) error {
+func acceptStart(ctx context.Context, tx *sql.Tx, res *StartReply, order *lockedOrder, at time.Time) error {
 	if _, err := tx.ExecContext(
 		ctx,
 		`UPDATE card_operation SET status = 'confirmed', confirmed_at = ?
@@ -299,7 +299,7 @@ func acceptStart(ctx context.Context, tx *sql.Tx, res *StartResult, order *locke
 	return nil
 }
 
-func rejectStart(ctx context.Context, tx *sql.Tx, res *StartResult, payID, payUser uint64, payMethod string, lockedWallet *wallet.LockedWallet, at time.Time) error {
+func rejectStart(ctx context.Context, tx *sql.Tx, res *StartReply, payID, payUser uint64, payMethod string, lockedWallet *wallet.LockedWallet, at time.Time) error {
 	reason := fmt.Sprintf("device START rejected: %d", res.ResultCode)
 	upd, err := tx.ExecContext(
 		ctx,
@@ -471,7 +471,7 @@ func StartSyncDispatch(ctx context.Context, db *sql.DB, gw *serviceclient.Client
 	return firstErr
 }
 
-type startCommandRow struct {
+type startCommandEntity struct {
 	CommandID     string     `json:"command_id"`
 	ChargeOrderID uint64     `json:"charge_order_id"`
 	OrderNo       string     `json:"order_no"`
@@ -484,7 +484,7 @@ type startCommandRow struct {
 }
 
 type startCommandPage struct {
-	Items []startCommandRow `json:"items"`
+	Items []startCommandEntity `json:"items"`
 }
 
 type compensationReply struct {
@@ -545,7 +545,7 @@ func StartSyncResults(ctx context.Context, db *sql.DB, gw *serviceclient.Client)
 	return nil
 }
 
-func (c startCommandRow) toStartResult() (*StartResult, string) {
+func (c startCommandEntity) toStartResult() (*StartReply, string) {
 	if c.PortID == nil || *c.PortID <= 0 || c.ResultCode == nil || *c.ResultCode < 0 || *c.ResultCode > 255 || c.AckAt == nil {
 		return nil, "invalid"
 	}
@@ -557,7 +557,7 @@ func (c startCommandRow) toStartResult() (*StartResult, string) {
 	if code > 3 {
 		return nil, "unknown"
 	}
-	res := &StartResult{
+	res := &StartReply{
 		CommandID:     c.CommandID,
 		ChargeOrderID: c.ChargeOrderID,
 		OrderNo:       c.OrderNo,

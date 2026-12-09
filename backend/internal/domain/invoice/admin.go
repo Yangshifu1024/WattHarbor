@@ -16,8 +16,8 @@ import (
 // ErrConflict 表示发票当前状态不满足审核条件或双签人员/链接冲突。
 var ErrConflict = errors.New("发票状态或审核签名冲突")
 
-// AdminItem 描述后台发票管理队列条目。
-type AdminItem struct {
+// AdminReply 描述后台发票管理队列条目。
+type AdminReply struct {
 	InvoiceRequestID  uint64    `json:"invoice_request_id"`
 	InvoiceNo         string    `json:"invoice_no"`
 	UserID            string    `json:"user_id"`
@@ -46,7 +46,7 @@ type Decision struct {
 }
 
 // ListAdmin 查询全部未删除的发票及财务双审排队状态。
-func ListAdmin(ctx context.Context, db *sql.DB) ([]AdminItem, error) {
+func ListAdmin(ctx context.Context, db *sql.DB) ([]AdminReply, error) {
 	rows, err := db.QueryContext(
 		ctx,
 		`SELECT i.id AS invoice_request_id, i.invoice_no, i.user_id, CAST(i.biz_type AS CHAR) AS biz_type,
@@ -63,9 +63,9 @@ func ListAdmin(ctx context.Context, db *sql.DB) ([]AdminItem, error) {
 	}
 	defer func() { _ = rows.Close() }()
 
-	items := make([]AdminItem, 0)
+	items := make([]AdminReply, 0)
 	for rows.Next() {
-		var it AdminItem
+		var it AdminReply
 		var uid uint64
 		var tax, email, qRej, rej, url sql.NullString
 		var r1, r2 sql.NullInt64

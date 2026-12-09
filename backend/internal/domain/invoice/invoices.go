@@ -70,8 +70,8 @@ type Applied struct {
 	TotalCents   int64  `json:"total_cents"`
 }
 
-// UserItem 描述用户端我的发票列表条目。
-type UserItem struct {
+// UserReply 描述用户端我的发票列表条目。
+type UserReply struct {
 	ID           uint64    `json:"id"`
 	InvoiceNo    string    `json:"invoice_no"`
 	BizType      string    `json:"biz_type"`
@@ -88,7 +88,7 @@ type UserItem struct {
 }
 
 // ListUser 分页查询用户本人尚未删除的发票申请列表。
-func ListUser(ctx context.Context, db *sql.DB, userID uint64, page paging.Page) ([]UserItem, int64, error) {
+func ListUser(ctx context.Context, db *sql.DB, userID uint64, page paging.Page) ([]UserReply, int64, error) {
 	var total int64
 	if err := db.QueryRowContext(
 		ctx,
@@ -110,9 +110,9 @@ func ListUser(ctx context.Context, db *sql.DB, userID uint64, page paging.Page) 
 	}
 	defer func() { _ = rows.Close() }()
 
-	items := make([]UserItem, 0)
+	items := make([]UserReply, 0)
 	for rows.Next() {
-		var it UserItem
+		var it UserReply
 		var tax, email, rej, url sql.NullString
 		var createdAt time.Time
 		if err := rows.Scan(

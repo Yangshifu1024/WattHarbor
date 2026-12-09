@@ -83,8 +83,8 @@ func (e *Event) HasPower(port uint8) (has bool, ok bool) {
 	return false, false
 }
 
-// StartResult 描述设备启动指令的持久化回执载荷。
-type StartResult struct {
+// StartReply 描述设备启动指令的持久化回执载荷。
+type StartReply struct {
 	CommandID     string    `json:"command_id"`
 	ChargeOrderID uint64    `json:"charge_order_id"`
 	OrderNo       string    `json:"order_no"`
@@ -97,7 +97,7 @@ type StartResult struct {
 }
 
 // ValidRequest 校验启动回执基础字段与路径订单号一致且 command_id 为标准 UUID。
-func (r *StartResult) ValidRequest(pathOrderNo string) bool {
+func (r *StartReply) ValidRequest(pathOrderNo string) bool {
 	if r.OrderNo != pathOrderNo ||
 		len(r.OrderNo) == 0 ||
 		len([]rune(r.OrderNo)) > 64 ||
@@ -122,8 +122,8 @@ type EndMeter struct {
 	StopReason     uint8                  `json:"stop_reason"`
 }
 
-// EndResult 描述设备结束回执请求体及落库结构。
-type EndResult struct {
+// EndReply 描述设备结束回执请求体及落库结构。
+type EndReply struct {
 	OrderNo        string   `json:"order_no"`
 	ChargeOrderID  uint64   `json:"charge_order_id"`
 	StartCommandID string   `json:"start_command_id"`

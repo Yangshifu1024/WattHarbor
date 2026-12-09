@@ -33,7 +33,7 @@ func (s *Service) handleScanStart(r *web.Request) *web.Response {
 	if s.paymentProvider == nil {
 		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "payment provider unavailable")
 	}
-	in, ok := decodeStrictJSON[payment.CheckoutInput](r, 16<<10)
+	in, ok := decodeStrictJSON[payment.CheckoutRequest](r, 16<<10)
 	if !ok || len(in.ClientRequestID) > 36 || !device.CodeValid(in.PortID) {
 		return httpx.Invalid(r, "invalid payment request")
 	}
@@ -55,7 +55,7 @@ func (s *Service) handleScanCouponQuote(r *web.Request) *web.Response {
 	if authErr != customer.AuthErrNone {
 		return respondAuthenticatedFailure(r, authErr)
 	}
-	in, ok := decodeStrictJSON[payment.CheckoutInput](r, 16<<10)
+	in, ok := decodeStrictJSON[payment.CheckoutRequest](r, 16<<10)
 	if !ok || !device.CodeValid(in.PortID) {
 		return httpx.Invalid(r, "invalid coupon quote")
 	}
@@ -116,7 +116,7 @@ func (s *Service) handleWalletRechargeCreate(r *web.Request) *web.Response {
 	if authErr != customer.AuthErrNone {
 		return respondAuthenticatedFailure(r, authErr)
 	}
-	in, ok := httpx.DecodeJSON[payment.RechargeInput](r, 16<<10)
+	in, ok := httpx.DecodeJSON[payment.RechargeRequest](r, 16<<10)
 	if !ok {
 		return httpx.Invalid(r, "请求体无效")
 	}

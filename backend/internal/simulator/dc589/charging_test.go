@@ -76,13 +76,13 @@ func TestIntegratesEachPowerIntervalAndPausesEnergyWhileUnplugged(t *testing.T) 
 	if _, changed := charging.Start(testStartCommandFrame(1, 2), start, at); !changed {
 		t.Fatal("预期启动成功")
 	}
-	if _, err := charging.UpdatePort(1, after(12), func(p *PortView) { p.PowerDeciwatts = 3000 }); err != nil {
+	if _, err := charging.UpdatePort(1, after(12), func(p *PortReply) { p.PowerDeciwatts = 3000 }); err != nil {
 		t.Fatal(err)
 	}
 	if _, meters := charging.Telemetry(after(13)); meters[0].ChargedWh != 0 {
 		t.Fatalf("13 秒时电量应仍不足 1 Wh: got %d", meters[0].ChargedWh)
 	}
-	if _, err := charging.UpdatePort(1, after(18), func(p *PortView) { p.Connected = false }); err != nil {
+	if _, err := charging.UpdatePort(1, after(18), func(p *PortReply) { p.Connected = false }); err != nil {
 		t.Fatal(err)
 	}
 	states, meters := charging.Telemetry(after(48))
@@ -92,7 +92,7 @@ func TestIntegratesEachPowerIntervalAndPausesEnergyWhileUnplugged(t *testing.T) 
 	if done, err := charging.CompleteDue(after(48)); err != nil || done {
 		t.Fatalf("拔出期间不应完成电量目标: done=%v err=%v", done, err)
 	}
-	if _, err := charging.UpdatePort(1, after(48), func(p *PortView) { p.Connected = true }); err != nil {
+	if _, err := charging.UpdatePort(1, after(48), func(p *PortReply) { p.Connected = true }); err != nil {
 		t.Fatal(err)
 	}
 	if _, m := charging.Telemetry(after(49)); m[0].PowerDeciwatts != 3000 {
@@ -117,7 +117,7 @@ func TestRetainsSubsecondEnergyWhenPowerChanges(t *testing.T) {
 	if _, changed := charging.Start(testStartCommandFrame(0, 1), start, at); !changed {
 		t.Fatal("预期启动成功")
 	}
-	if _, err := charging.UpdatePort(1, start.Add(500*time.Millisecond), func(p *PortView) {
+	if _, err := charging.UpdatePort(1, start.Add(500*time.Millisecond), func(p *PortReply) {
 		p.PowerDeciwatts = 3000
 	}); err != nil {
 		t.Fatal(err)
@@ -149,12 +149,12 @@ func TestBandIncreaseScalesRemainingTimeAndEnergyOnlyOnce(t *testing.T) {
 	if err != nil || len(reports) != 1 || !bytes.Equal(reports[0].Data, []byte{1, 1, 99, 0, 89, 0, 2, 0xdc, 5}) {
 		t.Fatalf("首次升档报文错误: reports=%+v err=%v", reports, err)
 	}
-	tc.UpdatePort(1, after(60), func(p *PortView) { p.PowerDeciwatts = 2500 })
+	tc.UpdatePort(1, after(60), func(p *PortReply) { p.PowerDeciwatts = 2500 })
 	reports, err = tc.UpdateBands(after(60))
 	if err != nil || len(reports) != 1 || !bytes.Equal(reports[0].Data, []byte{1, 2, 89, 0, 79, 0, 3, 0xc4, 9}) {
 		t.Fatalf("二次升档报文错误: reports=%+v err=%v", reports, err)
 	}
-	tc.UpdatePort(1, after(61), func(p *PortView) { p.PowerDeciwatts = 900 })
+	tc.UpdatePort(1, after(61), func(p *PortReply) { p.PowerDeciwatts = 900 })
 	reports, _ = tc.UpdateBands(after(62))
 	if len(reports) != 0 || tc.Active[1].Band != 3 {
 		t.Fatalf("功率回落不应降档: reports=%d band=%d", len(reports), tc.Active[1].Band)
@@ -191,12 +191,12 @@ func TestRemovalWindowResetsAfterReplugAndSkipsLongModes(t *testing.T) {
 		ch := NewCharging(1, 1500, ScenarioStopOnCommand)
 		ch.Configure(settings, now)
 		ch.Start(testStartCommandFrame(mode, 5), now, at)
-		ch.UpdatePort(1, after(1), func(p *PortView) { p.Connected = false })
+		ch.UpdatePort(1, after(1), func(p *PortReply) { p.Connected = false })
 		if done, _ := ch.CompleteDue(after(5)); done {
 			t.Fatalf("mode=%d 未满 5 秒不应结束", mode)
 		}
-		ch.UpdatePort(1, after(5), func(p *PortView) { p.Connected = true })
-		ch.UpdatePort(1, after(6), func(p *PortView) { p.PowerDeciwatts = 100 })
+		ch.UpdatePort(1, after(5), func(p *PortReply) { p.Connected = true })
+		ch.UpdatePort(1, after(6), func(p *PortReply) { p.PowerDeciwatts = 100 })
 		if done, _ := ch.CompleteDue(after(10)); done {
 			t.Fatalf("mode=%d 重置后 10 秒不应结束", mode)
 		}
@@ -229,8 +229,8 @@ func TestFloatingStopRequiresContinuousPositiveLowPower(t *testing.T) {
 	ch := NewCharging(1, 50, ScenarioStopOnCommand)
 	ch.Configure(Settings{Parameters: params}, now)
 	ch.Start(testStartCommandFrame(0, 5), now, at)
-	ch.UpdatePort(1, after(100), func(p *PortView) { p.PowerDeciwatts = 0 })
-	ch.UpdatePort(1, after(101), func(p *PortView) { p.PowerDeciwatts = 50 })
+	ch.UpdatePort(1, after(100), func(p *PortReply) { p.PowerDeciwatts = 0 })
+	ch.UpdatePort(1, after(101), func(p *PortReply) { p.PowerDeciwatts = 50 })
 	if done, _ := ch.CompleteDue(after(220)); done {
 		t.Fatal("浮充连续计时中断后 220 秒不应结束")
 	}

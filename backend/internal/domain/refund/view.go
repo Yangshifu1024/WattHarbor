@@ -9,8 +9,8 @@ import (
 	"wattharbor/internal/kit/paging"
 )
 
-// AdminQueueItem 描述后台退款审核与执行队列列表条目，字段精确对齐历史 JSON 契约。
-type AdminQueueItem struct {
+// AdminQueueReply 描述后台退款审核与执行队列列表条目，字段精确对齐历史 JSON 契约。
+type AdminQueueReply struct {
 	ID              uint64     `json:"id"`
 	RefundNo        string     `json:"refund_no"`
 	PaymentOrderID  uint64     `json:"payment_order_id"`
@@ -42,8 +42,8 @@ type AdminQueueItem struct {
 	ApprovedAt      *time.Time `json:"approved_at"`
 }
 
-// OrderRefundItem 描述订单维度下的只读退款明细条目。
-type OrderRefundItem struct {
+// OrderRefundReply 描述订单维度下的只读退款明细条目。
+type OrderRefundReply struct {
 	RefundNo    string     `json:"refund_no"`
 	RefundCents int64      `json:"refund_cents"`
 	Status      string     `json:"status"`
@@ -52,7 +52,7 @@ type OrderRefundItem struct {
 }
 
 // ListAdmin 分页查询后台退款队列及双签审核附表状态。
-func ListAdmin(ctx context.Context, db *sql.DB, page paging.Page, status, number string) ([]AdminQueueItem, int64, error) {
+func ListAdmin(ctx context.Context, db *sql.DB, page paging.Page, status, number string) ([]AdminQueueReply, int64, error) {
 	where := " FROM refund_record r LEFT JOIN refund_review v ON v.refund_record_id = r.id WHERE r.deleted_at IS NULL"
 	var args []any
 	if status != "" {
@@ -84,9 +84,9 @@ func ListAdmin(ctx context.Context, db *sql.DB, page paging.Page, status, number
 	}
 	defer func() { _ = rows.Close() }()
 
-	items := make([]AdminQueueItem, 0)
+	items := make([]AdminQueueReply, 0)
 	for rows.Next() {
-		var it AdminQueueItem
+		var it AdminQueueReply
 		var reason, wxRef, failReason, snapJSON, c1, c2 sql.NullString
 		var claimedBy, delBy, revRecID, s1, s2 sql.NullInt64
 		var claimedAt, compAt, createdAt, updAt, delAt, nextAt, appAt sql.NullTime
@@ -143,7 +143,7 @@ func ListAdmin(ctx context.Context, db *sql.DB, page paging.Page, status, number
 }
 
 // ListForOrder 查询指定充电订单下的全部关联退款单明细。
-func ListForOrder(ctx context.Context, db *sql.DB, orderID uint64) ([]OrderRefundItem, error) {
+func ListForOrder(ctx context.Context, db *sql.DB, orderID uint64) ([]OrderRefundReply, error) {
 	var hit uint64
 	if err := db.QueryRowContext(ctx, "SELECT id FROM charge_order WHERE id = ? AND deleted_at IS NULL LIMIT 1", orderID).Scan(&hit); err != nil {
 		return nil, err
@@ -158,9 +158,9 @@ func ListForOrder(ctx context.Context, db *sql.DB, orderID uint64) ([]OrderRefun
 	}
 	defer func() { _ = rows.Close() }()
 
-	items := make([]OrderRefundItem, 0)
+	items := make([]OrderRefundReply, 0)
 	for rows.Next() {
-		var it OrderRefundItem
+		var it OrderRefundReply
 		var reason sql.NullString
 		var createdAt sql.NullTime
 		if err := rows.Scan(&it.RefundNo, &it.RefundCents, &it.Status, &reason, &createdAt); err != nil {

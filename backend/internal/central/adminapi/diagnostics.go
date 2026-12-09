@@ -33,8 +33,8 @@ func (s *Service) handleDiagnosticsRead(r *web.Request) *web.Response {
 		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 	}
 
-	var localSnap diagnostics.SnapshotPayload
-	var remoteSnap *diagnostics.SnapshotPayload
+	var localSnap diagnostics.SnapshotReply
+	var remoteSnap *diagnostics.SnapshotReply
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -93,15 +93,15 @@ func (s *Service) recordDiagnosticsAudit(ctx context.Context, profile *identity.
 }
 
 // LocalDiagnosticsSnapshot 并发采集 Central/Worker 扫描器状态及五类有界队列积压深度。
-func LocalDiagnosticsSnapshot(ctx context.Context, db *sql.DB, scanners *diagnostics.Scanners) diagnostics.SnapshotPayload {
+func LocalDiagnosticsSnapshot(ctx context.Context, db *sql.DB, scanners *diagnostics.Scanners) diagnostics.SnapshotReply {
 	return diagnostics.CollectCentralSnapshot(ctx, db, scanners)
 }
 
-func fetchGatewayDiagnostics(ctx context.Context, gw *serviceclient.Client) *diagnostics.SnapshotPayload {
+func fetchGatewayDiagnostics(ctx context.Context, gw *serviceclient.Client) *diagnostics.SnapshotReply {
 	if gw == nil {
 		return nil
 	}
-	payload, err := serviceclient.DoJSON[diagnostics.SnapshotPayload](ctx, gw, http.MethodGet, []string{"api", "v1", "internal", "diagnostics"}, nil, nil)
+	payload, err := serviceclient.DoJSON[diagnostics.SnapshotReply](ctx, gw, http.MethodGet, []string{"api", "v1", "internal", "diagnostics"}, nil, nil)
 	if err != nil {
 		return nil
 	}

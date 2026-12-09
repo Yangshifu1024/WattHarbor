@@ -54,7 +54,7 @@ func (s *Service) handleFeedbackReply(r *web.Request) *web.Response {
 	if !ok {
 		return httpx.Invalid(r, "ID 必须为正整数")
 	}
-	input, badMsg := decodeStrictJSON[feedback.ReplyInput](r, true)
+	input, badMsg := decodeStrictJSON[feedback.ReplyRequest](r, true)
 	if badMsg != "" {
 		return httpx.Invalid(r, badMsg)
 	}

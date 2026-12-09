@@ -344,20 +344,20 @@ func HistoryAdmin(ctx context.Context, db *sql.DB, actorID, reportID uint64, pag
 	return items, total, rows.Err()
 }
 
-// DispatchInput 描述后台指派或改派报修工单参数。
-type DispatchInput struct {
+// DispatchRequest 描述后台指派或改派报修工单参数。
+type DispatchRequest struct {
 	AssignedTo uint64  `json:"assigned_to"`
 	Note       *string `json:"note"`
 }
 
-// ResolutionInput 描述后台标记修复或关闭报修工单参数。
-type ResolutionInput struct {
+// ResolutionRequest 描述后台标记修复或关闭报修工单参数。
+type ResolutionRequest struct {
 	Status string  `json:"status"`
 	Note   *string `json:"note"`
 }
 
 // DispatchApply 校验被指派人与设备数据范围后，推进或幂等保留工单为 `dispatched` 并审计。
-func DispatchApply(ctx context.Context, db *sql.DB, actor audit.Actor, reportID uint64, reqID string, in DispatchInput) error {
+func DispatchApply(ctx context.Context, db *sql.DB, actor audit.Actor, reportID uint64, reqID string, in DispatchRequest) error {
 	if in.AssignedTo == 0 || (in.Note != nil && utf8.RuneCountInString(*in.Note) > MaxNoteRunes) {
 		return InputErr("请指定有效人员，备注最多 2000 字")
 	}
@@ -420,7 +420,7 @@ func DispatchApply(ctx context.Context, db *sql.DB, actor audit.Actor, reportID 
 }
 
 // ResolveApply 仅允许当前指派人按 `dispatched -> fixed -> closed` 顺序办结工单并审计。
-func ResolveApply(ctx context.Context, db *sql.DB, actor audit.Actor, reportID uint64, reqID string, in ResolutionInput) error {
+func ResolveApply(ctx context.Context, db *sql.DB, actor audit.Actor, reportID uint64, reqID string, in ResolutionRequest) error {
 	if (in.Status != "fixed" && in.Status != "closed") ||
 		(in.Note != nil && utf8.RuneCountInString(*in.Note) > MaxNoteRunes) ||
 		(in.Status == "fixed" && (in.Note == nil || strings.TrimSpace(*in.Note) == "")) {

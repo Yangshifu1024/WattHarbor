@@ -213,7 +213,7 @@ type SavedBoard struct {
 	Version              uint8            `json:"version"`
 	Identity             Identity         `json:"identity"`
 	SavedAt              time.Time        `json:"saved_at"`
-	Ports                []PortView       `json:"ports"`
+	Ports                []PortReply      `json:"ports"`
 	Active               []SavedCharge    `json:"active"`
 	Completed            []completedTuple `json:"completed"`
 	Sensors              Sensors          `json:"sensors"`
@@ -465,7 +465,7 @@ func CaptureBoard(id Identity, charging *Charging, health *Health, cards *Cards,
 		}
 	}
 
-	portsCopy := make([]PortView, len(charging.Ports))
+	portsCopy := make([]PortReply, len(charging.Ports))
 	copy(portsCopy, charging.Ports)
 	cardsCopy := Cards{
 		DebitTenths: cards.DebitTenths,

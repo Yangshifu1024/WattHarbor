@@ -12,7 +12,7 @@ import (
 )
 
 // Diagnostics 在 1 秒共享截止时间内并行探测启动/停机待确认队列深度，返回快照供内网诊断接口输出。
-func Diagnostics(ctx context.Context, db *sql.DB, scanners *diagnostics.Scanners) diagnostics.SnapshotPayload {
+func Diagnostics(ctx context.Context, db *sql.DB, scanners *diagnostics.Scanners) diagnostics.SnapshotReply {
 	qCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 

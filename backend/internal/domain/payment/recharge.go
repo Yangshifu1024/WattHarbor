@@ -13,21 +13,21 @@ import (
 	"wattharbor/internal/platform/mysql"
 )
 
-// RechargeInput 描述用户发起钱包充值下单的参数。
-type RechargeInput struct {
+// RechargeRequest 描述用户发起钱包充值下单的参数。
+type RechargeRequest struct {
 	RequestID   string `json:"request_id"`
 	AmountCents int64  `json:"amount_cents"`
 }
 
 // RechargeReply 描述钱包充值下单及幂等恢复响应。
 type RechargeReply struct {
-	RequestID       string                   `json:"request_id"`
-	PaymentOrderID  uint64                   `json:"payment_order_id"`
-	MerchantOrderNo string                   `json:"merchant_order_no"`
-	AmountCents     int64                    `json:"amount_cents"`
-	Status          string                   `json:"status"`
-	CanPay          bool                     `json:"can_pay"`
-	PaymentParams   *paychannel.PrepayParams `json:"payment_params,omitempty"`
+	RequestID       string                  `json:"request_id"`
+	PaymentOrderID  uint64                  `json:"payment_order_id"`
+	MerchantOrderNo string                  `json:"merchant_order_no"`
+	AmountCents     int64                   `json:"amount_cents"`
+	Status          string                  `json:"status"`
+	CanPay          bool                    `json:"can_pay"`
+	PaymentParams   *paychannel.PrepayReply `json:"payment_params,omitempty"`
 }
 
 type rechargePayment struct {
@@ -38,13 +38,13 @@ type rechargePayment struct {
 }
 
 // CreateRecharge 在写事务中按用户、钱包顺序加锁登记充值申请并按支付单号准备渠道预支付参数。
-func CreateRecharge(ctx context.Context, db *sql.DB, provider *paychannel.Provider, userID uint64, in RechargeInput) (RechargeReply, error) {
+func CreateRecharge(ctx context.Context, db *sql.DB, provider *paychannel.Provider, userID uint64, in RechargeRequest) (RechargeReply, error) {
 	pay, openid, err := reserveRechargePayment(ctx, db, userID, in)
 	if err != nil {
 		return RechargeReply{}, err
 	}
 	canPay := false
-	var params *paychannel.PrepayParams
+	var params *paychannel.PrepayReply
 	now := time.Now().UTC()
 	if pay.status == "initiated" && pay.expiresAt != nil && pay.expiresAt.After(now) {
 		canPay = true
@@ -70,7 +70,7 @@ func CreateRecharge(ctx context.Context, db *sql.DB, provider *paychannel.Provid
 	}, nil
 }
 
-func reserveRechargePayment(ctx context.Context, db *sql.DB, userID uint64, in RechargeInput) (rechargePayment, string, error) {
+func reserveRechargePayment(ctx context.Context, db *sql.DB, userID uint64, in RechargeRequest) (rechargePayment, string, error) {
 	tx, err := mysql.BeginReadCommitted(ctx, db)
 	if err != nil {
 		return rechargePayment{}, "", err

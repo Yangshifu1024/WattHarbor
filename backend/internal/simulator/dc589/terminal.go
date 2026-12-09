@@ -68,7 +68,7 @@ func (e *termEditor) text() string {
 	return string(e.runes)
 }
 
-type termView struct {
+type termSnapshot struct {
 	snapshot *Snapshot
 	page     int
 	scroll   int
@@ -78,7 +78,7 @@ type termView struct {
 	notice   string
 }
 
-func (v *termView) apply(ctx context.Context, input chan<- ControlRequest, ev ControlEvent, refresh bool) {
+func (v *termSnapshot) apply(ctx context.Context, input chan<- ControlRequest, ev ControlEvent, refresh bool) {
 	snap, errMsg, ok := ExecuteControl(ctx, input, ev)
 	if !ok {
 		v.snapshot = nil
@@ -95,7 +95,7 @@ func (v *termView) apply(ctx context.Context, input chan<- ControlRequest, ev Co
 	}
 }
 
-func (v *termView) render() string {
+func (v *termSnapshot) render() string {
 	var b strings.Builder
 	b.WriteString("\x1b[H\x1b[2J")
 	status := "DC589 离线"
@@ -145,7 +145,7 @@ func (v *termView) render() string {
 	return b.String()
 }
 
-func (v *termView) renderState(b *strings.Builder) {
+func (v *termSnapshot) renderState(b *strings.Builder) {
 	if v.snapshot == nil {
 		b.WriteString("等待设备状态\r\n")
 		return
@@ -227,7 +227,7 @@ func (v *termView) renderState(b *strings.Builder) {
 	}
 }
 
-func (v *termView) writeScrolledLines(b *strings.Builder, lines []string) {
+func (v *termSnapshot) writeScrolledLines(b *strings.Builder, lines []string) {
 	if v.scroll >= len(lines) {
 		return
 	}
@@ -236,7 +236,7 @@ func (v *termView) writeScrolledLines(b *strings.Builder, lines []string) {
 	}
 }
 
-func (v *termView) handleKey(ctx context.Context, input chan<- ControlRequest, seq string) (bool, error) {
+func (v *termSnapshot) handleKey(ctx context.Context, input chan<- ControlRequest, seq string) (bool, error) {
 	if seq == "\x03" {
 		return true, nil
 	}
@@ -365,7 +365,7 @@ func runTerminal(ctx context.Context, input chan<- ControlRequest) error {
 	refresh := time.NewTicker(750 * time.Millisecond)
 	defer refresh.Stop()
 
-	var view termView
+	var view termSnapshot
 	view.apply(ctx, input, ControlEvent{Type: "state"}, true)
 	fmt.Print(view.render())
 

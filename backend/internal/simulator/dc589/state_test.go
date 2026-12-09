@@ -57,7 +57,7 @@ func TestRestoredOrderKeepsBandAndDoesNotDetectRemovalDuringDowntime(t *testing.
 		t.Fatalf("应升至功率档位 2 并生成一条 C2: err=%v bands=%d band=%d", err, len(bands), charging.Active[1].Band)
 	}
 
-	charging.UpdatePort(1, now.Add(time.Second), func(p *PortView) { p.Connected = false })
+	charging.UpdatePort(1, now.Add(time.Second), func(p *PortReply) { p.Connected = false })
 	id := Identity{
 		BoardID:         "5348240514082652",
 		HardwareVersion: "SH10HP01",

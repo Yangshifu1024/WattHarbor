@@ -76,8 +76,8 @@ func (a *AdminAccount) Identity() AdminIdentity {
 	}
 }
 
-// AdminLoginResult 表示密码校验成功后的登录状态及是否需要二步验证。
-type AdminLoginResult struct {
+// AdminLoginReply 表示密码校验成功后的登录状态及是否需要二步验证。
+type AdminLoginReply struct {
 	Identity    AdminIdentity
 	MFARequired bool
 }
@@ -183,44 +183,44 @@ func BootstrapAdmin(ctx context.Context, db *sql.DB, passwords *Passwords, usern
 }
 
 // LoginAdmin 在行锁保护下校验账号口令、更新连续失败次数或临时锁定，并在事务内记录审计日志。
-func LoginAdmin(ctx context.Context, db *sql.DB, passwords *Passwords, username, password, ip string) (AdminLoginResult, error) {
+func LoginAdmin(ctx context.Context, db *sql.DB, passwords *Passwords, username, password, ip string) (AdminLoginReply, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
-		return AdminLoginResult{}, err
+		return AdminLoginReply{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	account, err := lockAccountByUsername(ctx, tx, username)
 	if err != nil {
-		return AdminLoginResult{}, err
+		return AdminLoginReply{}, err
 	}
 	now := time.Now().UTC()
 	if err := account.Available(now); err != nil {
-		return AdminLoginResult{}, err
+		return AdminLoginReply{}, err
 	}
 	ok, err := passwords.Verify(ctx, password, account.PasswordHash)
 	if err != nil {
-		return AdminLoginResult{}, err
+		return AdminLoginReply{}, err
 	}
 	if !ok {
 		denial, err := rejectAdminLogin(ctx, tx, account, now, ip, "login_failed", ErrCredentials)
 		if err != nil {
-			return AdminLoginResult{}, err
+			return AdminLoginReply{}, err
 		}
 		if err := tx.Commit(); err != nil {
-			return AdminLoginResult{}, err
+			return AdminLoginReply{}, err
 		}
-		return AdminLoginResult{}, denial
+		return AdminLoginReply{}, denial
 	}
 	if !account.MFAEnabled {
 		if err := acceptAdminLogin(ctx, tx, account, now, ip, "login"); err != nil {
-			return AdminLoginResult{}, err
+			return AdminLoginReply{}, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return AdminLoginResult{}, err
+		return AdminLoginReply{}, err
 	}
-	return AdminLoginResult{
+	return AdminLoginReply{
 		Identity:    account.Identity(),
 		MFARequired: account.MFAEnabled,
 	}, nil

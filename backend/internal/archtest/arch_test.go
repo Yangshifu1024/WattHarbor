@@ -1,8 +1,9 @@
-// Package archtest 以测试断言守卫后端源码分层与包依赖方向，规则与仓库 AGENTS.md「架构与编码」一致。
+// Package archtest 以测试断言守卫后端源码分层、包依赖方向与数据结构命名，规则与仓库 AGENTS.md「架构与编码」一致。
 // 只解析非测试文件的 import，不加载类型信息，可在 make check 中离线运行。
 package archtest
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
@@ -211,5 +212,54 @@ func TestAPILayerDBCallBudget(t *testing.T) {
 		case n < budget:
 			t.Errorf("%s 直接访问数据库已降至 %d 处，请把 apiDBCallBudget 调低到 %d", dir, n, n)
 		}
+	}
+}
+
+// bannedTypeSuffix 匹配被 Request/Reply/Entity 命名规则取代的类型后缀：
+// 请求与入参用 Request，响应与出参（含列表元素、视图）用 Reply，业务实体与表映射模型用 Entity。
+var bannedTypeSuffix = regexp.MustCompile(`(Input|Params|Param|Args|Req|Result|Response|Resp|View|DTO|Dto|Payload|Row|Record|Info|Model|Item|Raw)$`)
+
+func TestTypeNamingSuffix(t *testing.T) {
+	root := backendRoot(t)
+	fset := token.NewFileSet()
+	var violations []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if name := d.Name(); name == "testdata" || strings.HasPrefix(name, ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		for _, decl := range f.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				name := spec.(*ast.TypeSpec).Name.Name
+				if bannedTypeSuffix.MatchString(name) {
+					rel, _ := filepath.Rel(root, path)
+					violations = append(violations, filepath.ToSlash(rel)+": "+name)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("扫描源码失败: %v", err)
+	}
+	sort.Strings(violations)
+	for _, v := range violations {
+		t.Errorf("类型命名须使用 Request/Reply/Entity 后缀: %s", v)
 	}
 }

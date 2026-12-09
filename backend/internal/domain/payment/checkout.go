@@ -18,8 +18,8 @@ import (
 	"wattharbor/internal/platform/serviceclient"
 )
 
-// CheckoutInput 描述扫码下单或优惠券报价请求参数。
-type CheckoutInput struct {
+// CheckoutRequest 描述扫码下单或优惠券报价请求参数。
+type CheckoutRequest struct {
 	ClientRequestID string `json:"client_request_id"`
 	PortID          string `json:"port_id"`
 	OfferID         uint64 `json:"offer_id"`
@@ -28,19 +28,19 @@ type CheckoutInput struct {
 
 // StartReply 描述 `/api/v1/user/scan/start` 响应主体。
 type StartReply struct {
-	IntentID        string                  `json:"intent_id"`
-	MerchantOrderNo string                  `json:"merchant_order_no"`
-	PortID          string                  `json:"port_id"`
-	DeviceID        string                  `json:"device_id"`
-	StationID       uint64                  `json:"station_id"`
-	ElectricCents   int64                   `json:"electric_cents"`
-	ServiceCents    int64                   `json:"service_cents"`
-	TotalCents      int64                   `json:"total_cents"`
-	DiscountCents   int64                   `json:"discount_cents"`
-	PayableCents    int64                   `json:"payable_cents"`
-	CouponGrantID   uint64                  `json:"coupon_grant_id"`
-	PaymentParams   paychannel.PrepayParams `json:"payment_params"`
-	ExpiresAt       time.Time               `json:"expires_at"`
+	IntentID        string                 `json:"intent_id"`
+	MerchantOrderNo string                 `json:"merchant_order_no"`
+	PortID          string                 `json:"port_id"`
+	DeviceID        string                 `json:"device_id"`
+	StationID       uint64                 `json:"station_id"`
+	ElectricCents   int64                  `json:"electric_cents"`
+	ServiceCents    int64                  `json:"service_cents"`
+	TotalCents      int64                  `json:"total_cents"`
+	DiscountCents   int64                  `json:"discount_cents"`
+	PayableCents    int64                  `json:"payable_cents"`
+	CouponGrantID   uint64                 `json:"coupon_grant_id"`
+	PaymentParams   paychannel.PrepayReply `json:"payment_params"`
+	ExpiresAt       time.Time              `json:"expires_at"`
 }
 
 // QuoteReply 描述 `/api/v1/user/scan/coupon-quote` 响应主体。
@@ -76,7 +76,7 @@ func StartCheckout(
 	gw *serviceclient.Client,
 	provider *paychannel.Provider,
 	userID uint64,
-	in CheckoutInput,
+	in CheckoutRequest,
 ) (StartReply, error) {
 	if provider == nil {
 		return StartReply{}, ErrPrepayDisabled
@@ -143,7 +143,7 @@ func QuoteCheckout(
 	db *sql.DB,
 	gw *serviceclient.Client,
 	userID uint64,
-	in CheckoutInput,
+	in CheckoutRequest,
 ) (QuoteReply, error) {
 	quote, err := pricing.CheckoutScanOffer(ctx, db, gw, in.PortID, in.OfferID, time.Now().UTC())
 	if err != nil {
@@ -221,7 +221,7 @@ func OccupiedPort(ctx context.Context, tx *sql.Tx, portID string) (bool, error) 
 	return occupied, err
 }
 
-func replayCheckoutIntent(ctx context.Context, db *sql.DB, userID uint64, in CheckoutInput) (checkoutIntent, bool, error) {
+func replayCheckoutIntent(ctx context.Context, db *sql.DB, userID uint64, in CheckoutRequest) (checkoutIntent, bool, error) {
 	var (
 		intentID, merchantNo, portCode, devID, snapRaw, st string
 		payID, stationID                                   uint64
@@ -290,7 +290,7 @@ func replayCheckoutIntent(ctx context.Context, db *sql.DB, userID uint64, in Che
 	}, true, nil
 }
 
-func reserveCheckoutIntent(ctx context.Context, db *sql.DB, userID uint64, in CheckoutInput, quote *pricing.CheckoutQuote) (checkoutIntent, error) {
+func reserveCheckoutIntent(ctx context.Context, db *sql.DB, userID uint64, in CheckoutRequest, quote *pricing.CheckoutQuote) (checkoutIntent, error) {
 	tx, err := mysql.BeginReadCommitted(ctx, db)
 	if err != nil {
 		return checkoutIntent{}, err

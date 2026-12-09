@@ -21,8 +21,8 @@ type RiskAccess struct {
 	Release bool
 }
 
-// RiskItem 描述后台钱包退款频次风控队列条目。
-type RiskItem struct {
+// RiskReply 描述后台钱包退款频次风控队列条目。
+type RiskReply struct {
 	RequestID        string          `json:"request_id"`
 	UserID           string          `json:"user_id"`
 	AmountCents      int64           `json:"amount_cents"`
@@ -39,7 +39,7 @@ type RiskItem struct {
 }
 
 // ListRisk 分页读取已触发风控冻结的钱包退款申请。
-func ListRisk(ctx context.Context, db *sql.DB, page paging.Page, reviewed bool, access RiskAccess) ([]RiskItem, int64, error) {
+func ListRisk(ctx context.Context, db *sql.DB, page paging.Page, reviewed bool, access RiskAccess) ([]RiskReply, int64, error) {
 	var total int64
 	if err := db.QueryRowContext(
 		ctx,
@@ -72,9 +72,9 @@ func ListRisk(ctx context.Context, db *sql.DB, page paging.Page, reviewed bool, 
 	}
 	defer func() { _ = rows.Close() }()
 
-	items := make([]RiskItem, 0)
+	items := make([]RiskReply, 0)
 	for rows.Next() {
-		var it RiskItem
+		var it RiskReply
 		var uid uint64
 		var reason, revJSON, relJSON, fStatus, trig sql.NullString
 		var revAt, relAt sql.NullTime

@@ -36,7 +36,7 @@ type evidenceReply struct {
 	Evidence []EvidencePage `json:"evidence"`
 }
 
-type evidenceReq struct {
+type evidenceRequest struct {
 	Requests  []EvidenceTarget `json:"requests"`
 	PageSize  *int             `json:"page_size,omitempty"`
 	LiveUntil *time.Time       `json:"live_until,omitempty"`
@@ -67,7 +67,7 @@ func requestEvidence(ctx context.Context, gw *serviceclient.Client, targets []Ev
 	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	body := evidenceReq{
+	body := evidenceRequest{
 		Requests:  targets,
 		PageSize:  pageSize,
 		LiveUntil: until,
@@ -92,7 +92,7 @@ func requestEvidence(ctx context.Context, gw *serviceclient.Client, targets []Ev
 	return pages, nil
 }
 
-func postEvidence(ctx context.Context, gw *serviceclient.Client, body evidenceReq) ([]EvidencePage, error) {
+func postEvidence(ctx context.Context, gw *serviceclient.Client, body evidenceRequest) ([]EvidencePage, error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, err

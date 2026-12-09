@@ -82,8 +82,8 @@ func scanUserOrderSummary(s interface{ Scan(...any) error }, sum *UserOrderSumma
 	return nil
 }
 
-// UserHistoryRow 描述 C 端历史充电订单列表项。
-type UserHistoryRow struct {
+// UserHistoryReply 描述 C 端历史充电订单列表项。
+type UserHistoryReply struct {
 	OrderID uint64 `json:"order_id"`
 	UserOrderSummary
 	ChargedKWh     *string `json:"charged_kwh"`
@@ -101,14 +101,14 @@ type userFeeReceipt struct {
 	shortfallCents int64
 }
 
-// UserCutoffView 描述订单详细视图内的计费截止点信息。
-type UserCutoffView struct {
+// UserCutoffReply 描述订单详细视图内的计费截止点信息。
+type UserCutoffReply struct {
 	CutoffAt *time.Time `json:"cutoff_at"`
 	Reason   string     `json:"reason"`
 }
 
-// UserCardOperationView 描述用户订单关联在线卡操作明细。
-type UserCardOperationView struct {
+// UserCardOperationReply 描述用户订单关联在线卡操作明细。
+type UserCardOperationReply struct {
 	OperationID   string `json:"operation_id"`
 	DeviceID      string `json:"device_id"`
 	EventID       string `json:"event_id"`
@@ -120,8 +120,8 @@ type UserCardOperationView struct {
 	Status        string `json:"status"`
 }
 
-// UserPaymentView 描述订单详情关联的支付单摘要。
-type UserPaymentView struct {
+// UserPaymentReply 描述订单详情关联的支付单摘要。
+type UserPaymentReply struct {
 	OrderNo       string `json:"order_no"`
 	TotalCents    int64  `json:"total_cents"`
 	PaidCents     int64  `json:"paid_cents"`
@@ -129,8 +129,8 @@ type UserPaymentView struct {
 	Status        string `json:"status"`
 }
 
-// UserRefundView 描述订单关联的退款记录条目。
-type UserRefundView struct {
+// UserRefundReply 描述订单关联的退款记录条目。
+type UserRefundReply struct {
 	RefundNo    string    `json:"refund_no"`
 	RefundCents int64     `json:"refund_cents"`
 	Status      string    `json:"status"`
@@ -138,32 +138,32 @@ type UserRefundView struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// UserOrderDetailView 描述用户充电订单详情及轮询快照基础结构。
-type UserOrderDetailView struct {
+// UserOrderDetailReply 描述用户充电订单详情及轮询快照基础结构。
+type UserOrderDetailReply struct {
 	UserOrderSummary
-	ChargedKWh               any                     `json:"charged_kwh"`
-	ChargedSeconds           *uint32                 `json:"charged_seconds"`
-	DiscountCents            int64                   `json:"discount_cents"`
-	ElectricCents            *int64                  `json:"electric_cents,omitempty"`
-	ServiceCents             *int64                  `json:"service_cents,omitempty"`
-	TotalCents               *int64                  `json:"total_cents,omitempty"`
-	ShortfallCents           *int64                  `json:"shortfall_cents,omitempty"`
-	Display                  *pricing.Display        `json:"display,omitempty"`
-	Offer                    any                     `json:"offer,omitempty"`
-	Tariff                   any                     `json:"tariff,omitempty"`
-	TariffLines              []string                `json:"tariff_lines,omitempty"`
-	RuleDescription          *string                 `json:"rule_description,omitempty"`
-	BillingStatus            string                  `json:"billing_status"`
-	CardOperations           []UserCardOperationView `json:"card_operations"`
-	StartConfirmationPending bool                    `json:"start_confirmation_pending"`
-	BillingCutoff            UserCutoffView          `json:"billing_cutoff"`
-	Payment                  *UserPaymentView        `json:"payment,omitempty"`
-	Refunds                  *[]UserRefundView       `json:"refunds,omitempty"`
+	ChargedKWh               any                      `json:"charged_kwh"`
+	ChargedSeconds           *uint32                  `json:"charged_seconds"`
+	DiscountCents            int64                    `json:"discount_cents"`
+	ElectricCents            *int64                   `json:"electric_cents,omitempty"`
+	ServiceCents             *int64                   `json:"service_cents,omitempty"`
+	TotalCents               *int64                   `json:"total_cents,omitempty"`
+	ShortfallCents           *int64                   `json:"shortfall_cents,omitempty"`
+	Display                  *pricing.Display         `json:"display,omitempty"`
+	Offer                    any                      `json:"offer,omitempty"`
+	Tariff                   any                      `json:"tariff,omitempty"`
+	TariffLines              []string                 `json:"tariff_lines,omitempty"`
+	RuleDescription          *string                  `json:"rule_description,omitempty"`
+	BillingStatus            string                   `json:"billing_status"`
+	CardOperations           []UserCardOperationReply `json:"card_operations"`
+	StartConfirmationPending bool                     `json:"start_confirmation_pending"`
+	BillingCutoff            UserCutoffReply          `json:"billing_cutoff"`
+	Payment                  *UserPaymentReply        `json:"payment,omitempty"`
+	Refunds                  *[]UserRefundReply       `json:"refunds,omitempty"`
 }
 
-// UserOrderSnapshotView 描述小程序轮询进行中订单快照。
-type UserOrderSnapshotView struct {
-	UserOrderDetailView
+// UserOrderSnapshotReply 描述小程序轮询进行中订单快照。
+type UserOrderSnapshotReply struct {
+	UserOrderDetailReply
 	PollContinue       bool       `json:"poll_continue"`
 	NextPollAfterMS    uint16     `json:"next_poll_after_ms"`
 	TelemetryAvailable bool       `json:"telemetry_available"`
@@ -193,8 +193,8 @@ type gatewayCurveReply struct {
 	SamplingIntervalSeconds int64          `json:"sampling_interval_seconds"`
 }
 
-// UserLiveCurveView 描述进行中订单固定窗口的实时充电曲线。
-type UserLiveCurveView struct {
+// UserLiveCurveReply 描述进行中订单固定窗口的实时充电曲线。
+type UserLiveCurveReply struct {
 	OrderNo                 string       `json:"order_no"`
 	Window                  string       `json:"window"`
 	From                    time.Time    `json:"from"`
@@ -204,8 +204,8 @@ type UserLiveCurveView struct {
 	SamplingIntervalSeconds int64        `json:"sampling_interval_seconds"`
 }
 
-// UserHistoricalCurveView 描述历史充电订单的按粒度汇总曲线。
-type UserHistoricalCurveView struct {
+// UserHistoricalCurveReply 描述历史充电订单的按粒度汇总曲线。
+type UserHistoricalCurveReply struct {
 	OrderID                 uint64         `json:"order_id"`
 	OrderNo                 string         `json:"order_no"`
 	Granularity             string         `json:"granularity"`
@@ -236,7 +236,7 @@ func GetUserOngoing(ctx context.Context, db *sql.DB, userID uint64) (*UserOrderS
 }
 
 // ListUserHistory 分页查询用户充电订单历史并回填计费回执金额。
-func ListUserHistory(ctx context.Context, db *sql.DB, userID uint64, page paging.Page, bizStatus, payStatus string) ([]UserHistoryRow, int64, error) {
+func ListUserHistory(ctx context.Context, db *sql.DB, userID uint64, page paging.Page, bizStatus, payStatus string) ([]UserHistoryReply, int64, error) {
 	where := " FROM charge_order c WHERE c.deleted_at IS NULL AND c.user_id = ?"
 	args := []any{userID}
 	if bizStatus != "" {
@@ -265,10 +265,10 @@ func ListUserHistory(ctx context.Context, db *sql.DB, userID uint64, page paging
 	}
 	defer func() { _ = rows.Close() }()
 
-	items := make([]UserHistoryRow, 0)
+	items := make([]UserHistoryReply, 0)
 	orderIDs := make([]uint64, 0)
 	for rows.Next() {
-		var r UserHistoryRow
+		var r UserHistoryReply
 		var kwh sql.NullString
 		var secs sql.NullInt64
 		if err := scanUserOrderSummary(rows, &r.UserOrderSummary, &r.OrderID, &kwh, &secs, &r.DiscountCents); err != nil {
@@ -396,7 +396,7 @@ func loadOwnedUserOrder(ctx context.Context, db *sql.DB, userID uint64, rawOrder
 	return &o, nil
 }
 
-func buildUserBaseView(ctx context.Context, db *sql.DB, o *ownedUserOrder) (*UserOrderDetailView, error) {
+func buildUserBaseView(ctx context.Context, db *sql.DB, o *ownedUserOrder) (*UserOrderDetailReply, error) {
 	fees, err := loadUserFeeReceipts(ctx, db, []uint64{o.id})
 	if err != nil {
 		return nil, err
@@ -419,7 +419,7 @@ func buildUserBaseView(ctx context.Context, db *sql.DB, o *ownedUserOrder) (*Use
 	if snapRaw.Valid {
 		pres = pricing.PresentationFromSnapshot(json.RawMessage(snapRaw.String))
 	}
-	cutoff := UserCutoffView{}
+	cutoff := UserCutoffReply{}
 	if cutoffAt.Valid {
 		t := cutoffAt.Time.UTC()
 		cutoff.CutoffAt = &t
@@ -440,9 +440,9 @@ func buildUserBaseView(ctx context.Context, db *sql.DB, o *ownedUserOrder) (*Use
 	}
 	defer func() { _ = opRows.Close() }()
 
-	ops := make([]UserCardOperationView, 0)
+	ops := make([]UserCardOperationReply, 0)
 	for opRows.Next() {
-		var op UserCardOperationView
+		var op UserCardOperationReply
 		if err := opRows.Scan(&op.OperationID, &op.DeviceID, &op.EventID, &op.ChargeOrderID, &op.CardID, &op.PriceCents, &op.Minutes, &op.Kind, &op.Status); err != nil {
 			return nil, err
 		}
@@ -456,7 +456,7 @@ func buildUserBaseView(ctx context.Context, db *sql.DB, o *ownedUserOrder) (*Use
 	if o.chargedKWh != nil {
 		kwhAny = *o.chargedKWh
 	}
-	view := &UserOrderDetailView{
+	view := &UserOrderDetailReply{
 		UserOrderSummary:         o.summary,
 		ChargedKWh:               kwhAny,
 		ChargedSeconds:           o.chargedSeconds,
@@ -492,7 +492,7 @@ func buildUserBaseView(ctx context.Context, db *sql.DB, o *ownedUserOrder) (*Use
 }
 
 // GetUserOrderDetail 读取已授权用户订单完整详情（含支付单及退款记录）。
-func GetUserOrderDetail(ctx context.Context, db *sql.DB, userID uint64, orderNo string) (*UserOrderDetailView, error) {
+func GetUserOrderDetail(ctx context.Context, db *sql.DB, userID uint64, orderNo string) (*UserOrderDetailReply, error) {
 	o, err := loadOwnedUserOrder(ctx, db, userID, orderNo)
 	if err != nil {
 		return nil, err
@@ -502,7 +502,7 @@ func GetUserOrderDetail(ctx context.Context, db *sql.DB, userID uint64, orderNo 
 		return nil, err
 	}
 	if o.paymentID != nil {
-		var p UserPaymentView
+		var p UserPaymentReply
 		err := db.QueryRowContext(
 			ctx,
 			`SELECT order_no, total_cents, paid_cents, refunded_cents, CAST(status AS CHAR) AS status
@@ -527,9 +527,9 @@ func GetUserOrderDetail(ctx context.Context, db *sql.DB, userID uint64, orderNo 
 	}
 	defer func() { _ = refRows.Close() }()
 
-	refunds := make([]UserRefundView, 0)
+	refunds := make([]UserRefundReply, 0)
 	for refRows.Next() {
-		var r UserRefundView
+		var r UserRefundReply
 		var reason sql.NullString
 		if err := refRows.Scan(&r.RefundNo, &r.RefundCents, &r.Status, &reason, &r.CreatedAt); err != nil {
 			return nil, err
@@ -549,7 +549,7 @@ func GetUserOrderDetail(ctx context.Context, db *sql.DB, userID uint64, orderNo 
 }
 
 // GetUserOrderSnapshot 查询用户订单轮询快照（含实时遥测观测及估费）。
-func GetUserOrderSnapshot(ctx context.Context, db *sql.DB, gw *serviceclient.Client, userID uint64, orderNo string) (*UserOrderSnapshotView, error) {
+func GetUserOrderSnapshot(ctx context.Context, db *sql.DB, gw *serviceclient.Client, userID uint64, orderNo string) (*UserOrderSnapshotReply, error) {
 	o, err := loadOwnedUserOrder(ctx, db, userID, orderNo)
 	if err != nil {
 		return nil, err
@@ -558,10 +558,10 @@ func GetUserOrderSnapshot(ctx context.Context, db *sql.DB, gw *serviceclient.Cli
 	if err != nil {
 		return nil, err
 	}
-	snap := &UserOrderSnapshotView{
-		UserOrderDetailView: *view,
-		PollContinue:        o.summary.BusinessStatus == "pending_start" || o.summary.BusinessStatus == "charging",
-		NextPollAfterMS:     5000,
+	snap := &UserOrderSnapshotReply{
+		UserOrderDetailReply: *view,
+		PollContinue:         o.summary.BusinessStatus == "pending_start" || o.summary.BusinessStatus == "charging",
+		NextPollAfterMS:      5000,
 	}
 	if o.summary.BusinessStatus == "charging" && o.summary.StartedAt != nil {
 		start := o.summary.StartedAt.UTC()
@@ -601,7 +601,7 @@ func GetUserOrderSnapshot(ctx context.Context, db *sql.DB, gw *serviceclient.Cli
 }
 
 // GetUserLiveCurve 读取进行中订单的最近实时充电曲线（window 为 last_30min / last_2h / last_24h）。
-func GetUserLiveCurve(ctx context.Context, db *sql.DB, gw *serviceclient.Client, userID uint64, orderNo, window string) (*UserLiveCurveView, error) {
+func GetUserLiveCurve(ctx context.Context, db *sql.DB, gw *serviceclient.Client, userID uint64, orderNo, window string) (*UserLiveCurveReply, error) {
 	o, err := loadOwnedUserOrder(ctx, db, userID, orderNo)
 	if err != nil {
 		return nil, err
@@ -623,7 +623,7 @@ func GetUserLiveCurve(ctx context.Context, db *sql.DB, gw *serviceclient.Client,
 	}
 	to := time.Now().UTC()
 	from := to.Add(-dur)
-	out := &UserLiveCurveView{
+	out := &UserLiveCurveReply{
 		OrderNo: o.summary.OrderNo,
 		Window:  window,
 		From:    from,
@@ -653,7 +653,7 @@ func GetUserLiveCurve(ctx context.Context, db *sql.DB, gw *serviceclient.Client,
 }
 
 // GetUserHistoricalCurve 读取历史充电订单曲线（支持 auto / 15min / hourly 粒度）。
-func GetUserHistoricalCurve(ctx context.Context, db *sql.DB, gw *serviceclient.Client, userID uint64, orderNo, granularity string) (*UserHistoricalCurveView, error) {
+func GetUserHistoricalCurve(ctx context.Context, db *sql.DB, gw *serviceclient.Client, userID uint64, orderNo, granularity string) (*UserHistoricalCurveReply, error) {
 	o, err := loadOwnedUserOrder(ctx, db, userID, orderNo)
 	if err != nil {
 		return nil, err
@@ -701,7 +701,7 @@ func GetUserHistoricalCurve(ctx context.Context, db *sql.DB, gw *serviceclient.C
 	if o.chargedKWh != nil {
 		curve.Summary["total_kwh"] = *o.chargedKWh
 	}
-	return &UserHistoricalCurveView{
+	return &UserHistoricalCurveReply{
 		OrderID:                 o.id,
 		OrderNo:                 o.summary.OrderNo,
 		Granularity:             granularity,

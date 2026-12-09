@@ -21,7 +21,7 @@ import (
 )
 
 // ValidateEndResult 校验并截断归一化结束计量时间戳。
-func ValidateEndResult(r *EndResult) error {
+func ValidateEndResult(r *EndReply) error {
 	zero := pricing.GoZeroTime()
 	if r == nil ||
 		r.OrderNo == "" ||
@@ -46,7 +46,7 @@ func ValidateEndResult(r *EndResult) error {
 }
 
 // ApplyEndResult 在 READ COMMITTED 事务中按卡会话->订单加锁并落库结束计量、释放端口占用与写入计费任务/Outbox；精确重放返回 true。
-func ApplyEndResult(ctx context.Context, db *sql.DB, res *EndResult) (bool, error) {
+func ApplyEndResult(ctx context.Context, db *sql.DB, res *EndReply) (bool, error) {
 	if err := ValidateEndResult(res); err != nil {
 		return false, err
 	}
@@ -299,7 +299,7 @@ func applyEndEventDelivery(ctx context.Context, db *sql.DB, gw *serviceclient.Cl
 	if err != nil {
 		return nil, "retry", err
 	}
-	candidate := EndResult{
+	candidate := EndReply{
 		OrderNo:        cmd.OrderNo,
 		ChargeOrderID:  orderID,
 		StartCommandID: cmd.CommandID,
@@ -405,7 +405,7 @@ func readEndSegments(ctx context.Context, gw *serviceclient.Client, ack *time.Ti
 	}
 }
 
-func freezeEndDelivery(ctx context.Context, gw *serviceclient.Client, eventID uint64, candidate EndResult, paged bool) (*EndResult, error) {
+func freezeEndDelivery(ctx context.Context, gw *serviceclient.Client, eventID uint64, candidate EndReply, paged bool) (*EndReply, error) {
 	raw, err := json.Marshal(candidate)
 	if err != nil {
 		return nil, err
@@ -429,7 +429,7 @@ func freezeEndDelivery(ctx context.Context, gw *serviceclient.Client, eventID ui
 	if err != nil {
 		return nil, fmt.Errorf("Gateway 冻结结束证据失败: %w", err)
 	}
-	var res EndResult
+	var res EndReply
 	if err := json.Unmarshal([]byte(frozen.Payload), &res); err != nil {
 		return nil, fmt.Errorf("读取冻结的结束证据失败: %w", err)
 	}

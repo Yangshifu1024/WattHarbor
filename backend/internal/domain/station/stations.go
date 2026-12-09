@@ -100,7 +100,7 @@ type NearbyListReply struct {
 	Located  bool     `json:"located"`
 }
 
-type stationDeviceRow struct {
+type stationDeviceEntity struct {
 	stationID uint64
 	deviceID  string
 	status    string
@@ -275,7 +275,7 @@ func GetDetail(ctx context.Context, db *sql.DB, gw *serviceclient.Client, statio
 	}, nil
 }
 
-func loadStationDevices(ctx context.Context, db *sql.DB, ids []uint64) ([]stationDeviceRow, error) {
+func loadStationDevices(ctx context.Context, db *sql.DB, ids []uint64) ([]stationDeviceEntity, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -300,9 +300,9 @@ func loadStationDevices(ctx context.Context, db *sql.DB, ids []uint64) ([]statio
 	}
 	defer func() { _ = rows.Close() }()
 
-	out := make([]stationDeviceRow, 0)
+	out := make([]stationDeviceEntity, 0)
 	for rows.Next() {
-		var r stationDeviceRow
+		var r stationDeviceEntity
 		if err := rows.Scan(&r.stationID, &r.deviceID, &r.status); err != nil {
 			return nil, err
 		}
@@ -311,7 +311,7 @@ func loadStationDevices(ctx context.Context, db *sql.DB, ids []uint64) ([]statio
 	return out, rows.Err()
 }
 
-func buildRuntimeViews(ctx context.Context, gw *serviceclient.Client, devs []stationDeviceRow) []Runtime {
+func buildRuntimeViews(ctx context.Context, gw *serviceclient.Client, devs []stationDeviceEntity) []Runtime {
 	ids := make([]string, len(devs))
 	for i, d := range devs {
 		ids[i] = d.deviceID

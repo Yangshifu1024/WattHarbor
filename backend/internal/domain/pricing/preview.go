@@ -21,8 +21,8 @@ type PreviewSettlement struct {
 	Estimated     bool   `json:"estimated"`
 }
 
-// PreviewResult 描述计费方案预览试算接口的完整响应。
-type PreviewResult struct {
+// PreviewReply 描述计费方案预览试算接口的完整响应。
+type PreviewReply struct {
 	CutoffAt    *time.Time        `json:"cutoff_at,omitempty"`
 	WalletAfter *int64            `json:"wallet_after,omitempty"`
 	Operations  []string          `json:"operations,omitempty"`
@@ -37,7 +37,7 @@ type PreviewResult struct {
 }
 
 // PreviewCalculate 复用真实结算与封顶规则执行后台方案试算与模拟场景推演。
-func PreviewCalculate(scheme *Scheme, packageID uint64, meter Meter, scenario string, walletCents int64) (*PreviewResult, error) {
+func PreviewCalculate(scheme *Scheme, packageID uint64, meter Meter, scenario string, walletCents int64) (*PreviewReply, error) {
 	scheme.Normalize()
 	if err := scheme.ValidateInput(); err != nil {
 		return nil, err
@@ -52,7 +52,7 @@ func PreviewCalculate(scheme *Scheme, packageID uint64, meter Meter, scenario st
 	if pkg == nil {
 		return nil, errors.New("请选择方案内套餐")
 	}
-	res := &PreviewResult{
+	res := &PreviewReply{
 		Package:   *pkg,
 		PaidCents: pkg.PriceCents,
 		Status:    "calculated",
@@ -114,7 +114,7 @@ func PreviewCalculate(scheme *Scheme, packageID uint64, meter Meter, scenario st
 	return res, nil
 }
 
-func (r *PreviewResult) settle(scheme *Scheme, meter Meter, count uint16) error {
+func (r *PreviewReply) settle(scheme *Scheme, meter Meter, count uint16) error {
 	pkg := r.Package
 	var amount *Amount
 	if pkg.Mode == "amount" {

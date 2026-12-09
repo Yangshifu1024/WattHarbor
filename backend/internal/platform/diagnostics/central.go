@@ -7,7 +7,7 @@ import (
 )
 
 // CollectCentralSnapshot 并发采集 Central/Worker 扫描器状态及五类有界队列积压深度。
-func CollectCentralSnapshot(ctx context.Context, db *sql.DB, scanners *Scanners) SnapshotPayload {
+func CollectCentralSnapshot(ctx context.Context, db *sql.DB, scanners *Scanners) SnapshotReply {
 	var snap map[string]TaskStatus
 	if scanners != nil {
 		snap = scanners.Snapshot()

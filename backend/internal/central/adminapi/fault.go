@@ -96,7 +96,7 @@ func (s *Service) handleFaultDispatch(r *web.Request) *web.Response {
 	if !ok {
 		return httpx.Invalid(r, "ID 必须为正整数")
 	}
-	input, badMsg := decodeStrictJSON[fault.DispatchInput](r, true)
+	input, badMsg := decodeStrictJSON[fault.DispatchRequest](r, true)
 	if badMsg != "" {
 		return httpx.Invalid(r, badMsg)
 	}
@@ -120,7 +120,7 @@ func (s *Service) handleFaultResolve(r *web.Request) *web.Response {
 	if !ok {
 		return httpx.Invalid(r, "ID 必须为正整数")
 	}
-	input, badMsg := decodeStrictJSON[fault.ResolutionInput](r, true)
+	input, badMsg := decodeStrictJSON[fault.ResolutionRequest](r, true)
 	if badMsg != "" {
 		return httpx.Invalid(r, badMsg)
 	}

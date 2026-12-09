@@ -22,8 +22,8 @@ const (
 	reportAckTimeout = 15 * time.Second
 )
 
-// Args 保存 DC589 模拟板运行所需的全部命令行配置（默认值严格对齐原开发设备）。
-type Args struct {
+// Options 保存 DC589 模拟板运行所需的全部命令行配置（默认值严格对齐原开发设备）。
+type Options struct {
 	BoardID               string
 	HardwareVersion       string
 	SoftwareID            string
@@ -81,7 +81,7 @@ type board struct {
 	stateFile       *StateFile
 }
 
-func newBoard(args Args, once bool) (*board, error) {
+func newBoard(args Options, once bool) (*board, error) {
 	scenario, err := ParseScenario(args.Scenario)
 	if err != nil {
 		return nil, err
@@ -174,7 +174,7 @@ func newBoard(args Args, once bool) (*board, error) {
 }
 
 // Run 启动 DC589 模拟器接入、控制服务与可选终端界面，直到完成验证或收到退出信号。
-func Run(ctx context.Context, gateway string, once bool, args Args) error {
+func Run(ctx context.Context, gateway string, once bool, args Options) error {
 	b, err := newBoard(args, once)
 	if err != nil {
 		return err
@@ -777,7 +777,7 @@ func (b *board) control(req ControlRequest, conn net.Conn, online bool, period t
 	}
 	if userErr != "" {
 		select {
-		case req.Reply <- ControlResult{ErrMsg: userErr}:
+		case req.Reply <- ControlReply{ErrMsg: userErr}:
 		default:
 		}
 		return controlEffect{kind: effectNone}, nil
@@ -799,7 +799,7 @@ func (b *board) control(req ControlRequest, conn net.Conn, online bool, period t
 		}
 		if err := sendFrame(conn, eff.frame); err != nil {
 			select {
-			case req.Reply <- ControlResult{ErrMsg: "设备请求发送失败，结果未知"}:
+			case req.Reply <- ControlReply{ErrMsg: "设备请求发送失败，结果未知"}:
 			default:
 			}
 			return controlEffect{}, err
@@ -827,7 +827,7 @@ func (b *board) control(req ControlRequest, conn net.Conn, online bool, period t
 		}
 	}
 	select {
-	case req.Reply <- ControlResult{Snapshot: &snap}:
+	case req.Reply <- ControlReply{Snapshot: &snap}:
 	default:
 	}
 	return eff, nil
@@ -873,7 +873,7 @@ func (b *board) evalControlEvent(ev ControlEvent, now time.Time, canSend, online
 		}
 		return controlEffect{kind: effectRestart}, "", nil
 	case "power":
-		finished, err := b.charging.UpdatePort(ev.Port, now, func(p *PortView) {
+		finished, err := b.charging.UpdatePort(ev.Port, now, func(p *PortReply) {
 			p.PowerDeciwatts = ev.PowerDeciwatts
 		})
 		if err != nil {
@@ -882,7 +882,7 @@ func (b *board) evalControlEvent(ev ControlEvent, now time.Time, canSend, online
 		return controlEffect{kind: effectChanged, finished: finished}, "", nil
 	case "plug", "unplug":
 		connected := ev.Type == "plug"
-		finished, err := b.charging.UpdatePort(ev.Port, now, func(p *PortView) {
+		finished, err := b.charging.UpdatePort(ev.Port, now, func(p *PortReply) {
 			p.Connected = connected
 		})
 		if err != nil {
@@ -893,7 +893,7 @@ func (b *board) evalControlEvent(ev ControlEvent, now time.Time, canSend, online
 		if ev.Code != 0 && ev.Code != 3 && ev.Code != 4 {
 			return controlEffect{}, "端口故障码必须为 0、3 或 4", nil
 		}
-		finished, err := b.charging.UpdatePort(ev.Port, now, func(p *PortView) {
+		finished, err := b.charging.UpdatePort(ev.Port, now, func(p *PortReply) {
 			p.Fault = ev.Code
 		})
 		if err != nil {

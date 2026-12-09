@@ -15,7 +15,7 @@ import (
 	"wattharbor/internal/platform/httpx"
 )
 
-type stopRequestInput struct {
+type stopChargeRequest struct {
 	OrderNo string `json:"order_no"`
 }
 
@@ -34,7 +34,7 @@ func (s *Service) handleChargeStop(r *web.Request) *web.Response {
 	if authErr != customer.AuthErrNone {
 		return respondProfileAuthFailure(r, authErr)
 	}
-	in, ok := httpx.DecodeJSON[stopRequestInput](r, 16<<10)
+	in, ok := httpx.DecodeJSON[stopChargeRequest](r, 16<<10)
 	if !ok || utf8.RuneCountInString(in.OrderNo) < 1 || utf8.RuneCountInString(in.OrderNo) > 64 {
 		return httpx.Invalid(r, "invalid order number")
 	}

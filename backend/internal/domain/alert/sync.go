@@ -58,12 +58,12 @@ type heartbeatReply struct {
 	Payload         *string    `json:"payload"`
 }
 
-type portStatesRaw struct {
+type portStatesReply struct {
 	bytesVal []byte
 	present  bool
 }
 
-func (p *portStatesRaw) UnmarshalJSON(data []byte) error {
+func (p *portStatesReply) UnmarshalJSON(data []byte) error {
 	if string(data) == "null" {
 		return nil
 	}
@@ -87,14 +87,14 @@ func (p *portStatesRaw) UnmarshalJSON(data []byte) error {
 }
 
 type deviceAlertEvent struct {
-	Protocol     string        `json:"Protocol"`
-	DeviceID     string        `json:"DeviceID"`
-	Type         string        `json:"Type"`
-	ReceivedAt   time.Time     `json:"ReceivedAt"`
-	Port         uint8         `json:"Port"`
-	FaultCode    uint8         `json:"FaultCode"`
-	DeviceStatus *uint8        `json:"DeviceStatus"`
-	PortStates   portStatesRaw `json:"PortStates"`
+	Protocol     string          `json:"Protocol"`
+	DeviceID     string          `json:"DeviceID"`
+	Type         string          `json:"Type"`
+	ReceivedAt   time.Time       `json:"ReceivedAt"`
+	Port         uint8           `json:"Port"`
+	FaultCode    uint8           `json:"FaultCode"`
+	DeviceStatus *uint8          `json:"DeviceStatus"`
+	PortStates   portStatesReply `json:"PortStates"`
 }
 
 func (e *deviceAlertEvent) validate(kind, device string, at time.Time) error {
@@ -209,7 +209,7 @@ func (s *Sync) sweep(ctx context.Context) (int, error) {
 	return raised, firstErr
 }
 
-type alertRecord struct {
+type alertEntity struct {
 	id         uint64
 	month      string
 	deviceID   string
@@ -315,9 +315,9 @@ func (s *Sync) recover(ctx context.Context) error {
 	}
 	defer func() { _ = rows.Close() }()
 
-	var list []alertRecord
+	var list []alertEntity
 	for rows.Next() {
-		var a alertRecord
+		var a alertEntity
 		var evID sql.NullString
 		var resolved sql.NullTime
 		if err := rows.Scan(&a.id, &a.month, &a.deviceID, &a.metric, &evID, &a.status, &a.createdAt, &resolved); err != nil {
@@ -347,7 +347,7 @@ func (s *Sync) recover(ctx context.Context) error {
 	return firstErr
 }
 
-func (s *Sync) recoverOne(ctx context.Context, a *alertRecord) error {
+func (s *Sync) recoverOne(ctx context.Context, a *alertEntity) error {
 	if a.eventID == nil || *a.eventID == "" {
 		return nil
 	}
@@ -392,8 +392,8 @@ func (s *Sync) recoverOne(ctx context.Context, a *alertRecord) error {
 	return nil
 }
 
-func latestAlert(ctx context.Context, tx *sql.Tx, device, metric string) (*alertRecord, error) {
-	var a alertRecord
+func latestAlert(ctx context.Context, tx *sql.Tx, device, metric string) (*alertEntity, error) {
+	var a alertEntity
 	var evID sql.NullString
 	var resolved sql.NullTime
 	err := tx.QueryRowContext(

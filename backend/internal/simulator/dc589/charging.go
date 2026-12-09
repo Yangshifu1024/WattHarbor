@@ -261,7 +261,7 @@ type completedOrderKey struct {
 
 // Charging 维护设备全端口物理状态、活动订单及待确认报文，跨 TCP 重连持久保留。
 type Charging struct {
-	Ports        []PortView
+	Ports        []PortReply
 	Scenario     Scenario
 	Rules        chargingRules
 	Active       map[uint8]*ActiveCharge
@@ -272,9 +272,9 @@ type Charging struct {
 
 // NewCharging 创建指定端口数、默认输出功率与行为场景的空闲充电状态。
 func NewCharging(ports uint8, power uint16, scenario Scenario) *Charging {
-	pv := make([]PortView, ports)
+	pv := make([]PortReply, ports)
 	for i := range pv {
-		pv[i] = PortView{
+		pv[i] = PortReply{
 			Connected:      true,
 			PowerDeciwatts: power,
 		}
@@ -650,7 +650,7 @@ func (c *Charging) IsCharging() bool {
 }
 
 // UpdatePort 先按当前配置结算到期订单、冻结旧功率区间，再更新端口物理属性。
-func (c *Charging) UpdatePort(port uint8, now time.Time, update func(*PortView)) (bool, error) {
+func (c *Charging) UpdatePort(port uint8, now time.Time, update func(*PortReply)) (bool, error) {
 	idx, ok := c.portIndex(port)
 	if !ok {
 		return false, errors.New("端口号越界")
@@ -687,12 +687,12 @@ func (c *Charging) PresentCardRef(port uint8) (*uint32, error) {
 
 // Snapshot 生成控制端与终端使用的模拟板实时状态快照。
 func (c *Charging) Snapshot(online bool, period time.Duration, now time.Time, sensors Sensors, cards *Cards, settings Settings) Snapshot {
-	ports := make(map[uint8]PortView, len(c.Ports))
+	ports := make(map[uint8]PortReply, len(c.Ports))
 	for idx, p := range c.Ports {
 		ports[uint8(idx+1)] = p
 	}
 	activePorts := c.sortedActivePorts()
-	chargingViews := make([]ChargeView, 0, len(activePorts))
+	chargingViews := make([]ChargeReply, 0, len(activePorts))
 	for _, port := range activePorts {
 		active := c.Active[port]
 		energyNs := active.energyAt(c.effectivePower(port), active.elapsed(now))
@@ -703,7 +703,7 @@ func (c *Charging) Snapshot(online bool, period time.Duration, now time.Time, se
 		} else {
 			energyVal = ^uint64(0)
 		}
-		chargingViews = append(chargingViews, ChargeView{
+		chargingViews = append(chargingViews, ChargeReply{
 			Port:   port,
 			Order:  active.Authorization.Number,
 			Mode:   active.Authorization.Mode,

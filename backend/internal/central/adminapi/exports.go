@@ -95,7 +95,7 @@ func (s *Service) handleExportsCreate(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	in, badMsg := decodeStrictJSON[export.CreateInput](r, false)
+	in, badMsg := decodeStrictJSON[export.CreateRequest](r, false)
 	if badMsg != "" {
 		return httpx.Invalid(r, badMsg)
 	}

@@ -119,13 +119,13 @@ func unavailResp(r *web.Request, code uint16, msg string) *web.Response {
 	return platformhttp.WebRespond(reqID(r), http.StatusServiceUnavailable, code, msg, nil)
 }
 
-type queryParams struct {
+type queryRequest struct {
 	pairs [][2]string
 }
 
-func parseQueryParams(raw string) queryParams {
+func parseQueryParams(raw string) queryRequest {
 	if raw == "" {
-		return queryParams{}
+		return queryRequest{}
 	}
 	parts := strings.Split(raw, "&")
 	pairs := make([][2]string, 0, len(parts))
@@ -147,10 +147,10 @@ func parseQueryParams(raw string) queryParams {
 		}
 		pairs = append(pairs, [2]string{key, val})
 	}
-	return queryParams{pairs: pairs}
+	return queryRequest{pairs: pairs}
 }
 
-func (q queryParams) first(key string) (string, bool) {
+func (q queryRequest) first(key string) (string, bool) {
 	for _, p := range q.pairs {
 		if p[0] == key {
 			return p[1], true
@@ -159,7 +159,7 @@ func (q queryParams) first(key string) (string, bool) {
 	return "", false
 }
 
-func (q queryParams) values(key string) []string {
+func (q queryRequest) values(key string) []string {
 	var out []string
 	for _, p := range q.pairs {
 		if p[0] == key {

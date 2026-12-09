@@ -31,7 +31,7 @@ func (s *Service) handleAnnouncementCreate(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	input, badMsg := decodeStrictJSON[announcement.PublishInput](r, true)
+	input, badMsg := decodeStrictJSON[announcement.PublishRequest](r, true)
 	if badMsg != "" {
 		return httpx.Invalid(r, badMsg)
 	}

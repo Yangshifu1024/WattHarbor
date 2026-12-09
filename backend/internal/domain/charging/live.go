@@ -17,8 +17,8 @@ import (
 
 const liveUnavailableMsg = "设备计量暂不可读取"
 
-// LiveResult 表示单笔实时估费查询结果（视图及不可用原因文案）。
-type LiveResult struct {
+// LiveReply 表示单笔实时估费查询结果（视图及不可用原因文案）。
+type LiveReply struct {
 	View        *Live
 	Unavailable string
 }
@@ -42,7 +42,7 @@ type pricedCandidate struct {
 }
 
 // ReadLive 查询单笔进行中订单的实时心跳与估费。
-func ReadLive(ctx context.Context, db *sql.DB, gw *serviceclient.Client, id uint64, device string, port uint8, startedAt time.Time) LiveResult {
+func ReadLive(ctx context.Context, db *sql.DB, gw *serviceclient.Client, id uint64, device string, port uint8, startedAt time.Time) LiveReply {
 	res := ReadLiveBatch(ctx, db, gw, []TargetOrder{{
 		ID:        id,
 		DeviceID:  device,
@@ -50,14 +50,14 @@ func ReadLive(ctx context.Context, db *sql.DB, gw *serviceclient.Client, id uint
 		StartedAt: startedAt,
 	}})
 	if len(res) == 0 {
-		return LiveResult{Unavailable: liveUnavailableMsg}
+		return LiveReply{Unavailable: liveUnavailableMsg}
 	}
 	return res[0]
 }
 
 // ReadLiveBatch 每批至多向 Gateway 查询 20 笔订单心跳（总时限 4 秒，遇到 400 或超限自动折半隔离），再批量读取冻结套餐与刷卡扩展信息估算费用。
-func ReadLiveBatch(ctx context.Context, db *sql.DB, gw *serviceclient.Client, orders []TargetOrder) []LiveResult {
-	results := make([]LiveResult, len(orders))
+func ReadLiveBatch(ctx context.Context, db *sql.DB, gw *serviceclient.Client, orders []TargetOrder) []LiveReply {
+	results := make([]LiveReply, len(orders))
 	for i := range results {
 		results[i].Unavailable = liveUnavailableMsg
 	}
@@ -135,7 +135,7 @@ func ReadLiveBatch(ctx context.Context, db *sql.DB, gw *serviceclient.Client, or
 			if !page.Complete {
 				feeUnavailable = "计量证据超过范围，费用待结算"
 			}
-			results[item.idx] = LiveResult{
+			results[item.idx] = LiveReply{
 				View: &Live{
 					At:             obs.Meter.EndedAt,
 					Stale:          now.Sub(obs.Meter.EndedAt) > 30*time.Second,

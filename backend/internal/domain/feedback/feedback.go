@@ -35,8 +35,8 @@ type Submission struct {
 	Images   []string `json:"images"`
 }
 
-// ReplyInput 描述后台管理员回复或关闭反馈的请求载荷。
-type ReplyInput struct {
+// ReplyRequest 描述后台管理员回复或关闭反馈的请求载荷。
+type ReplyRequest struct {
 	Action       string  `json:"action"`
 	ReplyContent *string `json:"reply_content"`
 }
@@ -241,7 +241,7 @@ func ListAdmin(ctx context.Context, db *sql.DB, page paging.Page, status string)
 }
 
 // Validate 校验后台回复或关闭指令参数。
-func (r ReplyInput) Validate() bool {
+func (r ReplyRequest) Validate() bool {
 	switch r.Action {
 	case "close":
 		return true
@@ -255,7 +255,7 @@ func (r ReplyInput) Validate() bool {
 }
 
 // ApplyReply 在事务中回复或关闭反馈并写入审计日志。
-func ApplyReply(ctx context.Context, db *sql.DB, actor audit.Actor, id uint64, reqID string, in ReplyInput) error {
+func ApplyReply(ctx context.Context, db *sql.DB, actor audit.Actor, id uint64, reqID string, in ReplyRequest) error {
 	tx, err := mysql.BeginReadCommitted(ctx, db)
 	if err != nil {
 		return err

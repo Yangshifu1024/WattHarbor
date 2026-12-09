@@ -182,8 +182,8 @@ func LoadMasks(ctx context.Context, tx *sql.Tx, roleID uint64, tableName string)
 	return out, rows.Err()
 }
 
-// CreateInput 描述发起导出任务请求参数。
-type CreateInput struct {
+// CreateRequest 描述发起导出任务请求参数。
+type CreateRequest struct {
 	RequestID string         `json:"request_id"`
 	Resource  string         `json:"resource"`
 	Format    string         `json:"format"`
@@ -197,7 +197,7 @@ func CreateAndRun(
 	dir *Directory,
 	profile *identity.AdminProfile,
 	clientIP, reqID, taskNo string,
-	in CreateInput,
+	in CreateRequest,
 	res *Resource,
 ) (map[string]any, error) {
 	row, err := claimExportTask(ctx, db, profile, clientIP, reqID, taskNo, in, res)
@@ -249,7 +249,7 @@ func claimExportTask(
 	db *sql.DB,
 	profile *identity.AdminProfile,
 	clientIP, reqID, taskNo string,
-	in CreateInput,
+	in CreateRequest,
 	res *Resource,
 ) (*Task, error) {
 	tx, err := beginRepeatableRead(ctx, db)

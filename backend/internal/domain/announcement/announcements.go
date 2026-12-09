@@ -32,8 +32,8 @@ type Admin struct {
 	Status    string          `json:"status"`
 }
 
-// PublishInput 表示后台发布公告请求载荷。
-type PublishInput struct {
+// PublishRequest 表示后台发布公告请求载荷。
+type PublishRequest struct {
 	Title     string     `json:"title"`
 	Content   string     `json:"content"`
 	Scope     string     `json:"scope"`
@@ -43,7 +43,7 @@ type PublishInput struct {
 }
 
 // Validate 校验发布请求参数并返回生效开始时刻。
-func (p *PublishInput) Validate() (time.Time, error) {
+func (p *PublishRequest) Validate() (time.Time, error) {
 	const required = "请填写标题、内容、有效时间和公告目标"
 	if p.StartAt == nil || p.StartAt.Unix() == -62_135_596_800 {
 		return time.Time{}, errors.New(required)
@@ -72,7 +72,7 @@ func (p *PublishInput) Validate() (time.Time, error) {
 }
 
 // Insert 在写事务中保存已发布的公告并返回主键值。
-func (p *PublishInput) Insert(ctx context.Context, tx *sql.Tx, actorID uint64, start time.Time) (uint64, error) {
+func (p *PublishRequest) Insert(ctx context.Context, tx *sql.Tx, actorID uint64, start time.Time) (uint64, error) {
 	var targetParam any
 	if p.TargetIDs != nil {
 		b, err := json.Marshal(p.TargetIDs)
@@ -99,7 +99,7 @@ func (p *PublishInput) Insert(ctx context.Context, tx *sql.Tx, actorID uint64, s
 }
 
 // AuditSnapshot 构造写入审计日志的公告后快照。
-func (p *PublishInput) AuditSnapshot(actorID uint64) map[string]any {
+func (p *PublishRequest) AuditSnapshot(actorID uint64) map[string]any {
 	tJSON, _ := json.Marshal(p.TargetIDs)
 	return map[string]any{
 		"title":      p.Title,

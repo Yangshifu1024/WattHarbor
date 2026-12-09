@@ -23,8 +23,8 @@ import (
 	"wattharbor/internal/platform/serviceclient"
 )
 
-// vendorItem 描述 Gateway 内网返回的设备厂商记录。
-type vendorItem struct {
+// vendorReply 描述 Gateway 内网返回的设备厂商记录。
+type vendorReply struct {
 	ID           uint64     `json:"id"`
 	VendorCode   string     `json:"vendor_code"`
 	VendorName   string     `json:"vendor_name"`
@@ -36,7 +36,7 @@ type vendorItem struct {
 	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
-func (v vendorItem) valid() bool {
+func (v vendorReply) valid() bool {
 	return v.ID > 0 &&
 		v.VendorCode != "" &&
 		v.VendorName != "" &&
@@ -45,7 +45,7 @@ func (v vendorItem) valid() bool {
 		(v.Status == "enabled" || v.Status == "disabled")
 }
 
-type vendorMutationInput struct {
+type vendorMutationRequest struct {
 	VendorCode   *string `json:"vendor_code,omitempty"`
 	VendorName   *string `json:"vendor_name,omitempty"`
 	AdapterClass *string `json:"adapter_class,omitempty"`
@@ -54,10 +54,10 @@ type vendorMutationInput struct {
 }
 
 type vendorPageReply struct {
-	Items    []vendorItem `json:"items"`
-	Total    int64        `json:"total"`
-	Page     uint32       `json:"page"`
-	PageSize uint32       `json:"page_size"`
+	Items    []vendorReply `json:"items"`
+	Total    int64         `json:"total"`
+	Page     uint32        `json:"page"`
+	PageSize uint32        `json:"page_size"`
 }
 
 type gatewayWire[T any] struct {
@@ -141,7 +141,7 @@ func (s *Service) listVendorsOrOptions(r *web.Request, options bool) *web.Respon
 	}
 	items := reply.Items
 	if items == nil {
-		items = []vendorItem{}
+		items = []vendorReply{}
 	}
 	if reply.Page == 0 || reply.PageSize < 1 || reply.PageSize > 100 || reply.Total < int64(len(items)) {
 		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
@@ -234,7 +234,7 @@ func (s *Service) saveVendor(r *web.Request, isUpdate bool) *web.Response {
 		return httpx.Error(r, http.StatusForbidden, 1003, "创建厂商需要不受厂商数据范围限制的账号")
 	}
 
-	input, badMsg := decodeStrictJSON[vendorMutationInput](r, true)
+	input, badMsg := decodeStrictJSON[vendorMutationRequest](r, true)
 	if badMsg != "" {
 		return httpx.Invalid(r, badMsg)
 	}
@@ -260,7 +260,7 @@ func (s *Service) saveVendor(r *web.Request, isUpdate bool) *web.Response {
 		before = orig
 	}
 
-	row, remoteErr := callGatewayVendor[vendorItem](r.Context(), s.gateway, reqID, method, segs, nil, input)
+	row, remoteErr := callGatewayVendor[vendorReply](r.Context(), s.gateway, reqID, method, segs, nil, input)
 	if remoteErr != nil {
 		return remoteErr.respond(r)
 	}
@@ -293,9 +293,9 @@ func (s *Service) saveVendor(r *web.Request, isUpdate bool) *web.Response {
 	return httpx.OK(r, row)
 }
 
-func getGatewayVendor(ctx context.Context, gw *serviceclient.Client, reqID string, vendorID uint64) (*vendorItem, *gatewayRemoteError) {
+func getGatewayVendor(ctx context.Context, gw *serviceclient.Client, reqID string, vendorID uint64) (*vendorReply, *gatewayRemoteError) {
 	segs := []string{"api", "v1", "internal", "vendors", strconv.FormatUint(vendorID, 10)}
-	row, remoteErr := callGatewayVendor[vendorItem](ctx, gw, reqID, http.MethodGet, segs, nil, nil)
+	row, remoteErr := callGatewayVendor[vendorReply](ctx, gw, reqID, http.MethodGet, segs, nil, nil)
 	if remoteErr != nil {
 		return nil, remoteErr
 	}

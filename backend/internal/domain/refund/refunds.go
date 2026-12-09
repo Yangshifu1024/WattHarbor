@@ -36,7 +36,7 @@ type refundIdentity struct {
 	cents   int64
 }
 
-type refundRow struct {
+type refundEntity struct {
 	id       uint64
 	identity refundIdentity
 	policy   string
@@ -45,7 +45,7 @@ type refundRow struct {
 	attempts uint32
 }
 
-type paymentRow struct {
+type paymentEntity struct {
 	number      string
 	userID      uint64
 	bizID       uint64
@@ -59,7 +59,7 @@ type paymentRow struct {
 }
 
 type claim struct {
-	refund  refundRow
+	refund  refundEntity
 	request paychannel.RefundRequest
 }
 
@@ -237,7 +237,7 @@ func markUnknownOutcome(ctx context.Context, db *sql.DB, id uint64) error {
 	return err
 }
 
-func loadRefundRow(ctx context.Context, tx *sql.Tx, id uint64, lock bool) (refundRow, error) {
+func loadRefundRow(ctx context.Context, tx *sql.Tx, id uint64, lock bool) (refundEntity, error) {
 	q := `SELECT refund_no, payment_order_id, user_id, CAST(biz_type AS CHAR) AS biz_type, biz_id, refund_cents,
 		 CAST(execution_policy AS CHAR) AS policy, CAST(status AS CHAR) AS status, retry_count,
 		 next_attempt_at <= UTC_TIMESTAMP(3) AS ready FROM refund_record WHERE id = ?`
@@ -246,7 +246,7 @@ func loadRefundRow(ctx context.Context, tx *sql.Tx, id uint64, lock bool) (refun
 	} else {
 		q += " AND deleted_at IS NULL LIMIT 1"
 	}
-	var r refundRow
+	var r refundEntity
 	r.id = id
 	err := tx.QueryRowContext(ctx, q, id).Scan(
 		&r.identity.number, &r.identity.payment, &r.identity.userID,
@@ -256,7 +256,7 @@ func loadRefundRow(ctx context.Context, tx *sql.Tx, id uint64, lock bool) (refun
 	return r, err
 }
 
-func loadPaymentRow(ctx context.Context, tx *sql.Tx, id uint64, includeDeleted bool) (paymentRow, error) {
+func loadPaymentRow(ctx context.Context, tx *sql.Tx, id uint64, includeDeleted bool) (paymentEntity, error) {
 	q := `SELECT order_no, user_id, biz_id, CAST(biz_type AS CHAR) AS biz_type, CAST(pay_method AS CHAR) AS pay_method,
 		 wechat_transaction_id, CAST(status AS CHAR) AS status, total_cents, paid_cents, refunded_cents
 		 FROM payment_order WHERE id = ?`
@@ -264,7 +264,7 @@ func loadPaymentRow(ctx context.Context, tx *sql.Tx, id uint64, includeDeleted b
 		q += " AND deleted_at IS NULL"
 	}
 	q += " LIMIT 1 FOR UPDATE"
-	var p paymentRow
+	var p paymentEntity
 	err := tx.QueryRowContext(ctx, q, id).Scan(
 		&p.number, &p.userID, &p.bizID, &p.kind, &p.method,
 		&p.transaction, &p.status, &p.total, &p.paid, &p.refunded,
@@ -272,7 +272,7 @@ func loadPaymentRow(ctx context.Context, tx *sql.Tx, id uint64, includeDeleted b
 	return p, err
 }
 
-func lockRefundWallet(ctx context.Context, tx *sql.Tx, ref refundRow) (*wallet.LockedWallet, error) {
+func lockRefundWallet(ctx context.Context, tx *sql.Tx, ref refundEntity) (*wallet.LockedWallet, error) {
 	if ref.identity.bizType != "wallet_recharge" {
 		return nil, nil
 	}
@@ -370,7 +370,7 @@ func claimRefund(ctx context.Context, db *sql.DB, id uint64, providerName string
 	return claim{refund: ref, request: req}, true, nil
 }
 
-func validPaymentForRefund(pay paymentRow, ref refundIdentity) bool {
+func validPaymentForRefund(pay paymentEntity, ref refundIdentity) bool {
 	return pay.userID == ref.userID &&
 		pay.bizID == ref.bizID &&
 		pay.kind == ref.bizType &&
@@ -427,7 +427,7 @@ func lockedOrderSettlement(ctx context.Context, tx *sql.Tx, orderID uint64, bizS
 	return nil
 }
 
-func requireSettlement(ctx context.Context, db *sql.DB, ref refundRow) error {
+func requireSettlement(ctx context.Context, db *sql.DB, ref refundEntity) error {
 	if ref.identity.bizType != "charge" || ref.identity.bizID == 0 {
 		return nil
 	}
@@ -489,7 +489,7 @@ func applyReceipt(ctx context.Context, db *sql.DB, c claim, receipt paychannel.R
 	}
 }
 
-func closeChannelRefund(ctx context.Context, db *sql.DB, original refundRow, providerRefundID string) error {
+func closeChannelRefund(ctx context.Context, db *sql.DB, original refundEntity, providerRefundID string) error {
 	tx, err := mysql.BeginReadCommitted(ctx, db)
 	if err != nil {
 		return err
@@ -526,7 +526,7 @@ func closeChannelRefund(ctx context.Context, db *sql.DB, original refundRow, pro
 	return tx.Commit()
 }
 
-func finishRefundWallet(ctx context.Context, tx *sql.Tx, ref refundRow, w *wallet.LockedWallet, succeeded bool) error {
+func finishRefundWallet(ctx context.Context, tx *sql.Tx, ref refundEntity, w *wallet.LockedWallet, succeeded bool) error {
 	if w == nil {
 		return nil
 	}

@@ -96,8 +96,8 @@ type QueueDepth struct {
 	OldestAt *time.Time `json:"oldest_at"`
 }
 
-// SnapshotPayload 汇总各扫描器快照、队列积压深度及超时或查询失败的队列名列表。
-type SnapshotPayload struct {
+// SnapshotReply 汇总各扫描器快照、队列积压深度及超时或查询失败的队列名列表。
+type SnapshotReply struct {
 	// Scanners 为各具名扫描器的状态映射。
 	Scanners map[string]TaskStatus `json:"scanners"`
 	// Queues 为成功读取到的各业务队列积压深度。
@@ -107,11 +107,11 @@ type SnapshotPayload struct {
 }
 
 // NewSnapshotPayload 初始化诊断返回载荷。
-func NewSnapshotPayload(scanners map[string]TaskStatus) SnapshotPayload {
+func NewSnapshotPayload(scanners map[string]TaskStatus) SnapshotReply {
 	if scanners == nil {
 		scanners = make(map[string]TaskStatus)
 	}
-	return SnapshotPayload{
+	return SnapshotReply{
 		Scanners:    scanners,
 		Queues:      make(map[string]QueueDepth),
 		Unavailable: make([]string, 0),
@@ -119,7 +119,7 @@ func NewSnapshotPayload(scanners map[string]TaskStatus) SnapshotPayload {
 }
 
 // RecordQueue 记录单个队列的探测结果；depth 为 nil 时将该队列加入 Unavailable。
-func (p *SnapshotPayload) RecordQueue(name string, depth *QueueDepth) {
+func (p *SnapshotReply) RecordQueue(name string, depth *QueueDepth) {
 	if depth == nil {
 		p.Unavailable = append(p.Unavailable, name)
 		return

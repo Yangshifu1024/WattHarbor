@@ -38,12 +38,12 @@ type userLoginReply struct {
 	IsNewUser bool   `json:"is_new_user"`
 }
 
-type loginCodeInput struct {
+type loginCodeRequest struct {
 	Code string `json:"code"`
 }
 
 func (s *Service) handleAuthLogin(r *web.Request) *web.Response {
-	in, ok := httpx.DecodeJSON[loginCodeInput](r, 16<<10)
+	in, ok := httpx.DecodeJSON[loginCodeRequest](r, 16<<10)
 	codeRunes := utf8.RuneCountInString(in.Code)
 	if !ok || codeRunes < 1 || codeRunes > 128 {
 		return httpx.Error(r, http.StatusBadRequest, 1005, "invalid login code")
@@ -124,7 +124,7 @@ func (s *Service) handleProfileGet(r *web.Request) *web.Response {
 	return httpx.OK(r, profile)
 }
 
-type nicknameInput struct {
+type nicknameRequest struct {
 	Nickname *string `json:"nickname"`
 }
 
@@ -133,7 +133,7 @@ func (s *Service) handleProfileNickname(r *web.Request) *web.Response {
 	if authErr != customer.AuthErrNone {
 		return respondAuthenticatedFailure(r, authErr)
 	}
-	in, ok := decodeStrictJSON[nicknameInput](r, 4<<10)
+	in, ok := decodeStrictJSON[nicknameRequest](r, 4<<10)
 	if !ok {
 		return httpx.Invalid(r, "昵称请求无效")
 	}
@@ -154,7 +154,7 @@ func (s *Service) handleProfileNickname(r *web.Request) *web.Response {
 	return httpx.OK(r, map[string]string{"nickname": cleaned})
 }
 
-type phoneBindInput struct {
+type phoneBindRequest struct {
 	Phone *string `json:"phone"`
 	Code  *string `json:"code"`
 }
@@ -164,7 +164,7 @@ func (s *Service) handlePhoneBind(r *web.Request) *web.Response {
 	if authErr != customer.AuthErrNone {
 		return respondAuthenticatedFailure(r, authErr)
 	}
-	in, ok := httpx.DecodeJSON[phoneBindInput](r, 16<<10)
+	in, ok := httpx.DecodeJSON[phoneBindRequest](r, 16<<10)
 	if !ok {
 		return httpx.Invalid(r, "手机号请求无效")
 	}

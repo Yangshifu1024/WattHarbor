@@ -30,8 +30,8 @@ type DiscoveryPort struct {
 	DeviceStatus string `json:"device_status"`
 }
 
-// ScanResult 描述匿名扫码解析后的设备及端口信息。
-type ScanResult struct {
+// ScanReply 描述匿名扫码解析后的设备及端口信息。
+type ScanReply struct {
 	Kind         string          `json:"kind"`
 	DeviceID     string          `json:"device_id"`
 	StationID    uint64          `json:"station_id"`
@@ -41,7 +41,7 @@ type ScanResult struct {
 }
 
 // LookupScan 从 Gateway 查询物理连接和端口，并结合 Central `device_meta` 运营状态收敛可用性。
-func LookupScan(ctx context.Context, db *sql.DB, gw *serviceclient.Client, code string) (*ScanResult, error) {
+func LookupScan(ctx context.Context, db *sql.DB, gw *serviceclient.Client, code string) (*ScanReply, error) {
 	if gw == nil {
 		return nil, ErrScanNoGateway
 	}
@@ -59,7 +59,7 @@ func LookupScan(ctx context.Context, db *sql.DB, gw *serviceclient.Client, code 
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, ErrScanNotFound
 	}
-	scan, err := serviceclient.BoundedJSON[ScanResult](resp, http.StatusOK, 64<<10)
+	scan, err := serviceclient.BoundedJSON[ScanReply](resp, http.StatusOK, 64<<10)
 	if err != nil {
 		return nil, err
 	}

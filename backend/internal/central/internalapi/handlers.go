@@ -158,7 +158,7 @@ func (s *Service) handleStartResult(r *web.Request) *web.Response {
 	if err != nil || len(raw) > (16<<10) {
 		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "invalid start result", nil)
 	}
-	var in charging.StartResult
+	var in charging.StartReply
 	if err := json.Unmarshal(raw, &in); err != nil || !in.ValidRequest(orderNo) {
 		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "invalid start result", nil)
 	}
@@ -186,7 +186,7 @@ func (s *Service) handleEndResult(r *web.Request) *web.Response {
 	if err != nil || len(raw) > (64<<10) {
 		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "invalid end result", nil)
 	}
-	var in charging.EndResult
+	var in charging.EndReply
 	if err := json.Unmarshal(raw, &in); err != nil || in.OrderNo != orderNo {
 		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "invalid end result", nil)
 	}

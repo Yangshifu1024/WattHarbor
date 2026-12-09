@@ -125,17 +125,17 @@ func decodeStrictJSON(raw []byte, dst any) error {
 // ControlRequest 表示投递给设备主循环串行执行的控制请求及一次性回复通道。
 type ControlRequest struct {
 	Event ControlEvent
-	Reply chan ControlResult
+	Reply chan ControlReply
 }
 
-// ControlResult 表示设备主循环处理单个控制请求的结果。
-type ControlResult struct {
+// ControlReply 表示设备主循环处理单个控制请求的结果。
+type ControlReply struct {
 	Snapshot *Snapshot
 	ErrMsg   string
 }
 
-// PortView 描述单个物理端口的状态、功率、故障及贴卡卡号。
-type PortView struct {
+// PortReply 描述单个物理端口的状态、功率、故障及贴卡卡号。
+type PortReply struct {
 	Connected      bool   `json:"connected"`
 	PowerDeciwatts uint16 `json:"power_deciwatts"`
 	Fault          uint8  `json:"fault"`
@@ -143,15 +143,15 @@ type PortView struct {
 }
 
 // EffectivePower 返回端口当前实际输出功率（拔出或故障时为 0），单位 0.1 W。
-func (p PortView) EffectivePower() uint16 {
+func (p PortReply) EffectivePower() uint16 {
 	if p.Connected && p.Fault == 0 {
 		return p.PowerDeciwatts
 	}
 	return 0
 }
 
-// ChargeView 描述控制端返回或快照保存的活动订单摘要。
-type ChargeView struct {
+// ChargeReply 描述控制端返回或快照保存的活动订单摘要。
+type ChargeReply struct {
 	Port   uint8    `json:"Port"`
 	Order  [8]uint8 `json:"Order"`
 	Mode   uint8    `json:"Mode"`
@@ -177,8 +177,8 @@ type Snapshot struct {
 	Cards                map[uint32]CardStatus `json:"cards"`
 	Config               dc589.ConfigTable     `json:"config"`
 	RemovePowerDeciwatts uint16                `json:"remove_power_deciwatts"`
-	Ports                map[uint8]PortView    `json:"ports"`
-	Charging             []ChargeView          `json:"charging"`
+	Ports                map[uint8]PortReply   `json:"ports"`
+	Charging             []ChargeReply         `json:"charging"`
 	HeartbeatSeconds     uint16                `json:"heartbeat_seconds"`
 	Terminal             TerminalStatus        `json:"-"`
 }
@@ -258,7 +258,7 @@ func ExecuteControl(ctx context.Context, input chan<- ControlRequest, ev Control
 	reqCtx, cancel := context.WithTimeout(ctx, controlRequestTimeout)
 	defer cancel()
 
-	replyCh := make(chan ControlResult, 1)
+	replyCh := make(chan ControlReply, 1)
 	req := ControlRequest{Event: ev, Reply: replyCh}
 	select {
 	case input <- req:

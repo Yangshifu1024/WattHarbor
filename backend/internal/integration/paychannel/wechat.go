@@ -178,9 +178,9 @@ func (w *WechatClient) SeedPlatformCert(serial string, pub *rsa.PublicKey, effec
 }
 
 // Prepay 调用微信 JSAPI 下单接口并签发小程序调起支付参数。
-func (w *WechatClient) Prepay(ctx context.Context, req PrepayRequest) (PrepayParams, error) {
+func (w *WechatClient) Prepay(ctx context.Context, req PrepayRequest) (PrepayReply, error) {
 	if !validWechatOrderNo(req.OrderNo) || req.OpenID == "" || req.Cents <= 0 || !req.ExpiresAt.After(time.Now().UTC()) {
-		return PrepayParams{}, errors.New("微信预支付参数无效")
+		return PrepayReply{}, errors.New("微信预支付参数无效")
 	}
 	bodyBytes, err := json.Marshal(map[string]any{
 		"appid":        w.appID,
@@ -193,37 +193,37 @@ func (w *WechatClient) Prepay(ctx context.Context, req PrepayRequest) (PrepayPar
 		"payer":        map[string]any{"openid": req.OpenID},
 	})
 	if err != nil {
-		return PrepayParams{}, err
+		return PrepayReply{}, err
 	}
 	resp, err := w.doSignedRequest(ctx, http.MethodPost, []string{"v3", "pay", "transactions", "jsapi"}, bodyBytes)
 	if err != nil {
-		return PrepayParams{}, err
+		return PrepayReply{}, err
 	}
 	if resp.status < 200 || resp.status >= 300 {
-		return PrepayParams{}, fmt.Errorf("微信预支付返回 HTTP %d", resp.status)
+		return PrepayReply{}, fmt.Errorf("微信预支付返回 HTTP %d", resp.status)
 	}
 	if err := w.verifySignature(ctx, resp.headers, resp.body); err != nil {
-		return PrepayParams{}, err
+		return PrepayReply{}, err
 	}
 	var reply struct {
 		PrepayID string `json:"prepay_id"`
 	}
 	if err := json.Unmarshal(resp.body, &reply); err != nil || reply.PrepayID == "" ||
 		len(reply.PrepayID) > 128 || strings.ContainsAny(reply.PrepayID, "\r\n") {
-		return PrepayParams{}, errors.New("微信预支付编号无效")
+		return PrepayReply{}, errors.New("微信预支付编号无效")
 	}
 	ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
 	nonceStr, err := randomHex16()
 	if err != nil {
-		return PrepayParams{}, err
+		return PrepayReply{}, err
 	}
 	pkg := "prepay_id=" + reply.PrepayID
 	msg := fmt.Sprintf("%s\n%s\n%s\n%s\n", w.appID, ts, nonceStr, pkg)
 	paySign, err := signSHA256RSA(w.privKey, []byte(msg))
 	if err != nil {
-		return PrepayParams{}, err
+		return PrepayReply{}, err
 	}
-	return PrepayParams{
+	return PrepayReply{
 		Provider:  "wechat_direct",
 		PrepayID:  reply.PrepayID,
 		AppID:     w.appID,
@@ -340,7 +340,7 @@ func (w *WechatClient) CreateRefund(ctx context.Context, req RefundRequest) (Ref
 	return w.decodeRefundReceipt(ctx, resp)
 }
 
-func (w *WechatClient) decodeRefundReceipt(ctx context.Context, resp wechatHTTPResponse) (RefundReceipt, error) {
+func (w *WechatClient) decodeRefundReceipt(ctx context.Context, resp wechatHTTPReply) (RefundReceipt, error) {
 	if resp.status < 200 || resp.status >= 300 {
 		return RefundReceipt{}, fmt.Errorf("微信退款响应 HTTP %d", resp.status)
 	}
@@ -385,13 +385,13 @@ func (w *WechatClient) decodeRefundReceipt(ctx context.Context, resp wechatHTTPR
 	}, nil
 }
 
-type wechatHTTPResponse struct {
+type wechatHTTPReply struct {
 	status  int
 	headers http.Header
 	body    []byte
 }
 
-func (w *WechatClient) doSignedRequest(ctx context.Context, method string, segments []string, body []byte) (wechatHTTPResponse, error) {
+func (w *WechatClient) doSignedRequest(ctx context.Context, method string, segments []string, body []byte) (wechatHTTPReply, error) {
 	w.mu.Lock()
 	var bestSerial string
 	var bestExp time.Time
@@ -406,7 +406,7 @@ func (w *WechatClient) doSignedRequest(ctx context.Context, method string, segme
 	return w.sendHTTP(ctx, method, segments, body, bestSerial)
 }
 
-func (w *WechatClient) sendHTTP(ctx context.Context, method string, segments []string, body []byte, acceptSerial string) (wechatHTTPResponse, error) {
+func (w *WechatClient) sendHTTP(ctx context.Context, method string, segments []string, body []byte, acceptSerial string) (wechatHTTPReply, error) {
 	u := *w.origin
 	escaped := make([]string, len(segments))
 	for i, seg := range segments {
@@ -418,12 +418,12 @@ func (w *WechatClient) sendHTTP(ctx context.Context, method string, segments []s
 	ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
 	nonceStr, err := randomHex16()
 	if err != nil {
-		return wechatHTTPResponse{}, err
+		return wechatHTTPReply{}, err
 	}
 	signedMsg := fmt.Sprintf("%s\n%s\n%s\n%s\n%s\n", method, u.Path, ts, nonceStr, string(body))
 	sig, err := signSHA256RSA(w.privKey, []byte(signedMsg))
 	if err != nil {
-		return wechatHTTPResponse{}, err
+		return wechatHTTPReply{}, err
 	}
 	var bodyReader io.Reader
 	if len(body) > 0 {
@@ -431,7 +431,7 @@ func (w *WechatClient) sendHTTP(ctx context.Context, method string, segments []s
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), bodyReader)
 	if err != nil {
-		return wechatHTTPResponse{}, err
+		return wechatHTTPReply{}, err
 	}
 	req.Header.Set("Authorization", fmt.Sprintf(
 		`WECHATPAY2-SHA256-RSA2048 mchid="%s",nonce_str="%s",timestamp="%s",serial_no="%s",signature="%s"`,
@@ -450,20 +450,20 @@ func (w *WechatClient) sendHTTP(ctx context.Context, method string, segments []s
 	if err != nil {
 		var uErr *url.Error
 		if errors.As(err, &uErr) {
-			return wechatHTTPResponse{}, fmt.Errorf("微信支付请求失败: %w", uErr.Err)
+			return wechatHTTPReply{}, fmt.Errorf("微信支付请求失败: %w", uErr.Err)
 		}
-		return wechatHTTPResponse{}, fmt.Errorf("微信支付请求失败: %w", err)
+		return wechatHTTPReply{}, fmt.Errorf("微信支付请求失败: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxWechatPayload+1))
 	if err != nil {
-		return wechatHTTPResponse{}, fmt.Errorf("读取微信支付响应失败: %w", err)
+		return wechatHTTPReply{}, fmt.Errorf("读取微信支付响应失败: %w", err)
 	}
 	if len(payload) > maxWechatPayload {
-		return wechatHTTPResponse{}, errors.New("微信支付响应超长")
+		return wechatHTTPReply{}, errors.New("微信支付响应超长")
 	}
-	return wechatHTTPResponse{
+	return wechatHTTPReply{
 		status:  resp.StatusCode,
 		headers: resp.Header.Clone(),
 		body:    payload,

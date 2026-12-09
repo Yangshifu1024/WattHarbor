@@ -111,7 +111,7 @@ func Run(ctx context.Context, db *sql.DB, queue Queue, stream *goredis.Client, s
 	}
 }
 
-type pendingRow struct {
+type pendingEntity struct {
 	id      uint64
 	eventID string
 	stream  string
@@ -143,9 +143,9 @@ func PublishBatch(ctx context.Context, db *sql.DB, queue Queue, stream *goredis.
 	if err != nil {
 		return fmt.Errorf("领取待发布事件失败: %w", err)
 	}
-	var batch []pendingRow
+	var batch []pendingEntity
 	for rows.Next() {
-		var row pendingRow
+		var row pendingEntity
 		if scanErr := rows.Scan(&row.id, &row.eventID, &row.stream, &row.payload, &row.retries); scanErr != nil {
 			_ = rows.Close()
 			return fmt.Errorf("读取待发布事件失败: %w", scanErr)

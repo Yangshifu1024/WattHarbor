@@ -214,7 +214,7 @@ func (s *Service) handleBillingRefundRetry(r *web.Request) *web.Response {
 	return s.handleBillingRefundAction(r, "retry")
 }
 
-type refundRetryInput struct {
+type refundRetryRequest struct {
 	Reason string `json:"reason"`
 }
 
@@ -237,7 +237,7 @@ func (s *Service) handleBillingRefundAction(r *web.Request, kind string) *web.Re
 	}
 
 	var revIn refund.ReviewRequest
-	var retryIn refundRetryInput
+	var retryIn refundRetryRequest
 	if isReview {
 		var badMsg string
 		revIn, badMsg = decodeStrictJSON[refund.ReviewRequest](r, true)
@@ -253,7 +253,7 @@ func (s *Service) handleBillingRefundAction(r *web.Request, kind string) *web.Re
 		}
 	} else {
 		var badMsg string
-		retryIn, badMsg = decodeStrictJSON[refundRetryInput](r, true)
+		retryIn, badMsg = decodeStrictJSON[refundRetryRequest](r, true)
 		if badMsg != "" {
 			return httpx.Invalid(r, badMsg)
 		}
@@ -336,12 +336,12 @@ func respondBillingRefundErr(r *web.Request, err error, creating bool) *web.Resp
 
 // ==================== 后台钱包退款风控审核与解冻 ====================
 
-type walletRiskReviewInput struct {
+type walletRiskReviewRequest struct {
 	Approved *bool  `json:"approved"`
 	Comment  string `json:"comment"`
 }
 
-type walletRiskReleaseInput struct {
+type walletRiskReleaseRequest struct {
 	Comment string `json:"comment"`
 }
 
@@ -410,7 +410,7 @@ func (s *Service) handleWalletRiskReview(r *web.Request) *web.Response {
 	if profile.Role != string(rbac.CustomerFinance) && profile.Role != string(rbac.CustomerCS) {
 		return httpx.Error(r, http.StatusForbidden, 1003, "须由财务或客服风控审核人员操作")
 	}
-	input, badMsg := decodeStrictJSON[walletRiskReviewInput](r, true)
+	input, badMsg := decodeStrictJSON[walletRiskReviewRequest](r, true)
 	if badMsg != "" {
 		return httpx.Invalid(r, badMsg)
 	}
@@ -440,7 +440,7 @@ func (s *Service) handleWalletRiskRelease(r *web.Request) *web.Response {
 	if profile.Role != string(rbac.CustomerFinance) {
 		return httpx.Error(r, http.StatusForbidden, 1003, "须由拥有审核权限的客户财务人员执行")
 	}
-	input, badMsg := decodeStrictJSON[walletRiskReleaseInput](r, true)
+	input, badMsg := decodeStrictJSON[walletRiskReleaseRequest](r, true)
 	if badMsg != "" {
 		return httpx.Invalid(r, badMsg)
 	}
@@ -474,7 +474,7 @@ func respondWalletRiskErr(r *web.Request, err error) *web.Response {
 
 // ==================== 后台发票管理与财务双审 ====================
 
-type invoiceReviewInput struct {
+type invoiceReviewRequest struct {
 	InvoiceURL *string `json:"invoice_url"`
 	Reason     *string `json:"reason"`
 }
@@ -510,7 +510,7 @@ func (s *Service) handleBillingInvoiceDecision(r *web.Request, approve bool) *we
 	if profile.Role != string(rbac.CustomerFinance) {
 		return httpx.Error(r, http.StatusForbidden, 1003, "须由拥有审核权限的客户财务人员执行")
 	}
-	input, badMsg := decodeStrictJSON[invoiceReviewInput](r, true)
+	input, badMsg := decodeStrictJSON[invoiceReviewRequest](r, true)
 	if badMsg != "" {
 		return httpx.Invalid(r, badMsg)
 	}

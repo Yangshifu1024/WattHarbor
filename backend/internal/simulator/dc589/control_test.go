@@ -16,10 +16,10 @@ func TestControlAcceptsPowerAndReturnsDeviceState(t *testing.T) {
 	go func() {
 		req := <-input
 		if req.Event.Type != "power" || req.Event.Port != 1 || req.Event.PowerDeciwatts != 2500 {
-			req.Reply <- ControlResult{ErrMsg: "事件解析错误"}
+			req.Reply <- ControlReply{ErrMsg: "事件解析错误"}
 			return
 		}
-		req.Reply <- ControlResult{
+		req.Reply <- ControlReply{
 			Snapshot: &Snapshot{
 				Online:           true,
 				VoltageV:         220,
@@ -27,10 +27,10 @@ func TestControlAcceptsPowerAndReturnsDeviceState(t *testing.T) {
 				TemperatureGuard: 80,
 				Cards:            map[uint32]CardStatus{},
 				Config:           dc589.DefaultConfigTable(),
-				Ports: map[uint8]PortView{
+				Ports: map[uint8]PortReply{
 					1: {Connected: true, PowerDeciwatts: 2500},
 				},
-				Charging:         []ChargeView{},
+				Charging:         []ChargeReply{},
 				HeartbeatSeconds: 60,
 			},
 		}
