@@ -18,13 +18,13 @@ type ChargeRefund struct {
 	Status  string
 }
 
-// RecordChargeRefund 在已持有支付行锁的事务内插入充电自动退款记录，沿用 UTC 月分区。
+// RecordChargeRefund 在已持有支付行锁的事务内插入充电自动退款记录。
 func RecordChargeRefund(ctx context.Context, tx *sql.Tx, r ChargeRefund) error {
 	_, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO refund_record (refund_no, payment_order_id, user_id, biz_type, biz_id, refund_cents,
-		 reason, status, execution_policy, created_month)
-		 VALUES (?, ?, ?, 'charge', ?, ?, ?, ?, 'automatic', UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)`,
+		 reason, status, execution_policy)
+		 VALUES (?, ?, ?, 'charge', ?, ?, ?, ?, 'automatic')`,
 		r.Number, r.Payment, r.User, r.Order, r.Cents, r.Reason, r.Status,
 	)
 	return err

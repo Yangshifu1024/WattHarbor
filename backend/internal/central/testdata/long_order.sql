@@ -3,7 +3,6 @@ SET time_zone = '+00:00';
 SET SESSION cte_max_recursion_depth = 11000;
 -- 脚本传入 Central 扫描时钟的 Unix 秒，四秒前的最终心跳在整个装载期间保持同一业务时刻。
 SET @start = FROM_UNIXTIME(@scan_unix) - INTERVAL 2601 MINUTE - INTERVAL 4 SECOND;
-SET @month = UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY;
 SET @periods = JSON_ARRAY(JSON_OBJECT('end_minute',1440,'tiers',JSON_ARRAY(
     JSON_OBJECT('max_watts',100,'electric_cents',60),JSON_OBJECT('max_watts',9990,'electric_cents',180))));
 SET @package = JSON_OBJECT('id',1,'name','预付','mode','amount','price_cents',5000);
@@ -17,10 +16,10 @@ SET @snapshot = JSON_OBJECT('rule',JSON_OBJECT('rule_id',1,'station_id',1,'versi
     'offer',JSON_OBJECT('id',1,'package_id',1,'station_id',1,'name','预付','mode','amount','price_cents',5000,'duration_minutes',0));
 SET @id = 91751001, @board = 'long-order-fixture', @order_no = 'C91751001', @command = UUID();
 START TRANSACTION;
-INSERT INTO wattharbor.payment_order (id,order_no,biz_type,biz_id,user_id,pay_method,total_cents,paid_cents,status,created_month)
-    VALUES (@id,'P91751001','charge',@id,@id,'wechat',5000,5000,'paid',@month);
-INSERT INTO wattharbor.charge_order (id,order_no,user_id,device_id,port_no,port_code,payment_order_id,business_status,payment_status,started_at,created_month)
-    VALUES (@id,@order_no,@id,@board,1,'fixture-1',@id,'charging','paid',@start,@month);
+INSERT INTO wattharbor.payment_order (id,order_no,biz_type,biz_id,user_id,pay_method,total_cents,paid_cents,status)
+    VALUES (@id,'P91751001','charge',@id,@id,'wechat',5000,5000,'paid');
+INSERT INTO wattharbor.charge_order (id,order_no,user_id,device_id,port_no,port_code,payment_order_id,business_status,payment_status,started_at)
+    VALUES (@id,@order_no,@id,@board,1,'fixture-1',@id,'charging','paid',@start);
 INSERT INTO wattharbor.charge_order_pricing (charge_order_id,payment_intent_id,user_id,port_code,pricing_snapshot)
     VALUES (@id,UUID(),@id,'fixture-1',CAST(@snapshot AS JSON));
 INSERT INTO wattharbor.charge_start_receipt (charge_order_id,command_id,success,port_id,order_no,device_id,port_no,occurred_at)

@@ -340,8 +340,8 @@ func reserveCheckoutIntent(ctx context.Context, db *sql.DB, userID uint64, in Ch
 	expParam := dbtime.FormatMySQLParam(expiresAt)
 	payRes, err := tx.ExecContext(
 		ctx,
-		`INSERT INTO payment_order (order_no, biz_type, biz_id, user_id, pay_method, total_cents, status, expired_at, created_month)
-		 VALUES (?, 'charge', 0, ?, 'wechat', ?, 'initiated', ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)`,
+		`INSERT INTO payment_order (order_no, biz_type, biz_id, user_id, pay_method, total_cents, status, expired_at)
+		 VALUES (?, 'charge', 0, ?, 'wechat', ?, 'initiated', ?)`,
 		merchantNo, userID, payable, expParam,
 	)
 	if err != nil {

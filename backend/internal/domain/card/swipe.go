@@ -418,8 +418,8 @@ func insertSwipeStart(ctx context.Context, tx *sql.Tx, port device.DiscoveryPort
 	payRes, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO payment_order (order_no, biz_type, biz_id, user_id, pay_method, total_cents,
-		 paid_cents, status, paid_at, created_month) VALUES (?, 'charge', 0, ?, 'balance', ?, ?, 'paid',
-		 UTC_TIMESTAMP(3), UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)`,
+		 paid_cents, status, paid_at) VALUES (?, 'charge', 0, ?, 'balance', ?, ?, 'paid',
+		 UTC_TIMESTAMP(3))`,
 		merchantNo, userID, op.PriceCents, op.PriceCents,
 	)
 	if err != nil {
@@ -433,8 +433,8 @@ func insertSwipeStart(ctx context.Context, tx *sql.Tx, port device.DiscoveryPort
 	ordRes, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO charge_order (order_no, user_id, device_id, port_no, port_code, payment_order_id,
-		 business_status, payment_status, charge_mode, charge_quantity, created_month)
-		 VALUES (?, ?, ?, ?, ?, ?, 'pending_start', 'paid', 4, ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)`,
+		 business_status, payment_status, charge_mode, charge_quantity)
+		 VALUES (?, ?, ?, ?, ?, ?, 'pending_start', 'paid', 4, ?)`,
 		orderNo, userID, port.DeviceID, port.PortNo, port.PortID, paymentID, quote.MaxMinutes,
 	)
 	if err != nil {

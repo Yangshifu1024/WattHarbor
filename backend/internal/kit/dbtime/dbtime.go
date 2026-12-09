@@ -28,9 +28,3 @@ func FormatMySQLParam(t time.Time) string {
 func UTCMillis(t time.Time) time.Time {
 	return t.UTC().Truncate(time.Millisecond)
 }
-
-// CurrentMonthStartUTC 返回指定时刻所在 UTC 月份的第一天日期（YYYY-MM-DD），用于月分区裁剪写入。
-func CurrentMonthStartUTC(t time.Time) string {
-	utc := t.UTC()
-	return time.Date(utc.Year(), utc.Month(), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
-}

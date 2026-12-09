@@ -1,6 +1,6 @@
 # scripts 运维与测试脚本说明
 
-本目录仅保留依赖宿主机 Shell、Docker 或 MySQL 客户端的数据库运维、隔离集成测试及镜像发布冒烟脚本；联调数据准备（`central dev-prepare`）、运行账号授权（`central provision-runtime`）与月分区维护（`central maintain-partitions`）已收归 `backend/cmd/central` 子命令。
+本目录仅保留依赖宿主机 Shell、Docker 或 MySQL 客户端的数据库运维、隔离集成测试及镜像发布冒烟脚本；联调数据准备（`central dev-prepare`）与运行账号授权（`central provision-runtime`）已收归 `backend/cmd/central` 子命令。
 
 ## 脚本一览
 

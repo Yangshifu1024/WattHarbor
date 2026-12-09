@@ -351,8 +351,8 @@ func createChargeOrder(ctx context.Context, tx *sql.Tx, intent lockedIntent, pay
 	res, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO charge_order (order_no, user_id, device_id, port_no, port_code, payment_order_id,
-		 business_status, payment_status, charge_mode, charge_quantity, discount_cents, created_month)
-		 VALUES (?, ?, ?, ?, ?, ?, 'pending_start', 'paid', ?, ?, ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)`,
+		 business_status, payment_status, charge_mode, charge_quantity, discount_cents)
+		 VALUES (?, ?, ?, ?, ?, ?, 'pending_start', 'paid', ?, ?, ?)`,
 		orderNo, intent.userID, intent.deviceID, intent.portNo, intent.portCode, payment.id, intent.mode, intent.quantity, intent.discount,
 	)
 	if err != nil {

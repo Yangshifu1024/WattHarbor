@@ -384,8 +384,6 @@ func (s *seededSite) seedOrder(
 		electricParam = int64(0)
 		serviceParam = ord.Cents
 	}
-	month := created.UTC().Format("2006-01-02")
-	monthStart := month[:8] + "01"
 	quantity := fmt.Sprintf("%d.%04d", ord.Wh/1000, (ord.Wh%1000)*10)
 
 	payStatus := "paid"
@@ -400,10 +398,10 @@ func (s *seededSite) seedOrder(
 	ordRes, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO charge_order(order_no,user_id,device_id,port_no,business_status,payment_status,started_at,ended_at,charged_kwh,
-		 charged_seconds,electric_cents,service_cents,total_cents,created_month,created_at)
-		 VALUES (?,?,?,1,?,?,?,?,?,3600,?,?,?,?,?)`,
+		 charged_seconds,electric_cents,service_cents,total_cents,created_at)
+		 VALUES (?,?,?,1,?,?,?,?,?,3600,?,?,?,?)`,
 		orderNo, userID, demoDeviceID, ord.BusinessStatus, payStatus, createdStr, endedParam, quantity,
-		electricParam, serviceParam, totalParam, monthStart, createdStr,
+		electricParam, serviceParam, totalParam, createdStr,
 	)
 	if err != nil {
 		return err
@@ -444,8 +442,8 @@ func (s *seededSite) seedOrder(
 	payRes, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO payment_order(order_no,biz_type,biz_id,user_id,pay_method,total_cents,
-		 paid_cents,refunded_cents,status,created_month) VALUES (?,'charge',?,?,'balance',?,?,?,?,?)`,
-		merchantNo, orderID, userID, priceCents, paidCents, refundedCents, pStatus, monthStart,
+		 paid_cents,refunded_cents,status) VALUES (?,'charge',?,?,'balance',?,?,?,?)`,
+		merchantNo, orderID, userID, priceCents, paidCents, refundedCents, pStatus,
 	)
 	if err != nil {
 		return err
@@ -460,8 +458,8 @@ func (s *seededSite) seedOrder(
 	if _, err := tx.ExecContext(
 		ctx,
 		`UPDATE charge_order SET payment_order_id=?,charge_mode=0,charge_quantity=?,port_code=?
-		 WHERE id=? AND created_month=?`,
-		paymentID, minutes, portCode, orderID, monthStart,
+		 WHERE id=?`,
+		paymentID, minutes, portCode, orderID,
 	); err != nil {
 		return err
 	}

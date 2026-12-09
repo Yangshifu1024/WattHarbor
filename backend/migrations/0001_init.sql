@@ -20,7 +20,7 @@ CREATE TABLE `active_port_charge` (
   PRIMARY KEY (`port_id`),
   UNIQUE KEY `uk_device_port` (`device_id`,`port_no`),
   KEY `idx_order` (`charge_order_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='端口当前充电占用(跨月唯一性兜底)';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='端口当前充电占用(运行中并发唯一性兜底)';
 
 
 -- card_charge：在线卡充电会话与累计购买时长
@@ -79,23 +79,19 @@ CREATE TABLE `charge_bill` (
   `status` enum('issued','settled','voided') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'issued' COMMENT '当前业务状态；取值 issued / settled / voided',
   `issued_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '账单签发时间',
   `settled_at` datetime(3) DEFAULT NULL COMMENT '账单结算时间',
-  `created_month` date NOT NULL COMMENT '月分区归属日期，取对应月份第一天',
-  PRIMARY KEY (`id`,`created_month`),
-  UNIQUE KEY `uk_order` (`charge_order_id`,`created_month`),
-  UNIQUE KEY `uk_bill_no` (`bill_no`,`created_month`),
-  KEY `idx_user` (`user_id`,`issued_at`),
-  CONSTRAINT `chk_charge_bill_month` CHECK (DAYOFMONTH(created_month) = 1)
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_order` (`charge_order_id`),
+  UNIQUE KEY `uk_bill_no` (`bill_no`),
+  KEY `idx_user` (`user_id`,`issued_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='充电账单';
 
 -- charge_bill_read：账单已读标记
 CREATE TABLE `charge_bill_read` (
   `bill_id` bigint unsigned NOT NULL COMMENT '充电账单 ID',
-  `created_month` date NOT NULL COMMENT '月分区归属日期，取对应月份第一天',
   `user_id` bigint unsigned NOT NULL COMMENT '充电用户 ID',
   `read_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '账单阅读时间',
-  PRIMARY KEY (`bill_id`,`created_month`),
-  KEY `idx_user` (`user_id`),
-  CONSTRAINT `chk_charge_bill_read_month` CHECK (DAYOFMONTH(created_month) = 1)
+  PRIMARY KEY (`bill_id`),
+  KEY `idx_user` (`user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='账单已读标记';
 
 -- charge_billing_cutoff：订单首次计费截止点
@@ -211,7 +207,6 @@ CREATE TABLE `charge_order` (
   `service_cents` bigint DEFAULT NULL COMMENT '服务费，单位分',
   `total_cents` bigint DEFAULT NULL COMMENT '总金额，单位分',
   `failure_reason` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '业务执行失败原因',
-  `created_month` date NOT NULL COMMENT '月分区归属日期，取对应月份第一天',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '记录更新时间',
   `deleted_at` datetime(3) DEFAULT NULL COMMENT '软删除时间',
@@ -219,27 +214,16 @@ CREATE TABLE `charge_order` (
   `charge_mode` tinyint unsigned DEFAULT NULL COMMENT '设备协议充电模式码，由协议适配器解释',
   `charge_quantity` smallint unsigned DEFAULT NULL COMMENT '下发设备的充电数量，单位由充电模式和协议适配器确定',
   `discount_cents` bigint NOT NULL DEFAULT '0' COMMENT '订单优惠抵扣金额，单位分',
-  PRIMARY KEY (`id`,`created_month`),
-  UNIQUE KEY `uk_order_no` (`order_no`,`created_month`),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_order_no` (`order_no`),
   KEY `idx_order_started` (`deleted_at`,`started_at`),
   KEY `idx_order_created` (`deleted_at`,`created_at`),
   KEY `idx_user_ongoing` (`user_id`,`deleted_at`,`business_status`,`id`),
   KEY `idx_user_created` (`user_id`,`created_at`),
   KEY `idx_business_status` (`business_status`),
   KEY `idx_payment_status` (`payment_status`),
-  KEY `idx_payment` (`payment_order_id`),
-  CONSTRAINT `chk_charge_order_month` CHECK (DAYOFMONTH(created_month) = 1)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='充电订单(独立业务状态与支付状态)'
-/*!50100 PARTITION BY RANGE (to_days(`created_month`))
-(PARTITION p_init VALUES LESS THAN (740255) ENGINE = InnoDB,
- PARTITION p_2026m10 VALUES LESS THAN (740286) ENGINE = InnoDB,
- PARTITION p_2026m11 VALUES LESS THAN (740316) ENGINE = InnoDB,
- PARTITION p_2026m12 VALUES LESS THAN (740347) ENGINE = InnoDB,
- PARTITION p_2027q1 VALUES LESS THAN (740437) ENGINE = InnoDB,
- PARTITION p_2027q2 VALUES LESS THAN (740528) ENGINE = InnoDB,
- PARTITION p_2027q3 VALUES LESS THAN (740620) ENGINE = InnoDB,
- PARTITION p_2027q4 VALUES LESS THAN (740712) ENGINE = InnoDB,
- PARTITION p_max VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */;
+  KEY `idx_payment` (`payment_order_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='充电订单(独立业务状态与支付状态)';
 
 -- charge_order_pricing：订单冻结的完整方案与计算快照
 CREATE TABLE `charge_order_pricing` (
@@ -592,32 +576,20 @@ CREATE TABLE `payment_order` (
   `expired_at` datetime(3) DEFAULT NULL COMMENT '失效时间',
   `failure_reason` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '业务执行失败原因',
   `client_ip` varchar(45) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '请求客户端 IP 地址',
-  `created_month` date NOT NULL COMMENT '月分区归属日期，取对应月份第一天',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '记录更新时间',
   `deleted_at` datetime(3) DEFAULT NULL COMMENT '软删除时间',
   `deleted_by` bigint unsigned DEFAULT NULL COMMENT '删除人 ID',
   `discount_cents` bigint NOT NULL DEFAULT '0' COMMENT '订单优惠抵扣金额，单位分',
   `coupon_grant_id` bigint unsigned DEFAULT NULL COMMENT '已发放优惠券 ID',
-  PRIMARY KEY (`id`,`created_month`),
-  UNIQUE KEY `uk_order_no` (`order_no`,`created_month`),
-  UNIQUE KEY `uk_wechat_txn` (`wechat_transaction_id`,`created_month`),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_order_no` (`order_no`),
+  UNIQUE KEY `uk_wechat_txn` (`wechat_transaction_id`),
   KEY `idx_biz` (`biz_type`,`biz_id`),
   KEY `idx_user_created` (`user_id`,`created_at`),
   KEY `idx_status` (`status`),
-  CONSTRAINT `chk_payment_amounts` CHECK (total_cents >= 0 AND paid_cents >= 0 AND refunded_cents >= 0 AND refunded_cents <= paid_cents AND paid_cents <= total_cents),
-  CONSTRAINT `chk_payment_order_month` CHECK (DAYOFMONTH(created_month) = 1)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='支付订单(支持 charge / wallet_recharge)'
-/*!50100 PARTITION BY RANGE (to_days(`created_month`))
-(PARTITION p_init VALUES LESS THAN (740255) ENGINE = InnoDB,
- PARTITION p_2026m10 VALUES LESS THAN (740286) ENGINE = InnoDB,
- PARTITION p_2026m11 VALUES LESS THAN (740316) ENGINE = InnoDB,
- PARTITION p_2026m12 VALUES LESS THAN (740347) ENGINE = InnoDB,
- PARTITION p_2027q1 VALUES LESS THAN (740437) ENGINE = InnoDB,
- PARTITION p_2027q2 VALUES LESS THAN (740528) ENGINE = InnoDB,
- PARTITION p_2027q3 VALUES LESS THAN (740620) ENGINE = InnoDB,
- PARTITION p_2027q4 VALUES LESS THAN (740712) ENGINE = InnoDB,
- PARTITION p_max VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */;
+  CONSTRAINT `chk_payment_amounts` CHECK (total_cents >= 0 AND paid_cents >= 0 AND refunded_cents >= 0 AND refunded_cents <= paid_cents AND paid_cents <= total_cents)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='支付订单(支持 charge / wallet_recharge)';
 
 
 -- refund_record：退款记录
@@ -637,31 +609,19 @@ CREATE TABLE `refund_record` (
   `claimed_at` datetime(3) DEFAULT NULL COMMENT '退款任务领取时间',
   `completed_at` datetime(3) DEFAULT NULL COMMENT '任务完成时间',
   `failure_reason` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '业务执行失败原因',
-  `created_month` date NOT NULL COMMENT '月分区归属日期，取对应月份第一天',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '记录更新时间',
   `deleted_at` datetime(3) DEFAULT NULL COMMENT '软删除时间',
   `deleted_by` bigint unsigned DEFAULT NULL COMMENT '删除人 ID',
   `execution_policy` enum('manual_review','automatic') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'manual_review' COMMENT '退款渠道执行策略；取值 manual_review / automatic',
   `next_attempt_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '下次执行尝试时间',
-  PRIMARY KEY (`id`,`created_month`),
-  UNIQUE KEY `uk_refund_no` (`refund_no`,`created_month`),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_refund_no` (`refund_no`),
   KEY `idx_payment` (`payment_order_id`),
   KEY `idx_status` (`status`),
   KEY `idx_refund_dispatch` (`execution_policy`,`status`,`next_attempt_at`),
-  CONSTRAINT `chk_refund_amount` CHECK (refund_cents > 0),
-  CONSTRAINT `chk_refund_record_month` CHECK (DAYOFMONTH(created_month) = 1)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='退款记录'
-/*!50100 PARTITION BY RANGE (to_days(`created_month`))
-(PARTITION p_init VALUES LESS THAN (740255) ENGINE = InnoDB,
- PARTITION p_2026m10 VALUES LESS THAN (740286) ENGINE = InnoDB,
- PARTITION p_2026m11 VALUES LESS THAN (740316) ENGINE = InnoDB,
- PARTITION p_2026m12 VALUES LESS THAN (740347) ENGINE = InnoDB,
- PARTITION p_2027q1 VALUES LESS THAN (740437) ENGINE = InnoDB,
- PARTITION p_2027q2 VALUES LESS THAN (740528) ENGINE = InnoDB,
- PARTITION p_2027q3 VALUES LESS THAN (740620) ENGINE = InnoDB,
- PARTITION p_2027q4 VALUES LESS THAN (740712) ENGINE = InnoDB,
- PARTITION p_max VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */;
+  CONSTRAINT `chk_refund_amount` CHECK (refund_cents > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='退款记录';
 
 -- refund_rejection：退款拒绝原因记录
 CREATE TABLE `refund_rejection` (
@@ -850,24 +810,12 @@ CREATE TABLE `wallet_txn` (
   `biz_type` enum('recharge','pay','refund','gift','freeze','unfreeze','adjust') COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '关联业务类型；取值 recharge / pay / refund / gift / freeze / unfreeze / adjust',
   `biz_ref` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '关联业务单号',
   `note` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '业务备注或处理说明',
-  `created_month` date NOT NULL COMMENT '月分区归属日期，取对应月份第一天',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
-  PRIMARY KEY (`id`,`created_month`),
-  UNIQUE KEY `uk_txn_no` (`txn_no`,`created_month`),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_txn_no` (`txn_no`),
   KEY `idx_user_time` (`user_id`,`created_at`),
-  CONSTRAINT `chk_wallet_txn_amounts` CHECK (amount_cents > 0 AND balance_after_cents >= 0),
-  CONSTRAINT `chk_wallet_txn_month` CHECK (DAYOFMONTH(created_month) = 1)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='钱包流水'
-/*!50100 PARTITION BY RANGE (to_days(`created_month`))
-(PARTITION p_init VALUES LESS THAN (740255) ENGINE = InnoDB,
- PARTITION p_2026m10 VALUES LESS THAN (740286) ENGINE = InnoDB,
- PARTITION p_2026m11 VALUES LESS THAN (740316) ENGINE = InnoDB,
- PARTITION p_2026m12 VALUES LESS THAN (740347) ENGINE = InnoDB,
- PARTITION p_2027q1 VALUES LESS THAN (740437) ENGINE = InnoDB,
- PARTITION p_2027q2 VALUES LESS THAN (740528) ENGINE = InnoDB,
- PARTITION p_2027q3 VALUES LESS THAN (740620) ENGINE = InnoDB,
- PARTITION p_2027q4 VALUES LESS THAN (740712) ENGINE = InnoDB,
- PARTITION p_max VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */;
+  CONSTRAINT `chk_wallet_txn_amounts` CHECK (amount_cents > 0 AND balance_after_cents >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='钱包流水';
 
 -- 初始化数据：内置角色及系统默认配置。业务与演示数据另行创建。
 
@@ -942,18 +890,11 @@ CREATE TABLE `alert_event` (
   `note` text COLLATE utf8mb4_unicode_ci COMMENT '业务备注或处理说明',
   `event_id` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '告警来源事件标识；设备告警对应最近一次故障报告的事件键',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
-  `created_month` date NOT NULL COMMENT '月分区归属日期，取对应月份第一天',
-  PRIMARY KEY (`id`,`created_month`),
+  PRIMARY KEY (`id`),
   KEY `idx_device_status` (`device_id`,`status`),
-  KEY `idx_event` (`event_id`,`created_month`),
-  CONSTRAINT `chk_alert_event_month` CHECK (DAYOFMONTH(created_month) = 1)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='告警事件'
-/*!50100 PARTITION BY RANGE (to_days(`created_month`))
-(PARTITION p_init VALUES LESS THAN (740255) ENGINE = InnoDB,
- PARTITION p_2026m10 VALUES LESS THAN (740286) ENGINE = InnoDB,
- PARTITION p_2026m11 VALUES LESS THAN (740316) ENGINE = InnoDB,
- PARTITION p_2026m12 VALUES LESS THAN (740347) ENGINE = InnoDB,
- PARTITION p_max VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */;
+  KEY `idx_event` (`event_id`),
+  KEY `idx_status_resolved` (`status`,`resolved_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='告警事件';
 
 -- announcement：公告
 CREATE TABLE `announcement` (
@@ -989,19 +930,12 @@ CREATE TABLE `audit_log` (
   `before_json` json DEFAULT NULL COMMENT '操作前的业务数据快照 JSON',
   `after_json` json DEFAULT NULL COMMENT '操作后的业务数据快照 JSON',
   `client_ip` varchar(45) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '请求客户端 IP 地址',
-  `created_month` date NOT NULL COMMENT '月分区归属日期，取对应月份第一天',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
-  PRIMARY KEY (`id`,`created_month`),
+  PRIMARY KEY (`id`),
   KEY `idx_actor_time` (`actor_id`,`created_at`),
   KEY `idx_module_action` (`module`,`action`),
-  CONSTRAINT `chk_audit_log_month` CHECK (DAYOFMONTH(created_month) = 1)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='审计日志'
-/*!50100 PARTITION BY RANGE (to_days(`created_month`))
-(PARTITION p_init VALUES LESS THAN (740255) ENGINE = InnoDB,
- PARTITION p_2026m10 VALUES LESS THAN (740286) ENGINE = InnoDB,
- PARTITION p_2026m11 VALUES LESS THAN (740316) ENGINE = InnoDB,
- PARTITION p_2026m12 VALUES LESS THAN (740347) ENGINE = InnoDB,
- PARTITION p_max VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */;
+  KEY `idx_created_at` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='审计日志';
 
 -- charge_offer：站点或设备的在售充电套餐
 -- device_id 为 NULL 表示站点默认；设备独立方案优先，完整方案含各模式与套餐。
@@ -1234,20 +1168,12 @@ CREATE TABLE `fee_calculation` (
   `service_cents` bigint NOT NULL COMMENT '服务费，单位分',
   `total_cents` bigint NOT NULL COMMENT '总金额，单位分',
   `breakdown_json` json DEFAULT NULL COMMENT '费用计算明细 JSON',
-  `created_month` date NOT NULL COMMENT '月分区归属日期，取对应月份第一天',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
-  PRIMARY KEY (`id`,`created_month`),
-  UNIQUE KEY `uk_no` (`calculation_no`,`created_month`),
-  KEY `idx_order` (`order_no`,`created_month`),
-  KEY `idx_user` (`user_id`,`created_at`),
-  CONSTRAINT `chk_fee_calculation_month` CHECK (DAYOFMONTH(created_month) = 1)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='计费明细'
-/*!50100 PARTITION BY RANGE (to_days(`created_month`))
-(PARTITION p_init VALUES LESS THAN (740255) ENGINE = InnoDB,
- PARTITION p_2026m10 VALUES LESS THAN (740286) ENGINE = InnoDB,
- PARTITION p_2026m11 VALUES LESS THAN (740316) ENGINE = InnoDB,
- PARTITION p_2026m12 VALUES LESS THAN (740347) ENGINE = InnoDB,
- PARTITION p_max VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */;
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_no` (`calculation_no`),
+  KEY `idx_order` (`order_no`),
+  KEY `idx_user` (`user_id`,`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='计费明细';
 
 -- fee_delivery：计费结果投递任务
 CREATE TABLE `fee_delivery` (
@@ -1499,19 +1425,12 @@ CREATE TABLE `device_session` (
   `bytes_out` bigint unsigned DEFAULT '0' COMMENT '会话累计发送字节数',
   `frames_in` bigint unsigned DEFAULT '0' COMMENT '会话累计接收协议帧数',
   `frames_out` bigint unsigned DEFAULT '0' COMMENT '会话累计发送协议帧数',
-  `created_month` date NOT NULL COMMENT '分区字段',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
-  PRIMARY KEY (`id`,`created_month`),
-  UNIQUE KEY `uk_session` (`session_id`,`created_month`),
-  KEY `idx_device` (`device_id`,`created_month`),
-  CONSTRAINT `chk_device_session_month` CHECK (DAYOFMONTH(created_month) = 1)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设备长连接会话'
-/*!50100 PARTITION BY RANGE (to_days(`created_month`))
-(PARTITION p_init VALUES LESS THAN (740255) ENGINE = InnoDB,
- PARTITION p_2026m10 VALUES LESS THAN (740286) ENGINE = InnoDB,
- PARTITION p_2026m11 VALUES LESS THAN (740316) ENGINE = InnoDB,
- PARTITION p_2026m12 VALUES LESS THAN (740347) ENGINE = InnoDB,
- PARTITION p_max VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */;
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_session` (`session_id`),
+  KEY `idx_device` (`device_id`),
+  KEY `idx_ended_at` (`ended_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设备长连接会话';
 
 -- gateway_event_outbox：与业务事务一起写入的待投递事件
 CREATE TABLE `gateway_event_outbox` (
@@ -1596,19 +1515,12 @@ CREATE TABLE `task_execution_log` (
   `status` enum('running','success','failed','partial') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'running' COMMENT '当前业务状态；取值 running / success / failed / partial',
   `affected_rows` bigint unsigned DEFAULT NULL COMMENT '本次任务影响的记录数',
   `error_msg` varchar(512) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '执行错误信息',
-  `created_month` date NOT NULL COMMENT '月分区归属日期，取对应月份第一天',
   `triggered_by` enum('cron','admin_api') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'cron' COMMENT '定时任务触发来源；取值 cron / admin_api',
   `trigger_reason` varchar(256) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '本次任务运行的触发原因',
-  PRIMARY KEY (`id`,`created_month`),
+  PRIMARY KEY (`id`),
   KEY `idx_task_time` (`task_code`,`started_at`),
-  CONSTRAINT `chk_task_execution_log_month` CHECK (DAYOFMONTH(created_month) = 1)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='定时任务执行日志'
-/*!50100 PARTITION BY RANGE (to_days(`created_month`))
-(PARTITION p_init VALUES LESS THAN (740255) ENGINE = InnoDB,
- PARTITION p_2026m10 VALUES LESS THAN (740286) ENGINE = InnoDB,
- PARTITION p_2026m11 VALUES LESS THAN (740316) ENGINE = InnoDB,
- PARTITION p_2026m12 VALUES LESS THAN (740347) ENGINE = InnoDB,
- PARTITION p_max VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */;
+  KEY `idx_finished_at` (`finished_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='定时任务执行日志';
 
 -- scheduled_task 默认记录
 INSERT INTO `scheduled_task` (`id`,`task_code`,`name`,`cron_expr`,`enabled`,`last_run_at`,`next_run_at`,`config_json`,`created_at`,`updated_at`,`consecutive_fail_count`,`lease_token`,`lease_until`) VALUES (2,'webhook_dispatch','Webhook 待投递事件扫描','*/10 * * * * *',1,NULL,'2026-09-30 19:22:13.142',NULL,'2026-09-30 19:22:13.142','2026-09-30 19:22:13.142',0,NULL,NULL);

@@ -210,9 +210,8 @@ func ReserveRefundSources(ctx context.Context, tx *sql.Tx, w *LockedWallet, reqI
 		res, err := tx.ExecContext(
 			ctx,
 			`INSERT INTO refund_record (refund_no, payment_order_id, user_id, biz_type, biz_id, refund_cents,
-			 reason, status, execution_policy, created_month)
-			 VALUES (?, ?, ?, 'wallet_recharge', ?, ?, ?, 'pending', 'automatic',
-			 UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)`,
+			 reason, status, execution_policy)
+			 VALUES (?, ?, ?, 'wallet_recharge', ?, ?, ?, 'pending', 'automatic')`,
 			refundNo, pay.id, w.UserID, pay.bizID, amount, reason,
 		)
 		if err != nil {

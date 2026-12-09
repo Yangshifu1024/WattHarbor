@@ -137,9 +137,8 @@ func CreateManual(ctx context.Context, tx *sql.Tx, actorID, orderID uint64, inpu
 	res, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO refund_record (refund_no, payment_order_id, user_id, biz_type, biz_id, refund_cents,
-		 reason, status, execution_policy, next_attempt_at, created_month)
-		 VALUES (?, ?, ?, 'charge', ?, ?, ?, 'pending', 'manual_review', UTC_TIMESTAMP(3),
-		 UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)`,
+		 reason, status, execution_policy, next_attempt_at)
+		 VALUES (?, ?, ?, 'charge', ?, ?, ?, 'pending', 'manual_review', UTC_TIMESTAMP(3))`,
 		number, payID, userID, orderID, input.AmountCents, input.Reason,
 	)
 	if err != nil {

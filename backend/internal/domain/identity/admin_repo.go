@@ -391,8 +391,8 @@ func acceptAdminLogin(ctx context.Context, tx SQLTx, account *AdminAccount, now 
 func insertAuthAudit(ctx context.Context, tx SQLTx, accountID uint64, username, action, ip string) error {
 	_, err := tx.ExecContext(
 		ctx,
-		`INSERT INTO audit_log (actor_id, actor_name, module, action, target_type, target_id, client_ip, created_month)
-		 VALUES (?, ?, 'auth', ?, 'admin_user', ?, ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)`,
+		`INSERT INTO audit_log (actor_id, actor_name, module, action, target_type, target_id, client_ip)
+		 VALUES (?, ?, 'auth', ?, 'admin_user', ?, ?)`,
 		accountID, username, action, strconv.FormatUint(accountID, 10), ip,
 	)
 	return err

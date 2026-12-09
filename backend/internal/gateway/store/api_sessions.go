@@ -62,24 +62,20 @@ func CloseIdleSessions(ctx context.Context, db *sql.DB, now, cutoff time.Time, l
 
 	rows, err := tx.QueryContext(
 		ctx,
-		`SELECT id, created_month FROM device_session WHERE ended_at IS NULL AND last_active_at < ? LIMIT ?`,
+		`SELECT id FROM device_session WHERE ended_at IS NULL AND last_active_at < ? LIMIT ?`,
 		mysqlTime(cutoff), limit,
 	)
 	if err != nil {
 		return 0, err
 	}
-	type cand struct {
-		id    uint64
-		month time.Time
-	}
-	var cands []cand
+	var ids []uint64
 	for rows.Next() {
-		var c cand
-		if err := rows.Scan(&c.id, &c.month); err != nil {
+		var id uint64
+		if err := rows.Scan(&id); err != nil {
 			_ = rows.Close()
 			return 0, err
 		}
-		cands = append(cands, c)
+		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -89,12 +85,12 @@ func CloseIdleSessions(ctx context.Context, db *sql.DB, now, cutoff time.Time, l
 
 	at := mysqlTime(now)
 	var closed int64
-	for _, c := range cands {
+	for _, id := range ids {
 		res, err := tx.ExecContext(
 			ctx,
 			`UPDATE device_session SET ended_at = ?, close_reason = 'abandoned'
-			 WHERE id = ? AND created_month = ? AND ended_at IS NULL`,
-			at, c.id, c.month,
+			 WHERE id = ? AND ended_at IS NULL`,
+			at, id,
 		)
 		if err != nil {
 			return 0, err

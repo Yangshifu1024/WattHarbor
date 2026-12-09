@@ -1,4 +1,4 @@
-// Package dbops 提供面向 wattharbor 单库的运行账号最小权限初始化与月分区在线维护能力。
+// Package dbops 提供面向 wattharbor 单库的运行账号最小权限初始化能力。
 package dbops
 
 import (

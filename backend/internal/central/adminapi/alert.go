@@ -105,7 +105,7 @@ func (s *Service) handleAlertAck(r *web.Request) *web.Response {
 	}
 
 	if target.Status == "active" {
-		if err := alert.Acknowledge(r.Context(), tx, current.ID, alertID, target.CreatedMonth); err != nil {
+		if err := alert.Acknowledge(r.Context(), tx, current.ID, alertID); err != nil {
 			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 		}
 		if err := audit.Append(r.Context(), tx, audit.Actor{

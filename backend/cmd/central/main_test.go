@@ -77,18 +77,3 @@ func TestParseProvisionRuntimeRejectsArgs(t *testing.T) {
 		t.Fatalf("provision-runtime 环境变量读取异常: %+v", opts)
 	}
 }
-
-func TestParseMaintainPartitionsOptions(t *testing.T) {
-	opts, err := parseMaintainPartitionsOptions([]string{
-		"--database-url", "mysql://localhost/wattharbor",
-		"--mysql-ca", "ca.pem",
-		"--through", "2028-06",
-		"--apply",
-	})
-	if err != nil {
-		t.Fatalf("parseMaintainPartitionsOptions 失败: %v", err)
-	}
-	if !opts.Apply || opts.Through != "2028-06" || opts.MySQLCAPath != "ca.pem" {
-		t.Fatalf("maintain-partitions 参数解析异常: %+v", opts)
-	}
-}

@@ -91,8 +91,8 @@ func (w *LockedWallet) FinishChannelRefund(ctx context.Context, tx *sql.Tx, cent
 	if succeededRefundNo != "" {
 		if _, err := tx.ExecContext(
 			ctx,
-			`INSERT INTO wallet_txn (txn_no, user_id, wallet_account_id, direction, amount_cents, balance_after_cents, biz_type, biz_ref, note, created_month)
-			 VALUES (?, ?, ?, 'out', ?, ?, 'refund', ?, 'provider refund succeeded', UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)`,
+			`INSERT INTO wallet_txn (txn_no, user_id, wallet_account_id, direction, amount_cents, balance_after_cents, biz_type, biz_ref, note)
+			 VALUES (?, ?, ?, 'out', ?, ?, 'refund', ?, 'provider refund succeeded')`,
 			"RF"+succeededRefundNo, w.UserID, w.ID, cents, balance, succeededRefundNo,
 		); err != nil {
 			return err
@@ -176,8 +176,8 @@ func (w *LockedWallet) record(ctx context.Context, tx *sql.Tx, delta int64, entr
 	}
 	if _, err := tx.ExecContext(
 		ctx,
-		`INSERT INTO wallet_txn (txn_no, user_id, wallet_account_id, direction, amount_cents, balance_after_cents, biz_type, biz_ref, note, created_month)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)`,
+		`INSERT INTO wallet_txn (txn_no, user_id, wallet_account_id, direction, amount_cents, balance_after_cents, biz_type, biz_ref, note)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		entry.number, w.UserID, w.ID, direction, amount, next, entry.kind, entry.reference, entry.reason,
 	); err != nil {
 		return err

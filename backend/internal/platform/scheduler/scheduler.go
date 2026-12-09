@@ -258,7 +258,6 @@ type taskClaim struct {
 	task  Task
 	lease string
 	logID uint64
-	month string
 	plan  *Plan
 }
 
@@ -350,16 +349,15 @@ func (s *Scheduler) claimTask(ctx context.Context, id uint64, force bool, reason
 		return nil, err
 	}
 
-	month := dbtime.CurrentMonthStartUTC(now)
 	triggeredBy := "cron"
 	if reason != "" {
 		triggeredBy = "admin_api"
 	}
 	ins, err := tx.ExecContext(
 		ctx,
-		`INSERT INTO task_execution_log (task_code, started_at, created_month, status, triggered_by, trigger_reason)
-		 VALUES (?, ?, ?, 'running', ?, ?)`,
-		t.TaskCode, nowStr, month, triggeredBy, reason,
+		`INSERT INTO task_execution_log (task_code, started_at, status, triggered_by, trigger_reason)
+		 VALUES (?, ?, 'running', ?, ?)`,
+		t.TaskCode, nowStr, triggeredBy, reason,
 	)
 	if err != nil {
 		return nil, err
@@ -375,7 +373,6 @@ func (s *Scheduler) claimTask(ctx context.Context, id uint64, force bool, reason
 		task:  t,
 		lease: leaseToken,
 		logID: uint64(logID),
-		month: month,
 		plan:  plan,
 	}, nil
 }
@@ -420,8 +417,8 @@ func (s *Scheduler) finishTask(ctx context.Context, claim *taskClaim, rows uint6
 	logUpd, err := tx.ExecContext(
 		ctx,
 		`UPDATE task_execution_log SET finished_at = ?, status = ?, affected_rows = ?, error_msg = ?
-		 WHERE id = ? AND created_month = ? AND status = 'running'`,
-		nowStr, status, rows, errArg, claim.logID, claim.month,
+		 WHERE id = ? AND status = 'running'`,
+		nowStr, status, rows, errArg, claim.logID,
 	)
 	if err != nil {
 		return err
@@ -433,13 +430,7 @@ func (s *Scheduler) finishTask(ctx context.Context, claim *taskClaim, rows uint6
 }
 
 func (s *Scheduler) cleanupHistory(ctx context.Context) error {
-	_, err := s.db.ExecContext(
-		ctx,
-		`DELETE FROM task_execution_log
-		 WHERE (status = 'success' AND affected_rows = 0 AND finished_at < UTC_TIMESTAMP(3) - INTERVAL 1 DAY)
-		 OR (status IN ('success', 'failed', 'partial') AND finished_at < UTC_TIMESTAMP(3) - INTERVAL 30 DAY)
-		 LIMIT 1000`,
-	)
+	_, err := CleanupHistory(ctx, s.db, time.Now().UTC())
 	return err
 }
 

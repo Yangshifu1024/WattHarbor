@@ -249,18 +249,17 @@ func freezeBillingCalculation(ctx context.Context, tx *sql.Tx, src *Source, rule
 	if err != nil {
 		return err
 	}
-	month := dbtime.CurrentMonthStartUTC(src.Meter.EndedAt)
 	wh := src.Meter.ChargedWh
 	kwh := fmt.Sprintf("%d.%03d", wh/1000, wh%1000)
 
 	ins, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO fee_calculation (calculation_no, order_no, charge_order_id, user_id, station_id, pricing_rule_id,
-		 pricing_rule_version, charged_kwh, charged_seconds, electric_cents, service_cents, total_cents, breakdown_json, created_month)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 pricing_rule_version, charged_kwh, charged_seconds, electric_cents, service_cents, total_cents, breakdown_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		calcNo, src.OrderNo, id, src.UserID, rule.StationID, rule.RuleID, rule.Version,
 		kwh, src.Meter.ChargedSeconds, fee.ElectricCents, fee.ServiceCents, fee.TotalCents,
-		string(payloadRaw), month,
+		string(payloadRaw),
 	)
 	if err != nil {
 		return err
@@ -815,7 +814,6 @@ func issueBill(ctx context.Context, db *sql.DB, orderID uint64) error {
 	if started.Valid {
 		issued = started.Time.UTC()
 	}
-	month := dbtime.CurrentMonthStartUTC(issued)
 
 	var payArg, energyArg, secArg any
 	if orderPay.Valid {
@@ -831,11 +829,11 @@ func issueBill(ctx context.Context, db *sql.DB, orderID uint64) error {
 		ctx,
 		`INSERT INTO charge_bill (bill_no, charge_order_id, payment_order_id, user_id, device_id, port_no,
 		 electric_cents, service_cents, total_cents, prepaid_cents, refund_cents, shortfall_cents,
-		 charged_kwh, charged_seconds, status, issued_at, created_month)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?, ?)`,
+		 charged_kwh, charged_seconds, status, issued_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?)`,
 		billNo, orderID, payArg, userID, deviceID, uint8(portNo),
 		elec, svc, total, paid, refunded, shortfall,
-		energyArg, secArg, dbtime.FormatMySQLParam(issued), month,
+		energyArg, secArg, dbtime.FormatMySQLParam(issued),
 	); err != nil {
 		return err
 	}

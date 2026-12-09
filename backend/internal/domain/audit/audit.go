@@ -1,4 +1,4 @@
-// Package audit 负责在业务事务中写入按月分区的 `audit_log` 审计记录。
+// Package audit 负责在业务事务中写入 `audit_log` 审计记录。
 package audit
 
 import (
@@ -30,7 +30,7 @@ type Change struct {
 	After     any
 }
 
-// Append 将操作人身份、请求 ID 与变更前后快照写入当前 UTC 月份对应的 `audit_log` 分区。
+// Append 将操作人身份、请求 ID 与变更前后快照写入 `audit_log`。
 func Append(ctx context.Context, tx ExecTx, actor Actor, change Change) error {
 	beforeJSON, err := marshalOrNull(change.Before)
 	if err != nil {
@@ -46,9 +46,8 @@ func Append(ctx context.Context, tx ExecTx, actor Actor, change Change) error {
 	}
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO audit_log (actor_id, actor_name, module, action, target_type, target_id,
-		 request_id, before_json, after_json, client_ip, created_month)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-		 UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)`,
+		 request_id, before_json, after_json, client_ip)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		actor.ID,
 		actor.Username,
 		change.Module,

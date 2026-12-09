@@ -28,11 +28,10 @@ type AlertEntity struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// AckTargetEntity 为确认告警时锁定的告警行关键字段；CreatedMonth 为分区键。
+// AckTargetEntity 为确认告警时锁定的告警行关键字段。
 type AckTargetEntity struct {
-	DeviceID     string
-	Status       string
-	CreatedMonth time.Time
+	DeviceID string
+	Status   string
 }
 
 // ListAdmin 按数据范围与筛选条件分页列出告警（编号倒序）；受限范围通过 device_meta 关联过滤，无数据返回空切片。
@@ -93,9 +92,9 @@ func LockForAck(ctx context.Context, tx *sql.Tx, alertID uint64) (AckTargetEntit
 	var t AckTargetEntity
 	err := tx.QueryRowContext(
 		ctx,
-		"SELECT device_id, CAST(status AS CHAR), created_month FROM alert_event WHERE id = ? LIMIT 1 FOR UPDATE",
+		"SELECT device_id, CAST(status AS CHAR) FROM alert_event WHERE id = ? LIMIT 1 FOR UPDATE",
 		alertID,
-	).Scan(&t.DeviceID, &t.Status, &t.CreatedMonth)
+	).Scan(&t.DeviceID, &t.Status)
 	return t, err
 }
 
@@ -112,12 +111,12 @@ func CheckDeviceInScope(ctx context.Context, tx *sql.Tx, deviceID string, ds sco
 }
 
 // Acknowledge 在调用方事务内把告警置为 acknowledged 并记录确认人与 UTC 确认时间；
-// createdMonth 为分区键，调用方须已持有行锁。
-func Acknowledge(ctx context.Context, tx *sql.Tx, adminID, alertID uint64, createdMonth time.Time) error {
+// 调用方须已持有行锁。
+func Acknowledge(ctx context.Context, tx *sql.Tx, adminID, alertID uint64) error {
 	_, err := tx.ExecContext(
 		ctx,
-		"UPDATE alert_event SET status = 'acknowledged', acked_by = ?, acked_at = UTC_TIMESTAMP(3) WHERE id = ? AND created_month = ?",
-		adminID, alertID, createdMonth.UTC().Format("2006-01-02"),
+		"UPDATE alert_event SET status = 'acknowledged', acked_by = ?, acked_at = UTC_TIMESTAMP(3) WHERE id = ?",
+		adminID, alertID,
 	)
 	return err
 }

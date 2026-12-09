@@ -39,7 +39,6 @@ type UserTxnReply struct {
 	BizType           string    `json:"biz_type"`
 	BizRef            *string   `json:"biz_ref"`
 	Note              *string   `json:"note"`
-	CreatedMonth      time.Time `json:"created_month"`
 	CreatedAt         time.Time `json:"created_at"`
 }
 
@@ -68,7 +67,7 @@ func ListUserTxns(ctx context.Context, db *sql.DB, userID uint64, dir string, pa
 		ctx,
 		`SELECT id, txn_no, user_id, wallet_account_id, CAST(direction AS CHAR) AS direction,
 		 amount_cents, balance_after_cents, CAST(biz_type AS CHAR) AS biz_type,
-		 biz_ref, note, created_month, created_at`+where+" ORDER BY id DESC LIMIT ? OFFSET ?",
+		 biz_ref, note, created_at`+where+" ORDER BY id DESC LIMIT ? OFFSET ?",
 		append(args, page.Size, page.Offset())...,
 	)
 	if err != nil {
@@ -80,11 +79,11 @@ func ListUserTxns(ctx context.Context, db *sql.DB, userID uint64, dir string, pa
 	for rows.Next() {
 		var it UserTxnReply
 		var bizRef, note sql.NullString
-		var createdMonth, createdAt time.Time
+		var createdAt time.Time
 		if err := rows.Scan(
 			&it.ID, &it.TxnNo, &it.UserID, &it.WalletAccountID, &it.Direction,
 			&it.AmountCents, &it.BalanceAfterCents, &it.BizType,
-			&bizRef, &note, &createdMonth, &createdAt,
+			&bizRef, &note, &createdAt,
 		); err != nil {
 			return nil, err
 		}
@@ -96,7 +95,6 @@ func ListUserTxns(ctx context.Context, db *sql.DB, userID uint64, dir string, pa
 			v := note.String
 			it.Note = &v
 		}
-		it.CreatedMonth = createdMonth.UTC()
 		it.CreatedAt = createdAt.UTC()
 		items = append(items, it)
 	}

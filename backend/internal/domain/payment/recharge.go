@@ -182,8 +182,8 @@ func newRechargePayment(ctx context.Context, tx *sql.Tx, userID uint64, cents in
 	exp := time.Now().UTC().Add(30 * time.Minute)
 	res, err := tx.ExecContext(
 		ctx,
-		`INSERT INTO payment_order (order_no, biz_type, biz_id, user_id, pay_method, total_cents, status, expired_at, created_month)
-		 VALUES (?, 'wallet_recharge', 0, ?, 'wechat', ?, 'initiated', ?, UTC_DATE() - INTERVAL (DAYOFMONTH(UTC_DATE()) - 1) DAY)`,
+		`INSERT INTO payment_order (order_no, biz_type, biz_id, user_id, pay_method, total_cents, status, expired_at)
+		 VALUES (?, 'wallet_recharge', 0, ?, 'wechat', ?, 'initiated', ?)`,
 		orderNo, userID, cents, dbtime.FormatMySQLParam(exp),
 	)
 	if err != nil {

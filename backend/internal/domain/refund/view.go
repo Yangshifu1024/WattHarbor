@@ -26,7 +26,6 @@ type AdminQueueReply struct {
 	ClaimedAt       *time.Time `json:"claimed_at"`
 	CompletedAt     *time.Time `json:"completed_at"`
 	FailureReason   *string    `json:"failure_reason"`
-	CreatedMonth    time.Time  `json:"created_month"`
 	CreatedAt       *time.Time `json:"created_at"`
 	UpdatedAt       *time.Time `json:"updated_at"`
 	DeletedAt       *time.Time `json:"deleted_at"`
@@ -72,7 +71,7 @@ func ListAdmin(ctx context.Context, db *sql.DB, page paging.Page, status, number
 		ctx,
 		`SELECT r.id, r.refund_no, r.payment_order_id, r.user_id, CAST(r.biz_type AS CHAR) AS biz_type,
 		 r.biz_id, r.refund_cents, r.reason, CAST(r.status AS CHAR) AS status, r.retry_count, r.wechat_refund_id,
-		 r.claimed_by, r.claimed_at, r.completed_at, r.failure_reason, r.created_month, r.updated_at, r.deleted_at,
+		 r.claimed_by, r.claimed_at, r.completed_at, r.failure_reason, r.updated_at, r.deleted_at,
 		 r.deleted_by, CAST(r.execution_policy AS CHAR) AS execution_policy, r.next_attempt_at,
 		 v.refund_record_id, CAST(v.snapshot_json AS CHAR) AS snapshot_json, v.first_signer, v.first_comment,
 		 v.second_signer, v.second_comment, v.created_at, v.approved_at`+
@@ -90,17 +89,15 @@ func ListAdmin(ctx context.Context, db *sql.DB, page paging.Page, status, number
 		var reason, wxRef, failReason, snapJSON, c1, c2 sql.NullString
 		var claimedBy, delBy, revRecID, s1, s2 sql.NullInt64
 		var claimedAt, compAt, createdAt, updAt, delAt, nextAt, appAt sql.NullTime
-		var createdMonth time.Time
 		if err := rows.Scan(
 			&it.ID, &it.RefundNo, &it.PaymentOrderID, &it.UserID, &it.BizType,
 			&it.BizID, &it.RefundCents, &reason, &it.Status, &it.RetryCount, &wxRef,
-			&claimedBy, &claimedAt, &compAt, &failReason, &createdMonth, &updAt, &delAt,
+			&claimedBy, &claimedAt, &compAt, &failReason, &updAt, &delAt,
 			&delBy, &it.ExecutionPolicy, &nextAt,
 			&revRecID, &snapJSON, &s1, &c1, &s2, &c2, &createdAt, &appAt,
 		); err != nil {
 			return nil, 0, err
 		}
-		it.CreatedMonth = createdMonth.UTC()
 		if reason.Valid {
 			v := reason.String
 			it.Reason = &v

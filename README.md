@@ -433,7 +433,7 @@ docker compose --env-file .env -f deploy/composer/compose.prod.yaml config --qui
 docker compose --env-file .env -f deploy/composer/compose.prod.yaml up -d --build --wait
 ```
 
-首次启动由 `central migrate` 初始化 `wattharbor` 并沿用 Goose 版本表。微信直连为 Central 挂载只读商户私钥。数据库备份、恢复与分区维护见 [backup.sh](scripts/db/backup.sh)、[restore.sh](scripts/db/restore.sh) 与 `central maintain-partitions`。
+首次启动由 `central migrate` 初始化 `wattharbor` 并沿用 Goose 版本表。微信直连为 Central 挂载只读商户私钥。数据库备份与恢复见 [backup.sh](scripts/db/backup.sh) 与 [restore.sh](scripts/db/restore.sh)；历史日志与设备会话由调度器定时分批清理（默认保留 90 天）。
 
 首次发布微信小程序前，须核对主体认证、备案、经营类目、微信直连商户进件、平台证书验签配置和实机验收。
 

@@ -1,4 +1,4 @@
-// Package main 提供 WattHarbor Central 应用入口，支持 serve、migrate、provision-runtime、maintain-partitions、dev-seed 与 dev-prepare 子命令。
+// Package main 提供 WattHarbor Central 应用入口，支持 serve、migrate、provision-runtime、dev-seed 与 dev-prepare 子命令。
 package main
 
 import (
@@ -57,12 +57,6 @@ func run(args []string) error {
 			return err
 		}
 		return dbops.RunProvisionRuntime(context.Background(), opts)
-	case "maintain-partitions":
-		opts, err := parseMaintainPartitionsOptions(args[1:])
-		if err != nil {
-			return err
-		}
-		return dbops.RunMaintainPartitions(context.Background(), opts)
 	case "dev-seed":
 		opts, err := parseDevSeedOptions(args[1:])
 		if err != nil {
@@ -168,22 +162,6 @@ func parseProvisionRuntimeOptions(args []string) (dbops.ProvisionOptions, error)
 	}, nil
 }
 
-func parseMaintainPartitionsOptions(args []string) (dbops.PartitionOptions, error) {
-	fs := flag.NewFlagSet("maintain-partitions", flag.ContinueOnError)
-	opts := dbops.PartitionOptions{
-		DatabaseURL: os.Getenv("DATABASE_URL"),
-		MySQLCAPath: os.Getenv("MYSQL_CA_PATH"),
-	}
-	fs.StringVar(&opts.DatabaseURL, "database-url", opts.DatabaseURL, "Central 数据库连接串")
-	fs.StringVar(&opts.MySQLCAPath, "mysql-ca", opts.MySQLCAPath, "MySQL CA 证书路径")
-	fs.StringVar(&opts.Through, "through", "", "扩展截止月份 (YYYY-MM，默认向后 12 个月)")
-	fs.BoolVar(&opts.Apply, "apply", false, "执行分区扩展（默认仅预览）")
-	if err := fs.Parse(args); err != nil {
-		return dbops.PartitionOptions{}, err
-	}
-	return opts, nil
-}
-
 func printUsage() {
-	fmt.Println("用法: central <serve|migrate|provision-runtime|maintain-partitions|dev-seed|dev-prepare|version>")
+	fmt.Println("用法: central <serve|migrate|provision-runtime|dev-seed|dev-prepare|version>")
 }

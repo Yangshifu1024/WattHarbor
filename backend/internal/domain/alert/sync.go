@@ -211,7 +211,6 @@ func (s *Sync) sweep(ctx context.Context) (int, error) {
 
 type alertEntity struct {
 	id         uint64
-	month      string
 	deviceID   string
 	metric     string
 	eventID    *string
@@ -273,8 +272,8 @@ func (s *Sync) record(ctx context.Context, report *faultReport) (bool, error) {
 		if prev.status == "active" || prev.status == "acknowledged" {
 			if _, err := tx.ExecContext(
 				ctx,
-				`UPDATE alert_event SET event_id = ?, value = ? WHERE id = ? AND created_month = ?`,
-				report.EventKey, ev.FaultCode, prev.id, prev.month,
+				`UPDATE alert_event SET event_id = ?, value = ? WHERE id = ?`,
+				report.EventKey, ev.FaultCode, prev.id,
 			); err != nil {
 				return false, err
 			}
@@ -285,13 +284,12 @@ func (s *Sync) record(ctx context.Context, report *faultReport) (bool, error) {
 		}
 	}
 
-	month := dbtime.CurrentMonthStartUTC(receivedUTC)
 	if _, err := tx.ExecContext(
 		ctx,
-		`INSERT INTO alert_event (device_id, metric, severity, value, status, note, event_id, created_at, created_month)
-		 VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
+		`INSERT INTO alert_event (device_id, metric, severity, value, status, note, event_id, created_at)
+		 VALUES (?, ?, ?, ?, 'active', ?, ?, ?)`,
 		report.DeviceID, metric, severity, ev.FaultCode, note, report.EventKey,
-		dbtime.FormatMySQLParam(receivedUTC), month,
+		dbtime.FormatMySQLParam(receivedUTC),
 	); err != nil {
 		return false, err
 	}
@@ -304,7 +302,7 @@ func (s *Sync) record(ctx context.Context, report *faultReport) (bool, error) {
 func (s *Sync) recover(ctx context.Context) error {
 	rows, err := s.central.QueryContext(
 		ctx,
-		`SELECT id, DATE_FORMAT(created_month, '%Y-%m-%d'), device_id, metric, event_id,
+		`SELECT id, device_id, metric, event_id,
 		 CAST(status AS CHAR) AS status, created_at, resolved_at
 		 FROM alert_event
 		 WHERE rule_id IS NULL AND status IN ('active', 'acknowledged')
@@ -320,7 +318,7 @@ func (s *Sync) recover(ctx context.Context) error {
 		var a alertEntity
 		var evID sql.NullString
 		var resolved sql.NullTime
-		if err := rows.Scan(&a.id, &a.month, &a.deviceID, &a.metric, &evID, &a.status, &a.createdAt, &resolved); err != nil {
+		if err := rows.Scan(&a.id, &a.deviceID, &a.metric, &evID, &a.status, &a.createdAt, &resolved); err != nil {
 			return err
 		}
 		a.createdAt = a.createdAt.UTC()
@@ -384,8 +382,8 @@ func (s *Sync) recoverOne(ctx context.Context, a *alertEntity) error {
 		_, err := s.central.ExecContext(
 			ctx,
 			`UPDATE alert_event SET status = 'auto_resolved', resolved_at = ?
-			 WHERE id = ? AND created_month = ? AND event_id = ? AND status IN ('active', 'acknowledged')`,
-			dbtime.FormatMySQLParam(at), a.id, a.month, key,
+			 WHERE id = ? AND event_id = ? AND status IN ('active', 'acknowledged')`,
+			dbtime.FormatMySQLParam(at), a.id, key,
 		)
 		return err
 	}
@@ -398,13 +396,13 @@ func latestAlert(ctx context.Context, tx *sql.Tx, device, metric string) (*alert
 	var resolved sql.NullTime
 	err := tx.QueryRowContext(
 		ctx,
-		`SELECT id, DATE_FORMAT(created_month, '%Y-%m-%d'), device_id, metric, event_id,
+		`SELECT id, device_id, metric, event_id,
 		 CAST(status AS CHAR) AS status, created_at, resolved_at
 		 FROM alert_event
 		 WHERE device_id = ? AND metric = ? AND rule_id IS NULL
 		 ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE`,
 		device, metric,
-	).Scan(&a.id, &a.month, &a.deviceID, &a.metric, &evID, &a.status, &a.createdAt, &resolved)
+	).Scan(&a.id, &a.deviceID, &a.metric, &evID, &a.status, &a.createdAt, &resolved)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

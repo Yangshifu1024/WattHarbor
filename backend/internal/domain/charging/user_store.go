@@ -168,18 +168,18 @@ func MarkUserBillRead(ctx context.Context, db *sql.DB, userID, billID uint64) er
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var createdMonth time.Time
+	var hit uint64
 	if err := tx.QueryRowContext(
 		ctx,
-		"SELECT created_month FROM charge_bill WHERE id = ? AND user_id = ? LIMIT 1 FOR SHARE",
+		"SELECT id FROM charge_bill WHERE id = ? AND user_id = ? LIMIT 1 FOR SHARE",
 		billID, userID,
-	).Scan(&createdMonth); err != nil {
+	).Scan(&hit); err != nil {
 		return ErrUserBillNotFound
 	}
 	if _, err := tx.ExecContext(
 		ctx,
-		"INSERT INTO charge_bill_read (bill_id, created_month, user_id) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE bill_id = bill_id",
-		billID, createdMonth.UTC().Format("2006-01-02"), userID,
+		"INSERT INTO charge_bill_read (bill_id, user_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE bill_id = bill_id",
+		billID, userID,
 	); err != nil {
 		return err
 	}

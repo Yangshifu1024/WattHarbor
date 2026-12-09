@@ -421,22 +421,21 @@ type SessionAudit struct {
 	FramesOut  uint64
 }
 
-// RecordSession 按会话开始 UTC 月份分区幂等写入 device_session 审计记录。
+// RecordSession 幂等写入 device_session 审计记录。
 func RecordSession(ctx context.Context, db *sql.DB, device string, audit SessionAudit, reason string) error {
 	started := mysqlTime(audit.Started)
-	month := time.Date(started.Year(), started.Month(), 1, 0, 0, 0, 0, time.UTC)
 	ended := mysqlTime(time.Now().UTC())
 	_, err := db.ExecContext(
 		ctx,
 		`INSERT INTO device_session
 		 (session_id, device_id, protocol, remote_addr, started_at, last_active_at, ended_at,
-		  close_reason, bytes_in, bytes_out, frames_in, frames_out, created_month)
-		 VALUES (?, ?, 'tcp', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) AS closing
+		  close_reason, bytes_in, bytes_out, frames_in, frames_out)
+		 VALUES (?, ?, 'tcp', ?, ?, ?, ?, ?, ?, ?, ?, ?) AS closing
 		 ON DUPLICATE KEY UPDATE last_active_at = closing.last_active_at, ended_at = closing.ended_at,
 		 close_reason = closing.close_reason, bytes_in = closing.bytes_in, bytes_out = closing.bytes_out,
 		 frames_in = closing.frames_in, frames_out = closing.frames_out`,
 		hex.EncodeToString(audit.ID[:]), device, audit.Remote, started, mysqlTime(audit.LastActive),
-		ended, reason, audit.BytesIn, audit.BytesOut, audit.FramesIn, audit.FramesOut, month,
+		ended, reason, audit.BytesIn, audit.BytesOut, audit.FramesIn, audit.FramesOut,
 	)
 	if err != nil {
 		return fmt.Errorf("写入设备会话审计: %w", err)

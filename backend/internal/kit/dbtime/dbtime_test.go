@@ -19,9 +19,6 @@ func TestParseAndFormatUTC(t *testing.T) {
 	if got := UTCMillis(*parsed).Format(time.RFC3339Nano); got != "2026-10-01T00:00:00.123Z" {
 		t.Fatalf("UTCMillis 异常: %q", got)
 	}
-	if got := CurrentMonthStartUTC(*parsed); got != "2026-10-01" {
-		t.Fatalf("CurrentMonthStartUTC 异常: %q", got)
-	}
 	if _, err := ParseOptionalRFC3339("not-a-time"); err == nil {
 		t.Fatal("非法时间格式应报错")
 	}
