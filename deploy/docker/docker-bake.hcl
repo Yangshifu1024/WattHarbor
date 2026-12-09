@@ -1,5 +1,5 @@
 # 定义五个 linux/amd64 生产发布镜像目标。
-# 本地全量构建：docker buildx bake -f deploy/docker-bake.hcl --load
+# 本地全量构建：docker buildx bake -f deploy/docker/docker-bake.hcl --load
 variable "IMAGE_PREFIX" {
   default = "wattharbor"
 }
@@ -18,7 +18,7 @@ group "default" {
 
 target "publication" {
   context = "."
-  dockerfile = "deploy/Dockerfile"
+  dockerfile = "deploy/docker/Dockerfile"
   platforms = ["linux/amd64"]
   labels = {
     "org.opencontainers.image.source" = "https://github.com/Yangshifu1024/WattHarbor"

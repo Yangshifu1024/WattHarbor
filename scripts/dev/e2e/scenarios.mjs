@@ -2,7 +2,7 @@
 // 场景结束后直接查询开发数据库，对订单、回执、计费、退款与端口占用做逐表断言。
 //
 // 前置：开发栈已启动（make dev-up）且 prepare.mjs 已建立厂商、站点、设备与
-// 方案基础数据；测试直连开发环境（deploy/compose.dev.yaml）。模拟器已按场景
+// 方案基础数据；测试直连开发环境（deploy/composer/compose.dev.yaml）。模拟器已按场景
 // 以 --scenario <x> --board-id 5348240514082652 接入宿主机 9100 端口（控制口 9190）。
 // 注意：
 //   1. 集成测试若把 wattharbor.charge_order 自增抬到超出 16 位十进制 BCD 编码上限，
@@ -30,7 +30,7 @@ const SIM = process.env.DEV_SIMULATOR_URL || 'http://127.0.0.1:9190';
 // prepare.mjs 导入的 1 号模拟器设备的 1 号端口业务编码。
 const PORT_CODE = '5348240514082652-1';
 // S7 重启 Gateway。指定 COMPOSE_FILE 时，数据库查询和重启动作使用同一个开发栈。
-const COMPOSE = ['compose', ...(process.env.COMPOSE_FILE ? [] : ['-f', 'deploy/compose.dev.yaml'])];
+const COMPOSE = ['compose', ...(process.env.COMPOSE_FILE ? [] : ['-f', 'deploy/composer/compose.dev.yaml'])];
 
 // 将不安全的大整数按原 JSON 文本读为 BigInt，写请求时保留整数文本。
 const readJSON = text => JSON.parse(text, (_k, v, ctx) =>

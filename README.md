@@ -20,9 +20,9 @@ WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，�
 
 ## 仓库结构
 
-- `backend/`：Go 工作区交付 Gateway、Central 与 Simulator。迁移 SQL 在 `backend/migrations/`，发布镜像定义见 [Dockerfile](deploy/Dockerfile)。
+- `backend/`：Go 工作区交付 Gateway、Central 与 Simulator。迁移 SQL 在 `backend/migrations/`，发布镜像定义见 [Dockerfile](deploy/docker/Dockerfile)。
 - `frontend/admin-web/`、`frontend/miniprogram/`：运营后台与用户端前端。
-- `deploy/`：Compose 编排（`compose.dev.yaml`、`compose.prod.yaml`）、镜像构建定义（`Dockerfile`、`docker-bake.hcl`）及 `caddy/`、`mysql/` 配置。
+- `deploy/`：Compose 编排（`composer/compose.dev.yaml`、`composer/compose.prod.yaml`）、镜像构建定义（`docker/Dockerfile`、`docker/docker-bake.hcl`）及 `caddy/`、`mysql/` 配置。
 - 仓库根：`scripts/`（跨平台 Node 脚本）、`docs/`（`protocols/` 协议规范）与根 [Makefile](Makefile)。
 
 ## 本地运行
@@ -35,7 +35,7 @@ node scripts/dev/start.mjs
 node scripts/dev/prepare.mjs
 ```
 
-也可直接使用 `docker compose -f deploy/compose.dev.yaml up -d --build --wait --remove-orphans`。首次启动会安装前端依赖、编译后端并初始化空库；启动和数据准备均保留已有数据及配置。
+也可直接使用 `docker compose -f deploy/composer/compose.dev.yaml up -d --build --wait --remove-orphans`。首次启动会安装前端依赖、编译后端并初始化空库；启动和数据准备均保留已有数据及配置。
 
 | 入口 | 本地地址 |
 | --- | --- |
@@ -51,10 +51,10 @@ node scripts/dev/prepare.mjs
 开发栈使用开发登录和模拟支付，模拟支付仍走订单、设备、结算和退款流程。修改后端源码后重新构建应用容器：
 
 ```sh
-docker compose -f deploy/compose.dev.yaml up -d --build --wait gateway central
+docker compose -f deploy/composer/compose.dev.yaml up -d --build --wait gateway central
 ```
 
-修改用户端 `app.config.ts` 后，须重启 `user-h5` 容器才能重建路由表：`docker compose -f deploy/compose.dev.yaml restart user-h5`。
+修改用户端 `app.config.ts` 后，须重启 `user-h5` 容器才能重建路由表：`docker compose -f deploy/composer/compose.dev.yaml restart user-h5`。
 
 ### 模拟器
 
@@ -426,11 +426,11 @@ Dependabot 每周检查 Go 模块（`go.mod`）、两个前端的 npm 依赖、G
 
 ## 生产部署与维护
 
-生产 Compose 启动 Gateway、Central、运营后台和用户 H5。Caddy 在同一域名下提供 `/admin/`、`/h5/` 和公开 API。复制 `.env.example` 为 `.env`，填写同一次 Actions 发布的四个部署镜像引用，以及凭据与域名；连接跨机房或云数据库时按需配置 `MYSQL_CA_PATH` 启用 TLS。[生产 Compose](deploy/compose.prod.yaml) · [环境变量](.env.example) · [镜像发布](.github/workflows/publish-images.yml)
+生产 Compose 启动 Gateway、Central、运营后台和用户 H5。Caddy 在同一域名下提供 `/admin/`、`/h5/` 和公开 API。复制 `.env.example` 为 `.env`，填写同一次 Actions 发布的四个部署镜像引用，以及凭据与域名；连接跨机房或云数据库时按需配置 `MYSQL_CA_PATH` 启用 TLS。[生产 Compose](deploy/composer/compose.prod.yaml) · [环境变量](.env.example) · [镜像发布](.github/workflows/publish-images.yml)
 
 ```sh
 node scripts/ops/check-deploy.mjs
-docker compose --env-file .env -f deploy/compose.prod.yaml up -d --build --wait
+docker compose --env-file .env -f deploy/composer/compose.prod.yaml up -d --build --wait
 ```
 
 首次启动由 `central migrate` 初始化 `wattharbor` 并沿用 Goose 版本表。微信直连为 Central 挂载只读商户私钥。数据库备份、恢复与分区维护见 [backup.mjs](scripts/db/backup.mjs)、[restore.mjs](scripts/db/restore.mjs) 与 [maintain-partitions.mjs](scripts/db/maintain-partitions.mjs)。

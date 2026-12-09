@@ -19,7 +19,7 @@ project="wattharbor-smoke-$(openssl rand -hex 6)"
 export PUBLIC_DOMAIN=http://127.0.0.1
 export ADMIN_PROXY_SUBNET=172.31.233.0/24 ADMIN_PROXY_DYNAMIC_RANGE=172.31.233.128/25 CADDY_ADMIN_PROXY_IP=172.31.233.2
 export PAYMENT_MODE=simulation LOGIN_MODE=development
-compose=(docker compose --env-file .env.example -p "$project" -f deploy/compose.prod.yaml -f "$work/compose.yaml")
+compose=(docker compose --env-file .env.example -p "$project" -f deploy/composer/compose.prod.yaml -f "$work/compose.yaml")
 cat > "$work/compose.yaml" <<'YAML'
 services:
   caddy:

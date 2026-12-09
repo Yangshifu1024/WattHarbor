@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const project = 'wattharbor-integration-' + randomBytes(8).toString('hex');
 const work = mkdtempSync(join(tmpdir(), 'wattharbor-integration-'));
 const override = join(work, 'compose.yaml');
-const compose = ['compose', '-p', project, '-f', 'deploy/compose.dev.yaml', '-f', override];
+const compose = ['compose', '-p', project, '-f', 'deploy/composer/compose.dev.yaml', '-f', override];
 
 function execCompose(args, capture = false) {
   const child = spawnSync('docker', [...compose, ...args], {

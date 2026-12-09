@@ -1,0 +1,12 @@
+# 与 deploy/docker/Dockerfile 配套生效（BuildKit 按 Dockerfile 同目录同名 .dockerignore 加载）。
+.git
+**/node_modules
+**/dist
+**/.taro
+**/.swc
+**/.env
+**/.env.*
+**/.tmp
+**/.secrets
+**/bin
+**/backups

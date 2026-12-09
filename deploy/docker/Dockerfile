@@ -21,7 +21,7 @@ ENV TZ=Asia/Shanghai
 WORKDIR /opt/wattharbor
 USER 10001:10001
 
-# 开发栈聚合镜像（供 deploy/compose.dev.yaml 的 migrate、gateway、central 复用）。
+# 开发栈聚合镜像（供 deploy/composer/compose.dev.yaml 的 migrate、gateway、central 复用）。
 FROM runtime-base AS runtime
 COPY --from=backend /out/ /usr/local/bin/
 CMD ["central", "serve"]

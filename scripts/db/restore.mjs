@@ -121,4 +121,4 @@ for (const schema of schemas) {
 // 恢复后提示重启服务，使配置和管理员初始化流程重新执行。
 console.log('');
 console.log('restart Gateway and Central after checking the restored data and migration version:');
-console.log('  docker compose -f deploy/compose.<dev|prod>.yaml restart gateway central');
+console.log('  docker compose -f deploy/composer/compose.<dev|prod>.yaml restart gateway central');

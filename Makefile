@@ -85,4 +85,4 @@ dev-up:
 	node scripts/dev/start.mjs
 
 dev-down:
-	docker compose -f deploy/compose.dev.yaml stop
+	docker compose -f deploy/composer/compose.dev.yaml stop

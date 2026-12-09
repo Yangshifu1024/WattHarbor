@@ -68,7 +68,7 @@ services:
 
   provision-runtime:
     build:
-      context: ./mysql
+      context: ../mysql
       dockerfile: runtime-accounts.Dockerfile
     network_mode: none
     environment:
@@ -76,7 +76,7 @@ services:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?required}
       DB_APP_PASSWORD: ${DB_APP_PASSWORD:?required}
     volumes:
-      - ../scripts/db/provision-runtime.mjs:/provision-runtime.mjs:ro
+      - ../../scripts/db/provision-runtime.mjs:/provision-runtime.mjs:ro
       - mysql-socket:/var/run/mysqld:ro
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -158,7 +158,7 @@ services:
       no_proxy: central,admin-web,user-h5
     ports: ["80:80", "443:443"]
     volumes:
-      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - monolith-caddy:/data
     networks:
       public: {}

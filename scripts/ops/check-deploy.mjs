@@ -295,7 +295,7 @@ export function main(args = process.argv.slice(2)) {
   try {
     const envPath = resolve(root, '.env');
     const envArgs = !process.env.COMPOSE_ENV_FILES && existsSync(envPath) ? ['--env-file', envPath] : [];
-    const output = docker(['compose', ...envArgs, '-f', 'deploy/compose.prod.yaml', 'config', '--format', 'json'],
+    const output = docker(['compose', ...envArgs, '-f', 'deploy/composer/compose.prod.yaml', 'config', '--format', 'json'],
       'Compose validation failed. Check .env and run docker compose config --quiet.');
     let config;
     try { config = JSON.parse(output); } catch { throw new Error('Unable to read Compose configuration JSON.'); }
