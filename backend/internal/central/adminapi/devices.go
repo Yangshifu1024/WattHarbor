@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,41 +25,9 @@ import (
 	"wattharbor/internal/platform/mysql"
 )
 
-const (
-	deviceFields = `SELECT d.id, d.device_id, d.station_id, d.vendor_id, d.model, d.serial_no,
- CAST(d.status AS CHAR) AS status, d.warranty_until, d.tags_json, d.updated_at, d.charge_mode,
- d.protocol_adapter, s.name AS station_name`
-	deviceFrom = ` FROM device_meta d
- LEFT JOIN station s ON s.id = d.station_id AND s.deleted_at IS NULL
- WHERE d.deleted_at IS NULL`
-	deviceConflictMsg = "当前记录状态不允许此操作，请刷新后重试"
-)
+const deviceConflictMsg = "当前记录状态不允许此操作，请刷新后重试"
 
-type deviceItem struct {
-	ID                    uint64        `json:"id"`
-	DeviceID              string        `json:"device_id"`
-	StationID             *uint64       `json:"station_id"`
-	StationName           *string       `json:"station_name"`
-	VendorID              *uint64       `json:"vendor_id"`
-	VendorName            *string       `json:"vendor_name"`
-	LastHeartbeatAt       *time.Time    `json:"last_heartbeat_at"`
-	SignalStrength        *uint8        `json:"signal_strength"`
-	SignalAt              *time.Time    `json:"signal_at"`
-	Ports                 []device.Port `json:"ports"`
-	RuntimeAvailable      bool          `json:"runtime_available"`
-	Model                 *string       `json:"model"`
-	SerialNo              *string       `json:"serial_no"`
-	WarrantyUntil         *time.Time    `json:"warranty_until"`
-	Tags                  []string      `json:"tags"`
-	Status                string        `json:"status"`
-	UpdatedAt             time.Time     `json:"updated_at"`
-	ProtocolAdapter       string        `json:"protocol_adapter"`
-	ChargeMode            string        `json:"charge_mode"`
-	ReportsEnergy         bool          `json:"reports_energy"`
-	ReportsSegmentedPower bool          `json:"reports_segmented_power"`
-}
-
-type deviceUpdateInput struct {
+type deviceUpdateRequest struct {
 	Model             *json.RawMessage `json:"model"`
 	SerialNo          *json.RawMessage `json:"serial_no"`
 	WarrantyUntil     *json.RawMessage `json:"warranty_until"`
@@ -68,11 +35,11 @@ type deviceUpdateInput struct {
 	ExpectedUpdatedAt *json.RawMessage `json:"expected_updated_at"`
 }
 
-type deviceStatusInput struct {
+type deviceStatusRequest struct {
 	Status *string `json:"status"`
 }
 
-func (in deviceUpdateInput) parse() (model, serialNo *string, warranty *time.Time, tags []string, expected time.Time, bad string) {
+func (in deviceUpdateRequest) parse() (model, serialNo *string, warranty *time.Time, tags []string, expected time.Time, bad string) {
 	if in.Model == nil || in.SerialNo == nil || in.WarrantyUntil == nil || in.Tags == nil || in.ExpectedUpdatedAt == nil {
 		return nil, nil, nil, nil, time.Time{}, "请完整提交设备资料和原更新时间"
 	}
@@ -152,81 +119,7 @@ func parseOptionalISO8601(raw json.RawMessage) (*time.Time, string) {
 	return &utc, ""
 }
 
-func scanDevice(scanner interface {
-	Scan(dest ...any) error
-}) (deviceItem, error) {
-	var d deviceItem
-	var stationID, vendorID sql.NullInt64
-	var stationName, model, serialNo, tagsRaw sql.NullString
-	var warranty sql.NullTime
-	var updatedAt time.Time
-	if err := scanner.Scan(
-		&d.ID, &d.DeviceID, &stationID, &vendorID, &model, &serialNo,
-		&d.Status, &warranty, &tagsRaw, &updatedAt, &d.ChargeMode, &d.ProtocolAdapter, &stationName,
-	); err != nil {
-		return deviceItem{}, err
-	}
-	if stationID.Valid && stationID.Int64 > 0 {
-		v := uint64(stationID.Int64)
-		d.StationID = &v
-	}
-	if vendorID.Valid && vendorID.Int64 > 0 {
-		v := uint64(vendorID.Int64)
-		d.VendorID = &v
-	}
-	if stationName.Valid {
-		v := stationName.String
-		d.StationName = &v
-	}
-	if model.Valid {
-		v := model.String
-		d.Model = &v
-	}
-	if serialNo.Valid {
-		v := serialNo.String
-		d.SerialNo = &v
-	}
-	if warranty.Valid {
-		t := dbtime.UTCMillis(warranty.Time)
-		d.WarrantyUntil = &t
-	}
-	d.UpdatedAt = dbtime.UTCMillis(updatedAt)
-	d.Ports = []device.Port{}
-	d.Tags = []string{}
-	if tagsRaw.Valid && tagsRaw.String != "" {
-		var parsed []*string
-		if json.Unmarshal([]byte(tagsRaw.String), &parsed) == nil {
-			for _, p := range parsed {
-				if p != nil {
-					d.Tags = append(d.Tags, *p)
-				} else {
-					d.Tags = append(d.Tags, "")
-				}
-			}
-		}
-	}
-	return d, nil
-}
-
-func scopeDeviceSQL(ds scope.DataScope) (string, []any) {
-	sFrag, sArgs := ds.RestrictStations("d.station_id")
-	vFrag, vArgs := ds.RestrictVendors("d.vendor_id")
-	return sFrag + vFrag, append(sArgs, vArgs...)
-}
-
-func findDevice(ctx context.Context, q interface {
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}, deviceID string, ds scope.DataScope, lock bool) (deviceItem, error) {
-	scFrag, scArgs := scopeDeviceSQL(ds)
-	query := deviceFields + deviceFrom + " AND d.live_device_id = ?" + scFrag
-	if lock {
-		query += " FOR UPDATE OF d"
-	}
-	args := append([]any{deviceID}, scArgs...)
-	return scanDevice(q.QueryRowContext(ctx, query, args...))
-}
-
-func (s *Service) enrichDevices(ctx context.Context, items []deviceItem) {
+func (s *Service) enrichDevices(ctx context.Context, items []device.AdminEntity) {
 	if len(items) == 0 {
 		return
 	}
@@ -337,46 +230,15 @@ func (s *Service) handleDevicesList(r *web.Request) *web.Response {
 		return httpx.Error(r, http.StatusForbidden, 1003, "该站点不在您的数据范围内")
 	}
 
-	scFrag, scArgs := scopeDeviceSQL(ds)
-	where := scFrag
-	args := slices.Clone(scArgs)
-	if stationID != nil {
-		where += " AND d.station_id = ?"
-		args = append(args, *stationID)
-	}
-	if status != "" {
-		where += " AND d.status = ?"
-		args = append(args, status)
-	}
-	if keyword != "" {
-		pat := paging.LikePattern(keyword)
-		where += " AND (d.device_id LIKE ? ESCAPE '!' OR d.model LIKE ? ESCAPE '!' OR s.name LIKE ? ESCAPE '!')"
-		args = append(args, pat, pat, pat)
-	}
-
-	var total int64
-	if err := s.db.QueryRowContext(r.Context(), "SELECT COUNT(*)"+deviceFrom+where, args...).Scan(&total); err != nil {
-		return respondDeviceError(r, err)
-	}
-	rows, err := s.db.QueryContext(
-		r.Context(),
-		deviceFields+deviceFrom+where+" ORDER BY d.id DESC LIMIT ? OFFSET ?",
-		append(slices.Clone(args), page.Size, page.Offset())...,
-	)
+	items, total, err := device.ListAdmin(r.Context(), s.db, device.AdminListRequest{
+		Scope:     ds,
+		StationID: stationID,
+		Status:    status,
+		Keyword:   keyword,
+		Limit:     page.Size,
+		Offset:    page.Offset(),
+	})
 	if err != nil {
-		return respondDeviceError(r, err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]deviceItem, 0)
-	for rows.Next() {
-		item, err := scanDevice(rows)
-		if err != nil {
-			return respondDeviceError(r, err)
-		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
 		return respondDeviceError(r, err)
 	}
 	s.enrichDevices(r.Context(), items)
@@ -405,17 +267,17 @@ func (s *Service) handleDeviceDetail(r *web.Request) *web.Response {
 	if err != nil {
 		return respondDeviceError(r, err)
 	}
-	row, err := findDevice(r.Context(), s.db, deviceID, ds, false)
+	row, err := device.FindAdmin(r.Context(), s.db, deviceID, ds, false)
 	if err != nil {
 		return respondDeviceError(r, err)
 	}
-	items := []deviceItem{row}
+	items := []device.AdminEntity{row}
 	s.enrichDevices(r.Context(), items)
 	return httpx.OK(r, items[0])
 }
 
 func (s *Service) handleDeviceUpdate(r *web.Request) *web.Response {
-	input, badMsg := decodeStrictJSON[deviceUpdateInput](r, true)
+	input, badMsg := decodeStrictJSON[deviceUpdateRequest](r, true)
 	if badMsg != "" {
 		return httpx.Invalid(r, badMsg)
 	}
@@ -427,7 +289,7 @@ func (s *Service) handleDeviceUpdate(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleDeviceStatus(r *web.Request) *web.Response {
-	input, badMsg := decodeStrictJSON[deviceStatusInput](r, true)
+	input, badMsg := decodeStrictJSON[deviceStatusRequest](r, true)
 	if badMsg != "" {
 		return httpx.Invalid(r, badMsg)
 	}
@@ -469,7 +331,7 @@ func (s *Service) saveDeviceMutation(
 	if err != nil {
 		return respondDeviceError(r, err)
 	}
-	row, err := findDevice(r.Context(), tx, deviceID, ds, true)
+	row, err := device.FindAdmin(r.Context(), tx, deviceID, ds, true)
 	if err != nil {
 		return respondDeviceError(r, err)
 	}
@@ -504,11 +366,7 @@ func (s *Service) saveDeviceMutation(
 	if isStatus {
 		action = "device.status"
 		row.Status = newStatus
-		if _, err := tx.ExecContext(
-			r.Context(),
-			"UPDATE device_meta SET status = ?, updated_at = ? WHERE id = ?",
-			row.Status, dbtime.FormatMySQLParam(row.UpdatedAt), row.ID,
-		); err != nil {
+		if err := device.UpdateAdminStatus(r.Context(), tx, row.ID, row.Status, row.UpdatedAt); err != nil {
 			return respondDeviceError(r, err)
 		}
 	} else {
@@ -517,19 +375,7 @@ func (s *Service) saveDeviceMutation(
 		row.SerialNo = serialNo
 		row.WarrantyUntil = warranty
 		row.Tags = tags
-		tagsJSON, err := json.Marshal(tags)
-		if err != nil {
-			return respondDeviceError(r, err)
-		}
-		var wParam any
-		if warranty != nil {
-			wParam = dbtime.FormatMySQLParam(*warranty)
-		}
-		if _, err := tx.ExecContext(
-			r.Context(),
-			"UPDATE device_meta SET model = ?, serial_no = ?, warranty_until = ?, tags_json = ?, updated_at = ? WHERE id = ?",
-			model, serialNo, wParam, string(tagsJSON), dbtime.FormatMySQLParam(row.UpdatedAt), row.ID,
-		); err != nil {
+		if err := device.UpdateAdminProfile(r.Context(), tx, row.ID, model, serialNo, warranty, tags, row.UpdatedAt); err != nil {
 			return respondDeviceError(r, err)
 		}
 	}
@@ -552,7 +398,7 @@ func (s *Service) saveDeviceMutation(
 		return respondDeviceError(r, err)
 	}
 
-	items := []deviceItem{row}
+	items := []device.AdminEntity{row}
 	if !isStatus {
 		s.enrichDevices(r.Context(), items)
 	}

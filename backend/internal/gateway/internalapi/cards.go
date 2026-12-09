@@ -1,50 +1,20 @@
 package internalapi
 
 import (
-	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"log/slog"
 
 	"github.com/google/uuid"
 	"go.laravel.com/web"
 
+	"wattharbor/internal/gateway/store"
 	"wattharbor/internal/protocol/dc589"
 )
 
-type cardDeliveryItem struct {
-	EventKey string `json:"event_key"`
-	Payload  string `json:"payload"`
-	Response string `json:"response"`
-}
-
 func (h *handler) cardsList(r *web.Request) *web.Response {
-	rows, err := h.deps.DB.QueryContext(
-		r.Context(),
-		`SELECT x.event_key, CAST(e.event_json AS CHAR), CAST(x.response_json AS CHAR)
-		 FROM card_event_delivery x JOIN device_event e ON e.event_key = x.event_key
-		 WHERE x.status = 'pending' AND x.next_attempt_at <= UTC_TIMESTAMP(3) ORDER BY e.id LIMIT 100`,
-	)
+	items, err := store.ListPendingCardDeliveries(r.Context(), h.deps.DB)
 	if err != nil {
-		return h.cardFail(r, err, "刷卡事件暂不可读取")
-	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]cardDeliveryItem, 0)
-	for rows.Next() {
-		var key, payload string
-		var resp sql.NullString
-		if err := rows.Scan(&key, &payload, &resp); err != nil {
-			return h.cardFail(r, err, "刷卡事件暂不可读取")
-		}
-		items = append(items, cardDeliveryItem{
-			EventKey: key,
-			Payload:  payload,
-			Response: resp.String,
-		})
-	}
-	if err := rows.Err(); err != nil {
 		return h.cardFail(r, err, "刷卡事件暂不可读取")
 	}
 	return okResp(r, map[string]any{"items": items})
@@ -58,55 +28,16 @@ func (h *handler) cardsBegin(r *web.Request) *web.Response {
 		return badReqResp(r, "event_key 无效")
 	}
 
-	tx, err := h.deps.DB.BeginTx(r.Context(), nil)
-	if err != nil {
-		return h.cardFail(r, err, "刷卡决策输入暂不可读取")
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var frozen sql.NullString
-	err = tx.QueryRowContext(
-		r.Context(),
-		`SELECT CAST(response_json AS CHAR) FROM card_event_delivery WHERE event_key = ? FOR UPDATE`,
-		in.EventKey,
-	).Scan(&frozen)
-	if err != nil {
-		return h.cardFail(r, err, "刷卡决策输入暂不可读取")
-	}
-	if frozen.Valid && frozen.String != "" {
-		if err := tx.Commit(); err != nil {
-			return h.cardFail(r, err, "刷卡决策输入暂不可读取")
-		}
-		return okResp(r, map[string]any{
-			"event_json":    "",
-			"response_json": frozen.String,
-		})
-	}
-
-	var eventJSON string
-	err = tx.QueryRowContext(
-		r.Context(),
-		`SELECT CAST(event_json AS CHAR) FROM device_event WHERE event_key = ? LIMIT 1`,
-		in.EventKey,
-	).Scan(&eventJSON)
-	if err != nil {
-		return h.cardFail(r, err, "刷卡决策输入暂不可读取")
-	}
-	var doc map[string]any
-	if err := json.Unmarshal([]byte(eventJSON), &doc); err != nil {
+	decision, err := store.BeginCardDecision(r.Context(), h.deps.DB, in.EventKey)
+	if errors.Is(err, store.ErrCardIdentityMismatch) {
 		return conflictResp(r, 2009, "card event identity mismatch")
 	}
-	evID, _ := doc["EventID"].(string)
-	if evID != in.EventKey {
-		_ = tx.Commit()
-		return conflictResp(r, 2009, "card event identity mismatch")
-	}
-	if err := tx.Commit(); err != nil {
+	if err != nil {
 		return h.cardFail(r, err, "刷卡决策输入暂不可读取")
 	}
 	return okResp(r, map[string]any{
-		"event_json":    eventJSON,
-		"response_json": "",
+		"event_json":    decision.EventJSON,
+		"response_json": decision.ResponseJSON,
 	})
 }
 
@@ -122,34 +53,24 @@ func (h *handler) cardsFinish(r *web.Request) *web.Response {
 		return badReqResp(r, "冻结请求无效")
 	}
 
-	res, err := h.deps.DB.ExecContext(
-		r.Context(),
-		`UPDATE card_event_delivery SET response_json = ?
-		 WHERE event_key = ? AND (response_json IS NULL OR CAST(response_json AS CHAR) = '')`,
-		in.ResponseJSON, in.EventKey,
-	)
+	stored, err := store.StoreCardResponse(r.Context(), h.deps.DB, in.EventKey, in.ResponseJSON)
 	if err != nil {
 		return h.cardFail(r, err, "刷卡回复冻结暂不可用")
 	}
-	if affected, _ := res.RowsAffected(); affected == 1 {
+	if stored {
 		return okResp(r, map[string]any{
 			"stored":        true,
 			"response_json": in.ResponseJSON,
 		})
 	}
 
-	var frozen sql.NullString
-	err = h.deps.DB.QueryRowContext(
-		r.Context(),
-		`SELECT CAST(response_json AS CHAR) FROM card_event_delivery WHERE event_key = ? LIMIT 1`,
-		in.EventKey,
-	).Scan(&frozen)
+	frozen, err := store.CardResponse(r.Context(), h.deps.DB, in.EventKey)
 	if err != nil {
 		return h.cardFail(r, err, "刷卡回复暂不可读取")
 	}
 	return okResp(r, map[string]any{
 		"stored":        false,
-		"response_json": frozen.String,
+		"response_json": frozen,
 	})
 }
 
@@ -166,28 +87,11 @@ func (h *handler) cardsAdvance(r *web.Request) *web.Response {
 		return badReqResp(r, "推进请求无效")
 	}
 
-	var res sql.Result
-	var err error
-	if in.Outcome == "retry" {
-		res, err = h.deps.DB.ExecContext(
-			r.Context(),
-			`UPDATE card_event_delivery SET attempts = attempts + 1,
-			 next_attempt_at = TIMESTAMPADD(SECOND, 5, UTC_TIMESTAMP(3)), last_error = ?
-			 WHERE event_key = ? AND status = 'pending'`,
-			in.Error, in.EventKey,
-		)
-	} else {
-		res, err = h.deps.DB.ExecContext(
-			r.Context(),
-			`UPDATE card_event_delivery SET status = 'done', last_error = NULL WHERE event_key = ?`,
-			in.EventKey,
-		)
-	}
+	advanced, err := store.AdvanceCardDelivery(r.Context(), h.deps.DB, in.EventKey, in.Outcome == "retry", in.Error)
 	if err != nil {
 		return h.cardFail(r, err, "刷卡投递状态暂不可用")
 	}
-	affected, _ := res.RowsAffected()
-	return okResp(r, map[string]any{"advanced": affected == 1})
+	return okResp(r, map[string]any{"advanced": advanced})
 }
 
 func (h *handler) cardsPort(r *web.Request) *web.Response {
@@ -202,17 +106,12 @@ func (h *handler) cardsPort(r *web.Request) *web.Response {
 		return badReqResp(r, "设备或端口无效")
 	}
 
-	var portCode string
-	err := h.deps.DB.QueryRowContext(
-		r.Context(),
-		`SELECT port_code FROM device_port WHERE device_id = ? AND port_no = ? AND deleted_at IS NULL LIMIT 1`,
-		dev, uint8(portVal),
-	).Scan(&portCode)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && portCode == "") {
-		return okResp(r, map[string]any{"found": false})
-	}
+	portCode, found, err := store.ResolvePortCode(r.Context(), h.deps.DB, dev, uint8(portVal))
 	if err != nil {
 		return h.cardFail(r, err, "端口暂不可解析")
+	}
+	if !found {
+		return okResp(r, map[string]any{"found": false})
 	}
 	return okResp(r, map[string]any{"found": true, "port_code": portCode})
 }

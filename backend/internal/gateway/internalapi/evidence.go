@@ -1,13 +1,14 @@
 package internalapi
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"time"
 
 	"go.laravel.com/web"
+
+	"wattharbor/internal/gateway/store"
 )
 
 const (
@@ -203,31 +204,8 @@ func (h *handler) evidenceBatch(r *web.Request) *web.Response {
 }
 
 func (h *handler) collectEvidence(r *web.Request, device string, port uint8, start time.Time, after uint64, until time.Time, limit int) (evidencePage, error) {
-	rows, err := h.deps.DB.QueryContext(
-		r.Context(),
-		`SELECT id, CAST(event_json AS CHAR) FROM device_event
-		 WHERE device_id = ? AND event_type = 'heartbeat' AND received_at >= ? AND received_at <= ? AND id > ?
-		 ORDER BY id LIMIT ?`,
-		device, sqlTime(start), sqlTime(until), after, limit+1,
-	)
+	fetched, err := store.ListHeartbeatsSince(r.Context(), h.deps.DB, device, start, until, after, limit+1)
 	if err != nil {
-		return evidencePage{}, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	type rawRow struct {
-		id   uint64
-		json string
-	}
-	var fetched []rawRow
-	for rows.Next() {
-		var rr rawRow
-		if err := rows.Scan(&rr.id, &rr.json); err != nil {
-			return evidencePage{}, err
-		}
-		fetched = append(fetched, rr)
-	}
-	if err := rows.Err(); err != nil {
 		return evidencePage{}, err
 	}
 
@@ -237,11 +215,11 @@ func (h *handler) collectEvidence(r *web.Request, device string, port uint8, sta
 	}
 	var nextAfterID uint64
 	if !complete && len(fetched) > 0 {
-		nextAfterID = fetched[len(fetched)-1].id
+		nextAfterID = fetched[len(fetched)-1].ID
 	}
 	samples := make([]evidenceSample, 0, len(fetched))
 	for _, rr := range fetched {
-		sample, ok, err := parseEvidenceSample(rr.json, device, port)
+		sample, ok, err := parseEvidenceSample(rr.Payload, device, port)
 		if err != nil {
 			return evidencePage{}, err
 		}
@@ -257,14 +235,11 @@ func (h *handler) collectEvidence(r *web.Request, device string, port uint8, sta
 }
 
 func (h *handler) liveEvidencePage(r *web.Request, device string, port uint8, start, until time.Time, limit int) (evidencePage, error) {
-	var overflowID uint64
-	err := h.deps.DB.QueryRowContext(
-		r.Context(),
-		`SELECT id FROM device_event WHERE device_id = ? AND event_type = 'heartbeat'
-		 AND received_at BETWEEN ? AND ? LIMIT 1 OFFSET ?`,
-		device, sqlTime(start), sqlTime(until), limit,
-	).Scan(&overflowID)
-	if err == sql.ErrNoRows {
+	exceeds, err := store.HeartbeatCountExceeds(r.Context(), h.deps.DB, device, start, until, limit)
+	if err != nil {
+		return evidencePage{}, err
+	}
+	if !exceeds {
 		page, cErr := h.collectEvidence(r, device, port, start, 0, until, limit)
 		if cErr != nil {
 			return evidencePage{}, cErr
@@ -272,21 +247,14 @@ func (h *handler) liveEvidencePage(r *web.Request, device string, port uint8, st
 		if page.Complete {
 			return page, nil
 		}
-	} else if err != nil {
-		return evidencePage{}, err
 	}
 
-	var rawLatest string
-	err = h.deps.DB.QueryRowContext(
-		r.Context(),
-		`SELECT CAST(event_json AS CHAR) FROM device_event WHERE device_id = ?
-		 AND event_type = 'heartbeat' AND received_at BETWEEN ? AND ?
-		 AND JSON_CONTAINS(event_json->'$.ChargingPorts', JSON_OBJECT('Port', CAST(? AS UNSIGNED)))
-		 ORDER BY received_at DESC, id DESC LIMIT 1`,
-		device, sqlTime(start), sqlTime(until), port,
-	).Scan(&rawLatest)
+	rawLatest, found, err := store.LatestPortHeartbeat(r.Context(), h.deps.DB, device, port, start, until)
+	if err != nil {
+		return evidencePage{}, err
+	}
 	samples := make([]evidenceSample, 0, 1)
-	if err == nil {
+	if found {
 		sample, ok, pErr := parseEvidenceSample(rawLatest, device, port)
 		if pErr != nil {
 			return evidencePage{}, pErr
@@ -294,8 +262,6 @@ func (h *handler) liveEvidencePage(r *web.Request, device string, port uint8, st
 		if ok {
 			samples = append(samples, sample)
 		}
-	} else if err != sql.ErrNoRows {
-		return evidencePage{}, err
 	}
 	return evidencePage{
 		Samples:    samples,

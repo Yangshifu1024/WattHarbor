@@ -1,12 +1,9 @@
 package adminapi
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"net/http"
-	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -16,25 +13,13 @@ import (
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/domain/identity/scope"
+	"wattharbor/internal/domain/station"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/mysql"
 )
 
-const stationFields = `SELECT id, name, address, CAST(longitude AS CHAR) AS longitude,
- CAST(latitude AS CHAR) AS latitude, CAST(status AS CHAR) AS status, contact_phone FROM station`
-
-type stationItem struct {
-	ID           uint64  `json:"id"`
-	Name         string  `json:"name"`
-	Address      *string `json:"address"`
-	Longitude    float64 `json:"longitude"`
-	Latitude     float64 `json:"latitude"`
-	Status       string  `json:"status"`
-	ContactPhone *string `json:"contact_phone"`
-}
-
-type stationInput struct {
+type stationRequest struct {
 	Code         *string  `json:"code"`
 	Name         *string  `json:"name"`
 	Address      *string  `json:"address"`
@@ -44,30 +29,30 @@ type stationInput struct {
 	ContactPhone *string  `json:"contact_phone"`
 }
 
-func (in stationInput) validate(id uint64) (stationItem, string) {
+func (in stationRequest) validate(id uint64) (station.AdminEntity, string) {
 	if in.Code != nil {
-		return stationItem{}, "编码已移除：站点统一使用主键 ID，请勿提交 code 字段"
+		return station.AdminEntity{}, "编码已移除：站点统一使用主键 ID，请勿提交 code 字段"
 	}
 	const invalid = "站点参数无效：请检查名称、经纬度和状态"
 	if in.Name == nil || in.Longitude == nil || in.Latitude == nil || in.Status == nil {
-		return stationItem{}, invalid
+		return station.AdminEntity{}, invalid
 	}
 	lon, lat := *in.Longitude, *in.Latitude
 	if lon < -180.0 || lon > 180.0 || lat < -90.0 || lat > 90.0 {
-		return stationItem{}, invalid
+		return station.AdminEntity{}, invalid
 	}
 	name := strings.TrimSpace(*in.Name)
 	status := *in.Status
 	if name == "" || utf8.RuneCountInString(name) > 128 || !validStationStatus(status) {
-		return stationItem{}, invalid
+		return station.AdminEntity{}, invalid
 	}
 	if in.Address != nil && utf8.RuneCountInString(*in.Address) > 255 {
-		return stationItem{}, invalid
+		return station.AdminEntity{}, invalid
 	}
 	if in.ContactPhone != nil && utf8.RuneCountInString(*in.ContactPhone) > 32 {
-		return stationItem{}, invalid
+		return station.AdminEntity{}, invalid
 	}
-	return stationItem{
+	return station.AdminEntity{
 		ID:           id,
 		Name:         name,
 		Address:      in.Address,
@@ -80,46 +65,6 @@ func (in stationInput) validate(id uint64) (stationItem, string) {
 
 func validStationStatus(s string) bool {
 	return s == "active" || s == "disabled" || s == "construction"
-}
-
-func scanStation(scanner interface {
-	Scan(dest ...any) error
-}) (stationItem, error) {
-	var item stationItem
-	var addr, phone sql.NullString
-	var lonStr, latStr string
-	if err := scanner.Scan(&item.ID, &item.Name, &addr, &lonStr, &latStr, &item.Status, &phone); err != nil {
-		return stationItem{}, err
-	}
-	lon, err := strconv.ParseFloat(lonStr, 64)
-	if err != nil {
-		return stationItem{}, err
-	}
-	lat, err := strconv.ParseFloat(latStr, 64)
-	if err != nil {
-		return stationItem{}, err
-	}
-	item.Longitude = lon
-	item.Latitude = lat
-	if addr.Valid {
-		v := addr.String
-		item.Address = &v
-	}
-	if phone.Valid {
-		v := phone.String
-		item.ContactPhone = &v
-	}
-	return item, nil
-}
-
-func findStation(ctx context.Context, q interface {
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}, id uint64, lock bool) (stationItem, error) {
-	query := stationFields + " WHERE id = ? AND deleted_at IS NULL"
-	if lock {
-		query += " FOR UPDATE"
-	}
-	return scanStation(q.QueryRowContext(ctx, query, id))
 }
 
 func (s *Service) handleStationsList(r *web.Request) *web.Response {
@@ -143,44 +88,14 @@ func (s *Service) handleStationsList(r *web.Request) *web.Response {
 		return respondStationError(r, err)
 	}
 
-	where := " WHERE deleted_at IS NULL"
-	var args []any
-	frag, sArgs := ds.RestrictStations("id")
-	where += frag
-	args = append(args, sArgs...)
-	if status != "" {
-		where += " AND status = ?"
-		args = append(args, status)
-	}
-	if keyword != "" {
-		pat := paging.LikePattern(keyword)
-		where += " AND (name LIKE ? ESCAPE '!' OR address LIKE ? ESCAPE '!')"
-		args = append(args, pat, pat)
-	}
-
-	var total int64
-	if err := s.db.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM station"+where, args...).Scan(&total); err != nil {
-		return respondStationError(r, err)
-	}
-	rows, err := s.db.QueryContext(
-		r.Context(),
-		stationFields+where+" ORDER BY id DESC LIMIT ? OFFSET ?",
-		append(slices.Clone(args), page.Size, page.Offset())...,
-	)
+	items, total, err := station.ListAdmin(r.Context(), s.db, station.AdminListRequest{
+		Scope:   ds,
+		Status:  status,
+		Keyword: keyword,
+		Limit:   page.Size,
+		Offset:  page.Offset(),
+	})
 	if err != nil {
-		return respondStationError(r, err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]stationItem, 0)
-	for rows.Next() {
-		item, err := scanStation(rows)
-		if err != nil {
-			return respondStationError(r, err)
-		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
 		return respondStationError(r, err)
 	}
 	return httpx.OK(r, map[string]any{
@@ -208,7 +123,7 @@ func (s *Service) handleStationDetail(r *web.Request) *web.Response {
 	if !ds.AllowsStation(stationID) {
 		return httpx.Error(r, http.StatusForbidden, 1003, "该站点不在您的数据范围内")
 	}
-	item, err := findStation(r.Context(), s.db, stationID, false)
+	item, err := station.FindAdmin(r.Context(), s.db, stationID, false)
 	if err != nil {
 		return respondStationError(r, err)
 	}
@@ -240,7 +155,7 @@ func (s *Service) saveStation(r *web.Request, isUpdate bool) *web.Response {
 			return httpx.Invalid(r, "ID 必须为正整数")
 		}
 	}
-	input, badMsg := decodeStrictJSON[stationInput](r, true)
+	input, badMsg := decodeStrictJSON[stationRequest](r, true)
 	if badMsg != "" {
 		return httpx.Invalid(r, badMsg)
 	}
@@ -269,7 +184,7 @@ func (s *Service) saveStation(r *web.Request, isUpdate bool) *web.Response {
 		if !ds.AllowsStation(stationID) {
 			return httpx.Error(r, http.StatusForbidden, 1003, "该站点不在您的数据范围内")
 		}
-		prev, err := findStation(r.Context(), tx, stationID, true)
+		prev, err := station.FindAdmin(r.Context(), tx, stationID, true)
 		if err != nil {
 			return respondStationError(r, err)
 		}
@@ -286,25 +201,13 @@ func (s *Service) saveStation(r *web.Request, isUpdate bool) *web.Response {
 	action := "update"
 	if !isUpdate {
 		action = "create"
-		res, err := tx.ExecContext(
-			r.Context(),
-			"INSERT INTO station (name, address, longitude, latitude, status, contact_phone) VALUES (?, ?, ?, ?, ?, ?)",
-			item.Name, item.Address, item.Longitude, item.Latitude, item.Status, item.ContactPhone,
-		)
+		id, err := station.InsertAdmin(r.Context(), tx, item)
 		if err != nil {
 			return respondStationError(r, err)
 		}
-		lastID, err := res.LastInsertId()
-		if err != nil {
-			return respondStationError(r, err)
-		}
-		item.ID = uint64(lastID)
+		item.ID = id
 	} else {
-		if _, err := tx.ExecContext(
-			r.Context(),
-			"UPDATE station SET name = ?, address = ?, longitude = ?, latitude = ?, status = ?, contact_phone = ? WHERE id = ?",
-			item.Name, item.Address, item.Longitude, item.Latitude, item.Status, item.ContactPhone, stationID,
-		); err != nil {
+		if err := station.UpdateAdmin(r.Context(), tx, item); err != nil {
 			return respondStationError(r, err)
 		}
 	}

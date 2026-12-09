@@ -1,28 +1,23 @@
 package adminapi
 
 import (
-	"context"
 	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"go.laravel.com/web"
 
-	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/mysql"
 )
-
-const adminAccountConflictMsg = "当前记录状态不允许此操作，请刷新后重试"
 
 type codedAccountErr struct {
 	status  int
@@ -31,22 +26,6 @@ type codedAccountErr struct {
 }
 
 func (e *codedAccountErr) Error() string { return e.message }
-
-type adminUserItem struct {
-	ID               uint64     `json:"id"`
-	Username         string     `json:"username"`
-	DisplayName      *string    `json:"display_name"`
-	RoleID           *uint64    `json:"role_id"`
-	RoleCode         *string    `json:"role_code"`
-	RoleName         *string    `json:"role_name"`
-	Phone            *string    `json:"phone"`
-	Email            *string    `json:"email"`
-	Status           string     `json:"status"`
-	MFAEnabled       bool       `json:"mfa_enabled"`
-	LastLoginAt      *time.Time `json:"last_login_at"`
-	LockedUntil      *time.Time `json:"locked_until"`
-	FailedLoginCount uint32     `json:"failed_login_count"`
-}
 
 func (s *Service) handleAdminUsersList(r *web.Request) *web.Response {
 	if _, err := s.requirePermission(r, rbac.PermAdminUserRead); err != nil {
@@ -64,7 +43,7 @@ func (s *Service) handleAdminUsersList(r *web.Request) *web.Response {
 		return httpx.Invalid(r, "关键词过长或状态无效")
 	}
 
-	items, total, err := s.listAdminUsers(r.Context(), page, keyword, status)
+	items, total, err := identity.ListAdminUsers(r.Context(), s.db, page, keyword, status)
 	if err != nil {
 		return respondAccountError(r, err)
 	}
@@ -74,84 +53,6 @@ func (s *Service) handleAdminUsersList(r *web.Request) *web.Response {
 		"page":      page.Number,
 		"page_size": page.Size,
 	})
-}
-
-func (s *Service) listAdminUsers(ctx context.Context, page paging.Page, keyword, status string) ([]adminUserItem, int64, error) {
-	where := " WHERE u.deleted_at IS NULL"
-	var args []any
-	if status != "" {
-		where += " AND u.status = ?"
-		args = append(args, status)
-	}
-	if keyword != "" {
-		pat := paging.LikePattern(keyword)
-		where += " AND (u.username LIKE ? ESCAPE '!' OR u.display_name LIKE ? ESCAPE '!')"
-		args = append(args, pat, pat)
-	}
-
-	var total int64
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM admin_user u"+where, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-
-	query := `SELECT u.id, u.username, u.display_name, u.role_id, r.code AS role_code, r.name AS role_name,
-		u.phone, u.email, CAST(u.status AS CHAR) AS status, u.mfa_enabled, u.last_login_at, u.locked_until, u.failed_login_count
-		FROM admin_user u LEFT JOIN role r ON r.id = u.role_id AND r.deleted_at IS NULL` +
-		where + " ORDER BY u.id DESC LIMIT ? OFFSET ?"
-	qArgs := append(slices.Clone(args), page.Size, page.Offset())
-	rows, err := s.db.QueryContext(ctx, query, qArgs...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]adminUserItem, 0)
-	for rows.Next() {
-		var item adminUserItem
-		var disp, rCode, rName, phone, email sql.NullString
-		var roleID sql.NullInt64
-		var lastLogin, lockedUntil sql.NullTime
-		if err := rows.Scan(
-			&item.ID, &item.Username, &disp, &roleID, &rCode, &rName,
-			&phone, &email, &item.Status, &item.MFAEnabled, &lastLogin, &lockedUntil, &item.FailedLoginCount,
-		); err != nil {
-			return nil, 0, err
-		}
-		if disp.Valid {
-			v := disp.String
-			item.DisplayName = &v
-		}
-		if roleID.Valid {
-			v := uint64(roleID.Int64)
-			item.RoleID = &v
-		}
-		if rCode.Valid {
-			v := rCode.String
-			item.RoleCode = &v
-		}
-		if rName.Valid {
-			v := rName.String
-			item.RoleName = &v
-		}
-		if phone.Valid {
-			v := phone.String
-			item.Phone = &v
-		}
-		if email.Valid {
-			v := email.String
-			item.Email = &v
-		}
-		if lastLogin.Valid {
-			t := lastLogin.Time.UTC()
-			item.LastLoginAt = &t
-		}
-		if lockedUntil.Valid {
-			t := lockedUntil.Time.UTC()
-			item.LockedUntil = &t
-		}
-		items = append(items, item)
-	}
-	return items, total, rows.Err()
 }
 
 type createAdminUserRequest struct {
@@ -184,54 +85,16 @@ func (s *Service) handleAdminUserCreate(r *web.Request) *web.Response {
 		return respondAccountError(r, err)
 	}
 
-	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
+	id, err := identity.CreateAdminUser(r.Context(), s.db, profile, identity.CreateAdminUserRequest{
+		Username:     req.Username,
+		DisplayName:  req.DisplayName,
+		PasswordHash: hash,
+		Phone:        req.Phone,
+		RoleID:       req.RoleID,
+		ClientIP:     s.clientIP(r),
+		RequestID:    httpx.RequestID(r),
+	})
 	if err != nil {
-		return respondAccountError(r, err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	actor, err := identity.LockManagementProfile(r.Context(), tx, profile, rbac.PermAdminUserCreate)
-	if err != nil {
-		return respondAccountError(r, err)
-	}
-	roleCode, err := assignRoleToActor(r.Context(), tx, actor, req.RoleID, true)
-	if err != nil {
-		return respondAccountError(r, err)
-	}
-	res, err := tx.ExecContext(
-		r.Context(),
-		`INSERT INTO admin_user (username, display_name, password_hash, phone, role_id, status)
-		 VALUES (?, ?, ?, ?, ?, 'active')`,
-		req.Username, req.DisplayName, hash, req.Phone, req.RoleID,
-	)
-	if err != nil {
-		return respondAccountError(r, err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return respondAccountError(r, err)
-	}
-	if err := identity.SyncRoleAssignments(r.Context(), tx, uint64(id), roleCode); err != nil {
-		return respondAccountError(r, err)
-	}
-	if err := audit.Append(r.Context(), tx, audit.Actor{
-		ID:       actor.ID,
-		Username: actor.Username,
-		ClientIP: s.clientIP(r),
-	}, audit.Change{
-		Module:    "admin_user",
-		Action:    "create",
-		TargetID:  uint64(id),
-		RequestID: httpx.RequestID(r),
-		Before:    nil,
-		After: map[string]any{
-			"username": req.Username,
-			"role_id":  req.RoleID,
-		},
-	}); err != nil {
-		return respondAccountError(r, err)
-	}
-	if err := tx.Commit(); err != nil {
 		return respondAccountError(r, err)
 	}
 	return httpx.OK(r, map[string]int64{"id": id})
@@ -274,8 +137,8 @@ func (s *Service) handleAdminUserUpdate(r *web.Request) *web.Response {
 		return httpx.Invalid(r, "没有可更新的字段")
 	}
 
-	reply, err := s.applyAdminUserMutation(r.Context(), profile, targetID, rbac.PermAdminUserUpdate, s.clientIP(r), httpx.RequestID(r),
-		func(tx *sql.Tx, actor *identity.AdminProfile, before *adminSnapshot) (string, any, any, error) {
+	reply, err := identity.MutateAdminUser(r.Context(), s.db, profile, targetID, rbac.PermAdminUserUpdate, s.clientIP(r), httpx.RequestID(r),
+		func(tx *sql.Tx, actor *identity.AdminProfile, before *identity.AdminSnapshotEntity) (string, any, any, error) {
 			var newRoleID *uint64
 			if req.RoleID != nil && (before.RoleID == nil || *req.RoleID != *before.RoleID) {
 				val := *req.RoleID
@@ -283,18 +146,18 @@ func (s *Service) handleAdminUserUpdate(r *web.Request) *web.Response {
 			}
 			disables := req.Status != nil && *req.Status == "disabled"
 			if before.ID == actor.ID && (disables || newRoleID != nil) {
-				return "", nil, nil, &codedAccountErr{status: http.StatusConflict, code: 2009, message: adminAccountConflictMsg}
+				return "", nil, nil, &codedAccountErr{status: http.StatusConflict, code: 2009, message: identity.ErrAdminUserConflict.Error()}
 			}
 			var newRoleCode string
 			if newRoleID != nil {
-				code, err := assignRoleToActor(r.Context(), tx, actor, *newRoleID, false)
+				code, err := identity.AssignAdminRole(r.Context(), tx, actor, *newRoleID, false)
 				if err != nil {
 					return "", nil, nil, err
 				}
 				newRoleCode = code
 			}
 			if disables || newRoleID != nil {
-				if err := protectLastAdmin(r.Context(), tx, before); err != nil {
+				if err := identity.ProtectLastCustomerAdmin(r.Context(), tx, before); err != nil {
 					return "", nil, nil, err
 				}
 			}
@@ -303,13 +166,14 @@ func (s *Service) handleAdminUserUpdate(r *web.Request) *web.Response {
 			if revoke {
 				revokeInc = 1
 			}
-			if _, err := tx.ExecContext(
-				r.Context(),
-				`UPDATE admin_user SET display_name = COALESCE(?, display_name), phone = COALESCE(?, phone),
-				 email = COALESCE(?, email), role_id = COALESCE(?, role_id), status = COALESCE(?, status),
-				 auth_version = auth_version + ? WHERE id = ?`,
-				req.DisplayName, req.Phone, req.Email, newRoleID, req.Status, revokeInc, before.ID,
-			); err != nil {
+			if err := identity.UpdateAdminUser(r.Context(), tx, before.ID, identity.UpdateAdminUserRequest{
+				DisplayName: req.DisplayName,
+				Phone:       req.Phone,
+				Email:       req.Email,
+				RoleID:      newRoleID,
+				Status:      req.Status,
+				RevokeInc:   revokeInc,
+			}); err != nil {
 				return "", nil, nil, err
 			}
 			if newRoleID != nil {
@@ -341,17 +205,12 @@ func (s *Service) handleAdminUserDelete(r *web.Request) *web.Response {
 		return httpx.Error(r, http.StatusConflict, 2009, "不能删除当前登录账号")
 	}
 
-	reply, err := s.applyAdminUserMutation(r.Context(), profile, targetID, rbac.PermAdminUserDelete, s.clientIP(r), httpx.RequestID(r),
-		func(tx *sql.Tx, actor *identity.AdminProfile, before *adminSnapshot) (string, any, any, error) {
-			if err := protectLastAdmin(r.Context(), tx, before); err != nil {
+	reply, err := identity.MutateAdminUser(r.Context(), s.db, profile, targetID, rbac.PermAdminUserDelete, s.clientIP(r), httpx.RequestID(r),
+		func(tx *sql.Tx, actor *identity.AdminProfile, before *identity.AdminSnapshotEntity) (string, any, any, error) {
+			if err := identity.ProtectLastCustomerAdmin(r.Context(), tx, before); err != nil {
 				return "", nil, nil, err
 			}
-			if _, err := tx.ExecContext(
-				r.Context(),
-				`UPDATE admin_user SET deleted_at = UTC_TIMESTAMP(3), deleted_by = ?, status = 'disabled',
-				 auth_version = auth_version + 1 WHERE id = ?`,
-				actor.ID, before.ID,
-			); err != nil {
+			if err := identity.SoftDeleteAdminUser(r.Context(), tx, before.ID, actor.ID); err != nil {
 				return "", nil, nil, err
 			}
 			if err := identity.ClearRoleAssignments(r.Context(), tx, before.ID); err != nil {
@@ -375,18 +234,13 @@ func (s *Service) handleAdminUserUnlock(r *web.Request) *web.Response {
 		return httpx.Invalid(r, "ID 必须为正整数")
 	}
 
-	reply, err := s.applyAdminUserMutation(r.Context(), profile, targetID, rbac.PermAdminUserUpdate, s.clientIP(r), httpx.RequestID(r),
-		func(tx *sql.Tx, _ *identity.AdminProfile, before *adminSnapshot) (string, any, any, error) {
+	reply, err := identity.MutateAdminUser(r.Context(), s.db, profile, targetID, rbac.PermAdminUserUpdate, s.clientIP(r), httpx.RequestID(r),
+		func(tx *sql.Tx, _ *identity.AdminProfile, before *identity.AdminSnapshotEntity) (string, any, any, error) {
 			inc := uint8(0)
 			if before.Status != "active" {
 				inc = 1
 			}
-			if _, err := tx.ExecContext(
-				r.Context(),
-				`UPDATE admin_user SET status = 'active', locked_until = NULL, failed_login_count = 0,
-				 auth_version = auth_version + ? WHERE id = ?`,
-				inc, before.ID,
-			); err != nil {
+			if err := identity.UnlockAdminUser(r.Context(), tx, before.ID, inc); err != nil {
 				return "", nil, nil, err
 			}
 			return "unlock", map[string]any{"id": before.ID, "unlocked": true}, nil, nil
@@ -422,14 +276,9 @@ func (s *Service) handleAdminUserResetPassword(r *web.Request) *web.Response {
 		return respondAccountError(r, err)
 	}
 
-	reply, err := s.applyAdminUserMutation(r.Context(), profile, targetID, rbac.PermAdminUserResetPassword, s.clientIP(r), httpx.RequestID(r),
-		func(tx *sql.Tx, _ *identity.AdminProfile, before *adminSnapshot) (string, any, any, error) {
-			if _, err := tx.ExecContext(
-				r.Context(),
-				`UPDATE admin_user SET password_hash = ?, locked_until = NULL, failed_login_count = 0,
-				 status = IF(status = 'locked', 'active', status), auth_version = auth_version + 1 WHERE id = ?`,
-				hashed, before.ID,
-			); err != nil {
+	reply, err := identity.MutateAdminUser(r.Context(), s.db, profile, targetID, rbac.PermAdminUserResetPassword, s.clientIP(r), httpx.RequestID(r),
+		func(tx *sql.Tx, _ *identity.AdminProfile, before *identity.AdminSnapshotEntity) (string, any, any, error) {
+			if err := identity.ResetAdminUserPassword(r.Context(), tx, before.ID, hashed); err != nil {
 				return "", nil, nil, err
 			}
 			return "reset_password", map[string]any{"id": before.ID, "sessions_revoked": true}, nil, nil
@@ -475,8 +324,8 @@ func (s *Service) handleAdminUserMFA(r *web.Request) *web.Response {
 		return httpx.Invalid(r, "请指定 enrol、confirm 或 disable")
 	}
 
-	reply, err := s.applyAdminUserMutation(r.Context(), profile, targetID, rbac.PermAdminUserUpdate, s.clientIP(r), httpx.RequestID(r),
-		func(tx *sql.Tx, _ *identity.AdminProfile, before *adminSnapshot) (string, any, any, error) {
+	reply, err := identity.MutateAdminUser(r.Context(), s.db, profile, targetID, rbac.PermAdminUserUpdate, s.clientIP(r), httpx.RequestID(r),
+		func(tx *sql.Tx, _ *identity.AdminProfile, before *identity.AdminSnapshotEntity) (string, any, any, error) {
 			account, err := identity.LockAdminAccount(r.Context(), tx, before.ID)
 			if err != nil {
 				return "", nil, nil, err
@@ -557,12 +406,7 @@ func (s *Service) handleAdminUserMFA(r *web.Request) *web.Response {
 			if revoke {
 				revInc = 1
 			}
-			if _, err := tx.ExecContext(
-				r.Context(),
-				`UPDATE admin_user SET mfa_secret = ?, mfa_enabled = ?, mfa_last_step = ?,
-				 mfa_secret_version = mfa_secret_version + ?, auth_version = auth_version + ? WHERE id = ?`,
-				nextSecret, nextEnabled, lastStepToWrite, genInc, revInc, before.ID,
-			); err != nil {
+			if err := identity.WriteAdminUserMFA(r.Context(), tx, before.ID, nextSecret, nextEnabled, lastStepToWrite, genInc, revInc); err != nil {
 				return "", nil, nil, err
 			}
 			return action, out, nil, nil
@@ -573,180 +417,6 @@ func (s *Service) handleAdminUserMFA(r *web.Request) *web.Response {
 	return httpx.OK(r, reply)
 }
 
-func (s *Service) applyAdminUserMutation(
-	ctx context.Context,
-	original *identity.AdminProfile,
-	targetID uint64,
-	perm rbac.Permission,
-	ip, reqID string,
-	fn func(tx *sql.Tx, actor *identity.AdminProfile, before *adminSnapshot) (action string, reply any, after any, err error),
-) (any, error) {
-	tx, err := mysql.BeginReadCommitted(ctx, s.db)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	actor, err := identity.LockManagementProfile(ctx, tx, original, perm)
-	if err != nil {
-		return nil, err
-	}
-	before, err := lockAdminSnapshot(ctx, tx, targetID)
-	if err != nil {
-		return nil, err
-	}
-	action, reply, after, err := fn(tx, actor, before)
-	if err != nil {
-		return nil, err
-	}
-	if err := audit.Append(ctx, tx, audit.Actor{
-		ID:       actor.ID,
-		Username: actor.Username,
-		ClientIP: ip,
-	}, audit.Change{
-		Module:    "admin_user",
-		Action:    action,
-		TargetID:  targetID,
-		RequestID: reqID,
-		Before:    before,
-		After:     after,
-	}); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return reply, nil
-}
-
-type adminSnapshot struct {
-	ID               uint64     `json:"id"`
-	Username         string     `json:"username"`
-	DisplayName      *string    `json:"display_name"`
-	RoleID           *uint64    `json:"role_id"`
-	Phone            *string    `json:"phone"`
-	Email            *string    `json:"email"`
-	Status           string     `json:"status"`
-	MFAEnabled       bool       `json:"mfa_enabled"`
-	LastLoginAt      *time.Time `json:"last_login_at"`
-	LockedUntil      *time.Time `json:"locked_until"`
-	FailedLoginCount uint32     `json:"failed_login_count"`
-	AuthVersion      uint64     `json:"auth_version"`
-	DeletedAt        *time.Time `json:"deleted_at"`
-	DeletedBy        *uint64    `json:"deleted_by"`
-}
-
-func lockAdminSnapshot(ctx context.Context, tx *sql.Tx, id uint64) (*adminSnapshot, error) {
-	var snap adminSnapshot
-	var disp, phone, email sql.NullString
-	var roleID, deletedBy sql.NullInt64
-	var lastLogin, lockedUntil, deletedAt sql.NullTime
-	err := tx.QueryRowContext(
-		ctx,
-		`SELECT id, username, display_name, role_id, phone, email, CAST(status AS CHAR) AS status, mfa_enabled,
-		 last_login_at, locked_until, failed_login_count, auth_version, deleted_at, deleted_by
-		 FROM admin_user WHERE id = ? AND deleted_at IS NULL FOR UPDATE`,
-		id,
-	).Scan(
-		&snap.ID, &snap.Username, &disp, &roleID, &phone, &email, &snap.Status, &snap.MFAEnabled,
-		&lastLogin, &lockedUntil, &snap.FailedLoginCount, &snap.AuthVersion, &deletedAt, &deletedBy,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, &codedAccountErr{status: http.StatusNotFound, code: 1004, message: "记录不存在或已删除"}
-	}
-	if err != nil {
-		return nil, err
-	}
-	if disp.Valid {
-		v := disp.String
-		snap.DisplayName = &v
-	}
-	if roleID.Valid {
-		v := uint64(roleID.Int64)
-		snap.RoleID = &v
-	}
-	if phone.Valid {
-		v := phone.String
-		snap.Phone = &v
-	}
-	if email.Valid {
-		v := email.String
-		snap.Email = &v
-	}
-	if lastLogin.Valid {
-		t := lastLogin.Time.UTC()
-		snap.LastLoginAt = &t
-	}
-	if lockedUntil.Valid {
-		t := lockedUntil.Time.UTC()
-		snap.LockedUntil = &t
-	}
-	if deletedAt.Valid {
-		t := deletedAt.Time.UTC()
-		snap.DeletedAt = &t
-	}
-	if deletedBy.Valid {
-		v := uint64(deletedBy.Int64)
-		snap.DeletedBy = &v
-	}
-	return &snap, nil
-}
-
-func assignRoleToActor(ctx context.Context, tx *sql.Tx, actor *identity.AdminProfile, roleID uint64, isCreate bool) (string, error) {
-	var roleCode string
-	err := tx.QueryRowContext(ctx, "SELECT code FROM role WHERE id = ? AND deleted_at IS NULL FOR UPDATE", roleID).Scan(&roleCode)
-	if errors.Is(err, sql.ErrNoRows) {
-		roleCode = ""
-	} else if err != nil {
-		return "", err
-	}
-
-	var perms []string
-	if staticRole, ok := rbac.ParseRole(roleCode); ok {
-		perms = rbac.PermissionCodes(staticRole)
-	}
-	if len(perms) == 0 {
-		if isCreate {
-			return "", &codedAccountErr{status: http.StatusBadRequest, code: 1005, message: "角色不存在或没有任何权限"}
-		}
-		return "", &codedAccountErr{status: http.StatusConflict, code: 2009, message: adminAccountConflictMsg}
-	}
-	for _, code := range perms {
-		if !actor.Permits(code) {
-			return "", &codedAccountErr{status: http.StatusForbidden, code: 1003, message: "不能授予自己未拥有的权限"}
-		}
-	}
-	return roleCode, nil
-}
-
-func protectLastAdmin(ctx context.Context, tx *sql.Tx, target *adminSnapshot) error {
-	if target.RoleID == nil || target.Status != "active" {
-		return nil
-	}
-	var roleCode string
-	err := tx.QueryRowContext(ctx, "SELECT code FROM role WHERE id = ? AND deleted_at IS NULL FOR UPDATE", *target.RoleID).Scan(&roleCode)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if roleCode != string(rbac.CustomerAdmin) {
-		return nil
-	}
-	var remaining uint64
-	err = tx.QueryRowContext(
-		ctx,
-		`SELECT id FROM admin_user WHERE role_id = ? AND deleted_at IS NULL AND status = 'active'
-		 AND id <> ? LIMIT 1 FOR UPDATE`,
-		*target.RoleID, target.ID,
-	).Scan(&remaining)
-	if errors.Is(err, sql.ErrNoRows) {
-		return &codedAccountErr{status: http.StatusConflict, code: 2009, message: "必须保留至少一个有效的客户管理员账号"}
-	}
-	return err
-}
-
 func respondAccountError(r *web.Request, err error) *web.Response {
 	if errors.Is(err, identity.ErrCredentials) || errors.Is(err, identity.ErrPermission) {
 		return respondAuthFailure(r, err)
@@ -754,6 +424,16 @@ func respondAccountError(r *web.Request, err error) *web.Response {
 	var ce *codedAccountErr
 	if errors.As(err, &ce) {
 		return httpx.Error(r, ce.status, ce.code, ce.message)
+	}
+	switch {
+	case errors.Is(err, identity.ErrAdminUserNotFound):
+		return httpx.Error(r, http.StatusNotFound, 1004, err.Error())
+	case errors.Is(err, identity.ErrAdminRoleInvalid):
+		return httpx.Error(r, http.StatusBadRequest, 1005, err.Error())
+	case errors.Is(err, identity.ErrAdminGrantExceeds):
+		return httpx.Error(r, http.StatusForbidden, 1003, err.Error())
+	case errors.Is(err, identity.ErrAdminUserConflict), errors.Is(err, identity.ErrLastCustomerAdmin):
+		return httpx.Error(r, http.StatusConflict, 2009, err.Error())
 	}
 	if mysql.IsUniqueViolation(err) {
 		return httpx.Error(r, http.StatusConflict, 2009, "编码已存在，请使用其他编码")

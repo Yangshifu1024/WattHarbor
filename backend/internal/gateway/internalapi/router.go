@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
@@ -184,10 +183,6 @@ func parseUnsigned(input string) (uint64, bool) {
 		return 0, false
 	}
 	return v, true
-}
-
-func sqlTime(t time.Time) time.Time {
-	return t.UTC().Truncate(time.Millisecond)
 }
 
 func decodeJSONBody(r *web.Request, maxBytes int64, dst any, disallowUnknown bool) error {

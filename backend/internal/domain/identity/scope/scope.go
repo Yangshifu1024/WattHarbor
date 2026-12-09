@@ -109,3 +109,11 @@ func restrictIN(column string, ids []uint64) (string, []any) {
 	}
 	return " AND " + column + " IN (" + strings.Join(placeholders, ", ") + ")", args
 }
+
+// RestrictDevices 返回按站点与厂商数据范围限制设备表别名 alias（如 "d"）的 SQL 片段及参数；
+// 片段为 `AND ... IN (?, ...)` 逐值绑定形式，拼接在既有 WHERE 之后。
+func (d DataScope) RestrictDevices(alias string) (string, []any) {
+	sFrag, sArgs := d.RestrictStations(alias + ".station_id")
+	vFrag, vArgs := d.RestrictVendors(alias + ".vendor_id")
+	return sFrag + vFrag, append(sArgs, vArgs...)
+}

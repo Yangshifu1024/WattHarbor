@@ -17,6 +17,7 @@ import (
 	"wattharbor/internal/domain/device"
 	"wattharbor/internal/domain/fault"
 	"wattharbor/internal/domain/feedback"
+	"wattharbor/internal/domain/marketing"
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/httpx"
@@ -24,7 +25,7 @@ import (
 
 // ==================== 在线卡 ====================
 
-type userCardChangeInput struct {
+type userCardChangeRequest struct {
 	Status string `json:"status"`
 }
 
@@ -46,7 +47,7 @@ func (s *Service) handleCardStatus(r *web.Request) *web.Response {
 	if authErr != customer.AuthErrNone {
 		return respondAuthenticatedFailure(r, authErr)
 	}
-	in, ok := httpx.DecodeJSON[userCardChangeInput](r, 4<<10)
+	in, ok := httpx.DecodeJSON[userCardChangeRequest](r, 4<<10)
 	if !ok || (in.Status != "lost" && in.Status != "unbound") {
 		return httpx.Invalid(r, "仅可挂失或解绑自己的卡")
 	}
@@ -63,57 +64,14 @@ func (s *Service) handleCardStatus(r *web.Request) *web.Response {
 
 // ==================== 优惠券 ====================
 
-type userAvailableCoupon struct {
-	CouponID       uint64    `json:"coupon_id"`
-	Name           string    `json:"name"`
-	GrantID        uint64    `json:"grant_id"`
-	DiscountType   string    `json:"discount_type"`
-	MinChargeCents int64     `json:"min_charge_cents"`
-	ExpiresAt      time.Time `json:"expires_at"`
-}
-
-type userOwnedCoupon struct {
-	userAvailableCoupon
-	DiscountValueCents *int64    `json:"discount_value_cents"`
-	DiscountPercent    *float64  `json:"discount_percent"`
-	Status             string    `json:"status"`
-	ExpiredAt          time.Time `json:"expired_at"`
-	Usable             bool      `json:"usable"`
-}
-
-const activeCouponsFrom = ` FROM coupon_grant g
- JOIN coupon c ON c.id = g.coupon_id AND c.deleted_at IS NULL AND c.status = 'active'
- WHERE g.deleted_at IS NULL AND g.user_id = ?`
-
 func (s *Service) handleCouponsAvailable(r *web.Request) *web.Response {
 	userID, authErr := s.authenticate(r)
 	if authErr != customer.AuthErrNone {
 		return respondAuthenticatedFailure(r, authErr)
 	}
-	rows, err := s.db.QueryContext(
-		r.Context(),
-		`SELECT g.coupon_id, c.name, g.id AS grant_id, CAST(c.discount_type AS CHAR) AS discount_type,
-		 c.min_charge_cents, g.expired_at`+activeCouponsFrom+`
-		 AND g.status = 'unused' AND g.expired_at > UTC_TIMESTAMP(3)
-		 ORDER BY g.expired_at, g.id`,
-		userID,
-	)
+	items, err := marketing.ListUserAvailableCoupons(r.Context(), s.db, userID)
 	if err != nil {
 		slog.Warn("用户优惠券查询失败", "error", err)
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "优惠券暂时无法读取")
-	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]userAvailableCoupon, 0)
-	for rows.Next() {
-		var c userAvailableCoupon
-		if err := rows.Scan(&c.CouponID, &c.Name, &c.GrantID, &c.DiscountType, &c.MinChargeCents, &c.ExpiresAt); err != nil {
-			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "优惠券暂时无法读取")
-		}
-		c.ExpiresAt = c.ExpiresAt.UTC()
-		items = append(items, c)
-	}
-	if err := rows.Err(); err != nil {
 		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "优惠券暂时无法读取")
 	}
 	return httpx.OK(r, map[string]any{"items": items})
@@ -134,70 +92,21 @@ func (s *Service) handleCouponsOwned(r *web.Request) *web.Response {
 		return httpx.Invalid(r, "优惠券状态无效")
 	}
 	onlyUsableRaw, _ := paging.QueryFirst(raw, "only_usable")
-	onlyUsable := onlyUsableRaw == "true"
-
-	now := time.Now().UTC()
-	where := activeCouponsFrom
-	args := []any{userID}
-	if status != "" {
-		where += " AND (CASE WHEN g.status IN ('unused', 'reserved') AND g.expired_at <= ? THEN 'expired' WHEN g.status = 'reserved' THEN 'unused' ELSE CAST(g.status AS CHAR) END) = ?"
-		args = append(args, now, status)
-	}
-	if onlyUsable {
-		where += " AND g.status = 'unused' AND g.expired_at > ?"
-		args = append(args, now)
+	req := marketing.UserOwnedCouponsRequest{
+		UserID:     userID,
+		Status:     status,
+		OnlyUsable: onlyUsableRaw == "true",
+		Now:        time.Now().UTC(),
 	}
 
-	var total int64
-	if err := s.db.QueryRowContext(r.Context(), "SELECT COUNT(*)"+where, args...).Scan(&total); err != nil {
+	total, err := marketing.CountUserOwnedCoupons(r.Context(), s.db, req)
+	if err != nil {
 		slog.Warn("用户优惠券计数失败", "error", err)
 		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "优惠券暂时无法读取")
 	}
-
-	rows, err := s.db.QueryContext(
-		r.Context(),
-		`SELECT g.coupon_id, c.name, g.id AS grant_id, CAST(c.discount_type AS CHAR) AS discount_type,
-		 c.min_charge_cents, g.expired_at, CAST(g.status AS CHAR) AS stored_status,
-		 c.discount_value_cents, CAST(c.discount_percent * 100 AS SIGNED) AS discount_bp`+
-			where+" ORDER BY g.status, g.expired_at, g.id LIMIT ? OFFSET ?",
-		append(args, page.Size, page.Offset())...,
-	)
+	items, err := marketing.ListUserOwnedCoupons(r.Context(), s.db, req, page)
 	if err != nil {
 		slog.Warn("用户优惠券列表查询失败", "error", err)
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "优惠券暂时无法读取")
-	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]userOwnedCoupon, 0)
-	for rows.Next() {
-		var c userOwnedCoupon
-		var storedStatus string
-		var valCents, bp sql.NullInt64
-		if err := rows.Scan(
-			&c.CouponID, &c.Name, &c.GrantID, &c.DiscountType,
-			&c.MinChargeCents, &c.ExpiresAt, &storedStatus, &valCents, &bp,
-		); err != nil {
-			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "优惠券暂时无法读取")
-		}
-		c.ExpiresAt = c.ExpiresAt.UTC()
-		c.ExpiredAt = c.ExpiresAt
-		effectiveStatus := storedStatus
-		if (effectiveStatus == "unused" || effectiveStatus == "reserved") && !c.ExpiresAt.After(now) {
-			effectiveStatus = "expired"
-		}
-		c.Status = effectiveStatus
-		c.Usable = effectiveStatus == "unused"
-		if valCents.Valid {
-			v := valCents.Int64
-			c.DiscountValueCents = &v
-		}
-		if bp.Valid {
-			v := float64(bp.Int64) / 100.0
-			c.DiscountPercent = &v
-		}
-		items = append(items, c)
-	}
-	if err := rows.Err(); err != nil {
 		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "优惠券暂时无法读取")
 	}
 	return httpx.OK(r, map[string]any{
@@ -347,13 +256,13 @@ func (s *Service) handleFeedbackSubmit(r *web.Request) *web.Response {
 
 // ==================== 匿名扫码与报价 ====================
 
-type scanResolveInput struct {
+type scanResolveRequest struct {
 	Code   string `json:"code"`
 	PortID string `json:"port_id"`
 }
 
 func (s *Service) handleScanResolve(r *web.Request) *web.Response {
-	in, ok := httpx.DecodeJSON[scanResolveInput](r, 8<<10)
+	in, ok := httpx.DecodeJSON[scanResolveRequest](r, 8<<10)
 	if !ok {
 		return httpx.Invalid(r, "invalid scan request")
 	}
@@ -369,7 +278,7 @@ func (s *Service) handleScanResolve(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleScanPort(r *web.Request) *web.Response {
-	in, ok := httpx.DecodeJSON[scanResolveInput](r, 8<<10)
+	in, ok := httpx.DecodeJSON[scanResolveRequest](r, 8<<10)
 	if !ok {
 		return httpx.Invalid(r, "invalid scan request")
 	}
@@ -386,12 +295,12 @@ func (s *Service) handleScanPort(r *web.Request) *web.Response {
 	return httpx.OK(r, scan.Port)
 }
 
-type scanOffersInput struct {
+type scanOffersRequest struct {
 	PortID string `json:"port_id"`
 }
 
 func (s *Service) handleScanOffers(r *web.Request) *web.Response {
-	in, ok := httpx.DecodeJSON[scanOffersInput](r, 8<<10)
+	in, ok := httpx.DecodeJSON[scanOffersRequest](r, 8<<10)
 	if !ok || !device.CodeValid(in.PortID) {
 		return httpx.Invalid(r, "端口编码无效")
 	}

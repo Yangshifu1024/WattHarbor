@@ -45,7 +45,7 @@ type mfaSettingsReply struct {
 	SessionsRevoked bool    `json:"sessions_revoked"`
 }
 
-type mfaPendingEnrollment struct {
+type mfaPendingEnrollmentEntity struct {
 	ID          string    `json:"id"`
 	Secret      string    `json:"secret"`
 	AdminID     uint64    `json:"admin_id"`
@@ -81,16 +81,16 @@ func (s *Service) handleMFASettings(r *web.Request) *web.Response {
 	return httpx.OK(r, reply)
 }
 
-type parsedMFAAction struct {
+type mfaActionRequest struct {
 	kind         string
 	password     string
 	code         string
 	enrollmentID string
 }
 
-func parseMFASettingsAction(req mfaSettingsRequest) (parsedMFAAction, bool) {
+func parseMFASettingsAction(req mfaSettingsRequest) (mfaActionRequest, bool) {
 	if req.Action == nil {
-		return parsedMFAAction{}, false
+		return mfaActionRequest{}, false
 	}
 	var password, rawCode, enrollID string
 	if req.Password != nil {
@@ -109,18 +109,18 @@ func parseMFASettingsAction(req mfaSettingsRequest) (parsedMFAAction, bool) {
 	switch *req.Action {
 	case "enrol":
 		if hasPassword && code == "" && enrollID == "" {
-			return parsedMFAAction{kind: "enrol", password: password}, true
+			return mfaActionRequest{kind: "enrol", password: password}, true
 		}
 	case "confirm":
 		if password == "" && hasCode && len(enrollID) == 43 {
-			return parsedMFAAction{kind: "confirm", enrollmentID: enrollID, code: code}, true
+			return mfaActionRequest{kind: "confirm", enrollmentID: enrollID, code: code}, true
 		}
 	case "disable":
 		if hasPassword && hasCode && enrollID == "" {
-			return parsedMFAAction{kind: "disable", password: password, code: code}, true
+			return mfaActionRequest{kind: "disable", password: password, code: code}, true
 		}
 	}
-	return parsedMFAAction{}, false
+	return mfaActionRequest{}, false
 }
 
 func isSixDigits(s string) bool {
@@ -139,7 +139,7 @@ func (s *Service) applyMFASettings(
 	ctx context.Context,
 	profile *identity.AdminProfile,
 	sid string,
-	action parsedMFAAction,
+	action mfaActionRequest,
 	ip string,
 ) (mfaSettingsReply, error) {
 	owner, err := session.RandomToken(16)
@@ -176,138 +176,127 @@ func (s *Service) runMFASettingsTx(
 	ctx context.Context,
 	profile *identity.AdminProfile,
 	sid string,
-	action parsedMFAAction,
+	action mfaActionRequest,
 	ip string,
 ) (mfaSettingsReply, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return mfaSettingsReply{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	account, err := identity.LockAdminAccount(ctx, tx, profile.ID)
-	if err != nil {
-		return mfaSettingsReply{}, err
-	}
-	if account.Status != "active" || account.AuthVersion != profile.AuthVersion {
-		return mfaSettingsReply{}, identity.ErrCredentials
-	}
-
-	pendingKey := fmt.Sprintf("admin:mfa-settings:pending:%d", account.ID)
 	var reply mfaSettingsReply
+	err := identity.RunAdminSettingsTx(ctx, s.db, profile, func(tx *sql.Tx, account *identity.AdminAccount) error {
+		pendingKey := fmt.Sprintf("admin:mfa-settings:pending:%d", account.ID)
 
-	switch action.kind {
-	case "enrol":
-		ok, err := s.passwords.Verify(ctx, action.password, account.PasswordHash)
-		if err != nil {
-			return mfaSettingsReply{}, err
-		}
-		if !ok {
-			return mfaSettingsReply{}, identity.ErrSettingsProof
-		}
-		if account.MFAEnabled {
-			return mfaSettingsReply{}, errSettingsState
-		}
-		secret, err := identity.NewTOTPSecret()
-		if err != nil {
-			return mfaSettingsReply{}, errSettingsUnavailable
-		}
-		enrollID, err := session.RandomToken(32)
-		if err != nil {
-			return mfaSettingsReply{}, errSettingsUnavailable
-		}
-		uri := identity.OTPAuthURI(account.Username, secret)
-		pendingBytes, err := json.Marshal(mfaPendingEnrollment{
-			ID:          enrollID,
-			Secret:      secret,
-			AdminID:     account.ID,
-			AuthVersion: account.AuthVersion,
-			SessionID:   sid,
-			ExpiresAt:   time.Now().UTC().Add(mfaEnrollmentTTL),
-		})
-		if err != nil {
-			return mfaSettingsReply{}, err
-		}
-		if err := s.cache.Set(ctx, pendingKey, string(pendingBytes), mfaEnrollmentTTL).Err(); err != nil {
-			return mfaSettingsReply{}, errSettingsUnavailable
-		}
-		expiresSec := uint64(mfaEnrollmentTTL.Seconds())
-		reply = mfaSettingsReply{
-			EnrollmentID: &enrollID,
-			Secret:       &secret,
-			OTPAuthURI:   &uri,
-			ExpiresIn:    &expiresSec,
+		switch action.kind {
+		case "enrol":
+			ok, err := s.passwords.Verify(ctx, action.password, account.PasswordHash)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return identity.ErrSettingsProof
+			}
+			if account.MFAEnabled {
+				return errSettingsState
+			}
+			secret, err := identity.NewTOTPSecret()
+			if err != nil {
+				return errSettingsUnavailable
+			}
+			enrollID, err := session.RandomToken(32)
+			if err != nil {
+				return errSettingsUnavailable
+			}
+			uri := identity.OTPAuthURI(account.Username, secret)
+			pendingBytes, err := json.Marshal(mfaPendingEnrollmentEntity{
+				ID:          enrollID,
+				Secret:      secret,
+				AdminID:     account.ID,
+				AuthVersion: account.AuthVersion,
+				SessionID:   sid,
+				ExpiresAt:   time.Now().UTC().Add(mfaEnrollmentTTL),
+			})
+			if err != nil {
+				return err
+			}
+			if err := s.cache.Set(ctx, pendingKey, string(pendingBytes), mfaEnrollmentTTL).Err(); err != nil {
+				return errSettingsUnavailable
+			}
+			expiresSec := uint64(mfaEnrollmentTTL.Seconds())
+			reply = mfaSettingsReply{
+				EnrollmentID: &enrollID,
+				Secret:       &secret,
+				OTPAuthURI:   &uri,
+				ExpiresIn:    &expiresSec,
+			}
+
+		case "confirm":
+			if account.MFAEnabled {
+				return errSettingsState
+			}
+			raw, err := s.cache.Get(ctx, pendingKey).Result()
+			if errors.Is(err, goredis.Nil) {
+				return errSettingsPending
+			}
+			if err != nil {
+				return errSettingsUnavailable
+			}
+			var pending mfaPendingEnrollmentEntity
+			if err := json.Unmarshal([]byte(raw), &pending); err != nil {
+				return errSettingsPending
+			}
+			now := time.Now().UTC()
+			if pending.AdminID != account.ID ||
+				pending.AuthVersion != account.AuthVersion ||
+				pending.SessionID != sid ||
+				!now.Before(pending.ExpiresAt) ||
+				subtle.ConstantTimeCompare([]byte(pending.ID), []byte(action.enrollmentID)) != 1 {
+				return errSettingsPending
+			}
+			step, ok := identity.TOTPStep(pending.Secret, action.code, now)
+			if !ok {
+				return identity.ErrSettingsProof
+			}
+			if account.MFASecret != nil && *account.MFASecret == pending.Secret &&
+				account.MFALastStep != nil && step <= *account.MFALastStep {
+				return identity.ErrUsedTotp
+			}
+			deleted, err := s.sessionRepo.CompareDelete(ctx, pendingKey, raw)
+			if err != nil {
+				return errSettingsUnavailable
+			}
+			if !deleted {
+				return errSettingsPending
+			}
+			if err := identity.SetAdminMFA(ctx, tx, account, &pending.Secret, &step, ip); err != nil {
+				return err
+			}
+			reply = mfaSettingsReply{MFAEnabled: true, SessionsRevoked: true}
+
+		case "disable":
+			ok, err := s.passwords.Verify(ctx, action.password, account.PasswordHash)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return identity.ErrSettingsProof
+			}
+			if !account.MFAEnabled || account.MFASecret == nil {
+				return errSettingsState
+			}
+			step, ok := identity.TOTPStep(*account.MFASecret, action.code, time.Now().UTC())
+			if !ok {
+				return identity.ErrSettingsProof
+			}
+			if account.MFALastStep != nil && step <= *account.MFALastStep {
+				return identity.ErrUsedTotp
+			}
+			_ = s.cache.Del(ctx, pendingKey).Err()
+			if err := identity.SetAdminMFA(ctx, tx, account, nil, nil, ip); err != nil {
+				return err
+			}
+			reply = mfaSettingsReply{MFAEnabled: false, SessionsRevoked: true}
 		}
 
-	case "confirm":
-		if account.MFAEnabled {
-			return mfaSettingsReply{}, errSettingsState
-		}
-		raw, err := s.cache.Get(ctx, pendingKey).Result()
-		if errors.Is(err, goredis.Nil) {
-			return mfaSettingsReply{}, errSettingsPending
-		}
-		if err != nil {
-			return mfaSettingsReply{}, errSettingsUnavailable
-		}
-		var pending mfaPendingEnrollment
-		if err := json.Unmarshal([]byte(raw), &pending); err != nil {
-			return mfaSettingsReply{}, errSettingsPending
-		}
-		now := time.Now().UTC()
-		if pending.AdminID != account.ID ||
-			pending.AuthVersion != account.AuthVersion ||
-			pending.SessionID != sid ||
-			!now.Before(pending.ExpiresAt) ||
-			subtle.ConstantTimeCompare([]byte(pending.ID), []byte(action.enrollmentID)) != 1 {
-			return mfaSettingsReply{}, errSettingsPending
-		}
-		step, ok := identity.TOTPStep(pending.Secret, action.code, now)
-		if !ok {
-			return mfaSettingsReply{}, identity.ErrSettingsProof
-		}
-		if account.MFASecret != nil && *account.MFASecret == pending.Secret &&
-			account.MFALastStep != nil && step <= *account.MFALastStep {
-			return mfaSettingsReply{}, identity.ErrUsedTotp
-		}
-		deleted, err := s.sessionRepo.CompareDelete(ctx, pendingKey, raw)
-		if err != nil {
-			return mfaSettingsReply{}, errSettingsUnavailable
-		}
-		if !deleted {
-			return mfaSettingsReply{}, errSettingsPending
-		}
-		if err := identity.SetAdminMFA(ctx, tx, account, &pending.Secret, &step, ip); err != nil {
-			return mfaSettingsReply{}, err
-		}
-		reply = mfaSettingsReply{MFAEnabled: true, SessionsRevoked: true}
-
-	case "disable":
-		ok, err := s.passwords.Verify(ctx, action.password, account.PasswordHash)
-		if err != nil {
-			return mfaSettingsReply{}, err
-		}
-		if !ok {
-			return mfaSettingsReply{}, identity.ErrSettingsProof
-		}
-		if !account.MFAEnabled || account.MFASecret == nil {
-			return mfaSettingsReply{}, errSettingsState
-		}
-		step, ok := identity.TOTPStep(*account.MFASecret, action.code, time.Now().UTC())
-		if !ok {
-			return mfaSettingsReply{}, identity.ErrSettingsProof
-		}
-		if account.MFALastStep != nil && step <= *account.MFALastStep {
-			return mfaSettingsReply{}, identity.ErrUsedTotp
-		}
-		_ = s.cache.Del(ctx, pendingKey).Err()
-		if err := identity.SetAdminMFA(ctx, tx, account, nil, nil, ip); err != nil {
-			return mfaSettingsReply{}, err
-		}
-		reply = mfaSettingsReply{MFAEnabled: false, SessionsRevoked: true}
-	}
-
-	if err := tx.Commit(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return mfaSettingsReply{}, err
 	}
 	return reply, nil

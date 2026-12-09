@@ -7,11 +7,12 @@ import (
 
 	"go.laravel.com/web"
 
+	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/platform/httpx"
 )
 
-type roleListItem struct {
+type roleReply struct {
 	ID          uint64   `json:"id"`
 	Code        string   `json:"code"`
 	Name        string   `json:"name"`
@@ -36,45 +37,21 @@ func (s *Service) handleRolesList(r *web.Request) *web.Response {
 	return httpx.OK(r, map[string]any{"items": items})
 }
 
-func (s *Service) readStaticRoles(ctx context.Context) ([]roleListItem, error) {
-	type dbRoleMeta struct {
-		id        uint64
-		userCount int64
-	}
-	dbMeta := make(map[string]dbRoleMeta)
-	rows, err := s.db.QueryContext(
-		ctx,
-		`SELECT r.id, r.code,
-		 (SELECT COUNT(*) FROM admin_user a WHERE a.role_id = r.id AND a.deleted_at IS NULL) AS user_count
-		 FROM role r WHERE r.deleted_at IS NULL ORDER BY r.id`,
-	)
+func (s *Service) readStaticRoles(ctx context.Context) ([]roleReply, error) {
+	dbMeta, err := identity.LoadRoleUsage(ctx, s.db)
 	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	for rows.Next() {
-		var id uint64
-		var code string
-		var cnt int64
-		if err := rows.Scan(&id, &code, &cnt); err != nil {
-			return nil, err
-		}
-		dbMeta[code] = dbRoleMeta{id: id, userCount: cnt}
-	}
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
 	catalog := rbac.RoleCatalog()
-	items := make([]roleListItem, 0, len(catalog))
+	items := make([]roleReply, 0, len(catalog))
 	for idx, meta := range catalog {
 		code := string(meta.Code)
 		id := uint64(idx + 1)
 		var userCount int64
 		if m, ok := dbMeta[code]; ok {
-			id = m.id
-			userCount = m.userCount
+			id = m.ID
+			userCount = m.UserCount
 		}
 		var desc *string
 		if meta.Description != "" {
@@ -82,7 +59,7 @@ func (s *Service) readStaticRoles(ctx context.Context) ([]roleListItem, error) {
 			desc = &d
 		}
 		activeCode := code
-		items = append(items, roleListItem{
+		items = append(items, roleReply{
 			ID:          id,
 			Code:        code,
 			Name:        meta.Name,

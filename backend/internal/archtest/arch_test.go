@@ -188,10 +188,10 @@ var dbCall = regexp.MustCompile(`\.(QueryContext|QueryRowContext|ExecContext|Beg
 // 目标是逐步把 SQL 下沉到 internal/domain 或 internal/gateway/store 后降为 0：
 // 数量只许减少；减少后请同步调低此处预算，防止回涨。
 var apiDBCallBudget = map[string]int{
-	"internal/central/adminapi":    90,
-	"internal/central/userapi":     19,
-	"internal/central/internalapi": 1,
-	"internal/gateway/internalapi": 66,
+	"internal/central/adminapi":    0,
+	"internal/central/userapi":     0,
+	"internal/central/internalapi": 0,
+	"internal/gateway/internalapi": 0,
 }
 
 func TestAPILayerDBCallBudget(t *testing.T) {

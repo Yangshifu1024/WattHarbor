@@ -5,37 +5,14 @@ import (
 	"time"
 
 	"go.laravel.com/web"
+
+	"wattharbor/internal/gateway/store"
 )
 
-type endEventPayload struct {
-	ID      uint64 `json:"id"`
-	Payload string `json:"payload"`
-}
-
 func (h *handler) endEventsList(r *web.Request) *web.Response {
-	rows, err := h.deps.DB.QueryContext(
-		r.Context(),
-		`SELECT e.id, CAST(e.event_json AS CHAR) FROM device_event e
-		 LEFT JOIN sync_delivery_retry x ON x.kind = 'end' AND x.delivery_key = CAST(e.id AS CHAR CHARACTER SET ascii) COLLATE ascii_bin
-		 WHERE e.event_type = 'charge_end' AND e.processed_at IS NULL AND JSON_EXTRACT(e.event_json, '$.ConsumerType') IN (2, 3)
-		 AND (x.next_attempt_at IS NULL OR x.next_attempt_at <= UTC_TIMESTAMP(3))
-		 ORDER BY COALESCE(x.next_attempt_at, e.received_at), e.id LIMIT 50`,
-	)
+	items, err := store.ListPendingEndEvents(r.Context(), h.deps.DB)
 	if err != nil {
 		slog.Warn("读取结束事件失败", "error", err)
-		return unavailResp(r, 5003, "结束事件暂不可读取")
-	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]endEventPayload, 0)
-	for rows.Next() {
-		var item endEventPayload
-		if err := rows.Scan(&item.ID, &item.Payload); err != nil {
-			return unavailResp(r, 5003, "结束事件暂不可读取")
-		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
 		return unavailResp(r, 5003, "结束事件暂不可读取")
 	}
 	return okResp(r, map[string]any{"items": items})
@@ -75,28 +52,9 @@ func (h *handler) endEventsMeter(r *web.Request) *web.Response {
 	if hasAfter {
 		size = 256
 	}
-	rows, err := h.deps.DB.QueryContext(
-		r.Context(),
-		`SELECT id, CAST(event_json AS CHAR) FROM device_event
-		 WHERE device_id = ? AND event_type = 'heartbeat' AND id > ? AND id <= ? AND received_at >= ? AND received_at <= ?
-		 ORDER BY id LIMIT ?`,
-		device, afterID, endID, sqlTime(ackAt), sqlTime(endAt), size+1,
-	)
+	items, err := store.ListMeterHeartbeats(r.Context(), h.deps.DB, device, afterID, endID, ackAt, endAt, size+1)
 	if err != nil {
 		slog.Warn("读取计量证据失败", "error", err)
-		return unavailResp(r, 5003, "计量证据暂不可读取")
-	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]endEventPayload, 0)
-	for rows.Next() {
-		var item endEventPayload
-		if err := rows.Scan(&item.ID, &item.Payload); err != nil {
-			return unavailResp(r, 5003, "计量证据暂不可读取")
-		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
 		return unavailResp(r, 5003, "计量证据暂不可读取")
 	}
 

@@ -149,28 +149,17 @@ func (s *Service) handleSimulatePaymentSuccess(r *web.Request) *web.Response {
 		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "invalid simulation request", nil)
 	}
 
-	var intentID string
-	var openidBytes []byte
-	var cents int64
-	var providerName sql.NullString
-	err = s.db.QueryRowContext(
-		r.Context(),
-		`SELECT i.intent_id, i.openid, i.total_cents - i.discount_cents,
-		 JSON_UNQUOTE(JSON_EXTRACT(p.params_json, '$.provider'))
-		 FROM charge_payment_intent i LEFT JOIN charge_prepay p ON p.payment_order_id = i.payment_order_id
-		 WHERE i.merchant_order_no = ?`,
-		in.MerchantOrderNo,
-	).Scan(&intentID, &openidBytes, &cents, &providerName)
+	intent, err := payment.FindSimulationIntent(r.Context(), s.db, in.MerchantOrderNo)
 	if errors.Is(err, sql.ErrNoRows) {
 		return httpx.WebRespond(reqID, http.StatusNotFound, 1004, "payment intent not found", nil)
 	}
 	if err != nil {
 		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "payment intent unavailable", nil)
 	}
-	if providerName.Valid && providerName.String != "simulation" {
+	if intent.Provider.Valid && intent.Provider.String != "simulation" {
 		return httpx.WebRespond(reqID, http.StatusConflict, 3001, "simulation payment conflict", nil)
 	}
-	if s.appID == "" || len(openidBytes) == 0 {
+	if s.appID == "" || len(intent.OpenID) == 0 {
 		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "simulation persistence unavailable", nil)
 	}
 
@@ -179,9 +168,9 @@ func (s *Service) handleSimulatePaymentSuccess(r *web.Request) *web.Response {
 		Merchant:    "local-simulation",
 		App:         s.appID,
 		OrderNo:     in.MerchantOrderNo,
-		Transaction: "SIMTX" + intentID,
-		OpenID:      string(openidBytes),
-		Cents:       cents,
+		Transaction: "SIMTX" + intent.IntentID,
+		OpenID:      string(intent.OpenID),
+		Cents:       intent.Cents,
 		At:          time.Now().UTC(),
 	})
 	if err != nil {

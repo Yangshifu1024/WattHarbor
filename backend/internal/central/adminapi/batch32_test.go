@@ -12,6 +12,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/routing"
 
+	"wattharbor/internal/domain/device"
 	"wattharbor/internal/domain/identity/token"
 	"wattharbor/internal/platform/httpx"
 )
@@ -21,22 +22,22 @@ func TestBatch32InputValidatorsAndParsers(t *testing.T) {
 	lon, lat := 121.47, 31.23
 	name, status := "陆家嘴站", "active"
 	code := "ST001"
-	_, msg := (stationInput{Code: &code, Name: &name, Longitude: &lon, Latitude: &lat, Status: &status}).validate(0)
+	_, msg := (stationRequest{Code: &code, Name: &name, Longitude: &lon, Latitude: &lat, Status: &status}).validate(0)
 	if msg == "" || msg == "站点参数无效：请检查名称、经纬度和状态" {
 		t.Fatalf("期望拒绝 code 字段并返回专属提示，实际 %q", msg)
 	}
-	st, msg := (stationInput{Name: &name, Longitude: &lon, Latitude: &lat, Status: &status}).validate(0)
+	st, msg := (stationRequest{Name: &name, Longitude: &lon, Latitude: &lat, Status: &status}).validate(0)
 	if msg != "" || st.Name != "陆家嘴站" {
 		t.Fatalf("合法站点校验失败: msg=%q, item=%+v", msg, st)
 	}
 
 	// 2. 设备导入 dc589 超过 20 路端口必须被拦截。
-	badDev := deviceImportItem{ProtocolAdapter: "dc589", DeviceID: "dev12345", VendorID: 1, StationID: 1, PortCount: 21}
-	if err := badDev.validatePorts(); err == nil {
+	badDev := device.ImportDeviceRequest{ProtocolAdapter: "dc589", DeviceID: "dev12345", VendorID: 1, StationID: 1, PortCount: 21}
+	if err := badDev.ValidatePorts(); err == nil {
 		t.Fatalf("dc589 超过 20 路端口必须拒绝")
 	}
-	okDev := deviceImportItem{ProtocolAdapter: "dc589", DeviceID: "dev12345", VendorID: 1, StationID: 1, PortCount: 20}
-	if err := okDev.validatePorts(); err != nil {
+	okDev := device.ImportDeviceRequest{ProtocolAdapter: "dc589", DeviceID: "dev12345", VendorID: 1, StationID: 1, PortCount: 20}
+	if err := okDev.ValidatePorts(); err != nil {
 		t.Fatalf("dc589 20 路端口应允许: %v", err)
 	}
 
@@ -54,7 +55,7 @@ func TestBatch32InputValidatorsAndParsers(t *testing.T) {
 
 	// 4. 营销活动规则边界校验。
 	now := time.Now().UTC()
-	act := activityInput{
+	act := activityRequest{
 		Name:        "首充赠券",
 		TriggerType: "first_recharge",
 		CouponID:    10,
