@@ -3,15 +3,11 @@ package audit
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"strconv"
-)
 
-// ExecTx 抽象同一事务中的写执行能力。
-type ExecTx interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
+	"go.laravel.com/db"
+)
 
 // Actor 描述触发操作的服务端管理员身份快照。
 type Actor struct {
@@ -30,36 +26,45 @@ type Change struct {
 	After     any
 }
 
-// Append 将操作人身份、请求 ID 与变更前后快照写入 `audit_log`。
-func Append(ctx context.Context, tx ExecTx, actor Actor, change Change) error {
-	beforeJSON, err := marshalOrNull(change.Before)
+// WriteCtx 通过 ctx 携带的事务或数据库连接将审计日志写入 `audit_log`。
+func WriteCtx(ctx context.Context, actor Actor, change Change) error {
+	beforeJSON, afterJSON, reqID, err := prepareAuditFields(change)
 	if err != nil {
 		return err
 	}
-	afterJSON, err := marshalOrNull(change.After)
+	return db.Table("audit_log").Insert(ctx, db.Values{
+		"actor_id":    actor.ID,
+		"actor_name":  actor.Username,
+		"module":      change.Module,
+		"action":      change.Action,
+		"target_type": change.Module,
+		"target_id":   strconv.FormatUint(change.TargetID, 10),
+		"request_id":  reqID,
+		"before_json": beforeJSON,
+		"after_json":  afterJSON,
+		"client_ip":   actor.ClientIP,
+	})
+}
+
+// AppendCtx 为 WriteCtx 的语义等价别名，便于原 Append 调用方平滑迁移至上下文事务。
+func AppendCtx(ctx context.Context, actor Actor, change Change) error {
+	return WriteCtx(ctx, actor, change)
+}
+
+func prepareAuditFields(change Change) (beforeJSON, afterJSON, reqID string, err error) {
+	beforeJSON, err = marshalOrNull(change.Before)
 	if err != nil {
-		return err
+		return "", "", "", err
 	}
-	reqID := change.RequestID
+	afterJSON, err = marshalOrNull(change.After)
+	if err != nil {
+		return "", "", "", err
+	}
+	reqID = change.RequestID
 	if len(reqID) > 64 {
 		reqID = reqID[:64]
 	}
-	_, err = tx.ExecContext(ctx,
-		`INSERT INTO audit_log (actor_id, actor_name, module, action, target_type, target_id,
-		 request_id, before_json, after_json, client_ip)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		actor.ID,
-		actor.Username,
-		change.Module,
-		change.Action,
-		change.Module,
-		strconv.FormatUint(change.TargetID, 10),
-		reqID,
-		beforeJSON,
-		afterJSON,
-		actor.ClientIP,
-	)
-	return err
+	return beforeJSON, afterJSON, reqID, nil
 }
 
 func marshalOrNull(v any) (string, error) {

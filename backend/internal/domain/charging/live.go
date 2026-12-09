@@ -5,13 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math"
-	"strings"
 	"time"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/domain/pricing"
+	"wattharbor/internal/platform/mysql"
 	"wattharbor/internal/platform/serviceclient"
 )
 
@@ -41,9 +42,20 @@ type pricedCandidate struct {
 	meter   pricing.Meter
 }
 
+type liveSnapEntity struct {
+	ChargeOrderID uint64 `db:"charge_order_id"`
+	Snapshot      []byte `db:"pricing_snapshot"`
+}
+
+type liveCardEntity struct {
+	ChargeOrderID    uint64 `db:"charge_order_id"`
+	PaidCents        int64  `db:"paid_cents"`
+	PurchasedMinutes uint16 `db:"purchased_minutes"`
+}
+
 // ReadLive 查询单笔进行中订单的实时心跳与估费。
-func ReadLive(ctx context.Context, db *sql.DB, gw *serviceclient.Client, id uint64, device string, port uint8, startedAt time.Time) LiveReply {
-	res := ReadLiveBatch(ctx, db, gw, []TargetOrder{{
+func ReadLive(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, id uint64, device string, port uint8, startedAt time.Time) LiveReply {
+	res := ReadLiveBatch(ctx, sqlDB, gw, []TargetOrder{{
 		ID:        id,
 		DeviceID:  device,
 		PortNo:    port,
@@ -56,7 +68,7 @@ func ReadLive(ctx context.Context, db *sql.DB, gw *serviceclient.Client, id uint
 }
 
 // ReadLiveBatch 每批至多向 Gateway 查询 20 笔订单心跳（总时限 4 秒，遇到 400 或超限自动折半隔离），再批量读取冻结套餐与刷卡扩展信息估算费用。
-func ReadLiveBatch(ctx context.Context, db *sql.DB, gw *serviceclient.Client, orders []TargetOrder) []LiveReply {
+func ReadLiveBatch(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, orders []TargetOrder) []LiveReply {
 	results := make([]LiveReply, len(orders))
 	for i := range results {
 		results[i].Unavailable = liveUnavailableMsg
@@ -155,14 +167,21 @@ func ReadLiveBatch(ctx context.Context, db *sql.DB, gw *serviceclient.Client, or
 		}
 	}
 
-	if len(priced) == 0 || db == nil {
+	if len(priced) == 0 || (sqlDB == nil && !mysql.HasDB(budgetCtx)) {
+		return results
+	}
+	dbCtx, err := mysql.EnsureContext(budgetCtx, sqlDB)
+	if err != nil {
+		for _, p := range priced {
+			results[p.index].Unavailable = liveUnavailableMsg
+		}
 		return results
 	}
 	ids := make([]uint64, len(priced))
 	for i, p := range priced {
 		ids[i] = p.orderID
 	}
-	snapshots, cards, err := loadLivePriceInputs(budgetCtx, db, ids)
+	snapshots, cards, err := loadLivePriceInputsCtx(dbCtx, ids)
 	if err != nil {
 		if !errors.Is(err, context.DeadlineExceeded) {
 			slog.Warn("读取实时估算的冻结价格失败", "error", err)
@@ -222,64 +241,35 @@ func applyLivePrice(live *Live, meter pricing.Meter, frozen *frozenOrderRule, ca
 	}
 }
 
-func loadLivePriceInputs(ctx context.Context, db *sql.DB, ids []uint64) (map[uint64]frozenOrderRule, map[uint64]cardPurchase, error) {
-	placeholders := strings.Repeat("?,", len(ids))
-	placeholders = placeholders[:len(placeholders)-1]
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
+func loadLivePriceInputsCtx(ctx context.Context, ids []uint64) (map[uint64]frozenOrderRule, map[uint64]cardPurchase, error) {
+	sRows, err := db.Table("charge_order_pricing").
+		Select("charge_order_id", "pricing_snapshot").
+		WhereIn("charge_order_id", ids).
+		Get[liveSnapEntity](ctx)
+	if err != nil {
+		return nil, nil, err
 	}
-
 	snapshots := make(map[uint64]frozenOrderRule, len(ids))
-	if err := func() error {
-		sRows, err := db.QueryContext(
-			ctx,
-			fmt.Sprintf("SELECT charge_order_id, pricing_snapshot FROM charge_order_pricing WHERE charge_order_id IN (%s)", placeholders),
-			args...,
-		)
-		if err != nil {
-			return err
+	for _, r := range sRows {
+		var fr frozenOrderRule
+		if json.Unmarshal(r.Snapshot, &fr) == nil {
+			snapshots[r.ChargeOrderID] = fr
 		}
-		defer func() { _ = sRows.Close() }()
-		for sRows.Next() {
-			var orderID uint64
-			var raw []byte
-			if scanErr := sRows.Scan(&orderID, &raw); scanErr != nil {
-				return scanErr
-			}
-			var fr frozenOrderRule
-			if json.Unmarshal(raw, &fr) == nil {
-				snapshots[orderID] = fr
-			}
-		}
-		return sRows.Err()
-	}(); err != nil {
-		return nil, nil, err
 	}
 
-	cards := make(map[uint64]cardPurchase)
-	if err := func() error {
-		cRows, err := db.QueryContext(
-			ctx,
-			fmt.Sprintf("SELECT charge_order_id, paid_cents, purchased_minutes FROM card_charge WHERE charge_order_id IN (%s)", placeholders),
-			args...,
-		)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = cRows.Close() }()
-		for cRows.Next() {
-			var orderID uint64
-			var cp cardPurchase
-			if scanErr := cRows.Scan(&orderID, &cp.paidCents, &cp.purchasedMinutes); scanErr != nil {
-				return scanErr
-			}
-			cards[orderID] = cp
-		}
-		return cRows.Err()
-	}(); err != nil {
+	cRows, err := db.Table("card_charge").
+		Select("charge_order_id", "paid_cents", "purchased_minutes").
+		WhereIn("charge_order_id", ids).
+		Get[liveCardEntity](ctx)
+	if err != nil {
 		return nil, nil, err
 	}
-
+	cards := make(map[uint64]cardPurchase, len(cRows))
+	for _, r := range cRows {
+		cards[r.ChargeOrderID] = cardPurchase{
+			paidCents:        r.PaidCents,
+			purchasedMinutes: r.PurchasedMinutes,
+		}
+	}
 	return snapshots, cards, nil
 }

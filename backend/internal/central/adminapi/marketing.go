@@ -1,6 +1,7 @@
 package adminapi
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.laravel.com/db"
 	"go.laravel.com/web"
 
 	"wattharbor/internal/domain/audit"
@@ -119,24 +121,21 @@ func (in couponCreateRequest) validate() (marketing.CouponEntity, string) {
 }
 
 func (s *Service) handleCouponsList(r *web.Request) *web.Response {
-	if _, err := s.requirePermission(r, rbac.PermCouponRead); err != nil {
-		return respondAuthFailure(r, err)
-	}
 	page, filters, badMsg := parseStrictListQuery(r.Request.URL.RawQuery, 20, "status", "keyword")
 	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+		return failInvalid(badMsg)
 	}
 	status := filters["status"]
 	if status != "" && status != "active" && status != "disabled" {
-		return httpx.Invalid(r, "优惠券状态无效")
+		return failInvalid("优惠券状态无效")
 	}
 	keyword := strings.TrimSpace(filters["keyword"])
 	if utf8.RuneCountInString(keyword) > 128 {
-		return httpx.Invalid(r, "关键词过长")
+		return failInvalid("关键词过长")
 	}
 	items, total, err := marketing.ListAdminCoupons(r.Context(), s.db, page, status, keyword)
 	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
 	return httpx.OK(r, map[string]any{
 		"items":     items,
@@ -147,50 +146,51 @@ func (s *Service) handleCouponsList(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleCouponCreate(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermCouponCreate)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	rawIn, badMsg := decodeStrictJSON[couponCreateRequest](r, true)
-	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+	rawIn, err := httpx.ValidateStrict[couponCreateRequest](r, r.Limits().Body, true)
+	if err != nil {
+		return web.Fail(err)
 	}
 	item, invalidMsg := rawIn.validate()
 	if invalidMsg != "" {
-		return httpx.Invalid(r, invalidMsg)
+		return failInvalid(invalidMsg)
 	}
 
-	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
+	txCtx, err := mysql.EnsureContext(r, s.db)
 	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	current, err := identity.LockManagementProfile(r.Context(), tx, profile, rbac.PermCouponCreate)
+	err = db.Transaction(mysql.ReadCommitted(txCtx), func(txCtx context.Context) error {
+		current, err := identity.LockManagementProfileCtx(txCtx, profile, rbac.PermCouponCreate)
+		if err != nil {
+			return lockedProfileError(err)
+		}
+		id, err := marketing.InsertCouponCtx(txCtx, item)
+		if err != nil {
+			return storageUnavailableError()
+		}
+		item.ID = id
+		if err := audit.AppendCtx(txCtx, audit.Actor{
+			ID:       current.ID,
+			Username: current.Username,
+			ClientIP: s.clientIP(r),
+		}, audit.Change{
+			Module:    "coupon",
+			Action:    "create",
+			TargetID:  item.ID,
+			RequestID: httpx.RequestID(r),
+			Before:    nil,
+			After:     item,
+		}); err != nil {
+			return storageUnavailableError()
+		}
+		return nil
+	})
 	if err != nil {
-		return respondLockedProfileError(r, err)
-	}
-	id, err := marketing.InsertCoupon(r.Context(), tx, item)
-	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
-	}
-	item.ID = id
-	if err := audit.Append(r.Context(), tx, audit.Actor{
-		ID:       current.ID,
-		Username: current.Username,
-		ClientIP: s.clientIP(r),
-	}, audit.Change{
-		Module:    "coupon",
-		Action:    "create",
-		TargetID:  item.ID,
-		RequestID: httpx.RequestID(r),
-		Before:    nil,
-		After:     item,
-	}); err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
-	}
-	if err := tx.Commit(); err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(err)
 	}
 	return httpx.OK(r, item)
 }
@@ -201,77 +201,75 @@ type couponUpdateRequest struct {
 }
 
 func (s *Service) handleCouponUpdate(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermCouponUpdate)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	couponID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return httpx.Invalid(r, "ID 必须为正整数")
+		return failInvalid("ID 必须为正整数")
 	}
-	input, badMsg := decodeStrictJSON[couponUpdateRequest](r, true)
-	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+	input, err := httpx.ValidateStrict[couponUpdateRequest](r, r.Limits().Body, true)
+	if err != nil {
+		return web.Fail(err)
 	}
 	if strings.TrimSpace(input.Name) == "" || utf8.RuneCountInString(input.Name) > 128 ||
 		(input.Status != "active" && input.Status != "disabled") {
-		return httpx.Invalid(r, "名称或状态无效")
+		return failInvalid("名称或状态无效")
 	}
 
-	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
+	txCtx, err := mysql.EnsureContext(r, s.db)
 	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	current, err := identity.LockManagementProfile(r.Context(), tx, profile, rbac.PermCouponUpdate)
+	err = db.Transaction(mysql.ReadCommitted(txCtx), func(txCtx context.Context) error {
+		current, err := identity.LockManagementProfileCtx(txCtx, profile, rbac.PermCouponUpdate)
+		if err != nil {
+			return lockedProfileError(err)
+		}
+		before, err := marketing.LockCouponCtx(txCtx, couponID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return notFoundError()
+		}
+		if err != nil {
+			return storageUnavailableError()
+		}
+		if err := marketing.UpdateCouponNameStatusCtx(txCtx, couponID, input.Name, input.Status); err != nil {
+			return storageUnavailableError()
+		}
+		if err := audit.AppendCtx(txCtx, audit.Actor{
+			ID:       current.ID,
+			Username: current.Username,
+			ClientIP: s.clientIP(r),
+		}, audit.Change{
+			Module:    "coupon",
+			Action:    "update",
+			TargetID:  couponID,
+			RequestID: httpx.RequestID(r),
+			Before:    before,
+			After:     input,
+		}); err != nil {
+			return storageUnavailableError()
+		}
+		return nil
+	})
 	if err != nil {
-		return respondLockedProfileError(r, err)
-	}
-	before, err := marketing.LockCoupon(r.Context(), tx, couponID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
-	}
-	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
-	}
-	if err := marketing.UpdateCouponNameStatus(r.Context(), tx, couponID, input.Name, input.Status); err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
-	}
-	if err := audit.Append(r.Context(), tx, audit.Actor{
-		ID:       current.ID,
-		Username: current.Username,
-		ClientIP: s.clientIP(r),
-	}, audit.Change{
-		Module:    "coupon",
-		Action:    "update",
-		TargetID:  couponID,
-		RequestID: httpx.RequestID(r),
-		Before:    before,
-		After:     input,
-	}); err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
-	}
-	if err := tx.Commit(); err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(err)
 	}
 	return httpx.OK(r, input)
 }
 
 func (s *Service) handleCouponStats(r *web.Request) *web.Response {
-	if _, err := s.requirePermission(r, rbac.PermCouponRead); err != nil {
-		return respondAuthFailure(r, err)
-	}
 	couponID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return httpx.Invalid(r, "ID 必须为正整数")
+		return failInvalid("ID 必须为正整数")
 	}
 	st, err := marketing.LoadCouponStats(r.Context(), s.db, couponID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+			return web.Fail(notFoundError())
 		}
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
 	rate := 0.0
 	if st.Granted > 0 {
@@ -308,69 +306,76 @@ func parseFlexibleDecimalUint64(raw json.RawMessage) (uint64, bool) {
 }
 
 func (s *Service) handleCouponGrant(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermCouponGrant)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	couponID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return httpx.Invalid(r, "ID 必须为正整数")
+		return failInvalid("ID 必须为正整数")
 	}
-	input, badMsg := decodeStrictJSON[couponGrantRequest](r, true)
-	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+	input, err := httpx.ValidateStrict[couponGrantRequest](r, r.Limits().Body, true)
+	if err != nil {
+		return web.Fail(err)
 	}
 	userID, uOK := parseFlexibleDecimalUint64(input.UserID)
 	if !uOK || len(input.RequestID) != 36 || !validImportUUID(input.RequestID) {
-		return httpx.Invalid(r, "请求编号或用户编号无效")
+		return failInvalid("请求编号或用户编号无效")
 	}
 
-	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
+	txCtx, err := mysql.EnsureContext(r, s.db)
 	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
-	defer func() { _ = tx.Rollback() }()
+	var grantID uint64
+	err = db.Transaction(mysql.ReadCommitted(txCtx), func(txCtx context.Context) error {
+		current, err := identity.LockManagementProfileCtx(txCtx, profile, rbac.PermCouponGrant)
+		if err != nil {
+			return lockedProfileError(err)
+		}
 
-	current, err := identity.LockManagementProfile(r.Context(), tx, profile, rbac.PermCouponGrant)
+		gid, err := marketing.GrantCouponOrReplayCtx(txCtx, couponID, userID, input.RequestID)
+		if err != nil {
+			return err
+		}
+		if err := audit.AppendCtx(txCtx, audit.Actor{
+			ID:       current.ID,
+			Username: current.Username,
+			ClientIP: s.clientIP(r),
+		}, audit.Change{
+			Module:    "coupon",
+			Action:    "grant",
+			TargetID:  couponID,
+			RequestID: input.RequestID,
+			Before:    nil,
+			After:     map[string]string{"request_id": input.RequestID, "user_id": strconv.FormatUint(userID, 10)},
+		}); err != nil {
+			return err
+		}
+		grantID = gid
+		return nil
+	})
 	if err != nil {
-		return respondLockedProfileError(r, err)
-	}
-
-	grantID, err := marketing.GrantCouponOrReplay(r.Context(), tx, couponID, userID, input.RequestID)
-	if err != nil {
-		return respondCouponError(r, err)
-	}
-	if err := audit.Append(r.Context(), tx, audit.Actor{
-		ID:       current.ID,
-		Username: current.Username,
-		ClientIP: s.clientIP(r),
-	}, audit.Change{
-		Module:    "coupon",
-		Action:    "grant",
-		TargetID:  couponID,
-		RequestID: input.RequestID,
-		Before:    nil,
-		After:     map[string]string{"request_id": input.RequestID, "user_id": strconv.FormatUint(userID, 10)},
-	}); err != nil {
-		return respondCouponError(r, err)
-	}
-	if err := tx.Commit(); err != nil {
 		return respondCouponError(r, err)
 	}
 	return httpx.OK(r, map[string]any{"coupon_grant_id": grantID, "request_id": input.RequestID})
 }
 
-func respondCouponError(r *web.Request, err error) *web.Response {
+func respondCouponError(_ *web.Request, err error) *web.Response {
+	var apiErr *httpx.APIError
+	if errors.As(err, &apiErr) {
+		return web.Fail(apiErr)
+	}
 	if errors.Is(err, marketing.ErrManualGrantConflict) {
-		return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
+		return failAPI(http.StatusConflict, 2009, deviceConflictMsg)
 	}
 	if mysql.IsUniqueViolation(err) {
-		return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
+		return failAPI(http.StatusConflict, 2009, deviceConflictMsg)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return web.Fail(notFoundError())
 	}
-	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return web.Fail(storageUnavailableError())
 }
 
 // ==================== 营销活动规则 ====================
@@ -419,22 +424,19 @@ func (in *activityRequest) parse(now time.Time) (start, end time.Time, ok bool) 
 }
 
 func (s *Service) handleCouponActivitiesList(r *web.Request) *web.Response {
-	if _, err := s.requirePermission(r, rbac.PermCouponActivityRead); err != nil {
-		return respondAuthFailure(r, err)
-	}
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
-		return httpx.Invalid(r, err.Error())
+		return failInvalid(err.Error())
 	}
 	status, _ := paging.QueryFirst(raw, "status")
 	keywordRaw, _ := paging.QueryFirst(raw, "keyword")
 	keyword := strings.TrimSpace(keywordRaw)
 	if utf8.RuneCountInString(keyword) > 128 || (status != "" && status != "active" && status != "disabled") {
-		return httpx.Invalid(r, "关键词过长或状态无效")
+		return failInvalid("关键词过长或状态无效")
 	}
 	if page.Number > 100_000 {
-		return httpx.Invalid(r, "分页或活动状态无效")
+		return failInvalid("分页或活动状态无效")
 	}
 
 	items, total, err := marketing.ListAdminActivities(r.Context(), s.db, page, status, keyword)
@@ -459,7 +461,7 @@ func (s *Service) handleCouponActivityUpdate(r *web.Request) *web.Response {
 
 func (s *Service) saveCouponActivity(r *web.Request, isUpdate bool) *web.Response {
 	const actInvalidMsg = "活动规则无效：名称不能为空，门槛为非负分，窗口须为 RFC3339 且结束晚于开始，满减须设门槛，邀请有奖须设邀请人券"
-	profile, err := s.requirePermission(r, rbac.PermCouponActivityManage)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
@@ -468,105 +470,103 @@ func (s *Service) saveCouponActivity(r *web.Request, isUpdate bool) *web.Respons
 		var ok bool
 		targetID, ok = httpx.PathPositiveUint64(r, "id")
 		if !ok {
-			return httpx.Invalid(r, "ID 必须为正整数")
+			return failInvalid("ID 必须为正整数")
 		}
 	}
-	input, badMsg := decodeStrictJSON[activityRequest](r, true)
-	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+	input, err := httpx.ValidateStrict[activityRequest](r, r.Limits().Body, true)
+	if err != nil {
+		return web.Fail(err)
 	}
 	start, end, ok := input.parse(time.Now().UTC())
 	if !ok {
 		if isUpdate {
-			return httpx.Invalid(r, "活动规则无效")
+			return failInvalid("活动规则无效")
 		}
-		return httpx.Invalid(r, actInvalidMsg)
+		return failInvalid(actInvalidMsg)
 	}
 
-	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
+	txCtx, err := mysql.EnsureContext(r, s.db)
 	if err != nil {
 		return respondCouponError(r, err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	err = db.Transaction(mysql.ReadCommitted(txCtx), func(txCtx context.Context) error {
+		current, err := identity.LockManagementProfileCtx(txCtx, profile, rbac.PermCouponActivityManage)
+		if err != nil {
+			return lockedProfileError(err)
+		}
+		var before any
+		if isUpdate {
+			prev, err := marketing.LockActivityCtx(txCtx, targetID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return httpx.NewError(http.StatusNotFound, 1004, "活动规则不存在")
+			}
+			if err != nil {
+				return err
+			}
+			if prev.TriggerType != input.TriggerType {
+				return httpx.NewError(http.StatusBadRequest, 1005, "活动触发类型不可修改")
+			}
+			before = prev
+		}
 
-	current, err := identity.LockManagementProfile(r.Context(), tx, profile, rbac.PermCouponActivityManage)
+		// 按模板编号加共享锁校验奖励券有效状态。
+		cIDs := []uint64{input.CouponID}
+		if input.InviterCouponID != nil && *input.InviterCouponID != 0 && *input.InviterCouponID != input.CouponID {
+			cIDs = append(cIDs, *input.InviterCouponID)
+		}
+		usable, err := marketing.LockCouponUsabilityCtx(txCtx, cIDs)
+		if err != nil {
+			return err
+		}
+		if !usable[input.CouponID] {
+			return httpx.NewError(http.StatusBadRequest, 1005, "活动券不存在或已停用")
+		}
+		if input.InviterCouponID != nil && *input.InviterCouponID != 0 && !usable[*input.InviterCouponID] {
+			return httpx.NewError(http.StatusBadRequest, 1005, "邀请人券不存在或已停用")
+		}
+
+		write := marketing.ActivityWriteRequest{
+			Name:            input.Name,
+			TriggerType:     input.TriggerType,
+			CouponID:        input.CouponID,
+			InviterCouponID: input.InviterCouponID,
+			ThresholdCents:  input.ThresholdCents,
+			MaxGrants:       input.MaxGrants,
+			PerUserLimit:    input.PerUserLimit,
+			Status:          input.Status,
+			StartAt:         start,
+			EndAt:           end,
+		}
+		action := "create"
+		if isUpdate {
+			action = "update"
+			aff, err := marketing.UpdateActivityCtx(txCtx, targetID, write)
+			if err != nil {
+				return err
+			}
+			if aff != 1 {
+				return httpx.NewError(http.StatusNotFound, 1004, "活动规则不存在")
+			}
+		} else {
+			targetID, err = marketing.InsertActivityCtx(txCtx, write)
+			if err != nil {
+				return err
+			}
+		}
+		return audit.AppendCtx(txCtx, audit.Actor{
+			ID:       current.ID,
+			Username: current.Username,
+			ClientIP: s.clientIP(r),
+		}, audit.Change{
+			Module:    "coupon_activity",
+			Action:    action,
+			TargetID:  targetID,
+			RequestID: httpx.RequestID(r),
+			Before:    before,
+			After:     input,
+		})
+	})
 	if err != nil {
-		return respondLockedProfileError(r, err)
-	}
-	var before any
-	if isUpdate {
-		prev, err := marketing.LockActivity(r.Context(), tx, targetID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return httpx.Error(r, http.StatusNotFound, 1004, "活动规则不存在")
-		}
-		if err != nil {
-			return respondCouponError(r, err)
-		}
-		if prev.TriggerType != input.TriggerType {
-			return httpx.Invalid(r, "活动触发类型不可修改")
-		}
-		before = prev
-	}
-
-	// 按模板编号加共享锁校验奖励券有效状态。
-	cIDs := []uint64{input.CouponID}
-	if input.InviterCouponID != nil && *input.InviterCouponID != 0 && *input.InviterCouponID != input.CouponID {
-		cIDs = append(cIDs, *input.InviterCouponID)
-	}
-	usable, err := marketing.LockCouponUsability(r.Context(), tx, cIDs)
-	if err != nil {
-		return respondCouponError(r, err)
-	}
-	if !usable[input.CouponID] {
-		return httpx.Invalid(r, "活动券不存在或已停用")
-	}
-	if input.InviterCouponID != nil && *input.InviterCouponID != 0 && !usable[*input.InviterCouponID] {
-		return httpx.Invalid(r, "邀请人券不存在或已停用")
-	}
-
-	write := marketing.ActivityWriteRequest{
-		Name:            input.Name,
-		TriggerType:     input.TriggerType,
-		CouponID:        input.CouponID,
-		InviterCouponID: input.InviterCouponID,
-		ThresholdCents:  input.ThresholdCents,
-		MaxGrants:       input.MaxGrants,
-		PerUserLimit:    input.PerUserLimit,
-		Status:          input.Status,
-		StartAt:         start,
-		EndAt:           end,
-	}
-	action := "create"
-	if isUpdate {
-		action = "update"
-		aff, err := marketing.UpdateActivity(r.Context(), tx, targetID, write)
-		if err != nil {
-			return respondCouponError(r, err)
-		}
-		if aff != 1 {
-			return httpx.Error(r, http.StatusNotFound, 1004, "活动规则不存在")
-		}
-	} else {
-		targetID, err = marketing.InsertActivity(r.Context(), tx, write)
-		if err != nil {
-			return respondCouponError(r, err)
-		}
-	}
-	if err := audit.Append(r.Context(), tx, audit.Actor{
-		ID:       current.ID,
-		Username: current.Username,
-		ClientIP: s.clientIP(r),
-	}, audit.Change{
-		Module:    "coupon_activity",
-		Action:    action,
-		TargetID:  targetID,
-		RequestID: httpx.RequestID(r),
-		Before:    before,
-		After:     input,
-	}); err != nil {
-		return respondCouponError(r, err)
-	}
-	if err := tx.Commit(); err != nil {
 		return respondCouponError(r, err)
 	}
 	return httpx.OK(r, map[string]any{"id": targetID})

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"unicode/utf8"
 
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
 	"wattharbor/internal/domain/identity"
@@ -26,17 +28,31 @@ type loginRequest struct {
 	Password string `json:"password"`
 }
 
+// Rules 声明登录表单字段必填与长度规则（密码同时受 bcrypt 72 字节上限约束）。
+func (req *loginRequest) Rules() validation.Rules {
+	return validation.For(req,
+		rule.Field(&req.Username, rule.Required.Message("请输入用户名和密码"), rule.Max(64).Message("请输入用户名和密码")),
+		rule.Field(&req.Password, rule.Required.Message("请输入用户名和密码"), rule.Max(72).Message("请输入用户名和密码")),
+	)
+}
+
 func (s *Service) handleLogin(r *web.Request) *web.Response {
 	ip := s.clientIP(r)
-	if err := s.sessionRepo.CheckRate(r.Context(), ip); err != nil {
+	if err := s.sessionRepo.CheckRate(r, ip); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	req, ok := httpx.DecodeJSON[loginRequest](r, 0)
-	if !ok || !fitsRunes(req.Username, 64) || !fitsRunes(req.Password, 72) {
-		return httpx.Invalid(r, "请输入用户名和密码")
+	req, err := httpx.ValidateStrict[loginRequest](r, r.Limits().Body, false)
+	if err != nil {
+		s.sessionRepo.HitRate(r, ip)
+		return web.Fail(err)
+	}
+	if !fitsRunes(req.Username, 64) || !fitsRunes(req.Password, 72) {
+		s.sessionRepo.HitRate(r, ip)
+		return failInvalid("请输入用户名和密码")
 	}
 	loginRes, err := identity.LoginAdmin(r.Context(), s.db, s.passwords, req.Username, req.Password, ip)
 	if err != nil {
+		s.sessionRepo.HitRate(r, ip)
 		return respondAuthFailure(r, err)
 	}
 	if loginRes.MFARequired {
@@ -53,6 +69,7 @@ func (s *Service) handleLogin(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
+	s.sessionRepo.ClearRate(r, ip)
 	return httpx.OK(r, reply)
 }
 
@@ -61,17 +78,27 @@ type mfaRequest struct {
 	Code         string `json:"code"`
 }
 
+// Rules 声明 MFA 二次验证请求的必填与长度约束。
+func (req *mfaRequest) Rules() validation.Rules {
+	return validation.For(req,
+		rule.Field(&req.MFAChallenge, rule.Required.Message("请输入验证码"), rule.Max(128).Message("请输入验证码")),
+		rule.Field(&req.Code, rule.Required.Message("请输入验证码"), rule.Max(16).Message("请输入验证码")),
+	)
+}
+
 func (s *Service) handleVerifyMFA(r *web.Request) *web.Response {
 	ip := s.clientIP(r)
-	if err := s.sessionRepo.CheckRate(r.Context(), ip); err != nil {
+	if err := s.sessionRepo.CheckRate(r, ip); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	req, ok := httpx.DecodeJSON[mfaRequest](r, 0)
-	if !ok || !fitsRunes(req.MFAChallenge, 128) || !fitsRunes(req.Code, 16) {
-		return httpx.Invalid(r, "请输入验证码")
+	req, err := httpx.ValidateStrict[mfaRequest](r, r.Limits().Body, false)
+	if err != nil {
+		s.sessionRepo.HitRate(r, ip)
+		return web.Fail(err)
 	}
 	ch, err := s.sessionRepo.ResolveMFA(r.Context(), req.MFAChallenge)
 	if err != nil {
+		s.sessionRepo.HitRate(r, ip)
 		return respondAuthFailure(r, err)
 	}
 	verifiedIdent, err := identity.CompleteAdminMFA(
@@ -79,12 +106,14 @@ func (s *Service) handleVerifyMFA(r *web.Request) *web.Response {
 		func(ctx context.Context) error { return s.sessionRepo.ConsumeMFA(ctx, ch) },
 	)
 	if err != nil {
+		s.sessionRepo.HitRate(r, ip)
 		return respondAuthFailure(r, err)
 	}
 	reply, err := s.completeLogin(r.Context(), verifiedIdent)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
+	s.sessionRepo.ClearRate(r, ip)
 	return httpx.OK(r, reply)
 }
 
@@ -92,21 +121,31 @@ type refreshRequest struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
+// Rules 声明刷新令牌必填与长度约束。
+func (req *refreshRequest) Rules() validation.Rules {
+	return validation.For(req,
+		rule.Field(&req.RefreshToken, rule.Required.Message("invalid refresh token"), rule.Max(256).Message("invalid refresh token")),
+	)
+}
+
 func (s *Service) handleRefresh(r *web.Request) *web.Response {
 	ip := s.clientIP(r)
-	if err := s.sessionRepo.CheckRate(r.Context(), ip); err != nil {
+	if err := s.sessionRepo.CheckRate(r, ip); err != nil {
 		return respondAuthFailure(r, err)
 	}
-	req, ok := httpx.DecodeJSON[refreshRequest](r, 0)
-	if !ok || !fitsRunes(req.RefreshToken, 256) {
-		return httpx.Invalid(r, "invalid refresh token")
+	req, err := httpx.ValidateStrict[refreshRequest](r, r.Limits().Body, false)
+	if err != nil {
+		s.sessionRepo.HitRate(r, ip)
+		return web.Fail(err)
 	}
 	rotated, err := s.sessionRepo.Rotate(r.Context(), req.RefreshToken)
 	if err != nil {
+		s.sessionRepo.HitRate(r, ip)
 		return respondAuthFailure(r, err)
 	}
 	profile, err := s.profileFor(r.Context(), rotated.Record)
 	if err != nil {
+		s.sessionRepo.HitRate(r, ip)
 		s.sessionRepo.Revoke(r.Context(), rotated.Refresh)
 		return respondAuthFailure(r, err)
 	}
@@ -114,11 +153,12 @@ func (s *Service) handleRefresh(r *web.Request) *web.Response {
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
+	s.sessionRepo.ClearRate(r, ip)
 	return httpx.OK(r, reply)
 }
 
 func (s *Service) handleMe(r *web.Request) *web.Response {
-	profile, _, err := s.authenticate(r)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
@@ -126,7 +166,7 @@ func (s *Service) handleMe(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleLogout(r *web.Request) *web.Response {
-	_, sid, err := s.authenticate(r)
+	_, sid, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
@@ -141,18 +181,28 @@ type changePasswordRequest struct {
 	NewPassword string `json:"new_password"`
 }
 
+// Rules 声明修改密码的基础非空与不同密码校验（字节长度由处理函数按 bcrypt 上限检查）。
+func (req *changePasswordRequest) Rules() validation.Rules {
+	return validation.For(req,
+		rule.Field(&req.OldPassword, rule.Required.Message("新密码须与旧密码不同且长度为 12–72 字节")),
+		rule.Field(&req.NewPassword, rule.Required.Message("新密码须与旧密码不同且长度为 12–72 字节"), rule.Different(&req.OldPassword).Message("新密码须与旧密码不同且长度为 12–72 字节")),
+	)
+}
+
 func (s *Service) handleChangePassword(r *web.Request) *web.Response {
-	profile, _, err := s.authenticate(r)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	req, ok := httpx.DecodeJSON[changePasswordRequest](r, 0)
-	if !ok ||
-		!fitsRunes(req.OldPassword, 72) ||
+	req, err := httpx.ValidateStrict[changePasswordRequest](r, r.Limits().Body, false)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if !fitsRunes(req.OldPassword, 72) ||
 		utf8.RuneCountInString(req.NewPassword) < 12 ||
 		len(req.NewPassword) < 12 || len(req.NewPassword) > 72 ||
 		req.OldPassword == req.NewPassword {
-		return httpx.Invalid(r, "新密码须与旧密码不同且长度为 12–72 字节")
+		return failInvalid("新密码须与旧密码不同且长度为 12–72 字节")
 	}
 	ip := s.clientIP(r)
 	err = identity.ChangeAdminPassword(r.Context(), s.db, s.passwords, profile, req.OldPassword, req.NewPassword, ip)
@@ -163,7 +213,7 @@ func (s *Service) handleChangePassword(r *web.Request) *web.Response {
 		})
 	}
 	if detail := changePasswordFailureDetail(err); detail != nil {
-		return httpx.Error(r, detail.status, detail.code, detail.message)
+		return failAPI(detail.status, uint16(detail.code), detail.message)
 	}
 	return respondAuthFailure(r, err)
 }

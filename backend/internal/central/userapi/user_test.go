@@ -1,19 +1,28 @@
 package userapi
 
 import (
+	"bufio"
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 
+	goredis "github.com/redis/go-redis/v9"
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/routing"
 	_ "modernc.org/sqlite"
 
 	"wattharbor/internal/domain/identity/token"
+	"wattharbor/internal/integration/paychannel"
 	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/serviceclient"
 )
@@ -86,7 +95,8 @@ func TestUserScanResolvePortAndRoutes(t *testing.T) {
 		"LOG_CHANNEL": "stderr",
 	})
 	app, err := laravel.New(laravel.Options{
-		Env: env,
+		Env:    env,
+		Errors: httpx.LaravelErrorHandler(),
 		Routes: laravel.Routes{
 			Bare: func(route *routing.Router, _ *config.Config) {
 				RegisterRoutes(route, svc)
@@ -150,5 +160,248 @@ func TestUserScanResolvePortAndRoutes(t *testing.T) {
 	app.ServeHTTP(loginRec, loginReq)
 	if loginRec.Code != http.StatusBadRequest {
 		t.Fatalf("空登录 code 期望 400，实际 %d", loginRec.Code)
+	}
+}
+
+// startStubRedis 启动仅处理 EXISTS/PING/QUIT 的最小 RESP2 服务，供离线验证 UserAuthMiddleware。
+func startStubRedis(t *testing.T, sessionExists *atomic.Bool) *goredis.Client {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("启动 RESP2 stub 失败: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				rd := bufio.NewReader(c)
+				for {
+					args, err := readRESPArray(rd)
+					if err != nil || len(args) == 0 {
+						return
+					}
+					switch strings.ToUpper(args[0]) {
+					case "HELLO":
+						_, _ = io.WriteString(c, "-ERR unknown command 'HELLO'\r\n")
+					case "PING":
+						_, _ = io.WriteString(c, "+PONG\r\n")
+					case "EXISTS":
+						if sessionExists.Load() {
+							_, _ = io.WriteString(c, ":1\r\n")
+						} else {
+							_, _ = io.WriteString(c, ":0\r\n")
+						}
+					case "QUIT":
+						_, _ = io.WriteString(c, "+OK\r\n")
+						return
+					default:
+						_, _ = io.WriteString(c, "+OK\r\n")
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	cli := goredis.NewClient(&goredis.Options{
+		Addr:            ln.Addr().String(),
+		Protocol:        2,
+		DisableIdentity: true,
+	})
+	t.Cleanup(func() { _ = cli.Close() })
+	return cli
+}
+
+func readRESPArray(rd *bufio.Reader) ([]string, error) {
+	line, err := rd.ReadString('\n')
+	if err != nil {
+		return nil, err
+	}
+	line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+	if !strings.HasPrefix(line, "*") {
+		return nil, fmt.Errorf("unexpected RESP prefix: %q", line)
+	}
+	n, err := strconv.Atoi(line[1:])
+	if err != nil || n < 0 {
+		return nil, fmt.Errorf("invalid RESP array len: %q", line)
+	}
+	args := make([]string, 0, n)
+	for range n {
+		hdr, err := rd.ReadString('\n')
+		if err != nil {
+			return nil, err
+		}
+		hdr = strings.TrimSuffix(strings.TrimSuffix(hdr, "\n"), "\r")
+		if !strings.HasPrefix(hdr, "$") {
+			return nil, fmt.Errorf("unexpected bulk header: %q", hdr)
+		}
+		size, err := strconv.Atoi(hdr[1:])
+		if err != nil || size < 0 {
+			return nil, fmt.Errorf("invalid bulk size: %q", hdr)
+		}
+		buf := make([]byte, size+2)
+		if _, err := io.ReadFull(rd, buf); err != nil {
+			return nil, err
+		}
+		args = append(args, string(buf[:size]))
+	}
+	return args, nil
+}
+
+func TestUserAPIAuthMiddlewareLimitsAndContracts(t *testing.T) {
+	sqlDB, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("打开 SQLite 失败: %v", err)
+	}
+	defer func() { _ = sqlDB.Close() }()
+	if _, err := sqlDB.Exec(`CREATE TABLE user (id INTEGER PRIMARY KEY, status TEXT NOT NULL, deleted_at TEXT NULL)`); err != nil {
+		t.Fatalf("建表失败: %v", err)
+	}
+	if _, err := sqlDB.Exec(`INSERT INTO user (id, status) VALUES (1001, 'active'), (1002, 'frozen')`); err != nil {
+		t.Fatalf("插数失败: %v", err)
+	}
+
+	var sessionExists atomic.Bool
+	sessionExists.Store(true)
+	redisCli := startStubRedis(t, &sessionExists)
+
+	jwtSvc, err := token.New("0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatalf("JWT 初始化失败: %v", err)
+	}
+	wxProvider := paychannel.NewWechatProviderForTest(nil)
+	svc, err := NewService(Dependencies{
+		DB:              sqlDB,
+		Cache:           redisCli,
+		JWT:             jwtSvc,
+		PaymentProvider: wxProvider,
+	})
+	if err != nil {
+		t.Fatalf("NewService 失败: %v", err)
+	}
+
+	env := config.NewEnv(map[string]string{
+		"APP_ENV":     "testing",
+		"APP_KEY":     "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+		"LOG_CHANNEL": "stderr",
+	})
+	app, err := laravel.New(laravel.Options{
+		Env:    env,
+		Errors: httpx.LaravelErrorHandler(),
+		Routes: laravel.Routes{
+			Bare: func(route *routing.Router, _ *config.Config) {
+				RegisterRoutes(route, svc)
+			},
+		},
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			m.Global.Append(
+				httpx.LaravelRequestIDMiddleware{},
+				httpx.LaravelMethodNotAllowedMiddleware{},
+			)
+		},
+	})
+	if err != nil {
+		t.Fatalf("创建 Laravel App 失败: %v", err)
+	}
+	defer func() { _ = app.Close() }()
+
+	activeToken, err := jwtSvc.SignUser(1001, "oid-1001", "sid-1001")
+	if err != nil {
+		t.Fatalf("签发活跃用户 JWT 失败: %v", err)
+	}
+	frozenToken, err := jwtSvc.SignUser(1002, "oid-1002", "sid-1002")
+	if err != nil {
+		t.Fatalf("签发冻结用户 JWT 失败: %v", err)
+	}
+
+	decodeEnv := func(rec *httptest.ResponseRecorder) httpx.Envelope {
+		t.Helper()
+		var out httpx.Envelope
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("解码 Envelope 失败: %v body=%s", err, rec.Body.String())
+		}
+		return out
+	}
+
+	// 1. 英文 vs 中文认证错误消息契约（无效令牌、会话过期、账号冻结）。
+	for _, tc := range []struct {
+		name       string
+		method     string
+		path       string
+		token      string
+		exists     bool
+		wantStatus int
+		wantCode   uint16
+		wantMsg    string
+	}{
+		{"profile invalid token", http.MethodGet, "/api/v1/user/profile", "", true, http.StatusUnauthorized, 1001, "access token invalid"},
+		{"charge stop invalid token", http.MethodPost, "/api/v1/user/charge/stop", "", true, http.StatusUnauthorized, 1001, "access token invalid"},
+		{"profile expired session", http.MethodGet, "/api/v1/user/profile", activeToken, false, http.StatusUnauthorized, 1001, "session expired"},
+		{"charge stop frozen", http.MethodPost, "/api/v1/user/charge/stop", frozenToken, true, http.StatusForbidden, 1003, "account frozen"},
+		{"wallet balance invalid token", http.MethodGet, "/api/v1/user/wallet/balance", "", true, http.StatusUnauthorized, 1001, "登录已失效，请重新登录"},
+		{"wallet balance expired", http.MethodGet, "/api/v1/user/wallet/balance", activeToken, false, http.StatusUnauthorized, 1001, "登录已失效，请重新登录"},
+		{"nickname frozen", http.MethodPost, "/api/v1/user/profile/nickname", frozenToken, true, http.StatusForbidden, 1003, "账号已冻结"},
+	} {
+		sessionExists.Store(tc.exists)
+		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(`{}`))
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, req)
+		if rec.Code != tc.wantStatus {
+			t.Fatalf("%s 期望 HTTP %d，实际 %d: %s", tc.name, tc.wantStatus, rec.Code, rec.Body.String())
+		}
+		envOut := decodeEnv(rec)
+		if envOut.Code != tc.wantCode || envOut.Message != tc.wantMsg {
+			t.Fatalf("%s 期望 code=%d msg=%q，实际 code=%d msg=%q", tc.name, tc.wantCode, tc.wantMsg, envOut.Code, envOut.Message)
+		}
+	}
+	sessionExists.Store(true)
+
+	// 2. wallet/recharge 与 wallet/refund 参数不合法返回 400/1005，且字段明细落在 Envelope.Data（而非 Envelope.Errors）。
+	for _, path := range []string{"/api/v1/user/wallet/recharge", "/api/v1/user/wallet/refund"} {
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{"request_id":"not-a-uuid","amount_cents":0}`))
+		req.Header.Set("Authorization", "Bearer "+activeToken)
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s 期望 400，实际 %d: %s", path, rec.Code, rec.Body.String())
+		}
+		envOut := decodeEnv(rec)
+		if envOut.Code != 1005 || len(envOut.Errors) != 0 {
+			t.Fatalf("%s 期望 code=1005 且 Errors 为空，实际 %+v", path, envOut)
+		}
+		items, ok := envOut.Data.([]any)
+		if !ok || len(items) != 2 {
+			t.Fatalf("%s 期望 Envelope.Data 包含 2 条字段错误，实际 %#v", path, envOut.Data)
+		}
+	}
+
+	// 3. 路由组默认 16 KiB 上限与路由级 4 KiB 覆盖上限生效。
+	oversizeNick := fmt.Sprintf(`{"nickname":%q}`, strings.Repeat("a", 5<<10))
+	nickReq := httptest.NewRequest(http.MethodPost, "/api/v1/user/profile/nickname", bytes.NewBufferString(oversizeNick))
+	nickReq.Header.Set("Authorization", "Bearer "+activeToken)
+	nickRec := httptest.NewRecorder()
+	app.ServeHTTP(nickRec, nickReq)
+	if nickRec.Code != http.StatusBadRequest {
+		t.Fatalf("超过 4 KiB 的昵称请求期望 400，实际 %d: %s", nickRec.Code, nickRec.Body.String())
+	}
+
+	// 4. 微信支付回调验签失败返回 400/3001。
+	cbReq := httptest.NewRequest(http.MethodPost, "/api/v1/public/payments/wechat/callback", bytes.NewBufferString(`{"bad":true}`))
+	cbRec := httptest.NewRecorder()
+	app.ServeHTTP(cbRec, cbReq)
+	if cbRec.Code != http.StatusBadRequest {
+		t.Fatalf("非法微信回调期望 400，实际 %d: %s", cbRec.Code, cbRec.Body.String())
+	}
+	cbEnv := decodeEnv(cbRec)
+	if cbEnv.Code != 3001 {
+		t.Fatalf("非法微信回调期望 code=3001，实际 %d", cbEnv.Code)
 	}
 }

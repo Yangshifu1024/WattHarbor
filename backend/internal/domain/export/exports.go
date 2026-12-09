@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
@@ -99,34 +101,90 @@ func scanTask(s interface{ Scan(...any) error }) (Task, error) {
 	return t, nil
 }
 
-// ListTasks 分页查询导出任务列表，可选按 status 过滤。
-func ListTasks(ctx context.Context, db *sql.DB, page paging.Page, status string) ([]Task, int64, error) {
-	where := ""
-	var args []any
-	if status != "" {
-		where = " WHERE status = ?"
-		args = append(args, status)
-	}
-	var total int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM export_task"+where, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	qArgs := append(append([]any{}, args...), page.Size, page.Offset())
-	rows, err := db.QueryContext(ctx, taskCols+where+" ORDER BY id DESC LIMIT ? OFFSET ?", qArgs...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = rows.Close() }()
+type exportTaskEntity struct {
+	ID          uint64     `db:"id"`
+	TaskNo      string     `db:"task_no"`
+	Resource    string     `db:"resource"`
+	FileFormat  string     `db:"file_format"`
+	Status      string     `db:"status"`
+	RequestedBy uint64     `db:"requested_by"`
+	FilterJSON  *string    `db:"filter_json"`
+	RowCount    uint32     `db:"row_count"`
+	FilePath    *string    `db:"file_path"`
+	ErrorMsg    *string    `db:"error_msg"`
+	ExpiresAt   *time.Time `db:"expires_at"`
+	CreatedAt   time.Time  `db:"created_at"`
+	CompletedAt *time.Time `db:"completed_at"`
+}
 
-	items := make([]Task, 0)
-	for rows.Next() {
-		t, err := scanTask(rows)
+func (exportTaskEntity) TableName() string { return "export_task" }
+
+func (e exportTaskEntity) toTask() Task {
+	t := Task{
+		ID:          e.ID,
+		TaskNo:      e.TaskNo,
+		Resource:    e.Resource,
+		FileFormat:  e.FileFormat,
+		Status:      e.Status,
+		RequestedBy: e.RequestedBy,
+		FilterJSON:  e.FilterJSON,
+		RowCount:    e.RowCount,
+		FilePath:    e.FilePath,
+		ErrorMsg:    e.ErrorMsg,
+		CreatedAt:   e.CreatedAt.UTC(),
+	}
+	if e.ExpiresAt != nil {
+		v := e.ExpiresAt.UTC()
+		t.ExpiresAt = &v
+	}
+	if e.CompletedAt != nil {
+		v := e.CompletedAt.UTC()
+		t.CompletedAt = &v
+	}
+	return t
+}
+
+func taskQuery() *db.Query {
+	return db.Table("export_task").
+		Select("id", "task_no", "resource", "requested_by", "row_count", "file_path", "error_msg", "expires_at", "created_at", "completed_at").
+		SelectRaw("CAST(file_format AS CHAR) AS file_format").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		SelectRaw("CAST(filter_json AS CHAR) AS filter_json")
+}
+
+// ListTasks 分页查询导出任务列表，可选按 status 过滤。
+func ListTasks(ctx context.Context, sqlDB *sql.DB, page paging.Page, status string) ([]Task, int64, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
 		if err != nil {
 			return nil, 0, err
 		}
-		items = append(items, t)
 	}
-	return items, total, rows.Err()
+	base := db.Table("export_task")
+	if status != "" {
+		base = base.WhereEq("status", status)
+	}
+	total, err := base.Count(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	q := taskQuery()
+	if status != "" {
+		q = q.WhereEq("status", status)
+	}
+	rows, err := q.OrderByDesc("id").
+		Limit(int(page.Size)).
+		Offset(int(page.Offset())).
+		Get[exportTaskEntity](ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	items := make([]Task, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, r.toTask())
+	}
+	return items, int64(total), nil
 }
 
 // GetTaskByID 按主键读取导出任务详情；lock=true 时必须在写事务内调用并加 FOR UPDATE。
@@ -141,6 +199,20 @@ func GetTaskByID(ctx context.Context, q interface {
 	if err != nil {
 		return nil, err
 	}
+	return &t, nil
+}
+
+// GetTaskByIDCtx 在当前上下文中按主键读取导出任务详情；lock=true 时在写事务内加 FOR UPDATE。
+func GetTaskByIDCtx(ctx context.Context, id uint64, lock bool) (*Task, error) {
+	q := taskQuery().WhereEq("id", id)
+	if lock {
+		q = q.LockForUpdate()
+	}
+	row, err := q.First[exportTaskEntity](ctx)
+	if err != nil {
+		return nil, err
+	}
+	t := row.toTask()
 	return &t, nil
 }
 
@@ -159,27 +231,28 @@ func GetTaskByNumber(ctx context.Context, q interface {
 	return &t, nil
 }
 
-// LoadMasks 读取角色对应数据表的受控脱敏字段清单。
-func LoadMasks(ctx context.Context, tx *sql.Tx, roleID uint64, tableName string) ([]string, error) {
-	rows, err := tx.QueryContext(
-		ctx,
-		"SELECT field FROM admin_field_mask WHERE role_id = ? AND resource = ? FOR SHARE",
-		roleID, tableName,
-	)
+// GetTaskByNumberCtx 在当前上下文中按唯一任务编号读取导出任务；lock=true 时加 FOR UPDATE。
+func GetTaskByNumberCtx(ctx context.Context, number string, lock bool) (*Task, error) {
+	q := taskQuery().WhereEq("task_no", number)
+	if lock {
+		q = q.LockForUpdate()
+	}
+	row, err := q.First[exportTaskEntity](ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
+	t := row.toTask()
+	return &t, nil
+}
 
-	out := make([]string, 0)
-	for rows.Next() {
-		var f string
-		if err := rows.Scan(&f); err != nil {
-			return nil, err
-		}
-		out = append(out, f)
-	}
-	return out, rows.Err()
+// LoadMasksCtx 在当前上下文事务内读取角色对应数据表的受控脱敏字段清单（FOR SHARE）。
+func LoadMasksCtx(ctx context.Context, roleID uint64, tableName string) ([]string, error) {
+	return db.Table("admin_field_mask").
+		Select("field").
+		WhereEq("role_id", roleID).
+		WhereEq("resource", tableName).
+		SharedLock().
+		Get[string](ctx)
 }
 
 // CreateRequest 描述发起导出任务请求参数。
@@ -193,14 +266,21 @@ type CreateRequest struct {
 // CreateAndRun 同步认领导出任务并在持锁情况下生成 CSV/XLSX 与范围证明文件，最终返回任务摘要。
 func CreateAndRun(
 	ctx context.Context,
-	db *sql.DB,
+	sqlDB *sql.DB,
 	dir *Directory,
 	profile *identity.AdminProfile,
 	clientIP, reqID, taskNo string,
 	in CreateRequest,
 	res *Resource,
 ) (map[string]any, error) {
-	row, err := claimExportTask(ctx, db, profile, clientIP, reqID, taskNo, in, res)
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, err
+		}
+	}
+	row, err := claimExportTask(ctx, profile, clientIP, reqID, taskNo, in, res)
 	if err != nil {
 		return nil, err
 	}
@@ -212,16 +292,16 @@ func CreateAndRun(
 	}
 	owned := false
 	hasFiles := false
-	genErr := generateExportFile(ctx, db, dir, profile, taskNo, res, &owned, &hasFiles)
+	genErr := generateExportFile(ctx, dir, profile, taskNo, res, &owned, &hasFiles)
 	if genErr != nil {
 		if !owned {
 			return nil, genErr
 		}
 		slog.Warn("导出任务未完成", "task_no", taskNo, "error", genErr)
 		reason := reasonForError(genErr)
-		recCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		recCtx, cancel := context.WithTimeout(db.Outside(ctx), 5*time.Second)
 		defer cancel()
-		failed, recErr := recoverExportTask(recCtx, db, dir, profile.ID, taskNo, reason, hasFiles)
+		failed, recErr := recoverExportTask(recCtx, dir, profile.ID, taskNo, reason, hasFiles)
 		if recErr != nil {
 			return nil, recErr
 		}
@@ -233,331 +313,320 @@ func CreateAndRun(
 			}, nil
 		}
 	}
-	updated, err := GetTaskByNumber(ctx, db, taskNo, false)
+	updated, err := GetTaskByNumberCtx(ctx, taskNo, false)
 	if err != nil {
 		return nil, err
 	}
 	return taskSummary(updated), nil
 }
 
-func beginRepeatableRead(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
-	return db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
-}
-
 func claimExportTask(
 	ctx context.Context,
-	db *sql.DB,
 	profile *identity.AdminProfile,
 	clientIP, reqID, taskNo string,
 	in CreateRequest,
 	res *Resource,
 ) (*Task, error) {
-	tx, err := beginRepeatableRead(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	current, err := identity.LockManagementProfile(ctx, tx, profile, rbac.PermExportCreate)
-	if err != nil {
-		return nil, err
-	}
-	if !current.Permits(string(res.Permission)) {
-		return nil, &ForbiddenError{Message: "没有导出该资源的权限"}
-	}
-	ds, err := scope.Lock(ctx, tx, current.ID)
-	if err != nil {
-		return nil, err
-	}
-	if res.Name == "bills" && !ds.Unrestricted {
-		return nil, &ForbiddenError{Message: "该财务资源只允许全局数据范围导出"}
-	}
-	if ctx.Err() != nil {
-		return nil, &FailureError{Message: "导出请求已取消"}
-	}
-
-	var filterArg any
-	if in.Filter != nil {
-		raw, err := json.Marshal(in.Filter)
+	return db.TransactionValue(ctx, func(ctx context.Context) (*Task, error) {
+		current, err := identity.LockManagementProfileCtx(ctx, profile, rbac.PermExportCreate)
 		if err != nil {
 			return nil, err
 		}
-		filterArg = string(raw)
-	}
-	expiresAt := dbtime.FormatMySQLParam(time.Now().UTC().Add(24 * time.Hour))
-	resIns, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO export_task (task_no, resource, file_format, status, requested_by, filter_json, expires_at)
-		 VALUES (?, ?, ?, 'pending', ?, ?, ?) ON DUPLICATE KEY UPDATE task_no = task_no`,
-		taskNo, res.Name, in.Format, current.ID, filterArg, expiresAt,
-	)
-	if err != nil {
-		return nil, err
-	}
-	inserted, _ := resIns.RowsAffected()
+		if !current.Permits(string(res.Permission)) {
+			return nil, &ForbiddenError{Message: "没有导出该资源的权限"}
+		}
+		ds, err := scope.LockCtx(ctx, current.ID)
+		if err != nil {
+			return nil, err
+		}
+		if res.Name == "bills" && !ds.Unrestricted {
+			return nil, &ForbiddenError{Message: "该财务资源只允许全局数据范围导出"}
+		}
+		if ctx.Err() != nil {
+			return nil, &FailureError{Message: "导出请求已取消"}
+		}
 
-	row, err := GetTaskByNumber(ctx, tx, taskNo, true)
-	if err != nil {
-		return nil, err
-	}
-	var savedFilter map[string]any
-	if row.FilterJSON != nil && strings.TrimSpace(*row.FilterJSON) != "" && strings.TrimSpace(*row.FilterJSON) != "null" {
-		if err := json.Unmarshal([]byte(*row.FilterJSON), &savedFilter); err != nil {
+		var filterArg any
+		if in.Filter != nil {
+			raw, err := json.Marshal(in.Filter)
+			if err != nil {
+				return nil, err
+			}
+			filterArg = string(raw)
+		}
+		expiresAt := dbtime.FormatMySQLParam(time.Now().UTC().Add(24 * time.Hour))
+		inserted, err := db.Table("export_task").InsertOrIgnore(ctx, db.Values{
+			"task_no":      taskNo,
+			"resource":     res.Name,
+			"file_format":  in.Format,
+			"status":       "pending",
+			"requested_by": current.ID,
+			"filter_json":  filterArg,
+			"expires_at":   expiresAt,
+		})
+		if err != nil {
 			return nil, err
 		}
-	}
-	if row.RequestedBy != current.ID || row.Resource != in.Resource || row.FileFormat != in.Format || !equalFilters(savedFilter, in.Filter) {
-		return nil, ErrConflict
-	}
-	if inserted == 1 {
-		if err := audit.Append(ctx, tx, audit.Actor{
-			ID:       current.ID,
-			Username: current.Username,
-			ClientIP: clientIP,
-		}, audit.Change{
-			Module:    "export_task",
-			Action:    "create",
-			TargetID:  0,
-			RequestID: reqID,
-			Before:    nil,
-			After: map[string]any{
-				"resource": res.Name,
-				"task_no":  taskNo,
-			},
-		}); err != nil {
+
+		row, err := GetTaskByNumberCtx(ctx, taskNo, true)
+		if err != nil {
 			return nil, err
 		}
-	}
-	if ctx.Err() != nil {
-		return nil, &FailureError{Message: "导出请求已取消"}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return row, nil
+		var savedFilter map[string]any
+		if row.FilterJSON != nil && strings.TrimSpace(*row.FilterJSON) != "" && strings.TrimSpace(*row.FilterJSON) != "null" {
+			if err := json.Unmarshal([]byte(*row.FilterJSON), &savedFilter); err != nil {
+				return nil, err
+			}
+		}
+		if row.RequestedBy != current.ID || row.Resource != in.Resource || row.FileFormat != in.Format || !equalFilters(savedFilter, in.Filter) {
+			return nil, ErrConflict
+		}
+		if inserted == 1 {
+			if err := audit.AppendCtx(ctx, audit.Actor{
+				ID:       current.ID,
+				Username: current.Username,
+				ClientIP: clientIP,
+			}, audit.Change{
+				Module:    "export_task",
+				Action:    "create",
+				TargetID:  0,
+				RequestID: reqID,
+				Before:    nil,
+				After: map[string]any{
+					"resource": res.Name,
+					"task_no":  taskNo,
+				},
+			}); err != nil {
+				return nil, err
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, &FailureError{Message: "导出请求已取消"}
+		}
+		return row, nil
+	})
 }
 
 func generateExportFile(
 	ctx context.Context,
-	db *sql.DB,
 	dir *Directory,
 	profile *identity.AdminProfile,
 	taskNo string,
 	res *Resource,
 	owned, hasFiles *bool,
 ) error {
-	tx, err := beginRepeatableRead(ctx, db)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	current, err := identity.LockManagementProfile(ctx, tx, profile, rbac.PermExportCreate)
-	if err != nil {
-		return err
-	}
-	row, err := GetTaskByNumber(ctx, tx, taskNo, true)
-	if err != nil {
-		return err
-	}
-	if row.RequestedBy != current.ID {
-		return &ForbiddenError{Message: "只能生成自己创建的导出文件"}
-	}
-	*owned = true
-	if row.Status == "completed" || row.Status == "failed" || row.Status == "expired" {
-		return nil
-	}
-	if (row.Status != "pending" && row.Status != "running") || row.Resource != res.Name {
-		return ErrConflict
-	}
-	if isTaskExpired(row) {
-		return ErrExpired
-	}
-	if !current.Permits(string(res.Permission)) {
-		return &ForbiddenError{Message: "没有导出该资源的权限"}
-	}
-	ds, err := scope.Lock(ctx, tx, current.ID)
-	if err != nil {
-		return err
-	}
-	if res.Name == "bills" && !ds.Unrestricted {
-		return &ForbiddenError{Message: "该财务资源只允许全局数据范围导出"}
-	}
-	masks, err := LoadMasks(ctx, tx, current.RoleID, res.Table)
-	if err != nil {
-		return err
-	}
-
-	var filter map[string]any
-	if row.FilterJSON != nil && strings.TrimSpace(*row.FilterJSON) != "" && strings.TrimSpace(*row.FilterJSON) != "null" {
-		if err := json.Unmarshal([]byte(*row.FilterJSON), &filter); err != nil {
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		current, err := identity.LockManagementProfileCtx(ctx, profile, rbac.PermExportCreate)
+		if err != nil {
 			return err
 		}
-	}
-	var periodPtr *[2]time.Time
-	if res.Name == "bills" {
-		from, toEx, ok := ParseBillPeriod(filter)
-		if !ok {
+		row, err := GetTaskByNumberCtx(ctx, taskNo, true)
+		if err != nil {
+			return err
+		}
+		if row.RequestedBy != current.ID {
+			return &ForbiddenError{Message: "只能生成自己创建的导出文件"}
+		}
+		*owned = true
+		if row.Status == "completed" || row.Status == "failed" || row.Status == "expired" {
+			return nil
+		}
+		if (row.Status != "pending" && row.Status != "running") || row.Resource != res.Name {
 			return ErrConflict
 		}
-		pair := [2]time.Time{from, toEx}
-		periodPtr = &pair
-	}
-	if ctx.Err() != nil {
-		return &FailureError{Message: "导出请求已取消"}
-	}
+		if isTaskExpired(row) {
+			return ErrExpired
+		}
+		if !current.Permits(string(res.Permission)) {
+			return &ForbiddenError{Message: "没有导出该资源的权限"}
+		}
+		ds, err := scope.LockCtx(ctx, current.ID)
+		if err != nil {
+			return err
+		}
+		if res.Name == "bills" && !ds.Unrestricted {
+			return &ForbiddenError{Message: "该财务资源只允许全局数据范围导出"}
+		}
+		masks, err := LoadMasksCtx(ctx, current.RoleID, res.Table)
+		if err != nil {
+			return err
+		}
 
-	records, err := QueryRecords(ctx, tx, res, ds, periodPtr, masks)
-	if err != nil {
-		return err
-	}
-	if len(records) > MaxRows {
-		return &FailureError{Message: "导出超过 50000 行，请缩小范围"}
-	}
-	doc, err := NewDocument(row, res, ds, masks, records)
-	if err != nil {
-		return err
-	}
-	filePath, wErr := doc.Write(ctx, dir)
-	if _, stErr := osStatIsDir(dir.Path()); stErr {
-		*hasFiles = true
-	}
-	if wErr != nil {
-		return wErr
-	}
-	if ctx.Err() != nil {
-		return &FailureError{Message: "导出请求已取消"}
-	}
-	if isTaskExpired(row) {
-		return ErrExpired
-	}
+		var filter map[string]any
+		if row.FilterJSON != nil && strings.TrimSpace(*row.FilterJSON) != "" && strings.TrimSpace(*row.FilterJSON) != "null" {
+			if err := json.Unmarshal([]byte(*row.FilterJSON), &filter); err != nil {
+				return err
+			}
+		}
+		var periodPtr *[2]time.Time
+		if res.Name == "bills" {
+			from, toEx, ok := ParseBillPeriod(filter)
+			if !ok {
+				return ErrConflict
+			}
+			pair := [2]time.Time{from, toEx}
+			periodPtr = &pair
+		}
+		if ctx.Err() != nil {
+			return &FailureError{Message: "导出请求已取消"}
+		}
 
-	upd, err := tx.ExecContext(
-		ctx,
-		`UPDATE export_task SET status = 'completed', row_count = ?, file_path = ?,
-		 completed_at = UTC_TIMESTAMP(3), error_msg = NULL
-		 WHERE id = ? AND status IN ('pending', 'running')`,
-		uint32(len(records)), filePath, row.ID,
-	)
-	if err != nil {
-		return err
-	}
-	if aff, _ := upd.RowsAffected(); aff != 1 {
-		return ErrConflict
-	}
-	return tx.Commit()
+		records, err := QueryRecordsCtx(ctx, res, ds, periodPtr, masks)
+		if err != nil {
+			return err
+		}
+		if len(records) > MaxRows {
+			return &FailureError{Message: "导出超过 50000 行，请缩小范围"}
+		}
+		doc, err := NewDocument(row, res, ds, masks, records)
+		if err != nil {
+			return err
+		}
+		filePath, wErr := doc.Write(ctx, dir)
+		if _, stErr := osStatIsDir(dir.Path()); stErr {
+			*hasFiles = true
+		}
+		if wErr != nil {
+			return wErr
+		}
+		if ctx.Err() != nil {
+			return &FailureError{Message: "导出请求已取消"}
+		}
+		if isTaskExpired(row) {
+			return ErrExpired
+		}
+
+		aff, err := db.Table("export_task").
+			WhereEq("id", row.ID).
+			WhereIn("status", []string{"pending", "running"}).
+			Update(ctx, db.Values{
+				"status":       "completed",
+				"row_count":    uint32(len(records)),
+				"file_path":    filePath,
+				"completed_at": db.Raw("UTC_TIMESTAMP(3)"),
+				"error_msg":    nil,
+			})
+		if err != nil {
+			return err
+		}
+		if aff != 1 {
+			return ErrConflict
+		}
+		return nil
+	})
 }
 
-func recoverExportTask(ctx context.Context, db *sql.DB, dir *Directory, actorID uint64, taskNo, reason string, hasFiles bool) (bool, error) {
-	tx, err := beginRepeatableRead(ctx, db)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	row, err := GetTaskByNumber(ctx, tx, taskNo, true)
-	if err != nil {
-		return false, err
-	}
-	if row.RequestedBy != actorID {
-		return false, &ForbiddenError{Message: "只能生成自己创建的导出文件"}
-	}
-	if row.Status != "pending" && row.Status != "running" {
-		return false, nil
-	}
-	if rErr := RemoveArtifacts(dir, row); rErr != nil && hasFiles {
-		return false, rErr
-	}
-	upd, err := tx.ExecContext(
-		ctx,
-		"UPDATE export_task SET status = 'failed', error_msg = ? WHERE id = ? AND status IN ('pending', 'running')",
-		reason, row.ID,
-	)
-	if err != nil {
-		return false, err
-	}
-	if aff, _ := upd.RowsAffected(); aff != 1 {
-		return false, ErrConflict
-	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	return true, nil
+func recoverExportTask(ctx context.Context, dir *Directory, actorID uint64, taskNo, reason string, hasFiles bool) (bool, error) {
+	return db.TransactionValue(ctx, func(ctx context.Context) (bool, error) {
+		row, err := GetTaskByNumberCtx(ctx, taskNo, true)
+		if err != nil {
+			return false, err
+		}
+		if row.RequestedBy != actorID {
+			return false, &ForbiddenError{Message: "只能生成自己创建的导出文件"}
+		}
+		if row.Status != "pending" && row.Status != "running" {
+			return false, nil
+		}
+		if rErr := RemoveArtifacts(dir, row); rErr != nil && hasFiles {
+			return false, rErr
+		}
+		aff, err := db.Table("export_task").
+			WhereEq("id", row.ID).
+			WhereIn("status", []string{"pending", "running"}).
+			Update(ctx, db.Values{
+				"status":    "failed",
+				"error_msg": reason,
+			})
+		if err != nil {
+			return false, err
+		}
+		if aff != 1 {
+			return false, ErrConflict
+		}
+		return true, nil
+	})
 }
 
 // OpenForDownload 持有导出行锁并验证下载者范围、脱敏规则、有效期及内容摘要，若已过期则在事务内触发到期清理。
-func OpenForDownload(ctx context.Context, db *sql.DB, dir *Directory, profile *identity.AdminProfile, id uint64) (*OpenedArtifact, error) {
-	tx, err := beginRepeatableRead(ctx, db)
+func OpenForDownload(ctx context.Context, sqlDB *sql.DB, dir *Directory, profile *identity.AdminProfile, id uint64) (*OpenedArtifact, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var expired bool
+	opened, err := db.TransactionValue(ctx, func(ctx context.Context) (*OpenedArtifact, error) {
+		current, err := identity.LockManagementProfileCtx(ctx, profile, rbac.PermExportCreate)
+		if err != nil {
+			return nil, err
+		}
+		row, err := GetTaskByIDCtx(ctx, id, true)
+		if err != nil {
+			return nil, err
+		}
+		if row.RequestedBy != current.ID && !current.Permits(string(rbac.PermAdminUserRead)) {
+			return nil, &ForbiddenError{Message: "只能下载自己创建的导出文件"}
+		}
+		res, ok := FindResource(row.Resource)
+		if !ok || !current.Permits(string(res.Permission)) {
+			return nil, &ForbiddenError{Message: "没有下载该导出的权限"}
+		}
+		ds, err := scope.LockCtx(ctx, current.ID)
+		if err != nil {
+			return nil, err
+		}
+		if res.Name == "bills" && !ds.Unrestricted {
+			return nil, &ForbiddenError{Message: "当前数据范围无权下载该财务导出"}
+		}
+		if row.Status == "expired" {
+			return nil, ErrExpired
+		}
+		if row.Status != "completed" || row.FilePath == nil {
+			return nil, &StateError{Message: "导出尚未完成"}
+		}
+		if isTaskExpired(row) {
+			if err := expireTaskCtx(ctx, dir, row); err != nil {
+				return nil, err
+			}
+			expired = true
+			return nil, nil
+		}
+		masks, err := LoadMasksCtx(ctx, current.RoleID, res.Table)
+		if err != nil {
+			return nil, err
+		}
+		opened, err := OpenVerified(ctx, dir, row, res, ds, masks)
+		if err != nil {
+			return nil, err
+		}
+		if isTaskExpired(row) {
+			_ = opened.File.Close()
+			if err := expireTaskCtx(ctx, dir, row); err != nil {
+				return nil, err
+			}
+			expired = true
+			return nil, nil
+		}
+		return opened, nil
+	})
 	if err != nil {
+		if opened != nil && opened.File != nil {
+			_ = opened.File.Close()
+		}
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	current, err := identity.LockManagementProfile(ctx, tx, profile, rbac.PermExportCreate)
-	if err != nil {
-		return nil, err
-	}
-	row, err := GetTaskByID(ctx, tx, id, true)
-	if err != nil {
-		return nil, err
-	}
-	if row.RequestedBy != current.ID && !current.Permits(string(rbac.PermAdminUserRead)) {
-		return nil, &ForbiddenError{Message: "只能下载自己创建的导出文件"}
-	}
-	res, ok := FindResource(row.Resource)
-	if !ok || !current.Permits(string(res.Permission)) {
-		return nil, &ForbiddenError{Message: "没有下载该导出的权限"}
-	}
-	ds, err := scope.Lock(ctx, tx, current.ID)
-	if err != nil {
-		return nil, err
-	}
-	if res.Name == "bills" && !ds.Unrestricted {
-		return nil, &ForbiddenError{Message: "当前数据范围无权下载该财务导出"}
-	}
-	if row.Status == "expired" {
+	if expired {
 		return nil, ErrExpired
-	}
-	if row.Status != "completed" || row.FilePath == nil {
-		return nil, &StateError{Message: "导出尚未完成"}
-	}
-	if isTaskExpired(row) {
-		if err := expireTask(ctx, tx, dir, row); err != nil {
-			return nil, err
-		}
-		if err := tx.Commit(); err != nil {
-			return nil, err
-		}
-		return nil, ErrExpired
-	}
-	masks, err := LoadMasks(ctx, tx, current.RoleID, res.Table)
-	if err != nil {
-		return nil, err
-	}
-	opened, err := OpenVerified(ctx, dir, row, res, ds, masks)
-	if err != nil {
-		return nil, err
-	}
-	if isTaskExpired(row) {
-		_ = opened.File.Close()
-		if err := expireTask(ctx, tx, dir, row); err != nil {
-			return nil, err
-		}
-		if err := tx.Commit(); err != nil {
-			return nil, err
-		}
-		return nil, ErrExpired
-	}
-	if err := tx.Commit(); err != nil {
-		_ = opened.File.Close()
-		return nil, err
 	}
 	return opened, nil
 }
 
 // RunCleanup 每小时清理已过期（expires_at <= now）的导出文件并将数据库状态标记为 expired。
-func RunCleanup(ctx context.Context, db *sql.DB, dir *Directory, scanners *diagnostics.Scanners) {
-	if db == nil || dir == nil {
+func RunCleanup(ctx context.Context, sqlDB *sql.DB, dir *Directory, scanners *diagnostics.Scanners) {
+	if (!mysql.HasDB(ctx) && sqlDB == nil) || dir == nil {
 		return
 	}
 	ticker := time.NewTicker(time.Hour)
@@ -569,7 +638,7 @@ func RunCleanup(ctx context.Context, db *sql.DB, dir *Directory, scanners *diagn
 			return
 		case <-ticker.C:
 			runFn := func() error {
-				return cleanupBatch(ctx, db, dir)
+				return cleanupBatch(ctx, sqlDB, dir)
 			}
 			var err error
 			if scanners != nil {
@@ -584,64 +653,52 @@ func RunCleanup(ctx context.Context, db *sql.DB, dir *Directory, scanners *diagn
 	}
 }
 
-func cleanupBatch(ctx context.Context, db *sql.DB, dir *Directory) error {
-	var ids []uint64
-	if err := func() error {
-		rows, err := db.QueryContext(
-			ctx,
-			`SELECT id FROM export_task WHERE status IN ('completed', 'failed') AND expires_at <= UTC_TIMESTAMP(3)
-			 ORDER BY id LIMIT 1000`,
-		)
+func cleanupBatch(ctx context.Context, sqlDB *sql.DB, dir *Directory) error {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
 		if err != nil {
 			return err
 		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var id uint64
-			if scanErr := rows.Scan(&id); scanErr != nil {
-				return scanErr
-			}
-			ids = append(ids, id)
-		}
-		return rows.Err()
-	}(); err != nil {
+	}
+	ids, err := db.Table("export_task").
+		Select("id").
+		WhereIn("status", []string{"completed", "failed"}).
+		WhereRaw("expires_at <= UTC_TIMESTAMP(3)").
+		OrderBy("id").
+		Limit(1000).
+		Get[uint64](ctx)
+	if err != nil {
 		return err
 	}
 
 	for _, id := range ids {
-		tx, err := mysql.BeginReadCommitted(ctx, db)
-		if err != nil {
-			return err
-		}
-		row, err := GetTaskByID(ctx, tx, id, true)
-		if errors.Is(err, sql.ErrNoRows) {
-			_ = tx.Rollback()
-			continue
-		}
-		if err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		if (row.Status == "completed" || row.Status == "failed") && isTaskExpired(row) {
-			if err := expireTask(ctx, tx, dir, row); err != nil {
-				_ = tx.Rollback()
+		if err := db.Transaction(mysql.ReadCommitted(ctx), func(ctx context.Context) error {
+			row, err := GetTaskByIDCtx(ctx, id, true)
+			if db.IsNotFound(err) {
+				return nil
+			}
+			if err != nil {
 				return err
 			}
-			if err := tx.Commit(); err != nil {
-				return err
+			if (row.Status == "completed" || row.Status == "failed") && isTaskExpired(row) {
+				return expireTaskCtx(ctx, dir, row)
 			}
-		} else {
-			_ = tx.Rollback()
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func expireTask(ctx context.Context, tx *sql.Tx, dir *Directory, row *Task) error {
+func expireTaskCtx(ctx context.Context, dir *Directory, row *Task) error {
 	if err := RemoveArtifacts(dir, row); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, "UPDATE export_task SET status = 'expired' WHERE id = ?", row.ID)
+	_, err := db.Table("export_task").
+		WhereEq("id", row.ID).
+		Update(ctx, db.Values{"status": "expired"})
 	return err
 }
 

@@ -11,6 +11,7 @@ import (
 
 	mysqldriver "github.com/go-sql-driver/mysql"
 	goredis "github.com/redis/go-redis/v9"
+	"go.laravel.com/db"
 
 	"wattharbor/internal/domain/identity/session"
 	"wattharbor/internal/domain/identity/token"
@@ -116,8 +117,8 @@ func BearerToken(authHeader string) string {
 }
 
 // RequireUser 校验用户端 JWT、Redis 活跃会话与数据库账户启用状态。
-func RequireUser(ctx context.Context, db *sql.DB, cache *goredis.Client, jwtSvc *token.Service, authHeader string) (uint64, AuthErrKind) {
-	if db == nil || cache == nil || jwtSvc == nil {
+func RequireUser(ctx context.Context, sqlDB *sql.DB, cache *goredis.Client, jwtSvc *token.Service, authHeader string) (uint64, AuthErrKind) {
+	if (!mysql.HasDB(ctx) && sqlDB == nil) || cache == nil || jwtSvc == nil {
 		return 0, AuthErrUserUnavailable
 	}
 	userID, sid, ok := jwtSvc.Verify(BearerToken(authHeader), token.KindUser)
@@ -131,7 +132,7 @@ func RequireUser(ctx context.Context, db *sql.DB, cache *goredis.Client, jwtSvc 
 	if !exists {
 		return 0, AuthErrExpired
 	}
-	active, err := IsActive(ctx, db, userID)
+	active, err := IsActive(ctx, sqlDB, userID)
 	if err != nil {
 		return 0, AuthErrUserUnavailable
 	}
@@ -141,18 +142,47 @@ func RequireUser(ctx context.Context, db *sql.DB, cache *goredis.Client, jwtSvc 
 	return userID, AuthErrNone
 }
 
+type userLoginEntity struct {
+	ID     uint64 `db:"id"`
+	Status string `db:"status"`
+}
+
+func (userLoginEntity) TableName() string { return "user" }
+
+type userProfileEntity struct {
+	Nickname          *string   `db:"nickname"`
+	AvatarURL         *string   `db:"avatar_url"`
+	Phone             *string   `db:"phone"`
+	FirstSeenAt       time.Time `db:"first_seen_at"`
+	BalanceCents      int64     `db:"balance_cents"`
+	FrozenCents       int64     `db:"frozen_cents"`
+	WalletStatus      string    `db:"wallet_status"`
+	CouponUnusedCount int64     `db:"coupon_unused_count"`
+}
+
+func (userProfileEntity) TableName() string { return "user" }
+
 // Login 使用 OpenID 幂等登录或创建新用户与零余额钱包账户（遇锁冲突重试最多 5 次）。
-func Login(ctx context.Context, db *sql.DB, openID, unionID string) (Account, error) {
+func Login(ctx context.Context, sqlDB *sql.DB, openID, unionID string) (Account, error) {
 	if openID == "" || len(openID) > 64 || len(unionID) > 64 {
 		return Account{}, ErrIdentity
 	}
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return Account{}, err
+		}
+	}
 	for attempt := 1; attempt <= 5; attempt++ {
-		acc, err := loginOnce(ctx, db, openID, unionID)
+		acc, err := loginOnce(ctx, openID, unionID)
 		if err == nil {
 			return acc, nil
 		}
 		var myErr *mysqldriver.MySQLError
-		if !errors.As(err, &myErr) || (myErr.Number != 1205 && myErr.Number != 1213) {
+		failure := db.FailureOf(err)
+		if failure != db.Deadlock && failure != db.LockTimeout &&
+			(!errors.As(err, &myErr) || (myErr.Number != 1205 && myErr.Number != 1213)) {
 			return Account{}, err
 		}
 		select {
@@ -164,85 +194,89 @@ func Login(ctx context.Context, db *sql.DB, openID, unionID string) (Account, er
 	return Account{}, ErrContended
 }
 
-func loginOnce(ctx context.Context, db *sql.DB, openID, unionID string) (Account, error) {
+func loginOnce(ctx context.Context, openID, unionID string) (Account, error) {
 	openBytes := []byte(openID)
 	var unionBytes any
 	if unionID != "" {
 		unionBytes = []byte(unionID)
 	}
-	if _, err := db.ExecContext(
-		ctx,
-		"INSERT INTO user_login_identity (openid) VALUES (?) ON DUPLICATE KEY UPDATE openid = openid",
-		openBytes,
-	); err != nil {
+	if _, err := db.Table("user_login_identity").InsertOrIgnore(ctx, db.Values{
+		"openid": openBytes,
+	}); err != nil {
 		return Account{}, err
 	}
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return Account{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var locked []byte
-	if err := tx.QueryRowContext(ctx, "SELECT openid FROM user_login_identity WHERE openid = ? FOR UPDATE", openBytes).Scan(&locked); err != nil {
-		return Account{}, err
-	}
-
-	var id uint64
-	var status string
-	err = tx.QueryRowContext(
-		ctx,
-		"SELECT id, CAST(status AS CHAR) FROM `user` WHERE openid = ? AND deleted_at IS NULL ORDER BY id LIMIT 1 FOR UPDATE",
-		openBytes,
-	).Scan(&id, &status)
-	var acc Account
-	if err == nil {
-		if status != "active" {
-			return Account{}, ErrFrozen
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE `user` SET last_login_at = UTC_TIMESTAMP(3) WHERE id = ?", id); err != nil {
+	return db.TransactionValue(ctx, func(ctx context.Context) (Account, error) {
+		if _, err := db.Table("user_login_identity").
+			Select("openid").
+			WhereEq("openid", openBytes).
+			LockForUpdate().
+			First[[]byte](ctx); err != nil {
 			return Account{}, err
 		}
-		acc = Account{ID: id, IsNew: false}
-	} else if errors.Is(err, sql.ErrNoRows) {
-		newID, err := idgen.Next(ctx, tx)
+
+		u, err := db.Table("user").
+			Select("id").
+			SelectRaw("CAST(status AS CHAR) AS status").
+			WhereEq("openid", openBytes).
+			WhereNull("deleted_at").
+			OrderBy("id").
+			Limit(1).
+			LockForUpdate().
+			First[userLoginEntity](ctx)
+		if err == nil {
+			if u.Status != "active" {
+				return Account{}, ErrFrozen
+			}
+			if _, err := db.Table("user").
+				WhereEq("id", u.ID).
+				Update(ctx, db.Values{"last_login_at": db.Raw("UTC_TIMESTAMP(3)")}); err != nil {
+				return Account{}, err
+			}
+			return Account{ID: u.ID, IsNew: false}, nil
+		}
+		if !db.IsNotFound(err) {
+			return Account{}, err
+		}
+
+		newID, err := idgen.NextCtx(ctx)
 		if err != nil {
 			return Account{}, err
 		}
-		if _, err := tx.ExecContext(
-			ctx,
-			"INSERT INTO `user` (id, openid, unionid, last_login_at) VALUES (?, ?, ?, UTC_TIMESTAMP(3))",
-			newID, openBytes, unionBytes,
-		); err != nil {
+		if err := db.Table("user").Insert(ctx, db.Values{
+			"id":            newID,
+			"openid":        openBytes,
+			"unionid":       unionBytes,
+			"last_login_at": db.Raw("UTC_TIMESTAMP(3)"),
+		}); err != nil {
 			return Account{}, err
 		}
-		if _, err := tx.ExecContext(
-			ctx,
-			"INSERT INTO wallet_account (user_id, balance_cents, frozen_cents, status) VALUES (?, 0, 0, 'active')",
-			newID,
-		); err != nil {
+		if err := db.Table("wallet_account").Insert(ctx, db.Values{
+			"user_id":       newID,
+			"balance_cents": 0,
+			"frozen_cents":  0,
+			"status":        "active",
+		}); err != nil {
 			return Account{}, err
 		}
-		acc = Account{ID: newID, IsNew: true}
-	} else {
-		return Account{}, err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return Account{}, err
-	}
-	return acc, nil
+		return Account{ID: newID, IsNew: true}, nil
+	})
 }
 
 // IsActive 检查未删除用户是否处于启用状态。
-func IsActive(ctx context.Context, db *sql.DB, id uint64) (bool, error) {
-	var status string
-	err := db.QueryRowContext(
-		ctx,
-		"SELECT CAST(status AS CHAR) FROM `user` WHERE id = ? AND deleted_at IS NULL",
-		id,
-	).Scan(&status)
-	if errors.Is(err, sql.ErrNoRows) {
+func IsActive(ctx context.Context, sqlDB *sql.DB, id uint64) (bool, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return false, err
+		}
+	}
+	status, err := db.Table("user").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("id", id).
+		WhereNull("deleted_at").
+		First[string](ctx)
+	if db.IsNotFound(err) {
 		return false, nil
 	}
 	if err != nil {
@@ -252,62 +286,74 @@ func IsActive(ctx context.Context, db *sql.DB, id uint64) (bool, error) {
 }
 
 // SetNickname 锁定有效用户行并更新昵称。
-func SetNickname(ctx context.Context, db *sql.DB, id uint64, nickname string) error {
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return err
+func SetNickname(ctx context.Context, sqlDB *sql.DB, id uint64, nickname string) error {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return err
+		}
 	}
-	defer func() { _ = tx.Rollback() }()
-	if err := lockActiveUser(ctx, tx, id); err != nil {
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		if err := lockActiveUserCtx(ctx, id); err != nil {
+			return err
+		}
+		_, err := db.Table("user").
+			WhereEq("id", id).
+			Update(ctx, db.Values{"nickname": nickname})
 		return err
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE `user` SET nickname = ? WHERE id = ?", nickname, id); err != nil {
-		return err
-	}
-	return tx.Commit()
+	})
 }
 
 // BindPhone 绑定或解绑用户手机号（phone 为 nil 时清除绑定）。
-func BindPhone(ctx context.Context, db *sql.DB, id uint64, phone *string) error {
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := lockActiveUser(ctx, tx, id); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE `user` SET phone = ? WHERE id = ?", phone, id); err != nil {
-		if mysql.IsUniqueViolation(err) {
-			return ErrPhoneTaken
+func BindPhone(ctx context.Context, sqlDB *sql.DB, id uint64, phone *string) error {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return err
 		}
-		return err
 	}
-	return tx.Commit()
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		if err := lockActiveUserCtx(ctx, id); err != nil {
+			return err
+		}
+		if _, err := db.Table("user").
+			WhereEq("id", id).
+			Update(ctx, db.Values{"phone": phone}); err != nil {
+			if mysql.IsUniqueViolation(err) {
+				return ErrPhoneTaken
+			}
+			return err
+		}
+		return nil
+	})
 }
 
-func lockActiveUser(ctx context.Context, tx *sql.Tx, id uint64) error {
-	var hit uint64
-	err := tx.QueryRowContext(
-		ctx,
-		"SELECT id FROM `user` WHERE id = ? AND status = 'active' AND deleted_at IS NULL FOR UPDATE",
-		id,
-	).Scan(&hit)
-	if errors.Is(err, sql.ErrNoRows) {
+func lockActiveUserCtx(ctx context.Context, id uint64) error {
+	_, err := db.Table("user").
+		Select("id").
+		WhereEq("id", id).
+		WhereEq("status", "active").
+		WhereNull("deleted_at").
+		LockForUpdate().
+		First[uint64](ctx)
+	if db.IsNotFound(err) {
 		return ErrFrozen
 	}
 	return err
 }
 
 // LoadProfile 读取当前用户个人资料、钱包余量与未使用优惠券数。
-func LoadProfile(ctx context.Context, db *sql.DB, id uint64) (*Profile, error) {
-	var nickname, avatarURL, phone sql.NullString
-	var firstSeen time.Time
-	var balance, frozen int64
-	var walletStatus string
-	var couponUnused int64
-
-	err := db.QueryRowContext(
+func LoadProfile(ctx context.Context, sqlDB *sql.DB, id uint64) (*Profile, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, err
+		}
+	}
+	row, err := db.SelectOne[userProfileEntity](
 		ctx,
 		`SELECT u.nickname, u.avatar_url, u.phone, u.first_seen_at, w.balance_cents, w.frozen_cents,
 		 CAST(w.status AS CHAR) AS wallet_status,
@@ -316,24 +362,33 @@ func LoadProfile(ctx context.Context, db *sql.DB, id uint64) (*Profile, error) {
 		 FROM `+"`user`"+` u JOIN wallet_account w ON w.user_id = u.id AND w.deleted_at IS NULL
 		 WHERE u.id = ? AND u.status = 'active' AND u.deleted_at IS NULL LIMIT 1`,
 		id,
-	).Scan(&nickname, &avatarURL, &phone, &firstSeen, &balance, &frozen, &walletStatus, &couponUnused)
+	)
 	if err != nil {
 		return nil, err
 	}
-	p := phone.String
+	var nick, avatar, phone string
+	if row.Nickname != nil {
+		nick = *row.Nickname
+	}
+	if row.AvatarURL != nil {
+		avatar = *row.AvatarURL
+	}
+	if row.Phone != nil {
+		phone = *row.Phone
+	}
 	return &Profile{
 		UserID:       strconvFormat(id),
-		Nickname:     nickname.String,
-		AvatarURL:    avatarURL.String,
-		Phone:        p,
-		PhoneBound:   p != "",
-		RegisteredAt: firstSeen.UTC(),
+		Nickname:     nick,
+		AvatarURL:    avatar,
+		Phone:        phone,
+		PhoneBound:   phone != "",
+		RegisteredAt: row.FirstSeenAt.UTC(),
 		Wallet: WalletSummary{
-			Status:         walletStatus,
-			AvailableCents: balance - frozen,
-			FrozenCents:    frozen,
+			Status:         row.WalletStatus,
+			AvailableCents: row.BalanceCents - row.FrozenCents,
+			FrozenCents:    row.FrozenCents,
 		},
-		CouponUnusedCount: couponUnused,
+		CouponUnusedCount: row.CouponUnusedCount,
 	}, nil
 }
 

@@ -3,8 +3,9 @@ package wallet
 
 import (
 	"context"
-	"database/sql"
 	"errors"
+
+	"go.laravel.com/db"
 )
 
 // ErrInvalidBalance 表示钱包余额、预占金额或单次入账/扣款超出账本有效范围。
@@ -19,26 +20,39 @@ type LockedWallet struct {
 	Status  string
 }
 
-type movement struct {
+type walletAccountEntity struct {
+	ID      uint64 `db:"id"`
+	Balance int64  `db:"balance_cents"`
+	Frozen  int64  `db:"frozen_cents"`
+	Status  string `db:"status"`
+}
+
+type movementEntity struct {
 	number    string
 	kind      string
 	reference string
 	reason    string
 }
 
-// Lock 在写会话、订单、充值或退款之前锁定用户钱包行，保证同一用户的资金变更严格串行。
-func Lock(ctx context.Context, tx *sql.Tx, userID uint64) (*LockedWallet, error) {
-	var w LockedWallet
-	w.UserID = userID
-	err := tx.QueryRowContext(
-		ctx,
-		"SELECT id, balance_cents, frozen_cents, CAST(status AS CHAR) FROM wallet_account WHERE user_id = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE",
-		userID,
-	).Scan(&w.ID, &w.Balance, &w.Frozen, &w.Status)
+// LockCtx 在 ctx 携带的数据库事务中锁定用户钱包行（FOR UPDATE），保证同一用户资金变更串行化。
+func LockCtx(ctx context.Context, userID uint64) (*LockedWallet, error) {
+	row, err := db.Table("wallet_account").
+		Select("id", "balance_cents", "frozen_cents").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("user_id", userID).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		First[walletAccountEntity](ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &w, nil
+	return &LockedWallet{
+		ID:      row.ID,
+		UserID:  userID,
+		Balance: row.Balance,
+		Frozen:  row.Frozen,
+		Status:  row.Status,
+	}, nil
 }
 
 // Active 判断钱包当前是否处于可用（非冻结）状态。
@@ -55,46 +69,70 @@ func (w *LockedWallet) Available() int64 {
 	return avail
 }
 
-// ReserveRefund 在整笔钱包退款分摊成功后预占可用余额；进渠道前账面余额不变。
-func (w *LockedWallet) ReserveRefund(ctx context.Context, tx *sql.Tx, cents int64) error {
+func (w *LockedWallet) calcReserveRefund(cents int64) (int64, error) {
 	if cents <= 0 || w.Frozen < 0 || cents > w.Available() {
-		return ErrInvalidBalance
+		return 0, ErrInvalidBalance
 	}
 	frozen := w.Frozen + cents
 	if frozen < w.Frozen {
-		return ErrInvalidBalance
+		return 0, ErrInvalidBalance
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE wallet_account SET frozen_cents = ?, version = version + 1 WHERE id = ?", frozen, w.ID); err != nil {
+	return frozen, nil
+}
+
+// ReserveRefundCtx 在 ctx 事务中预占可用余额；进渠道前账面余额不变。
+func (w *LockedWallet) ReserveRefundCtx(ctx context.Context, cents int64) error {
+	frozen, err := w.calcReserveRefund(cents)
+	if err != nil {
+		return err
+	}
+	if _, err := db.Table("wallet_account").WhereEq("id", w.ID).Update(ctx, db.Values{
+		"frozen_cents": frozen,
+		"version":      db.Raw("version + 1"),
+	}); err != nil {
 		return err
 	}
 	w.Frozen = frozen
 	return nil
 }
 
-// FinishChannelRefund 在渠道退款成功时同时冲减预占和账面余额并记流水；渠道关闭时仅解除预占。
-func (w *LockedWallet) FinishChannelRefund(ctx context.Context, tx *sql.Tx, cents int64, succeededRefundNo string) error {
+func (w *LockedWallet) calcFinishChannelRefund(cents int64, succeededRefundNo string) (int64, int64, error) {
 	if cents <= 0 || w.Frozen < cents || w.Balance < w.Frozen {
-		return ErrInvalidBalance
+		return 0, 0, ErrInvalidBalance
 	}
 	balance := w.Balance
 	if succeededRefundNo != "" {
 		balance -= cents
 	}
 	frozen := w.Frozen - cents
-	if _, err := tx.ExecContext(
-		ctx,
-		"UPDATE wallet_account SET balance_cents = ?, frozen_cents = ?, version = version + 1 WHERE id = ?",
-		balance, frozen, w.ID,
-	); err != nil {
+	return balance, frozen, nil
+}
+
+// FinishChannelRefundCtx 在 ctx 事务中完成渠道退款入账或解除预占。
+func (w *LockedWallet) FinishChannelRefundCtx(ctx context.Context, cents int64, succeededRefundNo string) error {
+	balance, frozen, err := w.calcFinishChannelRefund(cents, succeededRefundNo)
+	if err != nil {
+		return err
+	}
+	if _, err := db.Table("wallet_account").WhereEq("id", w.ID).Update(ctx, db.Values{
+		"balance_cents": balance,
+		"frozen_cents":  frozen,
+		"version":       db.Raw("version + 1"),
+	}); err != nil {
 		return err
 	}
 	if succeededRefundNo != "" {
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO wallet_txn (txn_no, user_id, wallet_account_id, direction, amount_cents, balance_after_cents, biz_type, biz_ref, note)
-			 VALUES (?, ?, ?, 'out', ?, ?, 'refund', ?, 'provider refund succeeded')`,
-			"RF"+succeededRefundNo, w.UserID, w.ID, cents, balance, succeededRefundNo,
-		); err != nil {
+		if err := db.Table("wallet_txn").Insert(ctx, db.Values{
+			"txn_no":              "RF" + succeededRefundNo,
+			"user_id":             w.UserID,
+			"wallet_account_id":   w.ID,
+			"direction":           "out",
+			"amount_cents":        cents,
+			"balance_after_cents": balance,
+			"biz_type":            "refund",
+			"biz_ref":             succeededRefundNo,
+			"note":                "provider refund succeeded",
+		}); err != nil {
 			return err
 		}
 	}
@@ -103,12 +141,12 @@ func (w *LockedWallet) FinishChannelRefund(ctx context.Context, tx *sql.Tx, cent
 	return nil
 }
 
-// Refund 以稳定退款号将资金退回用户钱包（即便钱包处于冻结态仍允许接收退款，冻结金额保持不变）。
-func (w *LockedWallet) Refund(ctx context.Context, tx *sql.Tx, cents int64, reference, reason string) error {
+// RefundCtx 在 ctx 事务中以稳定退款号将资金退回用户钱包（冻结金额保持不变）。
+func (w *LockedWallet) RefundCtx(ctx context.Context, cents int64, reference, reason string) error {
 	if cents <= 0 {
 		return ErrInvalidBalance
 	}
-	return w.record(ctx, tx, cents, movement{
+	return w.recordCtx(ctx, cents, movementEntity{
 		number:    reference,
 		kind:      "refund",
 		reference: reference,
@@ -116,20 +154,20 @@ func (w *LockedWallet) Refund(ctx context.Context, tx *sql.Tx, cents int64, refe
 	})
 }
 
-// CreditRecharge 在充值支付回调入账事务内写入钱包并判定是否为该用户历史首次充值入账。
-func (w *LockedWallet) CreditRecharge(ctx context.Context, tx *sql.Tx, cents int64, requestID, txnNo string) (bool, error) {
+// CreditRechargeCtx 在 ctx 事务中写入充值入账流水并返回是否为该用户历史首次充值。
+func (w *LockedWallet) CreditRechargeCtx(ctx context.Context, cents int64, requestID, txnNo string) (bool, error) {
 	if cents <= 0 {
 		return false, ErrInvalidBalance
 	}
-	var hasRecharged bool
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT EXISTS (SELECT 1 FROM wallet_txn WHERE user_id = ? AND biz_type = 'recharge' AND direction = 'in')",
-		w.UserID,
-	).Scan(&hasRecharged); err != nil {
+	hasRecharged, err := db.Table("wallet_txn").
+		WhereEq("user_id", w.UserID).
+		WhereEq("biz_type", "recharge").
+		WhereEq("direction", "in").
+		Exists(ctx)
+	if err != nil {
 		return false, err
 	}
-	if err := w.record(ctx, tx, cents, movement{
+	if err := w.recordCtx(ctx, cents, movementEntity{
 		number:    txnNo,
 		kind:      "recharge",
 		reference: requestID,
@@ -140,12 +178,12 @@ func (w *LockedWallet) CreditRecharge(ctx context.Context, tx *sql.Tx, cents int
 	return !hasRecharged, nil
 }
 
-// DebitCard 在同一钱包行锁事务中扣除在线刷卡费用并写入流水。
-func (w *LockedWallet) DebitCard(ctx context.Context, tx *sql.Tx, cents int64, reference, reason string) error {
+// DebitCardCtx 在 ctx 事务中扣除在线刷卡费用并写入流水。
+func (w *LockedWallet) DebitCardCtx(ctx context.Context, cents int64, reference, reason string) error {
 	if !w.Active() || cents <= 0 || cents > w.Available() {
 		return ErrInvalidBalance
 	}
-	return w.record(ctx, tx, -cents, movement{
+	return w.recordCtx(ctx, -cents, movementEntity{
 		number:    reference,
 		kind:      "pay",
 		reference: reference,
@@ -153,33 +191,45 @@ func (w *LockedWallet) DebitCard(ctx context.Context, tx *sql.Tx, cents int64, r
 	})
 }
 
-func (w *LockedWallet) record(ctx context.Context, tx *sql.Tx, delta int64, entry movement) error {
+func (w *LockedWallet) calcRecord(delta int64) (next int64, amount int64, direction string, err error) {
 	if w.Balance < 0 || w.Frozen < 0 || w.Frozen > w.Balance {
-		return ErrInvalidBalance
+		return 0, 0, "", ErrInvalidBalance
 	}
-	next := w.Balance + delta
+	next = w.Balance + delta
 	if (delta > 0 && next < w.Balance) || (delta < 0 && next > w.Balance) || next < w.Frozen {
-		return ErrInvalidBalance
+		return 0, 0, "", ErrInvalidBalance
 	}
-	amount := delta
-	direction := "in"
+	amount = delta
+	direction = "in"
 	if delta < 0 {
 		amount = -delta
 		direction = "out"
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"UPDATE wallet_account SET balance_cents = ?, version = version + 1 WHERE id = ?",
-		next, w.ID,
-	); err != nil {
+	return next, amount, direction, nil
+}
+
+func (w *LockedWallet) recordCtx(ctx context.Context, delta int64, entry movementEntity) error {
+	next, amount, direction, err := w.calcRecord(delta)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO wallet_txn (txn_no, user_id, wallet_account_id, direction, amount_cents, balance_after_cents, biz_type, biz_ref, note)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.number, w.UserID, w.ID, direction, amount, next, entry.kind, entry.reference, entry.reason,
-	); err != nil {
+	if _, err := db.Table("wallet_account").WhereEq("id", w.ID).Update(ctx, db.Values{
+		"balance_cents": next,
+		"version":       db.Raw("version + 1"),
+	}); err != nil {
+		return err
+	}
+	if err := db.Table("wallet_txn").Insert(ctx, db.Values{
+		"txn_no":              entry.number,
+		"user_id":             w.UserID,
+		"wallet_account_id":   w.ID,
+		"direction":           direction,
+		"amount_cents":        amount,
+		"balance_after_cents": next,
+		"biz_type":            entry.kind,
+		"biz_ref":             entry.reference,
+		"note":                entry.reason,
+	}); err != nil {
 		return err
 	}
 	w.Balance = next

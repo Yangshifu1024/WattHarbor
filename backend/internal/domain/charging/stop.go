@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"time"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/platform/diagnostics"
@@ -46,6 +48,19 @@ type StopAuthorization struct {
 	PortNo         uint8  `json:"port_no"`
 	PortID         uint64 `json:"port_id"`
 	StartCommandID string `json:"start_command_id"`
+}
+
+type freezeOrderEntity struct {
+	ChargeOrderID uint64 `db:"id"`
+	OrderNo       string `db:"order_no"`
+	UserID        uint64 `db:"user_id"`
+	DeviceID      string `db:"device_id"`
+	PortNo        uint8  `db:"port_no"`
+}
+
+type freezeStartReceiptEntity struct {
+	PortID         uint64 `db:"port_id"`
+	StartCommandID string `db:"command_id"`
 }
 
 // RequestStop 按内部契约向 Gateway 提交停机指令并校验受理回执。
@@ -92,130 +107,130 @@ func RequestStop(ctx context.Context, gw *serviceclient.Client, orderNo string, 
 }
 
 // FreezeForUser 校验用户在充归属并首写 user stop_request 计费截止点（复用订单行锁先于截止锁顺序）。
-func FreezeForUser(ctx context.Context, db *sql.DB, orderNo string, userID uint64) (*StopAuthorization, error) {
-	tx, err := db.BeginTx(ctx, nil)
+func FreezeForUser(ctx context.Context, sqlDB *sql.DB, orderNo string, userID uint64) (*StopAuthorization, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	var reply StopAuthorization
-	err = tx.QueryRowContext(
-		ctx,
-		`SELECT c.id, c.order_no, c.user_id, c.device_id, c.port_no, s.port_id, s.command_id
-		 FROM charge_order c JOIN charge_start_receipt s ON s.charge_order_id = c.id AND s.success = TRUE
-		 WHERE c.order_no = ? AND c.user_id = ? AND c.business_status = 'charging' AND c.deleted_at IS NULL
-		 AND s.port_id IS NOT NULL LIMIT 1 FOR UPDATE OF c`,
-		orderNo, userID,
-	).Scan(
-		&reply.ChargeOrderID, &reply.OrderNo, &reply.UserID, &reply.DeviceID, &reply.PortNo,
-		&reply.PortID, &reply.StartCommandID,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotCharging
-	}
-	if err != nil {
-		return nil, err
-	}
-	if reply.PortID == 0 {
-		return nil, ErrPortIdentity
-	}
-	if reply.PortID > math.MaxInt64 {
-		return nil, errors.New("port_id out of int64 range")
-	}
-	if err := insertCutoff(ctx, tx, reply.ChargeOrderID, nil, "stop_request", nil, nil); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrStopCutoff, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrStopCutoff, err)
-	}
-	return &reply, nil
+	// 保留原默认连接池隔离级别（REPEATABLE READ）与先锁定 charge_order 再校验启动回执的锁顺序。
+	return db.TransactionValue(ctx, func(ctx context.Context) (*StopAuthorization, error) {
+		ord, err := db.Table("charge_order").
+			Select("id", "order_no", "user_id", "device_id", "port_no").
+			WhereEq("order_no", orderNo).
+			WhereEq("user_id", userID).
+			WhereEq("business_status", "charging").
+			WhereNull("deleted_at").
+			LockForUpdate().
+			First[freezeOrderEntity](ctx)
+		if db.IsNotFound(err) {
+			return nil, ErrNotCharging
+		}
+		if err != nil {
+			return nil, err
+		}
+		sr, err := db.Table("charge_start_receipt").
+			Select("port_id", "command_id").
+			WhereEq("charge_order_id", ord.ChargeOrderID).
+			WhereEq("success", true).
+			WhereNotNull("port_id").
+			First[freezeStartReceiptEntity](ctx)
+		if db.IsNotFound(err) {
+			return nil, ErrNotCharging
+		}
+		if err != nil {
+			return nil, err
+		}
+		if sr.PortID == 0 {
+			return nil, ErrPortIdentity
+		}
+		if sr.PortID > math.MaxInt64 {
+			return nil, errors.New("port_id out of int64 range")
+		}
+		if err := insertCutoffCtx(ctx, ord.ChargeOrderID, nil, "stop_request", nil, nil); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrStopCutoff, err)
+		}
+		return &StopAuthorization{
+			ChargeOrderID:  ord.ChargeOrderID,
+			OrderNo:        ord.OrderNo,
+			UserID:         ord.UserID,
+			DeviceID:       ord.DeviceID,
+			PortNo:         ord.PortNo,
+			PortID:         sr.PortID,
+			StartCommandID: sr.StartCommandID,
+		}, nil
+	})
 }
 
 // FreezeAuto 在仍在充电时为订单首写自动停机截止点与可选固定拆分费用。
-func FreezeAuto(ctx context.Context, db *sql.DB, orderID uint64, at time.Time, reason string, elecCents, svcCents *int64) (bool, error) {
-	tx, err := mysql.BeginReadCommitted(ctx, db)
+func FreezeAuto(ctx context.Context, sqlDB *sql.DB, orderID uint64, at time.Time, reason string, elecCents, svcCents *int64) (bool, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	started, err := lockChargingStart(ctx, tx, orderID)
-	if err != nil {
-		return false, err
-	}
-	if started == nil {
-		return false, nil
-	}
-	utc := dbtime.UTCMillis(at)
-	if err := insertCutoff(ctx, tx, orderID, &utc, reason, elecCents, svcCents); err != nil {
-		return false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// FreezeCardDeadline 先锁定刷卡购买时长后再锁订单行，防止续购与截止同时生效。
-func FreezeCardDeadline(ctx context.Context, db *sql.DB, orderID uint64, now time.Time) (bool, error) {
-	tx, err := mysql.BeginReadCommitted(ctx, db)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var current uint16
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT purchased_minutes FROM card_charge WHERE charge_order_id = ? FOR UPDATE",
-		orderID,
-	).Scan(&current); err != nil {
-		return false, err
-	}
-	started, err := lockChargingStart(ctx, tx, orderID)
-	if err != nil {
-		return false, err
-	}
-	if started == nil {
-		return false, nil
-	}
-	var exists bool
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT EXISTS (SELECT 1 FROM charge_billing_cutoff WHERE charge_order_id = ?)",
-		orderID,
-	).Scan(&exists); err != nil {
-		return false, err
-	}
-	if exists {
-		if err := tx.Commit(); err != nil {
+	return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (bool, error) {
+		started, err := lockChargingStartCtx(ctx, orderID)
+		if err != nil {
+			return false, err
+		}
+		if started == nil {
+			return false, nil
+		}
+		utc := dbtime.UTCMillis(at)
+		if err := insertCutoffCtx(ctx, orderID, &utc, reason, elecCents, svcCents); err != nil {
 			return false, err
 		}
 		return true, nil
-	}
-	deadline := started.Add(time.Duration(current) * time.Minute)
-	if current == 0 || now.UTC().Before(deadline) {
-		return false, nil
-	}
-	if err := insertCutoff(ctx, tx, orderID, &deadline, "card_duration_exhausted", nil, nil); err != nil {
-		return false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	return true, nil
+	})
 }
 
-func lockChargingStart(ctx context.Context, tx *sql.Tx, orderID uint64) (*time.Time, error) {
-	var started sql.NullTime
-	err := tx.QueryRowContext(
-		ctx,
-		`SELECT started_at FROM charge_order WHERE id = ? AND business_status = 'charging'
-		 AND started_at IS NOT NULL AND deleted_at IS NULL LIMIT 1 FOR UPDATE`,
-		orderID,
-	).Scan(&started)
-	if errors.Is(err, sql.ErrNoRows) || !started.Valid {
+// FreezeCardDeadline 先锁定刷卡购买时长后再锁订单行，防止续购与截止同时生效。
+func FreezeCardDeadline(ctx context.Context, sqlDB *sql.DB, orderID uint64, now time.Time) (bool, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return false, err
+	}
+	return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (bool, error) {
+		current, err := db.Table("card_charge").
+			WhereEq("charge_order_id", orderID).
+			LockForUpdate().
+			Value[uint16](ctx, "purchased_minutes")
+		if err != nil {
+			return false, err
+		}
+		started, err := lockChargingStartCtx(ctx, orderID)
+		if err != nil {
+			return false, err
+		}
+		if started == nil {
+			return false, nil
+		}
+		exists, err := db.Table("charge_billing_cutoff").WhereEq("charge_order_id", orderID).Exists(ctx)
+		if err != nil {
+			return false, err
+		}
+		if exists {
+			return true, nil
+		}
+		deadline := started.Add(time.Duration(current) * time.Minute)
+		if current == 0 || now.UTC().Before(deadline) {
+			return false, nil
+		}
+		if err := insertCutoffCtx(ctx, orderID, &deadline, "card_duration_exhausted", nil, nil); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+}
+
+func lockChargingStartCtx(ctx context.Context, orderID uint64) (*time.Time, error) {
+	started, err := db.Table("charge_order").
+		WhereEq("id", orderID).
+		WhereEq("business_status", "charging").
+		WhereNotNull("started_at").
+		WhereNull("deleted_at").
+		LockForUpdate().
+		Value[sql.NullTime](ctx, "started_at")
+	if db.IsNotFound(err) || (err == nil && !started.Valid) {
 		return nil, nil
 	}
 	if err != nil {
@@ -225,12 +240,12 @@ func lockChargingStart(ctx context.Context, tx *sql.Tx, orderID uint64) (*time.T
 	return &t, nil
 }
 
-func insertCutoff(ctx context.Context, tx *sql.Tx, orderID uint64, at *time.Time, reason string, elec, svc *int64) error {
+func insertCutoffCtx(ctx context.Context, orderID uint64, at *time.Time, reason string, elec, svc *int64) error {
 	var atParam any
 	if at != nil {
 		atParam = dbtime.FormatMySQLParam(*at)
 	}
-	_, err := tx.ExecContext(
+	_, err := db.Exec(
 		ctx,
 		`INSERT INTO charge_billing_cutoff (charge_order_id, cutoff_at, reason, electric_cents, service_cents)
 		 VALUES (?, COALESCE(?, UTC_TIMESTAMP(3)), ?, ?, ?)
@@ -262,6 +277,17 @@ const (
 	autoStopPageSize     = 4032
 	autoStopMaxPages     = MaxSessionSamples / autoStopPageSize
 )
+
+type autoStopOrderEntity struct {
+	ID        uint64         `db:"id"`
+	OrderNo   string         `db:"order_no"`
+	UserID    uint64         `db:"user_id"`
+	DeviceID  string         `db:"device_id"`
+	PortNo    uint8          `db:"port_no"`
+	StartedAt time.Time      `db:"started_at"`
+	Snapshot  sql.NullString `db:"pricing_snapshot"`
+	HasCutoff bool           `db:"has_cutoff"`
+}
 
 type autoStopOrder struct {
 	id        uint64
@@ -312,16 +338,20 @@ func (a *AutoStop) Run(ctx context.Context, scanners *diagnostics.Scanners) {
 
 // Sweep 在 25 秒超时内执行一轮自动停机扫描，返回已停机笔数及首个异常。
 func (a *AutoStop) Sweep(ctx context.Context, cursor *uint64) (int, error) {
-	if a == nil || a.db == nil || a.gateway == nil {
+	if a == nil || (a.db == nil && !mysql.HasDB(ctx)) || a.gateway == nil {
 		return 0, errors.New("未配置 Gateway 停机服务")
 	}
 	scanCtx, cancel := context.WithTimeout(ctx, autoStopSweepTimeout)
 	defer cancel()
+	scanCtx, err := mysql.EnsureContext(scanCtx, a.db)
+	if err != nil {
+		return 0, err
+	}
 
 	var accepted int
 	var firstErr error
 	for {
-		orders, err := loadAutoStopPage(scanCtx, a.db, *cursor)
+		orders, err := loadAutoStopPageCtx(scanCtx, *cursor)
 		if err != nil {
 			return accepted, err
 		}
@@ -352,8 +382,8 @@ func (a *AutoStop) Sweep(ctx context.Context, cursor *uint64) (int, error) {
 	return accepted, firstErr
 }
 
-func loadAutoStopPage(ctx context.Context, db *sql.DB, cursor uint64) ([]autoStopOrder, error) {
-	rows, err := db.QueryContext(
+func loadAutoStopPageCtx(ctx context.Context, cursor uint64) ([]autoStopOrder, error) {
+	rows, err := db.Select[autoStopOrderEntity](
 		ctx,
 		`SELECT c.id, c.order_no, c.user_id, c.device_id, c.port_no, c.started_at, p.pricing_snapshot,
 		 b.cutoff_at IS NOT NULL AS has_cutoff
@@ -367,22 +397,23 @@ func loadAutoStopPage(ctx context.Context, db *sql.DB, cursor uint64) ([]autoSto
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-
-	out := make([]autoStopOrder, 0)
-	for rows.Next() {
-		var o autoStopOrder
-		var snap sql.NullString
-		if err := rows.Scan(&o.id, &o.orderNo, &o.userID, &o.deviceID, &o.portNo, &o.startedAt, &snap, &o.hasCutoff); err != nil {
-			return nil, err
+	out := make([]autoStopOrder, 0, len(rows))
+	for _, r := range rows {
+		o := autoStopOrder{
+			id:        r.ID,
+			orderNo:   r.OrderNo,
+			userID:    r.UserID,
+			deviceID:  r.DeviceID,
+			portNo:    r.PortNo,
+			startedAt: r.StartedAt.UTC(),
+			hasCutoff: r.HasCutoff,
 		}
-		o.startedAt = o.startedAt.UTC()
-		if snap.Valid {
-			o.snapshot = []byte(snap.String)
+		if r.Snapshot.Valid {
+			o.snapshot = []byte(r.Snapshot.String)
 		}
 		out = append(out, o)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (a *AutoStop) completeEvidence(ctx context.Context, o autoStopOrder) ([]Event, error) {
@@ -425,12 +456,13 @@ func (a *AutoStop) stopOrder(ctx context.Context, o autoStopOrder) (bool, error)
 		return false, nil //nolint:nilerr // 畸形历史快照跳过自动停机，避免阻塞其余订单扫描
 	}
 	if frozen.Offer.Mode == "duration" {
-		var purchased sql.NullInt64
-		err := a.db.QueryRowContext(ctx, "SELECT purchased_minutes FROM card_charge WHERE charge_order_id = ?", o.id).Scan(&purchased)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		purchased, err := db.Table("card_charge").
+			WhereEq("charge_order_id", o.id).
+			Value[sql.NullInt64](ctx, "purchased_minutes")
+		if err != nil && !db.IsNotFound(err) {
 			return false, err
 		}
-		if purchased.Valid && purchased.Int64 > 0 {
+		if err == nil && purchased.Valid && purchased.Int64 > 0 {
 			mins := uint16(purchased.Int64)
 			frozen.Offer.DurationMinutes = mins
 			if !now.Before(o.startedAt.Add(time.Duration(mins) * time.Minute)) {

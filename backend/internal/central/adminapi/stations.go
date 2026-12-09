@@ -1,12 +1,14 @@
 package adminapi
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
 	"strings"
 	"unicode/utf8"
 
+	"go.laravel.com/db"
 	"go.laravel.com/web"
 
 	"wattharbor/internal/domain/audit"
@@ -68,20 +70,20 @@ func validStationStatus(s string) bool {
 }
 
 func (s *Service) handleStationsList(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermStationRead)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
-		return httpx.Invalid(r, err.Error())
+		return failInvalid(err.Error())
 	}
 	status, _ := paging.QueryFirst(raw, "status")
 	keywordRaw, _ := paging.QueryFirst(raw, "keyword")
 	keyword := strings.TrimSpace(keywordRaw)
 	if utf8.RuneCountInString(keyword) > 128 || (status != "" && !validStationStatus(status)) {
-		return httpx.Invalid(r, "关键词过长或状态无效")
+		return failInvalid("关键词过长或状态无效")
 	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
@@ -108,20 +110,20 @@ func (s *Service) handleStationsList(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleStationDetail(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermStationRead)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	stationID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return httpx.Invalid(r, "ID 必须为正整数")
+		return failInvalid("ID 必须为正整数")
 	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
 		return respondStationError(r, err)
 	}
 	if !ds.AllowsStation(stationID) {
-		return httpx.Error(r, http.StatusForbidden, 1003, "该站点不在您的数据范围内")
+		return failAPI(http.StatusForbidden, 1003, "该站点不在您的数据范围内")
 	}
 	item, err := station.FindAdmin(r.Context(), s.db, stationID, false)
 	if err != nil {
@@ -143,7 +145,7 @@ func (s *Service) saveStation(r *web.Request, isUpdate bool) *web.Response {
 	if isUpdate {
 		perm = rbac.PermStationUpdate
 	}
-	profile, err := s.requirePermission(r, perm)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
@@ -152,96 +154,95 @@ func (s *Service) saveStation(r *web.Request, isUpdate bool) *web.Response {
 		var ok bool
 		stationID, ok = httpx.PathPositiveUint64(r, "id")
 		if !ok {
-			return httpx.Invalid(r, "ID 必须为正整数")
+			return failInvalid("ID 必须为正整数")
 		}
 	}
-	input, badMsg := decodeStrictJSON[stationRequest](r, true)
-	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+	input, err := httpx.ValidateStrict[stationRequest](r, r.Limits().Body, true)
+	if err != nil {
+		return web.Fail(err)
 	}
 	item, invalidMsg := input.validate(stationID)
 	if invalidMsg != "" {
-		return httpx.Invalid(r, invalidMsg)
+		return failInvalid(invalidMsg)
 	}
 
-	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
+	txCtx, err := mysql.EnsureContext(r, s.db)
 	if err != nil {
 		return respondStationError(r, err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	err = db.Transaction(mysql.ReadCommitted(txCtx), func(txCtx context.Context) error {
+		current, err := identity.LockManagementProfileCtx(txCtx, profile, perm)
+		if err != nil {
+			return lockedProfileError(err)
+		}
 
-	current, err := identity.LockManagementProfile(r.Context(), tx, profile, perm)
+		var before any
+		if isUpdate {
+			ds, err := scope.ReadCtx(txCtx, current.ID)
+			if err != nil {
+				return err
+			}
+			if !ds.AllowsStation(stationID) {
+				return httpx.NewError(http.StatusForbidden, 1003, "该站点不在您的数据范围内")
+			}
+			prev, err := station.FindAdminCtx(txCtx, stationID, true)
+			if err != nil {
+				return err
+			}
+			dsLocked, err := scope.LockCtx(txCtx, current.ID)
+			if err != nil {
+				return err
+			}
+			if !dsLocked.AllowsStation(stationID) {
+				return httpx.NewError(http.StatusForbidden, 1003, "该站点不在您的数据范围内")
+			}
+			before = prev
+		}
+
+		action := "update"
+		if !isUpdate {
+			action = "create"
+			id, err := station.InsertAdminCtx(txCtx, item)
+			if err != nil {
+				return err
+			}
+			item.ID = id
+		} else {
+			if err := station.UpdateAdminCtx(txCtx, item); err != nil {
+				return err
+			}
+		}
+
+		return audit.AppendCtx(txCtx, audit.Actor{
+			ID:       current.ID,
+			Username: current.Username,
+			ClientIP: s.clientIP(r),
+		}, audit.Change{
+			Module:    "station",
+			Action:    action,
+			TargetID:  item.ID,
+			RequestID: httpx.RequestID(r),
+			Before:    before,
+			After:     item,
+		})
+	})
 	if err != nil {
-		return respondLockedProfileError(r, err)
-	}
-
-	var before any
-	if isUpdate {
-		ds, err := scope.Read(r.Context(), tx, current.ID)
-		if err != nil {
-			return respondStationError(r, err)
-		}
-		if !ds.AllowsStation(stationID) {
-			return httpx.Error(r, http.StatusForbidden, 1003, "该站点不在您的数据范围内")
-		}
-		prev, err := station.FindAdmin(r.Context(), tx, stationID, true)
-		if err != nil {
-			return respondStationError(r, err)
-		}
-		dsLocked, err := scope.Lock(r.Context(), tx, current.ID)
-		if err != nil {
-			return respondStationError(r, err)
-		}
-		if !dsLocked.AllowsStation(stationID) {
-			return httpx.Error(r, http.StatusForbidden, 1003, "该站点不在您的数据范围内")
-		}
-		before = prev
-	}
-
-	action := "update"
-	if !isUpdate {
-		action = "create"
-		id, err := station.InsertAdmin(r.Context(), tx, item)
-		if err != nil {
-			return respondStationError(r, err)
-		}
-		item.ID = id
-	} else {
-		if err := station.UpdateAdmin(r.Context(), tx, item); err != nil {
-			return respondStationError(r, err)
-		}
-	}
-
-	if err := audit.Append(r.Context(), tx, audit.Actor{
-		ID:       current.ID,
-		Username: current.Username,
-		ClientIP: s.clientIP(r),
-	}, audit.Change{
-		Module:    "station",
-		Action:    action,
-		TargetID:  item.ID,
-		RequestID: httpx.RequestID(r),
-		Before:    before,
-		After:     item,
-	}); err != nil {
-		return respondStationError(r, err)
-	}
-	if err := tx.Commit(); err != nil {
 		return respondStationError(r, err)
 	}
 	return httpx.OK(r, item)
 }
 
-func respondStationError(r *web.Request, err error) *web.Response {
-	if errors.Is(err, sql.ErrNoRows) {
-		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+func respondStationError(_ *web.Request, err error) *web.Response {
+	var apiErr *httpx.APIError
+	if errors.As(err, &apiErr) {
+		return web.Fail(apiErr)
 	}
-	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	if errors.Is(err, sql.ErrNoRows) {
+		return web.Fail(notFoundError())
+	}
+	return web.Fail(storageUnavailableError())
 }
 
-func respondLockedProfileError(r *web.Request, err error) *web.Response {
-	if errors.Is(err, identity.ErrCredentials) || errors.Is(err, identity.ErrPermission) || errors.Is(err, identity.ErrLocked) {
-		return respondAuthFailure(r, err)
-	}
-	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+func respondLockedProfileError(_ *web.Request, err error) *web.Response {
+	return web.Fail(lockedProfileError(err))
 }

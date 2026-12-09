@@ -10,7 +10,6 @@ func TestParseServeConfigWithSimulationAndClockEnv(t *testing.T) {
 	cfg, err := parseServeConfig([]string{
 		"--database-url", "mysql://localhost/wattharbor",
 		"--redis-url", "redis://localhost",
-		"--mysql-ca", "ca.pem",
 		"--jwt-secret", "fixture-session-secret-at-least-32-bytes",
 		"--service-token", "fixture-token",
 		"--payment-mode", "simulation",
@@ -35,14 +34,13 @@ func TestParseServeConfigWithSimulationAndClockEnv(t *testing.T) {
 func TestParseDevSeedOptions(t *testing.T) {
 	opts, err := parseDevSeedOptions([]string{
 		"--database-url", "mysql://localhost/wattharbor",
-		"--mysql-ca", "ca.pem",
 		"--clean",
 		"--baseline-now", "2026-05-01T00:00:00Z",
 	})
 	if err != nil {
 		t.Fatalf("parseDevSeedOptions 失败: %v", err)
 	}
-	if !opts.Clean || opts.BaselineNow != "2026-05-01T00:00:00Z" || opts.MySQLCAPath != "ca.pem" {
+	if !opts.Clean || opts.BaselineNow != "2026-05-01T00:00:00Z" || opts.DatabaseURL != "mysql://localhost/wattharbor" {
 		t.Fatalf("dev-seed 参数解析异常: %+v", opts)
 	}
 }

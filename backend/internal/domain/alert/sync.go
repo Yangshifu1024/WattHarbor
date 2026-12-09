@@ -14,10 +14,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.laravel.com/db"
 
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/platform/diagnostics"
+	"wattharbor/internal/platform/mysql"
 	"wattharbor/internal/platform/serviceclient"
 	"wattharbor/internal/protocol/dc589"
 )
@@ -119,7 +121,7 @@ func absDuration(d time.Duration) time.Duration {
 
 // Run 每秒调度设备告警同步与恢复扫描，并在 ctx 取消时优雅退出。
 func (s *Sync) Run(ctx context.Context, scanners *diagnostics.Scanners) {
-	if s == nil || s.central == nil || s.gateway == nil {
+	if s == nil || (!mysql.HasDB(ctx) && s.central == nil) || s.gateway == nil {
 		return
 	}
 	ticker := time.NewTicker(time.Second)
@@ -149,8 +151,15 @@ func (s *Sync) Run(ctx context.Context, scanners *diagnostics.Scanners) {
 
 // Batch 在 25 秒预算内执行一轮设备故障拉取、落库与心跳恢复检查，返回新建告警条数与首个错误。
 func (s *Sync) Batch(ctx context.Context) (int, error) {
-	if s == nil || s.central == nil || s.gateway == nil {
+	if s == nil || (!mysql.HasDB(ctx) && s.central == nil) || s.gateway == nil {
 		return 0, errors.New("设备告警 Gateway 未配置")
+	}
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, s.central)
+		if err != nil {
+			return 0, err
+		}
 	}
 	scanCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
@@ -210,14 +219,16 @@ func (s *Sync) sweep(ctx context.Context) (int, error) {
 }
 
 type alertEntity struct {
-	id         uint64
-	deviceID   string
-	metric     string
-	eventID    *string
-	status     string
-	createdAt  time.Time
-	resolvedAt *time.Time
+	ID         uint64     `db:"id"`
+	DeviceID   string     `db:"device_id"`
+	Metric     string     `db:"metric"`
+	EventID    *string    `db:"event_id"`
+	Status     string     `db:"status"`
+	CreatedAt  time.Time  `db:"created_at"`
+	ResolvedAt *time.Time `db:"resolved_at"`
 }
+
+func (alertEntity) TableName() string { return "alert_event" }
 
 func (s *Sync) record(ctx context.Context, report *faultReport) (bool, error) {
 	if report.ID == 0 || len(report.EventKey) < 1 || len(report.EventKey) > 64 || len(report.DeviceID) < 1 || len(report.DeviceID) > 64 {
@@ -233,112 +244,105 @@ func (s *Sync) record(ctx context.Context, report *faultReport) (bool, error) {
 	if ev.FaultCode == 0 {
 		return false, nil
 	}
-	metric, severity, note := dc589.AlertDescription(ev.Port, ev.FaultCode)
-
-	tx, err := beginRepeatableRead(ctx, s.central)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	prev, err := latestAlert(ctx, tx, report.DeviceID, metric)
-	if err != nil {
-		return false, err
-	}
-	receivedUTC := report.ReceivedAt.UTC()
-	if prev != nil {
-		if prev.eventID != nil && *prev.eventID == report.EventKey {
-			return false, nil
-		}
-		if receivedUTC.Before(prev.createdAt) {
-			return false, nil
-		}
-		if prev.resolvedAt != nil && !receivedUTC.After(*prev.resolvedAt) {
-			return false, nil
-		}
-		if prev.eventID == nil || *prev.eventID == "" {
-			return false, errors.New("旧告警缺少故障事件键")
-		}
-		hb, err := fetchLatestHeartbeat(ctx, s.gateway, prev.deviceID, *prev.eventID)
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, s.central)
 		if err != nil {
 			return false, err
 		}
-		if hb.AfterReceivedAt == nil {
-			return false, errors.New("旧告警缺少接收时间证据")
-		}
-		if !receivedUTC.After(hb.AfterReceivedAt.UTC()) {
-			return false, nil
-		}
-		if prev.status == "active" || prev.status == "acknowledged" {
-			if _, err := tx.ExecContext(
-				ctx,
-				`UPDATE alert_event SET event_id = ?, value = ? WHERE id = ?`,
-				report.EventKey, ev.FaultCode, prev.id,
-			); err != nil {
-				return false, err
-			}
-			if err := tx.Commit(); err != nil {
-				return false, err
-			}
-			return false, nil
-		}
 	}
+	metric, severity, note := dc589.AlertDescription(ev.Port, ev.FaultCode)
 
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO alert_event (device_id, metric, severity, value, status, note, event_id, created_at)
-		 VALUES (?, ?, ?, ?, 'active', ?, ?, ?)`,
-		report.DeviceID, metric, severity, ev.FaultCode, note, report.EventKey,
-		dbtime.FormatMySQLParam(receivedUTC),
-	); err != nil {
-		return false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	return true, nil
+	return db.TransactionValue(ctx, func(ctx context.Context) (bool, error) {
+		prev, err := latestAlert(ctx, report.DeviceID, metric)
+		if err != nil {
+			return false, err
+		}
+		receivedUTC := report.ReceivedAt.UTC()
+		if prev != nil {
+			if prev.EventID != nil && *prev.EventID == report.EventKey {
+				return false, nil
+			}
+			if receivedUTC.Before(prev.CreatedAt) {
+				return false, nil
+			}
+			if prev.ResolvedAt != nil && !receivedUTC.After(*prev.ResolvedAt) {
+				return false, nil
+			}
+			if prev.EventID == nil || *prev.EventID == "" {
+				return false, errors.New("旧告警缺少故障事件键")
+			}
+			hb, err := fetchLatestHeartbeat(ctx, s.gateway, prev.DeviceID, *prev.EventID)
+			if err != nil {
+				return false, err
+			}
+			if hb.AfterReceivedAt == nil {
+				return false, errors.New("旧告警缺少接收时间证据")
+			}
+			if !receivedUTC.After(hb.AfterReceivedAt.UTC()) {
+				return false, nil
+			}
+			if prev.Status == "active" || prev.Status == "acknowledged" {
+				if _, err := db.Table("alert_event").
+					WhereEq("id", prev.ID).
+					Update(ctx, db.Values{
+						"event_id": report.EventKey,
+						"value":    ev.FaultCode,
+					}); err != nil {
+					return false, err
+				}
+				return false, nil
+			}
+		}
+
+		if err := db.Table("alert_event").Insert(ctx, db.Values{
+			"device_id":  report.DeviceID,
+			"metric":     metric,
+			"severity":   severity,
+			"value":      ev.FaultCode,
+			"status":     "active",
+			"note":       note,
+			"event_id":   report.EventKey,
+			"created_at": dbtime.FormatMySQLParam(receivedUTC),
+		}); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
 }
 
 func (s *Sync) recover(ctx context.Context) error {
-	rows, err := s.central.QueryContext(
-		ctx,
-		`SELECT id, device_id, metric, event_id,
-		 CAST(status AS CHAR) AS status, created_at, resolved_at
-		 FROM alert_event
-		 WHERE rule_id IS NULL AND status IN ('active', 'acknowledged')
-		 AND (metric IN ('smoke', 'high_temperature', 'device_fault') OR metric LIKE 'port_fault_%')`,
-	)
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, s.central)
+		if err != nil {
+			return err
+		}
+	}
+	list, err := db.Table("alert_event").
+		Select("id", "device_id", "metric", "event_id", "created_at", "resolved_at").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereNull("rule_id").
+		WhereIn("status", []string{"active", "acknowledged"}).
+		WhereGroup(func(q *db.Query) *db.Query {
+			return q.WhereIn("metric", []string{"smoke", "high_temperature", "device_fault"}).
+				OrWhereRaw("metric LIKE 'port_fault_%'")
+		}).
+		Get[alertEntity](ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = rows.Close() }()
-
-	var list []alertEntity
-	for rows.Next() {
-		var a alertEntity
-		var evID sql.NullString
-		var resolved sql.NullTime
-		if err := rows.Scan(&a.id, &a.deviceID, &a.metric, &evID, &a.status, &a.createdAt, &resolved); err != nil {
-			return err
+	for i := range list {
+		list[i].CreatedAt = list[i].CreatedAt.UTC()
+		if list[i].ResolvedAt != nil {
+			t := list[i].ResolvedAt.UTC()
+			list[i].ResolvedAt = &t
 		}
-		a.createdAt = a.createdAt.UTC()
-		if evID.Valid {
-			v := evID.String
-			a.eventID = &v
-		}
-		if resolved.Valid {
-			t := resolved.Time.UTC()
-			a.resolvedAt = &t
-		}
-		list = append(list, a)
-	}
-	if err := rows.Err(); err != nil {
-		return err
 	}
 
 	var firstErr error
-	for _, a := range list {
-		if err := s.recoverOne(ctx, &a); err != nil && firstErr == nil {
+	for i := range list {
+		if err := s.recoverOne(ctx, &list[i]); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -346,11 +350,11 @@ func (s *Sync) recover(ctx context.Context) error {
 }
 
 func (s *Sync) recoverOne(ctx context.Context, a *alertEntity) error {
-	if a.eventID == nil || *a.eventID == "" {
+	if a.EventID == nil || *a.EventID == "" {
 		return nil
 	}
-	key := *a.eventID
-	hb, err := fetchLatestHeartbeat(ctx, s.gateway, a.deviceID, key)
+	key := *a.EventID
+	hb, err := fetchLatestHeartbeat(ctx, s.gateway, a.DeviceID, key)
 	if err != nil {
 		return err
 	}
@@ -369,64 +373,53 @@ func (s *Sync) recoverOne(ctx context.Context, a *alertEntity) error {
 	if err := json.Unmarshal([]byte(*hb.Payload), &ev); err != nil {
 		return fmt.Errorf("恢复心跳无法解码: %w", err)
 	}
-	if err := ev.validate("heartbeat", a.deviceID, at); err != nil {
+	if err := ev.validate("heartbeat", a.DeviceID, at); err != nil {
 		return err
 	}
-	if (a.metric == "smoke" || a.metric == "high_temperature" || a.metric == "device_fault") && ev.DeviceStatus == nil {
+	if (a.Metric == "smoke" || a.Metric == "high_temperature" || a.Metric == "device_fault") && ev.DeviceStatus == nil {
 		return errors.New("恢复心跳缺少整机状态")
 	}
 	if !ev.PortStates.present {
 		return nil
 	}
-	if dc589.AlertRecovered(a.metric, ev.DeviceStatus, ev.PortStates.bytesVal) {
-		_, err := s.central.ExecContext(
-			ctx,
-			`UPDATE alert_event SET status = 'auto_resolved', resolved_at = ?
-			 WHERE id = ? AND event_id = ? AND status IN ('active', 'acknowledged')`,
-			dbtime.FormatMySQLParam(at), a.id, key,
-		)
+	if dc589.AlertRecovered(a.Metric, ev.DeviceStatus, ev.PortStates.bytesVal) {
+		_, err := db.Table("alert_event").
+			WhereEq("id", a.ID).
+			WhereEq("event_id", key).
+			WhereIn("status", []string{"active", "acknowledged"}).
+			Update(ctx, db.Values{
+				"status":      "auto_resolved",
+				"resolved_at": dbtime.FormatMySQLParam(at),
+			})
 		return err
 	}
 	return nil
 }
 
-func latestAlert(ctx context.Context, tx *sql.Tx, device, metric string) (*alertEntity, error) {
-	var a alertEntity
-	var evID sql.NullString
-	var resolved sql.NullTime
-	err := tx.QueryRowContext(
-		ctx,
-		`SELECT id, device_id, metric, event_id,
-		 CAST(status AS CHAR) AS status, created_at, resolved_at
-		 FROM alert_event
-		 WHERE device_id = ? AND metric = ? AND rule_id IS NULL
-		 ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE`,
-		device, metric,
-	).Scan(&a.id, &a.deviceID, &a.metric, &evID, &a.status, &a.createdAt, &resolved)
-	if errors.Is(err, sql.ErrNoRows) {
+func latestAlert(ctx context.Context, device, metric string) (*alertEntity, error) {
+	a, err := db.Table("alert_event").
+		Select("id", "device_id", "metric", "event_id", "created_at", "resolved_at").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("device_id", device).
+		WhereEq("metric", metric).
+		WhereNull("rule_id").
+		OrderByDesc("created_at").
+		OrderByDesc("id").
+		Limit(1).
+		LockForUpdate().
+		First[alertEntity](ctx)
+	if db.IsNotFound(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	a.createdAt = a.createdAt.UTC()
-	if evID.Valid {
-		v := evID.String
-		a.eventID = &v
-	}
-	if resolved.Valid {
-		t := resolved.Time.UTC()
-		a.resolvedAt = &t
+	a.CreatedAt = a.CreatedAt.UTC()
+	if a.ResolvedAt != nil {
+		t := a.ResolvedAt.UTC()
+		a.ResolvedAt = &t
 	}
 	return &a, nil
-}
-
-func beginRepeatableRead(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return nil, err
-	}
-	return tx, nil
 }
 
 func markFaultsProcessed(ctx context.Context, gw *serviceclient.Client, ids []uint64) error {

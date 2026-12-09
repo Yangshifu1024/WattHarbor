@@ -8,11 +8,11 @@ import (
 	"sync"
 	"time"
 
+	"go.laravel.com/db"
 	"go.laravel.com/web"
 
 	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/domain/identity"
-	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/platform/diagnostics"
 	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/mysql"
@@ -20,7 +20,7 @@ import (
 )
 
 func (s *Service) handleDiagnosticsRead(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermAuditRead)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
@@ -30,7 +30,7 @@ func (s *Service) handleDiagnosticsRead(r *web.Request) *web.Response {
 	ip := s.clientIP(r)
 	if err := s.recordDiagnosticsAudit(ctx, profile, ip, httpx.RequestID(r)); err != nil {
 		slog.Warn("运行诊断审计未保存", "error", err)
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
 
 	var localSnap diagnostics.SnapshotReply
@@ -69,27 +69,24 @@ func (s *Service) handleDiagnosticsRead(r *web.Request) *web.Response {
 }
 
 func (s *Service) recordDiagnosticsAudit(ctx context.Context, profile *identity.AdminProfile, ip, reqID string) error {
-	tx, err := mysql.BeginReadCommitted(ctx, s.db)
+	txCtx, err := mysql.EnsureContext(ctx, s.db)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	if err := audit.Append(ctx, tx, audit.Actor{
-		ID:       profile.ID,
-		Username: profile.Username,
-		ClientIP: ip,
-	}, audit.Change{
-		Module:    "diagnostics",
-		Action:    "read",
-		TargetID:  0,
-		RequestID: reqID,
-		Before:    nil,
-		After:     nil,
-	}); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return db.Transaction(mysql.ReadCommitted(txCtx), func(txCtx context.Context) error {
+		return audit.AppendCtx(txCtx, audit.Actor{
+			ID:       profile.ID,
+			Username: profile.Username,
+			ClientIP: ip,
+		}, audit.Change{
+			Module:    "diagnostics",
+			Action:    "read",
+			TargetID:  0,
+			RequestID: reqID,
+			Before:    nil,
+			After:     nil,
+		})
+	})
 }
 
 // LocalDiagnosticsSnapshot 并发采集 Central/Worker 扫描器状态及五类有界队列积压深度。

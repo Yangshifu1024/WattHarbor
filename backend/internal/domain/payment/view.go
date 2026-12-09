@@ -7,8 +7,11 @@ import (
 	"strconv"
 	"time"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/mysql"
 )
 
 const paymentStatusExpr = `CASE WHEN p.paid_cents > 0 AND p.refunded_cents >= p.paid_cents THEN 'refunded'
@@ -49,8 +52,29 @@ type ViewOrder struct {
 	ChargeOrderNo  *string    `json:"charge_order_no"`
 }
 
+type viewOrderEntity struct {
+	PaymentOrderID uint64         `db:"id"`
+	OrderNo        string         `db:"order_no"`
+	UserID         uint64         `db:"user_id"`
+	BizType        string         `db:"biz_type"`
+	PayMethod      string         `db:"pay_method"`
+	Status         string         `db:"status"`
+	PaymentStatus  string         `db:"payment_status"`
+	TotalCents     int64          `db:"total_cents"`
+	PaidCents      int64          `db:"paid_cents"`
+	RefundedCents  int64          `db:"refunded_cents"`
+	PaidAt         sql.NullTime   `db:"paid_at"`
+	CreatedAt      time.Time      `db:"created_at"`
+	ChargeOrderID  sql.NullInt64  `db:"charge_order_id"`
+	ChargeOrderNo  sql.NullString `db:"charge_order_no"`
+}
+
 // ViewList 分页读取后台支付单列表及衍生支付展示状态。
-func ViewList(ctx context.Context, db *sql.DB, page paging.Page, f ViewFilter) ([]ViewOrder, int64, error) {
+func ViewList(ctx context.Context, sqlDB *sql.DB, page paging.Page, f ViewFilter) ([]ViewOrder, int64, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return nil, 0, err
+	}
 	where := " FROM payment_order p WHERE p.deleted_at IS NULL"
 	var args []any
 	if f.OwnerID != nil {
@@ -82,8 +106,8 @@ func ViewList(ctx context.Context, db *sql.DB, page paging.Page, f ViewFilter) (
 		args = append(args, dbtime.FormatMySQLParam(*f.To))
 	}
 
-	var total int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+where, args...).Scan(&total); err != nil {
+	total, err := db.SelectOne[int64](ctx, "SELECT COUNT(*)"+where, args...)
+	if err != nil {
 		return nil, 0, err
 	}
 
@@ -94,42 +118,39 @@ func ViewList(ctx context.Context, db *sql.DB, page paging.Page, f ViewFilter) (
 		 (SELECT c.id` + paymentLinkedOrderExpr + ` AS charge_order_id,
 		 (SELECT c.order_no` + paymentLinkedOrderExpr + ` AS charge_order_no` +
 		where + ` ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?`
-	rows, err := db.QueryContext(ctx, query, append(slices.Clone(args), page.Size, page.Offset())...)
+	rows, err := db.Select[viewOrderEntity](ctx, query, append(slices.Clone(args), page.Size, page.Offset())...)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer func() { _ = rows.Close() }()
 
-	items := make([]ViewOrder, 0)
-	for rows.Next() {
-		var it ViewOrder
-		var uid uint64
-		var paidAt sql.NullTime
-		var createdAt time.Time
-		var coID sql.NullInt64
-		var coNo sql.NullString
-		if err := rows.Scan(
-			&it.PaymentOrderID, &it.OrderNo, &uid, &it.BizType, &it.PayMethod, &it.Status,
-			&it.PaymentStatus, &it.TotalCents, &it.PaidCents, &it.RefundedCents,
-			&paidAt, &createdAt, &coID, &coNo,
-		); err != nil {
-			return nil, 0, err
+	items := make([]ViewOrder, 0, len(rows))
+	for _, r := range rows {
+		it := ViewOrder{
+			PaymentOrderID: r.PaymentOrderID,
+			OrderNo:        r.OrderNo,
+			UserID:         strconv.FormatUint(r.UserID, 10),
+			BizType:        r.BizType,
+			PayMethod:      r.PayMethod,
+			Status:         r.Status,
+			PaymentStatus:  r.PaymentStatus,
+			TotalCents:     r.TotalCents,
+			PaidCents:      r.PaidCents,
+			RefundedCents:  r.RefundedCents,
+			CreatedAt:      r.CreatedAt.UTC(),
 		}
-		it.UserID = strconv.FormatUint(uid, 10)
-		it.CreatedAt = createdAt.UTC()
-		if paidAt.Valid {
-			t := paidAt.Time.UTC()
+		if r.PaidAt.Valid {
+			t := r.PaidAt.Time.UTC()
 			it.PaidAt = &t
 		}
-		if coID.Valid {
-			v := uint64(coID.Int64)
+		if r.ChargeOrderID.Valid {
+			v := uint64(r.ChargeOrderID.Int64)
 			it.ChargeOrderID = &v
 		}
-		if coNo.Valid {
-			v := coNo.String
+		if r.ChargeOrderNo.Valid {
+			v := r.ChargeOrderNo.String
 			it.ChargeOrderNo = &v
 		}
 		items = append(items, it)
 	}
-	return items, total, rows.Err()
+	return items, total, nil
 }

@@ -160,11 +160,11 @@ func TestCentralFullServicesWebStaticAndSyncReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	trusted, err := parseTrustedProxies("127.0.0.1,10.0.0.0/8")
-	if err != nil || len(trusted) != 2 {
+	trusted, trustedStrings, err := parseTrustedProxies("127.0.0.1,10.0.0.0/8")
+	if err != nil || len(trusted) != 2 || len(trustedStrings) != 2 {
 		t.Fatalf("parseTrustedProxies 失败: err=%v trusted=%v", err, trusted)
 	}
-	if _, err := parseTrustedProxies("not-an-ip"); err == nil {
+	if _, _, err := parseTrustedProxies("not-an-ip"); err == nil {
 		t.Fatal("非法代理网段应报错")
 	}
 

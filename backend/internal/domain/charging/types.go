@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.laravel.com/db"
 
 	"wattharbor/internal/domain/pricing"
 )
@@ -167,7 +168,7 @@ type StopAcceptance struct {
 	Status    string `json:"status"`
 }
 
-type lockedOrder struct {
+type lockedOrderEntity struct {
 	userID         uint64
 	deviceID       string
 	portNo         uint8
@@ -176,43 +177,60 @@ type lockedOrder struct {
 	startedAt      *time.Time
 }
 
-// lockCard 先锁定关联在线卡会话；普通扫码订单返回 nil error。
-func lockCard(ctx context.Context, tx *sql.Tx, orderID uint64) error {
-	var id uint64
-	err := tx.QueryRowContext(
-		ctx,
-		"SELECT charge_order_id FROM card_charge WHERE charge_order_id = ? FOR UPDATE",
-		orderID,
-	).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
+type lockedOrderRowEntity struct {
+	UserID         uint64        `db:"user_id"`
+	DeviceID       string        `db:"device_id"`
+	PortNo         uint8         `db:"port_no"`
+	PaymentOrderID sql.NullInt64 `db:"payment_order_id"`
+	BusinessStatus string        `db:"business_status"`
+	StartedAt      sql.NullTime  `db:"started_at"`
+}
+
+func toLockedOrder(r lockedOrderRowEntity) *lockedOrderEntity {
+	o := &lockedOrderEntity{
+		userID:         r.UserID,
+		deviceID:       r.DeviceID,
+		portNo:         r.PortNo,
+		businessStatus: r.BusinessStatus,
+	}
+	if r.PaymentOrderID.Valid && r.PaymentOrderID.Int64 > 0 {
+		v := uint64(r.PaymentOrderID.Int64)
+		o.paymentOrderID = &v
+	}
+	if r.StartedAt.Valid {
+		t := r.StartedAt.Time.UTC()
+		o.startedAt = &t
+	}
+	return o
+}
+
+// lockCardCtx 在 ctx 事务中先锁定关联在线卡会话；普通扫码订单返回 nil error。
+func lockCardCtx(ctx context.Context, orderID uint64) error {
+	_, err := db.Table("card_charge").
+		WhereEq("charge_order_id", orderID).
+		LockForUpdate().
+		Value[uint64](ctx, "charge_order_id")
+	if db.IsNotFound(err) {
 		return nil
 	}
 	return err
 }
 
-// lockOrder 锁定未删除充电订单；未找到返回 sql.ErrNoRows。
-func lockOrder(ctx context.Context, tx *sql.Tx, id uint64, orderNo string) (*lockedOrder, error) {
-	var o lockedOrder
-	var pay sql.NullInt64
-	var started sql.NullTime
-	err := tx.QueryRowContext(
-		ctx,
-		`SELECT user_id, device_id, port_no, payment_order_id, CAST(business_status AS CHAR) AS business_status, started_at
-		 FROM charge_order WHERE id = ? AND order_no = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE`,
-		id, orderNo,
-	).Scan(&o.userID, &o.deviceID, &o.portNo, &pay, &o.businessStatus, &started)
+// lockOrderCtx 在 ctx 事务中锁定未删除充电订单；未找到返回 NotFoundError（匹配 sql.ErrNoRows）。
+func lockOrderCtx(ctx context.Context, id uint64, orderNo string) (*lockedOrderEntity, error) {
+	row, err := db.Table("charge_order").
+		Select("user_id", "device_id", "port_no", "payment_order_id").
+		SelectRaw("CAST(business_status AS CHAR) AS business_status").
+		Select("started_at").
+		WhereEq("id", id).
+		WhereEq("order_no", orderNo).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		First[lockedOrderRowEntity](ctx)
 	if err != nil {
 		return nil, err
 	}
-	if pay.Valid && pay.Int64 > 0 {
-		v := uint64(pay.Int64)
-		o.paymentOrderID = &v
-	}
-	if started.Valid {
-		t := started.Time.UTC()
-		o.startedAt = &t
-	}
-	return &o, nil
+	return toLockedOrder(row), nil
 }
 
 // CalculationNumber 返回订单关联的计费单号：标准 C 订单转换为 B 前缀，历史订单返回 FEE+20 位编号。

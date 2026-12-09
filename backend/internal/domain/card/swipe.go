@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.laravel.com/db"
 
 	"wattharbor/internal/domain/device"
 	"wattharbor/internal/domain/payment"
@@ -64,6 +65,38 @@ type Operation struct {
 	Status        string `json:"status"`
 }
 
+type swipeReplayEntity struct {
+	OperationID   string         `db:"operation_id"`
+	DeviceID      string         `db:"device_id"`
+	EventID       string         `db:"event_id"`
+	ChargeOrderID uint64         `db:"charge_order_id"`
+	CardID        uint64         `db:"card_id"`
+	Kind          string         `db:"kind"`
+	PriceCents    int64          `db:"price_cents"`
+	Minutes       uint16         `db:"minutes"`
+	Status        string         `db:"status"`
+	OrigPort      sql.NullString `db:"port_code"`
+}
+
+type cardLockEntity struct {
+	ID     uint64 `db:"id"`
+	UserID uint64 `db:"user_id"`
+	Status string `db:"status"`
+}
+
+type cardChargeLockEntity struct {
+	ChargeOrderID    uint64 `db:"charge_order_id"`
+	CardID           uint64 `db:"card_id"`
+	PurchasedMinutes uint16 `db:"purchased_minutes"`
+	MaxMinutes       uint16 `db:"max_minutes"`
+	PackageJSON      []byte `db:"package_json"`
+}
+
+type extendOrderEntity struct {
+	PaymentOrderID uint64    `db:"payment_order_id"`
+	StartedAt      time.Time `db:"started_at"`
+}
+
 // DeclinedError 表示刷卡因卡状态、余额或订单状态被拒绝；InsufficientBalance 区分是否为余额不足。
 type DeclinedError struct {
 	Message             string
@@ -82,17 +115,20 @@ func (e ConflictError) Error() string { return e.Message }
 const declinedMsg = "刷卡不可用：卡状态、余额、端口、累计上限或设备确认状态不满足要求"
 
 // GetBalance 同时校验卡、用户与钱包均处于激活态，返回余额（分，非负）。
-func GetBalance(ctx context.Context, db *sql.DB, cardNo string) (Balance, error) {
-	var avail sql.NullInt64
-	err := db.QueryRowContext(
+func GetBalance(ctx context.Context, sqlDB *sql.DB, cardNo string) (Balance, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return Balance{}, err
+	}
+	avail, err := db.SelectOne[sql.NullInt64](
 		ctx,
 		`SELECT w.balance_cents - w.frozen_cents FROM online_card c
 		 JOIN user u ON u.id = c.user_id AND u.status = 'active' AND u.deleted_at IS NULL
 		 JOIN wallet_account w ON w.user_id = c.user_id AND w.status = 'active' AND w.deleted_at IS NULL
 		 WHERE c.card_no = ? AND c.status = 'active' LIMIT 1`,
 		cardNo,
-	).Scan(&avail)
-	if errors.Is(err, sql.ErrNoRows) || !avail.Valid {
+	)
+	if db.IsNotFound(err) || (err == nil && !avail.Valid) {
 		return Balance{Valid: false, BalanceCents: 0}, nil
 	}
 	if err != nil {
@@ -105,8 +141,12 @@ func GetBalance(ctx context.Context, db *sql.DB, cardNo string) (Balance, error)
 }
 
 // ApplySwipe 执行单次刷卡校验、幂等重放、设备状态与方案核对以及起充/加时事务。
-func ApplySwipe(ctx context.Context, db *sql.DB, gw *serviceclient.Client, input Swipe) (*Operation, error) {
-	if prev, err := replaySwipe(ctx, db, input); err != nil {
+func ApplySwipe(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, input Swipe) (*Operation, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return nil, err
+	}
+	if prev, err := replaySwipeCtx(ctx, input); err != nil {
 		return nil, fmt.Errorf("刷卡事件暂不可读取: %w", err)
 	} else if prev != nil {
 		return prev, nil
@@ -117,7 +157,7 @@ func ApplySwipe(ctx context.Context, db *sql.DB, gw *serviceclient.Client, input
 		return nil, ConflictError{Message: "刷卡事件已过期，不创建新扣款"}
 	}
 
-	scan, err := device.LookupScan(ctx, db, gw, input.PortID)
+	scan, err := device.LookupScan(ctx, sqlDB, gw, input.PortID)
 	if err != nil || scan.Port == nil || scan.Kind != "port" || !scan.Port.Online || scan.Port.PortID != input.PortID || scan.Port.DeviceID != scan.DeviceID || scan.Port.PortNo == 0 {
 		return nil, ConflictError{Message: "设备离线或端口无效"}
 	}
@@ -125,17 +165,17 @@ func ApplySwipe(ctx context.Context, db *sql.DB, gw *serviceclient.Client, input
 	if scan.DeviceStatus != "enabled" {
 		return nil, ConflictError{Message: "设备已暂停服务，不接受新的刷卡启动或加时"}
 	}
-	if err := pricing.CheckDeviceAdapter(ctx, db, scan.StationID, port.DeviceID); err != nil {
+	if err := pricing.CheckDeviceAdapter(ctx, sqlDB, scan.StationID, port.DeviceID); err != nil {
 		return nil, fmt.Errorf("设备协议能力暂不可读取: %w", err)
 	}
 
-	var active bool
-	if err := db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM card_charge WHERE active_port = ?)", port.PortID).Scan(&active); err != nil {
+	active, err := db.Table("card_charge").WhereEq("active_port", port.PortID).Exists(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("当前刷卡订单暂不可读取: %w", err)
 	}
 	var quote *pricing.CardQuote
 	if !active {
-		q, qErr := pricing.CardCheckoutQuote(ctx, db, scan.StationID, port.DeviceID)
+		q, qErr := pricing.CardCheckoutQuote(ctx, sqlDB, scan.StationID, port.DeviceID)
 		if qErr != nil {
 			if errors.Is(qErr, pricing.ErrCheckoutPricing) {
 				return nil, ConflictError{Message: "当前没有可用充电方案"}
@@ -147,31 +187,40 @@ func ApplySwipe(ctx context.Context, db *sql.DB, gw *serviceclient.Client, input
 		}
 		quote = q
 	}
-	return applySwipeTx(ctx, db, input, port, scan.StationID, quote)
+	return applySwipeTxCtx(ctx, input, port, scan.StationID, quote)
 }
 
-func replaySwipe(ctx context.Context, db *sql.DB, input Swipe) (*Operation, error) {
-	row := db.QueryRowContext(
+func replaySwipeCtx(ctx context.Context, input Swipe) (*Operation, error) {
+	row, err := db.SelectOne[swipeReplayEntity](
 		ctx,
 		`SELECT o.operation_id, o.device_id, o.event_id, o.charge_order_id, o.card_id,
-		 CAST(o.kind AS CHAR) AS kind, o.price_cents, o.minutes, CAST(o.status AS CHAR) AS status
+		 CAST(o.kind AS CHAR) AS kind, o.price_cents, o.minutes, CAST(o.status AS CHAR) AS status,
+		 s.port_code
 		 FROM card_operation o JOIN online_card c ON c.id = o.card_id
 		 JOIN card_charge s ON s.charge_order_id = o.charge_order_id
 		 WHERE o.event_id = ? AND c.card_no = ? AND s.port_code = ? LIMIT 1`,
 		input.EventID, input.CardNo, input.PortID,
 	)
-	var op Operation
-	err := row.Scan(&op.OperationID, &op.DeviceID, &op.EventID, &op.ChargeOrderID, &op.CardID, &op.Kind, &op.PriceCents, &op.Minutes, &op.Status)
-	if errors.Is(err, sql.ErrNoRows) {
+	if db.IsNotFound(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &op, nil
+	return &Operation{
+		OperationID:   row.OperationID,
+		DeviceID:      row.DeviceID,
+		EventID:       row.EventID,
+		ChargeOrderID: row.ChargeOrderID,
+		CardID:        row.CardID,
+		Kind:          row.Kind,
+		PriceCents:    row.PriceCents,
+		Minutes:       row.Minutes,
+		Status:        row.Status,
+	}, nil
 }
 
-func applySwipeTx(ctx context.Context, db *sql.DB, input Swipe, port device.DiscoveryPort, stationID uint64, quote *pricing.CardQuote) (*Operation, error) {
+func applySwipeTxCtx(ctx context.Context, input Swipe, port device.DiscoveryPort, stationID uint64, quote *pricing.CardQuote) (*Operation, error) {
 	if !ValidCardNumber(input.CardNo) {
 		return nil, DeclinedError{Message: declinedMsg}
 	}
@@ -179,130 +228,123 @@ func applySwipeTx(ctx context.Context, db *sql.DB, input Swipe, port device.Disc
 		return nil, DeclinedError{Message: declinedMsg}
 	}
 
-	tx, err := mysql.BeginReadCommitted(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var cardID, userID uint64
-	var cardStatus string
-	err = tx.QueryRowContext(
-		ctx,
-		"SELECT id, user_id, CAST(status AS CHAR) FROM online_card WHERE card_no = ? FOR UPDATE",
-		input.CardNo,
-	).Scan(&cardID, &userID, &cardStatus)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, DeclinedError{Message: declinedMsg}
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	var prev Operation
-	var origPort sql.NullString
-	exErr := tx.QueryRowContext(
-		ctx,
-		`SELECT o.operation_id, o.device_id, o.event_id, o.charge_order_id, o.card_id,
-		 CAST(o.kind AS CHAR) AS kind, o.price_cents, o.minutes, CAST(o.status AS CHAR) AS status, s.port_code
-		 FROM card_operation o LEFT JOIN card_charge s ON s.charge_order_id = o.charge_order_id
-		 WHERE o.device_id = ? AND o.event_id = ?`,
-		port.DeviceID, input.EventID,
-	).Scan(&prev.OperationID, &prev.DeviceID, &prev.EventID, &prev.ChargeOrderID, &prev.CardID, &prev.Kind, &prev.PriceCents, &prev.Minutes, &prev.Status, &origPort)
-	if exErr != nil && !errors.Is(exErr, sql.ErrNoRows) {
-		return nil, exErr
-	}
-	if exErr == nil {
-		if prev.CardID != cardID || !origPort.Valid || origPort.String != port.PortID {
+	return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (*Operation, error) {
+		card, err := db.Table("online_card").
+			Select("id", "user_id").
+			SelectRaw("CAST(status AS CHAR) AS status").
+			WhereEq("card_no", input.CardNo).
+			LockForUpdate().
+			First[cardLockEntity](ctx)
+		if db.IsNotFound(err) {
 			return nil, DeclinedError{Message: declinedMsg}
 		}
-		if err := tx.Commit(); err != nil {
+		if err != nil {
 			return nil, err
 		}
-		return &prev, nil
-	}
 
-	if cardStatus != "active" {
-		return nil, DeclinedError{Message: declinedMsg}
-	}
-	var uidCheck uint64
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT id FROM user WHERE id = ? AND status = 'active' AND deleted_at IS NULL",
-		userID,
-	).Scan(&uidCheck); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		prev, exErr := db.SelectOne[swipeReplayEntity](
+			ctx,
+			`SELECT o.operation_id, o.device_id, o.event_id, o.charge_order_id, o.card_id,
+			 CAST(o.kind AS CHAR) AS kind, o.price_cents, o.minutes, CAST(o.status AS CHAR) AS status, s.port_code
+			 FROM card_operation o LEFT JOIN card_charge s ON s.charge_order_id = o.charge_order_id
+			 WHERE o.device_id = ? AND o.event_id = ? LIMIT 1`,
+			port.DeviceID, input.EventID,
+		)
+		if exErr != nil && !db.IsNotFound(exErr) {
+			return nil, exErr
+		}
+		if exErr == nil {
+			if prev.CardID != card.ID || !prev.OrigPort.Valid || prev.OrigPort.String != port.PortID {
+				return nil, DeclinedError{Message: declinedMsg}
+			}
+			return &Operation{
+				OperationID:   prev.OperationID,
+				DeviceID:      prev.DeviceID,
+				EventID:       prev.EventID,
+				ChargeOrderID: prev.ChargeOrderID,
+				CardID:        prev.CardID,
+				Kind:          prev.Kind,
+				PriceCents:    prev.PriceCents,
+				Minutes:       prev.Minutes,
+				Status:        prev.Status,
+			}, nil
+		}
+
+		if card.Status != "active" {
 			return nil, DeclinedError{Message: declinedMsg}
 		}
-		return nil, err
-	}
+		if _, err := db.Table("user").
+			WhereEq("id", card.UserID).
+			WhereEq("status", "active").
+			WhereNull("deleted_at").
+			Value[uint64](ctx, "id"); err != nil {
+			if db.IsNotFound(err) {
+				return nil, DeclinedError{Message: declinedMsg}
+			}
+			return nil, err
+		}
 
-	w, err := wallet.Lock(ctx, tx, userID)
-	if err != nil {
-		return nil, err
-	}
-	op := Operation{
-		OperationID: uuid.NewString(),
-		DeviceID:    port.DeviceID,
-		EventID:     input.EventID,
-		CardID:      cardID,
-		Kind:        "start",
-		Status:      "confirming",
-	}
+		w, err := wallet.LockCtx(ctx, card.UserID)
+		if err != nil {
+			return nil, err
+		}
+		op := Operation{
+			OperationID: uuid.NewString(),
+			DeviceID:    port.DeviceID,
+			EventID:     input.EventID,
+			CardID:      card.ID,
+			Kind:        "start",
+			Status:      "confirming",
+		}
 
-	var sessOrder, sessCard uint64
-	var sessPurchased, sessMax uint16
-	var pkgRaw []byte
-	sessErr := tx.QueryRowContext(
-		ctx,
-		"SELECT charge_order_id, card_id, purchased_minutes, max_minutes, package_json FROM card_charge WHERE active_port = ? FOR UPDATE",
-		port.PortID,
-	).Scan(&sessOrder, &sessCard, &sessPurchased, &sessMax, &pkgRaw)
-	if sessErr != nil && !errors.Is(sessErr, sql.ErrNoRows) {
-		return nil, sessErr
-	}
+		sess, sessErr := db.Table("card_charge").
+			Select("charge_order_id", "card_id", "purchased_minutes", "max_minutes", "package_json").
+			WhereEq("active_port", port.PortID).
+			LockForUpdate().
+			First[cardChargeLockEntity](ctx)
+		if sessErr != nil && !db.IsNotFound(sessErr) {
+			return nil, sessErr
+		}
 
-	if sessErr == nil {
-		var pkg pricing.Package
-		if json.Unmarshal(pkgRaw, &pkg) != nil {
-			return nil, DeclinedError{Message: declinedMsg}
+		if sessErr == nil {
+			var pkg pricing.Package
+			if json.Unmarshal(sess.PackageJSON, &pkg) != nil {
+				return nil, DeclinedError{Message: declinedMsg}
+			}
+			op.Kind = "extend"
+			op.Status = "confirmed"
+			op.ChargeOrderID = sess.ChargeOrderID
+			mins, cents, eErr := extendSwipeCtx(ctx, sess, pkg, card.ID, card.UserID, w)
+			if eErr != nil {
+				return nil, eErr
+			}
+			op.Minutes = mins
+			op.PriceCents = cents
+		} else {
+			if quote == nil || !port.Available {
+				return nil, DeclinedError{Message: declinedMsg}
+			}
+			mins, cents, pErr := purchaseCheck(w, quote.Package, 0, quote.MaxMinutes)
+			if pErr != nil {
+				return nil, pErr
+			}
+			op.Minutes = mins
+			op.PriceCents = cents
+			orderID, iErr := insertSwipeStartCtx(ctx, port, stationID, card.UserID, input.CardNo, quote, &op, w.Available()-cents)
+			if iErr != nil {
+				return nil, iErr
+			}
+			op.ChargeOrderID = orderID
 		}
-		op.Kind = "extend"
-		op.Status = "confirmed"
-		op.ChargeOrderID = sessOrder
-		mins, cents, eErr := extendSwipe(ctx, tx, sessOrder, sessCard, sessPurchased, sessMax, pkg, cardID, userID, w)
-		if eErr != nil {
-			return nil, eErr
-		}
-		op.Minutes = mins
-		op.PriceCents = cents
-	} else {
-		if quote == nil || !port.Available {
-			return nil, DeclinedError{Message: declinedMsg}
-		}
-		mins, cents, pErr := purchaseCheck(w, quote.Package, 0, quote.MaxMinutes)
-		if pErr != nil {
-			return nil, pErr
-		}
-		op.Minutes = mins
-		op.PriceCents = cents
-		orderID, iErr := insertSwipeStart(ctx, tx, port, stationID, userID, input.CardNo, quote, &op, w.Available()-cents)
-		if iErr != nil {
-			return nil, iErr
-		}
-		op.ChargeOrderID = orderID
-	}
 
-	if err := w.DebitCard(ctx, tx, op.PriceCents, "CP"+op.OperationID, "在线刷卡"+op.Kind); err != nil {
-		return nil, err
-	}
-	if err := recordSwipeOperation(ctx, tx, &op); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return &op, nil
+		if err := w.DebitCardCtx(ctx, op.PriceCents, "CP"+op.OperationID, "在线刷卡"+op.Kind); err != nil {
+			return nil, err
+		}
+		if err := recordSwipeOperationCtx(ctx, &op); err != nil {
+			return nil, err
+		}
+		return &op, nil
+	})
 }
 
 func purchaseCheck(w *wallet.LockedWallet, pkg pricing.Package, purchased, maximum uint16) (uint16, int64, error) {
@@ -319,84 +361,89 @@ func purchaseCheck(w *wallet.LockedWallet, pkg pricing.Package, purchased, maxim
 	return mins, cents, nil
 }
 
-func extendSwipe(ctx context.Context, tx *sql.Tx, orderID, sessCard uint64, purchased, maximum uint16, pkg pricing.Package, cardID, userID uint64, w *wallet.LockedWallet) (uint16, int64, error) {
-	if sessCard != cardID {
+func extendSwipeCtx(ctx context.Context, sess cardChargeLockEntity, pkg pricing.Package, cardID, userID uint64, w *wallet.LockedWallet) (uint16, int64, error) {
+	if sess.CardID != cardID {
 		return 0, 0, DeclinedError{Message: declinedMsg}
 	}
-	var paymentID uint64
-	var startedAt time.Time
-	err := tx.QueryRowContext(
-		ctx,
-		`SELECT payment_order_id, started_at FROM charge_order
-		 WHERE id = ? AND user_id = ? AND business_status = 'charging' AND deleted_at IS NULL
-		 AND payment_order_id IS NOT NULL AND started_at IS NOT NULL LIMIT 1 FOR UPDATE`,
-		orderID, userID,
-	).Scan(&paymentID, &startedAt)
-	if errors.Is(err, sql.ErrNoRows) {
+	ord, err := db.Table("charge_order").
+		Select("payment_order_id", "started_at").
+		WhereEq("id", sess.ChargeOrderID).
+		WhereEq("user_id", userID).
+		WhereEq("business_status", "charging").
+		WhereNull("deleted_at").
+		WhereNotNull("payment_order_id").
+		WhereNotNull("started_at").
+		LockForUpdate().
+		First[extendOrderEntity](ctx)
+	if db.IsNotFound(err) {
 		return 0, 0, DeclinedError{Message: declinedMsg}
 	}
 	if err != nil {
 		return 0, 0, err
 	}
-	if !time.Now().UTC().Before(startedAt.UTC().Add(time.Duration(purchased) * time.Minute)) {
+	if !time.Now().UTC().Before(ord.StartedAt.UTC().Add(time.Duration(sess.PurchasedMinutes) * time.Minute)) {
 		return 0, 0, DeclinedError{Message: declinedMsg}
 	}
-	var blocked bool
-	if err := tx.QueryRowContext(
+	blocked, err := db.SelectOne[bool](
 		ctx,
 		`SELECT EXISTS (SELECT 1 FROM charge_billing_cutoff WHERE charge_order_id = ?)
 		 OR EXISTS (SELECT 1 FROM card_operation WHERE charge_order_id = ? AND status = 'confirming')`,
-		orderID, orderID,
-	).Scan(&blocked); err != nil {
+		sess.ChargeOrderID, sess.ChargeOrderID,
+	)
+	if err != nil {
 		return 0, 0, err
 	}
 	if blocked {
 		return 0, 0, DeclinedError{Message: declinedMsg}
 	}
-	mins, cents, err := purchaseCheck(w, pkg, purchased, maximum)
+	mins, cents, err := purchaseCheck(w, pkg, sess.PurchasedMinutes, sess.MaxMinutes)
 	if err != nil {
 		return 0, 0, err
 	}
-	upd, err := tx.ExecContext(
-		ctx,
-		`UPDATE payment_order SET total_cents = total_cents + ?, paid_cents = paid_cents + ?
-		 WHERE id = ? AND user_id = ? AND biz_type = 'charge' AND biz_id = ? AND pay_method = 'balance'
-		 AND status IN ('paid','partial_refunded') AND deleted_at IS NULL`,
-		cents, cents, paymentID, userID, orderID,
-	)
+	aff, err := db.Table("payment_order").
+		WhereEq("id", ord.PaymentOrderID).
+		WhereEq("user_id", userID).
+		WhereEq("biz_type", "charge").
+		WhereEq("biz_id", sess.ChargeOrderID).
+		WhereEq("pay_method", "balance").
+		WhereIn("status", []string{"paid", "partial_refunded"}).
+		WhereNull("deleted_at").
+		Update(ctx, db.Values{
+			"total_cents": db.Raw("total_cents + ?", cents),
+			"paid_cents":  db.Raw("paid_cents + ?", cents),
+		})
 	if err != nil {
 		return 0, 0, err
 	}
-	if aff, _ := upd.RowsAffected(); aff != 1 {
+	if aff != 1 {
 		return 0, 0, DeclinedError{Message: declinedMsg}
 	}
-	if _, err := tx.ExecContext(
+	if _, err := db.Exec(
 		ctx,
 		`UPDATE charge_order c JOIN payment_order p ON p.id = c.payment_order_id
 		 SET c.payment_status = CASE WHEN p.refunded_cents >= p.paid_cents THEN 'refunded'
 		                             WHEN p.refunded_cents > 0 THEN 'partial_refunded' ELSE 'paid' END
 		 WHERE c.id = ?`,
-		orderID,
+		sess.ChargeOrderID,
 	); err != nil {
 		return 0, 0, err
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"UPDATE card_charge SET paid_cents = paid_cents + ?, purchased_minutes = purchased_minutes + ? WHERE charge_order_id = ?",
-		cents, mins, orderID,
-	); err != nil {
+	if _, err := db.Table("card_charge").WhereEq("charge_order_id", sess.ChargeOrderID).Update(ctx, db.Values{
+		"paid_cents":        db.Raw("paid_cents + ?", cents),
+		"purchased_minutes": db.Raw("purchased_minutes + ?", mins),
+	}); err != nil {
 		return 0, 0, err
 	}
 	return mins, cents, nil
 }
 
-func insertSwipeStart(ctx context.Context, tx *sql.Tx, port device.DiscoveryPort, stationID, userID uint64, cardNo string, quote *pricing.CardQuote, op *Operation, walletAfter int64) (uint64, error) {
-	seq, err := idgen.Next(ctx, tx)
+func insertSwipeStartCtx(ctx context.Context, port device.DiscoveryPort, stationID, userID uint64, cardNo string, quote *pricing.CardQuote, op *Operation, walletAfter int64) (uint64, error) {
+	seq, err := idgen.NextCtx(ctx)
 	if err != nil {
 		return 0, err
 	}
 	merchantNo := "P" + strconv.FormatUint(seq, 10)
-	occupied, err := payment.OccupiedPort(ctx, tx, port.PortID)
+	occupied, err := payment.OccupiedPortCtx(ctx, port.PortID)
 	if err != nil {
 		return 0, err
 	}
@@ -407,44 +454,48 @@ func insertSwipeStart(ctx context.Context, tx *sql.Tx, port device.DiscoveryPort
 	if !ok {
 		return 0, DeclinedError{Message: declinedMsg}
 	}
-	var exists bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM charge_order WHERE order_no = ?)", orderNo).Scan(&exists); err != nil {
+	exists, err := db.Table("charge_order").WhereEq("order_no", orderNo).Exists(ctx)
+	if err != nil {
 		return 0, err
 	}
 	if exists {
 		return 0, DeclinedError{Message: declinedMsg}
 	}
 
-	payRes, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO payment_order (order_no, biz_type, biz_id, user_id, pay_method, total_cents,
-		 paid_cents, status, paid_at) VALUES (?, 'charge', 0, ?, 'balance', ?, ?, 'paid',
-		 UTC_TIMESTAMP(3))`,
-		merchantNo, userID, op.PriceCents, op.PriceCents,
-	)
-	if err != nil {
-		return 0, err
-	}
-	paymentID, err := payRes.LastInsertId()
+	paymentID, err := db.Table("payment_order").InsertGetID(ctx, db.Values{
+		"order_no":    merchantNo,
+		"biz_type":    "charge",
+		"biz_id":      0,
+		"user_id":     userID,
+		"pay_method":  "balance",
+		"total_cents": op.PriceCents,
+		"paid_cents":  op.PriceCents,
+		"status":      "paid",
+		"paid_at":     db.Raw("UTC_TIMESTAMP(3)"),
+	})
 	if err != nil {
 		return 0, err
 	}
 
-	ordRes, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO charge_order (order_no, user_id, device_id, port_no, port_code, payment_order_id,
-		 business_status, payment_status, charge_mode, charge_quantity)
-		 VALUES (?, ?, ?, ?, ?, ?, 'pending_start', 'paid', 4, ?)`,
-		orderNo, userID, port.DeviceID, port.PortNo, port.PortID, paymentID, quote.MaxMinutes,
-	)
+	orderIDInt, err := db.Table("charge_order").InsertGetID(ctx, db.Values{
+		"order_no":         orderNo,
+		"user_id":          userID,
+		"device_id":        port.DeviceID,
+		"port_no":          port.PortNo,
+		"port_code":        port.PortID,
+		"payment_order_id": paymentID,
+		"business_status":  "pending_start",
+		"payment_status":   "paid",
+		"charge_mode":      4,
+		"charge_quantity":  quote.MaxMinutes,
+	})
 	if err != nil {
 		if mysql.IsUniqueViolation(err) {
 			return 0, DeclinedError{Message: declinedMsg}
 		}
 		return 0, err
 	}
-	orderIDInt, err := ordRes.LastInsertId()
-	if err != nil || orderIDInt <= 0 {
+	if orderIDInt <= 0 {
 		return 0, DeclinedError{Message: declinedMsg}
 	}
 	orderID := uint64(orderIDInt)
@@ -452,48 +503,69 @@ func insertSwipeStart(ctx context.Context, tx *sql.Tx, port device.DiscoveryPort
 		return 0, DeclinedError{Message: declinedMsg}
 	}
 
-	if _, err := tx.ExecContext(ctx, "UPDATE payment_order SET biz_id = ? WHERE id = ?", orderID, paymentID); err != nil {
+	if _, err := db.Table("payment_order").WhereEq("id", paymentID).Update(ctx, db.Values{
+		"biz_id": orderID,
+	}); err != nil {
 		return 0, err
 	}
 
 	intentID := uuid.NewString()
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO charge_payment_intent (intent_id, client_request_id, merchant_order_no,
-		 payment_order_id, user_id, openid, device_id, port_no, port_code, station_id,
-		 pricing_rule_id, pricing_rule_version, pricing_snapshot, estimated_kwh, estimated_minutes,
-		 electric_cents, service_cents, total_cents, charge_mode, charge_quantity, status, expires_at,
-		 charge_order_id, coupon_grant_id)
-		 VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, 0.000, ?, 0, 0, ?, 4, ?, 'paid',
-		 UTC_TIMESTAMP(3) + INTERVAL 5 MINUTE, ?, 0)`,
-		intentID, op.OperationID, merchantNo, paymentID, userID, port.DeviceID, port.PortNo, port.PortID,
-		stationID, quote.RuleID, quote.Version, string(quote.Snapshot), op.Minutes, op.PriceCents, quote.MaxMinutes, orderID,
-	); err != nil {
+	if err := db.Table("charge_payment_intent").Insert(ctx, db.Values{
+		"intent_id":            intentID,
+		"client_request_id":    op.OperationID,
+		"merchant_order_no":    merchantNo,
+		"payment_order_id":     paymentID,
+		"user_id":              userID,
+		"openid":               "",
+		"device_id":            port.DeviceID,
+		"port_no":              port.PortNo,
+		"port_code":            port.PortID,
+		"station_id":           stationID,
+		"pricing_rule_id":      quote.RuleID,
+		"pricing_rule_version": quote.Version,
+		"pricing_snapshot":     string(quote.Snapshot),
+		"estimated_kwh":        0.000,
+		"estimated_minutes":    op.Minutes,
+		"electric_cents":       0,
+		"service_cents":        0,
+		"total_cents":          op.PriceCents,
+		"charge_mode":          4,
+		"charge_quantity":      quote.MaxMinutes,
+		"status":               "paid",
+		"expires_at":           db.Raw("UTC_TIMESTAMP(3) + INTERVAL 5 MINUTE"),
+		"charge_order_id":      orderID,
+		"coupon_grant_id":      0,
+	}); err != nil {
 		if mysql.IsUniqueViolation(err) {
 			return 0, DeclinedError{Message: declinedMsg}
 		}
 		return 0, err
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO charge_order_pricing (charge_order_id, payment_intent_id, user_id, port_code, pricing_snapshot)
-		 VALUES (?, ?, ?, ?, ?)`,
-		orderID, intentID, userID, port.PortID, string(quote.Snapshot),
-	); err != nil {
+	if err := db.Table("charge_order_pricing").Insert(ctx, db.Values{
+		"charge_order_id":   orderID,
+		"payment_intent_id": intentID,
+		"user_id":           userID,
+		"port_code":         port.PortID,
+		"pricing_snapshot":  string(quote.Snapshot),
+	}); err != nil {
 		return 0, err
 	}
 	pkgJSON, err := json.Marshal(quote.Package)
 	if err != nil {
 		return 0, err
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO card_charge (charge_order_id, card_id, port_code, active_port, paid_cents,
-		 purchased_minutes, max_minutes, card_no, wallet_after_cents, package_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		orderID, op.CardID, port.PortID, port.PortID, op.PriceCents, op.Minutes, quote.MaxMinutes,
-		cardNo, walletAfter, string(pkgJSON),
-	); err != nil {
+	if err := db.Table("card_charge").Insert(ctx, db.Values{
+		"charge_order_id":    orderID,
+		"card_id":            op.CardID,
+		"port_code":          port.PortID,
+		"active_port":        port.PortID,
+		"paid_cents":         op.PriceCents,
+		"purchased_minutes":  op.Minutes,
+		"max_minutes":        quote.MaxMinutes,
+		"card_no":            cardNo,
+		"wallet_after_cents": walletAfter,
+		"package_json":       string(pkgJSON),
+	}); err != nil {
 		if mysql.IsUniqueViolation(err) {
 			return 0, DeclinedError{Message: declinedMsg}
 		}
@@ -502,28 +574,36 @@ func insertSwipeStart(ctx context.Context, tx *sql.Tx, port device.DiscoveryPort
 	return orderID, nil
 }
 
-func recordSwipeOperation(ctx context.Context, tx *sql.Tx, op *Operation) error {
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO card_operation (operation_id, device_id, event_id, charge_order_id, card_id,
-		 kind, price_cents, minutes, status, confirmed_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, IF(? = 'extend', UTC_TIMESTAMP(3), NULL))`,
-		op.OperationID, op.DeviceID, op.EventID, op.ChargeOrderID, op.CardID,
-		op.Kind, op.PriceCents, op.Minutes, op.Status, op.Kind,
-	); err != nil {
+func recordSwipeOperationCtx(ctx context.Context, op *Operation) error {
+	var confirmedAt any
+	if op.Kind == "extend" {
+		confirmedAt = db.Raw("UTC_TIMESTAMP(3)")
+	}
+	if err := db.Table("card_operation").Insert(ctx, db.Values{
+		"operation_id":    op.OperationID,
+		"device_id":       op.DeviceID,
+		"event_id":        op.EventID,
+		"charge_order_id": op.ChargeOrderID,
+		"card_id":         op.CardID,
+		"kind":            op.Kind,
+		"price_cents":     op.PriceCents,
+		"minutes":         op.Minutes,
+		"status":          op.Status,
+		"confirmed_at":    confirmedAt,
+	}); err != nil {
 		if mysql.IsUniqueViolation(err) {
 			return DeclinedError{Message: declinedMsg}
 		}
 		return err
 	}
-	_, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO charge_event_log (charge_order_id, event_id, event, actor, detail, occurred_at)
-		 VALUES (?, ?, ?, 'card', ?, UTC_TIMESTAMP(3))`,
-		op.ChargeOrderID, op.OperationID, fmt.Sprintf("card_%s_%s", op.Kind, op.Status),
-		fmt.Sprintf("card=%d cents=%d minutes=%d", op.CardID, op.PriceCents, op.Minutes),
-	)
-	return err
+	return db.Table("charge_event_log").Insert(ctx, db.Values{
+		"charge_order_id": op.ChargeOrderID,
+		"event_id":        op.OperationID,
+		"event":           fmt.Sprintf("card_%s_%s", op.Kind, op.Status),
+		"actor":           "card",
+		"detail":          fmt.Sprintf("card=%d cents=%d minutes=%d", op.CardID, op.PriceCents, op.Minutes),
+		"occurred_at":     db.Raw("UTC_TIMESTAMP(3)"),
+	})
 }
 
 type cardEventQueue struct {
@@ -571,8 +651,8 @@ type replyAccepted struct {
 }
 
 // RunWorker 每秒从 Gateway 拉取并消化在线刷卡及卡余额查询队列，收到 ctx 取消后停止循环。
-func RunWorker(ctx context.Context, db *sql.DB, gw *serviceclient.Client, scanners *diagnostics.Scanners) {
-	if db == nil || gw == nil {
+func RunWorker(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, scanners *diagnostics.Scanners) {
+	if sqlDB == nil || gw == nil {
 		return
 	}
 	ticker := time.NewTicker(time.Second)
@@ -584,7 +664,7 @@ func RunWorker(ctx context.Context, db *sql.DB, gw *serviceclient.Client, scanne
 			return
 		case <-ticker.C:
 			runFn := func() error {
-				return swipeRound(ctx, db, gw)
+				return swipeRound(ctx, sqlDB, gw)
 			}
 			var err error
 			if scanners != nil {
@@ -599,7 +679,7 @@ func RunWorker(ctx context.Context, db *sql.DB, gw *serviceclient.Client, scanne
 	}
 }
 
-func swipeRound(ctx context.Context, db *sql.DB, gw *serviceclient.Client) error {
+func swipeRound(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client) error {
 	req, err := gw.BuildRequest(ctx, http.MethodGet, []string{"api", "v1", "internal", "card-events"}, nil, nil)
 	if err != nil {
 		return err
@@ -618,7 +698,7 @@ func swipeRound(ctx context.Context, db *sql.DB, gw *serviceclient.Client) error
 		return errors.New("单批刷卡事件超过数量上限")
 	}
 	for _, item := range queue.Items {
-		if err := deliverCardEvent(ctx, db, gw, item); err != nil {
+		if err := deliverCardEvent(ctx, sqlDB, gw, item); err != nil {
 			slog.Warn("刷卡事件延后重试", "event_key", item.EventKey, "error", err)
 			if aErr := advanceCardEvent(ctx, gw, item.EventKey, "retry", "刷卡处理或设备回复暂未完成"); aErr != nil {
 				return aErr
@@ -632,7 +712,7 @@ func swipeRound(ctx context.Context, db *sql.DB, gw *serviceclient.Client) error
 	return nil
 }
 
-func deliverCardEvent(ctx context.Context, db *sql.DB, gw *serviceclient.Client, item cardEventDelivery) error {
+func deliverCardEvent(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, item cardEventDelivery) error {
 	var reply cardGatewayReply
 	if item.Response == "" {
 		var ev cardGatewayEvent
@@ -642,7 +722,7 @@ func deliverCardEvent(ctx context.Context, db *sql.DB, gw *serviceclient.Client,
 		if _, err := uuid.Parse(ev.EventID); err != nil || ev.EventID != item.EventKey || ev.DeviceID == "" || ev.Protocol != "dc589" {
 			return errors.New("刷卡事件标识或协议不一致")
 		}
-		decided, err := decideCardEvent(ctx, db, gw, ev)
+		decided, err := decideCardEvent(ctx, sqlDB, gw, ev)
 		if err != nil {
 			return err
 		}
@@ -682,7 +762,7 @@ func deliverCardEvent(ctx context.Context, db *sql.DB, gw *serviceclient.Client,
 	return nil
 }
 
-func decideCardEvent(ctx context.Context, db *sql.DB, gw *serviceclient.Client, ev cardGatewayEvent) (cardGatewayReply, error) {
+func decideCardEvent(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, ev cardGatewayEvent) (cardGatewayReply, error) {
 	reply := cardGatewayReply{
 		Accepted:   false,
 		DeviceID:   ev.DeviceID,
@@ -712,7 +792,7 @@ func decideCardEvent(ctx context.Context, db *sql.DB, gw *serviceclient.Client, 
 			return cardGatewayReply{}, errors.New("刷卡端口尚未开通")
 		}
 		recv := ev.ReceivedAt.UTC()
-		op, err := ApplySwipe(ctx, db, gw, Swipe{
+		op, err := ApplySwipe(ctx, sqlDB, gw, Swipe{
 			CardNo:     cardStr,
 			EventID:    ev.EventID,
 			PortID:     port.PortCode,
@@ -745,7 +825,7 @@ func decideCardEvent(ctx context.Context, db *sql.DB, gw *serviceclient.Client, 
 		return cardGatewayReply{}, fmt.Errorf("未知刷卡事件类型: %s", ev.Type)
 	}
 
-	bal, err := GetBalance(ctx, db, cardStr)
+	bal, err := GetBalance(ctx, sqlDB, cardStr)
 	if err != nil {
 		return cardGatewayReply{}, err
 	}

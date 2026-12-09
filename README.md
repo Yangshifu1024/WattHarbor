@@ -426,14 +426,14 @@ Dependabot 每周检查 Go 模块（`go.mod`）、`admin-web` 与 `user-h5` 的 
 
 ## 生产部署与维护
 
-生产 Compose 启动 Gateway、Central、运营后台和用户 H5。Caddy 在同一域名下提供 `/admin/`、`/h5/` 和公开 API。复制 `.env.example` 为 `.env`，填写同一次 Actions 发布的四个部署镜像引用，以及凭据与域名；连接跨机房或云数据库时按需配置 `MYSQL_CA_PATH` 启用 TLS。[生产 Compose](deploy/composer/compose.prod.yaml) · [环境变量](.env.example) · [镜像发布](.github/workflows/publish-images.yml)
+生产 Compose 启动 Gateway、Central、运营后台和用户 H5。Caddy 在同一域名下提供 `/admin/`、`/h5/` 和公开 API。复制 `.env.example` 为 `.env`，填写同一次 Actions 发布的四个部署镜像引用，以及凭据与域名。[生产 Compose](deploy/composer/compose.prod.yaml) · [环境变量](.env.example) · [镜像发布](.github/workflows/publish-images.yml)
 
 ```sh
 docker compose --env-file .env -f deploy/composer/compose.prod.yaml config --quiet
 docker compose --env-file .env -f deploy/composer/compose.prod.yaml up -d --build --wait
 ```
 
-首次启动由 `central migrate` 初始化 `wattharbor` 并沿用 Goose 版本表。微信直连为 Central 挂载只读商户私钥。数据库备份与恢复见 [backup.sh](scripts/db/backup.sh) 与 [restore.sh](scripts/db/restore.sh)；历史日志与设备会话由调度器定时分批清理（默认保留 90 天）。
+首次启动由 `central migrate` 基于 `go.laravel.com/schema` 初始化 `wattharbor` 并登记 `migrations` 版本表。微信直连为 Central 挂载只读商户私钥。数据库备份与恢复见 [backup.sh](scripts/db/backup.sh) 与 [restore.sh](scripts/db/restore.sh)；历史日志与设备会话由调度器定时分批清理（默认保留 90 天）。
 
 首次发布微信小程序前，须核对主体认证、备案、经营类目、微信直连商户进件、平台证书验签配置和实机验收。
 

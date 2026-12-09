@@ -11,6 +11,7 @@ import (
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
+	"go.laravel.com/db"
 
 	"wattharbor/internal/platform/diagnostics"
 	"wattharbor/internal/platform/mysql"
@@ -74,24 +75,23 @@ func (q Queue) scannerName() string {
 }
 
 // Validate 在进程启动时核对目标 Outbox 表及必需列是否存在，不触发领取或写入。
-func (q Queue) Validate(ctx context.Context, db *sql.DB) error {
-	if db == nil {
+func (q Queue) Validate(ctx context.Context, sqlDB *sql.DB) error {
+	dbCtx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
 		return errors.New("MySQL 连接池未初始化")
 	}
 	table := q.Table()
-	query := fmt.Sprintf("SELECT event_id, stream, envelope_json, status, scheduled_at FROM %s LIMIT 0", table)
-	rows, err := db.QueryContext(ctx, query)
-	if err != nil {
+	if _, err := db.Table(table).
+		Select("event_id", "stream", "envelope_json", "status", "scheduled_at").
+		Limit(0).
+		Get[struct{ EventID string }](dbCtx); err != nil {
 		return fmt.Errorf("核对 %s Outbox 表失败: %w", table, err)
 	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-	}
-	return rows.Err()
+	return nil
 }
 
 // Run 每秒领取一次到期记录并发布到 Redis Stream，收到 ctx 取消后停止下轮扫描并完成当前事务。
-func Run(ctx context.Context, db *sql.DB, queue Queue, stream *goredis.Client, scanners *diagnostics.Scanners) error {
+func Run(ctx context.Context, sqlDB *sql.DB, queue Queue, stream *goredis.Client, scanners *diagnostics.Scanners) error {
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -102,10 +102,10 @@ func Run(ctx context.Context, db *sql.DB, queue Queue, stream *goredis.Client, s
 			var err error
 			if scanners != nil {
 				err = scanners.Run(queue.scannerName(), func() error {
-					return PublishBatch(ctx, db, queue, stream)
+					return PublishBatch(ctx, sqlDB, queue, stream)
 				})
 			} else {
-				err = PublishBatch(ctx, db, queue, stream)
+				err = PublishBatch(ctx, sqlDB, queue, stream)
 			}
 			if err != nil && !errors.Is(err, context.Canceled) {
 				slog.Warn("Outbox 发布事务失败", "source", queue.source(), "error", err)
@@ -115,89 +115,92 @@ func Run(ctx context.Context, db *sql.DB, queue Queue, stream *goredis.Client, s
 }
 
 type pendingEntity struct {
-	id      uint64
-	eventID string
-	stream  string
-	payload string
-	retries uint32
+	ID         uint64 `db:"id"`
+	EventID    string `db:"event_id"`
+	Stream     string `db:"stream"`
+	Payload    string `db:"payload"`
+	RetryCount uint32 `db:"retry_count"`
 }
 
 // PublishBatch 在 READ COMMITTED 隔离级别下领取最多 100 条未锁定到期事件，
 // 持锁直到 Redis XADD 应答并提交发布标记或退避更新。
 // 若 Redis 已收到而 MySQL 提交失败，下次重试将沿用同一 event_id 供下游幂等去重。
-func PublishBatch(ctx context.Context, db *sql.DB, queue Queue, stream *goredis.Client) error {
-	if db == nil || stream == nil {
+func PublishBatch(ctx context.Context, sqlDB *sql.DB, queue Queue, stream *goredis.Client) error {
+	if stream == nil {
 		return errors.New("Outbox 发布依赖未初始化")
 	}
-	tx, err := mysql.BeginReadCommitted(ctx, db)
-	if err != nil {
-		return fmt.Errorf("启动 Outbox 发布事务失败: %w", err)
+	if !mysql.HasDB(ctx) && sqlDB == nil {
+		return errors.New("Outbox 发布依赖未初始化")
 	}
-	defer func() { _ = tx.Rollback() }()
+
+	var txCtx context.Context
+	if mysql.HasDB(ctx) {
+		txCtx = mysql.ReadCommitted(ctx)
+	} else {
+		var err error
+		if txCtx, err = mysql.EnsureContext(ctx, sqlDB); err != nil {
+			return fmt.Errorf("初始化 Outbox 数据库句柄失败: %w", err)
+		}
+	}
 
 	table := queue.Table()
-	selectSQL := fmt.Sprintf(
-		"SELECT id, event_id, stream, CAST(envelope_json AS CHAR), retry_count FROM %s "+
-			"WHERE status IN ('pending', 'failed') AND scheduled_at <= UTC_TIMESTAMP(3) "+
-			"ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED",
-		table,
-	)
-	var batch []pendingEntity
-	if err := func() error {
-		rows, err := tx.QueryContext(ctx, selectSQL, batchSize)
+	err := db.Transaction(txCtx, func(tx context.Context) error {
+		batch, err := db.Table(table).
+			Select("id", "event_id", "stream").
+			SelectRaw("CAST(envelope_json AS CHAR) AS payload").
+			Select("retry_count").
+			WhereIn("status", []string{"pending", "failed"}).
+			WhereRaw("scheduled_at <= UTC_TIMESTAMP(3)").
+			OrderBy("id").
+			Limit(batchSize).
+			LockForUpdate().
+			SkipLocked().
+			Get[pendingEntity](tx)
 		if err != nil {
 			return fmt.Errorf("领取待发布事件失败: %w", err)
 		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var row pendingEntity
-			if scanErr := rows.Scan(&row.id, &row.eventID, &row.stream, &row.payload, &row.retries); scanErr != nil {
-				return fmt.Errorf("读取待发布事件失败: %w", scanErr)
+
+		for _, item := range batch {
+			if tx.Err() != nil {
+				break
 			}
-			batch = append(batch, row)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("遍历待发布事件失败: %w", err)
-		}
-		return nil
-	}(); err != nil {
-		return err
-	}
+			pubCtx, cancel := context.WithTimeout(tx, sendTimeout)
+			_, xErr := stream.XAdd(pubCtx, &goredis.XAddArgs{
+				Stream: item.Stream,
+				ID:     "*",
+				Values: map[string]any{
+					"event_id": item.EventID,
+					"source":   queue.source(),
+					"payload":  item.Payload,
+				},
+			}).Result()
+			cancel()
 
-	markSQL := fmt.Sprintf("UPDATE %s SET status = 'published', published_at = UTC_TIMESTAMP(3), last_error = NULL WHERE id = ?", table)
-	failSQL := fmt.Sprintf("UPDATE %s SET status = 'failed', retry_count = retry_count + 1, last_error = ?, scheduled_at = TIMESTAMPADD(SECOND, ?, UTC_TIMESTAMP(3)) WHERE id = ?", table)
-
-	for _, item := range batch {
-		if ctx.Err() != nil {
-			break
-		}
-		pubCtx, cancel := context.WithTimeout(ctx, sendTimeout)
-		_, xErr := stream.XAdd(pubCtx, &goredis.XAddArgs{
-			Stream: item.stream,
-			ID:     "*",
-			Values: map[string]any{
-				"event_id": item.eventID,
-				"source":   queue.source(),
-				"payload":  item.payload,
-			},
-		}).Result()
-		cancel()
-
-		if xErr == nil {
-			if _, err := tx.ExecContext(ctx, markSQL, item.id); err != nil {
-				return fmt.Errorf("标记 Outbox 已发布失败: %w", err)
+			if xErr == nil {
+				if _, err := db.Table(table).WhereEq("id", item.ID).Update(tx, db.Values{
+					"status":       "published",
+					"published_at": db.Raw("UTC_TIMESTAMP(3)"),
+					"last_error":   nil,
+				}); err != nil {
+					return fmt.Errorf("标记 Outbox 已发布失败: %w", err)
+				}
+				continue
 			}
-			continue
-		}
 
-		lastError := classifyRedisError(xErr)
-		backoffSec := uint32(1) << min(item.retries, 8)
-		if _, err := tx.ExecContext(ctx, failSQL, lastError, backoffSec, item.id); err != nil {
-			return fmt.Errorf("记录 Outbox 发布退避失败: %w", err)
+			lastError := classifyRedisError(xErr)
+			backoffSec := uint32(1) << min(item.RetryCount, 8)
+			if _, err := db.Table(table).WhereEq("id", item.ID).Update(tx, db.Values{
+				"status":       "failed",
+				"retry_count":  db.Raw("retry_count + 1"),
+				"last_error":   lastError,
+				"scheduled_at": db.Raw("TIMESTAMPADD(SECOND, ?, UTC_TIMESTAMP(3))", backoffSec),
+			}); err != nil {
+				return fmt.Errorf("记录 Outbox 发布退避失败: %w", err)
+			}
 		}
-	}
-
-	if err := tx.Commit(); err != nil {
+		return nil //nolint:nilerr // 上下文取消后仍需提交本批已投递事件的状态更新
+	})
+	if err != nil {
 		return fmt.Errorf("提交 Outbox 发布事务失败: %w", err)
 	}
 	return nil

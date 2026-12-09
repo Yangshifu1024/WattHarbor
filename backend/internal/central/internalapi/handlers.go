@@ -2,9 +2,7 @@ package internalapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -29,34 +27,28 @@ var workerStreams = [5]string{
 }
 
 func (s *Service) handleCardsBalance(r *web.Request) *web.Response {
-	reqID := httpx.RequestIDFromContext(r.Context())
 	cardNo, _ := paging.QueryFirst(r.Request.URL.RawQuery, "card_no")
 	if !card.ValidCardNumber(cardNo) {
-		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "卡号须为非零32位十进制整数", nil)
+		return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, "卡号须为非零32位十进制整数"))
 	}
 	if s.db == nil {
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "卡状态及余额暂不可读取", nil)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "卡状态及余额暂不可读取"))
 	}
 	bal, err := card.GetBalance(r.Context(), s.db, cardNo)
 	if err != nil {
 		slog.Warn("读取设备在线卡余额失败", "error", err)
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "卡状态及余额暂不可读取", nil)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "卡状态及余额暂不可读取"))
 	}
-	return httpx.WebRespond(reqID, http.StatusOK, 0, "ok", bal)
+	return httpx.OK(r, bal)
 }
 
 func (s *Service) handleCardsSwipe(r *web.Request) *web.Response {
-	reqID := httpx.RequestIDFromContext(r.Context())
-	raw, err := io.ReadAll(io.LimitReader(r.Request.Body, (16<<10)+1))
-	if err != nil || len(raw) > (16<<10) {
-		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "刷卡事件、卡号、端口无效", nil)
-	}
-	var in card.Swipe
-	if err := json.Unmarshal(raw, &in); err != nil || !in.Valid() {
-		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "刷卡事件、卡号、端口无效", nil)
+	in, ok := httpx.DecodeJSON[card.Swipe](r, 16<<10)
+	if !ok || !in.Valid() {
+		return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, "刷卡事件、卡号、端口无效"))
 	}
 	if s.db == nil {
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5003, "刷卡请求暂不可读取或保存", nil)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5003, "刷卡请求暂不可读取或保存"))
 	}
 	op, err := card.ApplySwipe(r.Context(), s.db, s.gateway, in)
 	if err != nil {
@@ -64,64 +56,61 @@ func (s *Service) handleCardsSwipe(r *web.Request) *web.Response {
 		var decErr card.DeclinedError
 		switch {
 		case errors.As(err, &confErr):
-			return httpx.WebRespond(reqID, http.StatusConflict, 2009, confErr.Message, nil)
+			return web.Fail(httpx.NewError(http.StatusConflict, 2009, confErr.Message))
 		case errors.As(err, &decErr):
-			return httpx.WebRespond(reqID, http.StatusConflict, 2009, decErr.Message, map[string]bool{
+			return web.Fail(httpx.NewErrorWithData(http.StatusConflict, 2009, decErr.Message, map[string]bool{
 				"insufficient_balance": decErr.InsufficientBalance,
-			})
+			}))
 		default:
 			slog.Warn("刷卡请求未完成", "error", err)
-			return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5003, "刷卡请求暂不可读取或保存", nil)
+			return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5003, "刷卡请求暂不可读取或保存"))
 		}
 	}
-	return httpx.WebRespond(reqID, http.StatusOK, 0, "ok", op)
+	return httpx.OK(r, op)
 }
 
 func (s *Service) handlePaidStarts(r *web.Request) *web.Response {
-	reqID := httpx.RequestIDFromContext(r.Context())
 	afterStr, ok := paging.QueryFirst(r.Request.URL.RawQuery, "after_id")
 	if !ok {
 		afterStr = "0"
 	}
 	afterID, valid := parseUnsignedDecimal(afterStr)
 	if !valid {
-		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "invalid paid start cursor", nil)
+		return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, "invalid paid start cursor"))
 	}
 	if s.db == nil {
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "paid orders unavailable", nil)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "paid orders unavailable"))
 	}
 	items, err := charging.PendingPaidStarts(r.Context(), s.db, afterID)
 	if err != nil {
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "paid orders unavailable", nil)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "paid orders unavailable"))
 	}
-	return httpx.WebRespond(reqID, http.StatusOK, 0, "ok", map[string]any{"items": items})
+	return httpx.OK(r, map[string]any{"items": items})
 }
 
 func (s *Service) handleStartAuthorization(r *web.Request) *web.Response {
-	reqID := httpx.RequestIDFromContext(r.Context())
 	orderNo := strings.TrimSpace(r.PathValue("order_no"))
 	if orderNo == "" || len(orderNo) > 64 {
-		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "invalid order number", nil)
+		return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, "invalid order number"))
 	}
 	if s.db == nil {
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "order storage unavailable", nil)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "order storage unavailable"))
 	}
 	auth, err := charging.AuthorizeStart(r.Context(), s.db, orderNo)
 	if err != nil {
 		switch {
 		case errors.Is(err, charging.ErrOrderNotPaid):
-			return httpx.WebRespond(reqID, http.StatusConflict, 2000, "order is not fully paid", nil)
+			return web.Fail(httpx.NewError(http.StatusConflict, 2000, "order is not fully paid"))
 		case errors.Is(err, charging.ErrCardSnapshotInvalid):
-			return httpx.WebRespond(reqID, http.StatusConflict, 2000, "冻结卡号无效", nil)
+			return web.Fail(httpx.NewError(http.StatusConflict, 2000, "冻结卡号无效"))
 		default:
-			return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "order storage unavailable", nil)
+			return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "order storage unavailable"))
 		}
 	}
-	return httpx.WebRespond(reqID, http.StatusOK, 0, "ok", auth)
+	return httpx.OK(r, auth)
 }
 
 func (s *Service) handleStopAuthorization(r *web.Request) *web.Response {
-	reqID := httpx.RequestIDFromContext(r.Context())
 	orderNo := r.PathValue("order_no")
 	uidStr, ok := paging.QueryFirst(r.Request.URL.RawQuery, "user_id")
 	var userID uint64
@@ -130,138 +119,123 @@ func (s *Service) handleStopAuthorization(r *web.Request) *web.Response {
 		userID, valid = parseUnsignedDecimal(uidStr)
 	}
 	if !valid || userID == 0 || orderNo == "" {
-		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "invalid stop authorization request", nil)
+		return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, "invalid stop authorization request"))
 	}
 	if s.db == nil {
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "order storage unavailable", nil)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "order storage unavailable"))
 	}
 	reply, err := charging.FreezeForUser(r.Context(), s.db, orderNo, userID)
 	if err != nil {
 		switch {
 		case errors.Is(err, charging.ErrNotCharging):
-			return httpx.WebRespond(reqID, http.StatusConflict, 2000, "order is not charging for this user", nil)
+			return web.Fail(httpx.NewError(http.StatusConflict, 2000, "order is not charging for this user"))
 		case errors.Is(err, charging.ErrPortIdentity):
-			return httpx.WebRespond(reqID, http.StatusConflict, 2000, "port identity unavailable", nil)
+			return web.Fail(httpx.NewError(http.StatusConflict, 2000, "port identity unavailable"))
 		case errors.Is(err, charging.ErrStopCutoff):
-			return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "计费截止暂时无法保存", nil)
+			return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "计费截止暂时无法保存"))
 		default:
-			return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "order storage unavailable", nil)
+			return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "order storage unavailable"))
 		}
 	}
-	return httpx.WebRespond(reqID, http.StatusOK, 0, "ok", reply)
+	return httpx.OK(r, reply)
 }
 
 func (s *Service) handleStartResult(r *web.Request) *web.Response {
-	reqID := httpx.RequestIDFromContext(r.Context())
 	orderNo := r.PathValue("order_no")
-	raw, err := io.ReadAll(io.LimitReader(r.Request.Body, (16<<10)+1))
-	if err != nil || len(raw) > (16<<10) {
-		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "invalid start result", nil)
-	}
-	var in charging.StartReply
-	if err := json.Unmarshal(raw, &in); err != nil || !in.ValidRequest(orderNo) {
-		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "invalid start result", nil)
+	in, ok := httpx.DecodeJSON[charging.StartReply](r, 16<<10)
+	if !ok || !in.ValidRequest(orderNo) {
+		return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, "invalid start result"))
 	}
 	if s.db == nil {
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "start result persistence failed", nil)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "start result persistence failed"))
 	}
 	replayed, err := charging.ApplyStartResult(r.Context(), s.db, &in)
 	if err != nil {
 		if errors.Is(err, charging.ErrConflict) {
-			return httpx.WebRespond(reqID, http.StatusConflict, 2000, "start result conflicts with order", nil)
+			return web.Fail(httpx.NewError(http.StatusConflict, 2000, "start result conflicts with order"))
 		}
 		slog.Warn("保存启动回执失败", "error", err)
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "start result persistence failed", nil)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "start result persistence failed"))
 	}
-	return httpx.WebRespond(reqID, http.StatusOK, 0, "ok", map[string]bool{
+	return httpx.OK(r, map[string]bool{
 		"accepted": true,
 		"replayed": replayed,
 	})
 }
 
 func (s *Service) handleEndResult(r *web.Request) *web.Response {
-	reqID := httpx.RequestIDFromContext(r.Context())
 	orderNo := r.PathValue("order_no")
-	raw, err := io.ReadAll(io.LimitReader(r.Request.Body, (64<<10)+1))
-	if err != nil || len(raw) > (64<<10) {
-		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "invalid end result", nil)
-	}
-	var in charging.EndReply
-	if err := json.Unmarshal(raw, &in); err != nil || in.OrderNo != orderNo {
-		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "invalid end result", nil)
+	in, ok := httpx.DecodeJSON[charging.EndReply](r, httpx.DefaultMaxBodyBytes)
+	if !ok || in.OrderNo != orderNo {
+		return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, "invalid end result"))
 	}
 	if s.db == nil {
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "end result persistence failed", nil)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "end result persistence failed"))
 	}
 	replayed, err := charging.ApplyEndResult(r.Context(), s.db, &in)
 	if err != nil {
 		if errors.Is(err, charging.ErrConflict) {
-			return httpx.WebRespond(reqID, http.StatusConflict, 2000, "end result conflicts with order", nil)
+			return web.Fail(httpx.NewError(http.StatusConflict, 2000, "end result conflicts with order"))
 		}
 		slog.Warn("保存结束回执失败", "error", err)
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5001, "end result persistence failed", nil)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "end result persistence failed"))
 	}
-	return httpx.WebRespond(reqID, http.StatusOK, 0, "ok", map[string]bool{
+	return httpx.OK(r, map[string]bool{
 		"accepted": true,
 		"replayed": replayed,
 	})
 }
 
 func (s *Service) handleBillingDispatch(r *web.Request) *web.Response {
-	reqID := httpx.RequestIDFromContext(r.Context())
 	if s.db == nil {
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5003, "计费任务稍后重试", map[string]int{"completed": 0})
+		return web.Fail(httpx.NewErrorWithData(http.StatusServiceUnavailable, 5003, "计费任务稍后重试", map[string]int{"completed": 0}))
 	}
 	completed, err := charging.RunBillingBatch(r.Context(), s.db)
 	data := map[string]int{"completed": completed}
 	if err != nil {
 		slog.Warn("计费任务扫描未完成", "error", err)
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5003, "计费任务稍后重试", data)
+		return web.Fail(httpx.NewErrorWithData(http.StatusServiceUnavailable, 5003, "计费任务稍后重试", data))
 	}
-	return httpx.WebRespond(reqID, http.StatusOK, 0, "ok", data)
+	return httpx.OK(r, data)
 }
 
 func (s *Service) handleAutoStopDispatch(r *web.Request) *web.Response {
-	reqID := httpx.RequestIDFromContext(r.Context())
 	if s.autoStop == nil {
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5003, "auto stop sweep incomplete; retry scheduled", map[string]int{"stopped": 0})
+		return web.Fail(httpx.NewErrorWithData(http.StatusServiceUnavailable, 5003, "auto stop sweep incomplete; retry scheduled", map[string]int{"stopped": 0}))
 	}
 	var cursor uint64
 	stopped, err := s.autoStop.Sweep(r.Context(), &cursor)
 	data := map[string]int{"stopped": stopped}
 	if err != nil {
 		slog.Warn("内网自动停机扫描等待重试", "error", err)
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5003, "auto stop sweep incomplete; retry scheduled", data)
+		return web.Fail(httpx.NewErrorWithData(http.StatusServiceUnavailable, 5003, "auto stop sweep incomplete; retry scheduled", data))
 	}
-	return httpx.WebRespond(reqID, http.StatusOK, 0, "ok", data)
+	return httpx.OK(r, data)
 }
 
 func (s *Service) handleDeviceAlertsSync(r *web.Request) *web.Response {
-	reqID := httpx.RequestIDFromContext(r.Context())
 	if s.alertSync == nil {
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5003, "device alert sync incomplete; retry scheduled", map[string]int{"raised": 0})
+		return web.Fail(httpx.NewErrorWithData(http.StatusServiceUnavailable, 5003, "device alert sync incomplete; retry scheduled", map[string]int{"raised": 0}))
 	}
 	raised, err := s.alertSync.Batch(r.Context())
 	data := map[string]int{"raised": raised}
 	if err != nil {
 		slog.Warn("设备告警同步未完成", "error", err)
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5003, "device alert sync incomplete; retry scheduled", data)
+		return web.Fail(httpx.NewErrorWithData(http.StatusServiceUnavailable, 5003, "device alert sync incomplete; retry scheduled", data))
 	}
-	return httpx.WebRespond(reqID, http.StatusOK, 0, "ok", data)
+	return httpx.OK(r, data)
 }
 
 func (s *Service) handleDiagnostics(r *web.Request) *web.Response {
-	reqID := httpx.RequestIDFromContext(r.Context())
 	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 	defer cancel()
 	snap := diagnostics.CollectCentralSnapshot(ctx, s.db, s.scanners)
-	return httpx.WebRespond(reqID, http.StatusOK, 0, "ok", snap)
+	return httpx.OK(r, snap)
 }
 
 func (s *Service) handleWorkerStreams(r *web.Request) *web.Response {
-	reqID := httpx.RequestIDFromContext(r.Context())
 	if s.stream == nil {
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5003, "stream 状态暂时不可读", nil)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5003, "stream 状态暂时不可读"))
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
@@ -270,11 +244,11 @@ func (s *Service) handleWorkerStreams(r *web.Request) *web.Response {
 	for _, name := range workerStreams {
 		length, err := s.stream.XLen(ctx, name).Result()
 		if err != nil {
-			return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5003, "stream 状态暂时不可读", nil)
+			return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5003, "stream 状态暂时不可读"))
 		}
 		pending[name] = length
 	}
-	return httpx.WebRespond(reqID, http.StatusOK, 0, "ok", map[string]any{
+	return httpx.OK(r, map[string]any{
 		"pending":    pending,
 		"checked_at": time.Now().UTC(),
 	})

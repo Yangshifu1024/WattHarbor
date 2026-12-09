@@ -5,8 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
-	"strings"
 	"time"
+
+	"go.laravel.com/db"
 
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/mysql"
@@ -45,146 +46,172 @@ type UserBillReply struct {
 	Read           bool       `json:"read"`
 }
 
-func scanUserBill(scanner interface {
-	Scan(dest ...any) error
-}) (uint64, UserBillReply, error) {
-	var (
-		id, uid     uint64
-		b           UserBillReply
-		ordNo, kwh  sql.NullString
-		payID, secs sql.NullInt64
-		issuedAt    time.Time
-		settledAt   sql.NullTime
-	)
-	if err := scanner.Scan(
-		&id, &b.BillNo, &ordNo, &b.ChargeOrderID, &payID, &uid,
-		&b.DeviceID, &b.PortNo, &b.ElectricCents, &b.ServiceCents,
-		&b.TotalCents, &b.PrepaidCents, &b.RefundCents, &b.ShortfallCents,
-		&kwh, &secs, &b.Status, &issuedAt, &settledAt,
-	); err != nil {
-		return 0, UserBillReply{}, err
+type userBillRowEntity struct {
+	ID             uint64         `db:"id"`
+	BillNo         string         `db:"bill_no"`
+	OrderNo        sql.NullString `db:"order_no"`
+	ChargeOrderID  uint64         `db:"charge_order_id"`
+	PaymentOrderID sql.NullInt64  `db:"payment_order_id"`
+	UserID         uint64         `db:"user_id"`
+	DeviceID       string         `db:"device_id"`
+	PortNo         uint8          `db:"port_no"`
+	ElectricCents  int64          `db:"electric_cents"`
+	ServiceCents   int64          `db:"service_cents"`
+	TotalCents     int64          `db:"total_cents"`
+	PrepaidCents   int64          `db:"prepaid_cents"`
+	RefundCents    int64          `db:"refund_cents"`
+	ShortfallCents int64          `db:"shortfall_cents"`
+	ChargedKWh     sql.NullString `db:"charged_kwh"`
+	ChargedSeconds sql.NullInt64  `db:"charged_seconds"`
+	Status         string         `db:"status"`
+	IssuedAt       time.Time      `db:"issued_at"`
+	SettledAt      sql.NullTime   `db:"settled_at"`
+}
+
+func (r userBillRowEntity) toReply() (uint64, UserBillReply) {
+	b := UserBillReply{
+		ID:             strconv.FormatUint(r.ID, 10),
+		BillNo:         r.BillNo,
+		OrderNo:        r.OrderNo.String,
+		ChargeOrderID:  r.ChargeOrderID,
+		UserID:         strconv.FormatUint(r.UserID, 10),
+		DeviceID:       r.DeviceID,
+		PortNo:         r.PortNo,
+		ElectricCents:  r.ElectricCents,
+		ServiceCents:   r.ServiceCents,
+		TotalCents:     r.TotalCents,
+		PrepaidCents:   r.PrepaidCents,
+		RefundCents:    r.RefundCents,
+		ShortfallCents: r.ShortfallCents,
+		Status:         r.Status,
+		IssuedAt:       r.IssuedAt.UTC(),
 	}
-	b.ID = strconv.FormatUint(id, 10)
-	b.OrderNo = ordNo.String
-	b.UserID = strconv.FormatUint(uid, 10)
-	if payID.Valid {
-		v := uint64(payID.Int64)
+	if r.PaymentOrderID.Valid {
+		v := uint64(r.PaymentOrderID.Int64)
 		b.PaymentOrderID = &v
 	}
-	if kwh.Valid {
-		v := kwh.String
+	if r.ChargedKWh.Valid {
+		v := r.ChargedKWh.String
 		b.ChargedKWh = &v
 	}
-	if secs.Valid {
-		v := uint32(secs.Int64)
+	if r.ChargedSeconds.Valid {
+		v := uint32(r.ChargedSeconds.Int64)
 		b.ChargedSeconds = &v
 	}
-	b.IssuedAt = issuedAt.UTC()
-	if settledAt.Valid {
-		t := settledAt.Time.UTC()
+	if r.SettledAt.Valid {
+		t := r.SettledAt.Time.UTC()
 		b.SettledAt = &t
 	}
-	return id, b, nil
+	return r.ID, b
 }
 
 // UserBillReadSet 返回 ids 中该用户已读的账单编号集合。
 // 仅查询失败时返回错误；单行扫描失败的记录视为未读。ids 为空时不查询。
-func UserBillReadSet(ctx context.Context, db *sql.DB, userID uint64, ids []uint64) (map[uint64]struct{}, error) {
+func UserBillReadSet(ctx context.Context, sqlDB *sql.DB, userID uint64, ids []uint64) (map[uint64]struct{}, error) {
 	readSet := make(map[uint64]struct{}, len(ids))
 	if len(ids) == 0 {
 		return readSet, nil
 	}
-	ph := make([]string, len(ids))
-	args := make([]any, 0, len(ids)+1)
-	args = append(args, userID)
-	for i, id := range ids {
-		ph[i] = "?"
-		args = append(args, id)
-	}
-	rows, err := db.QueryContext(
-		ctx,
-		"SELECT bill_id FROM charge_bill_read WHERE user_id = ? AND bill_id IN ("+strings.Join(ph, ", ")+")",
-		args...,
-	)
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var bid uint64
-		if rows.Scan(&bid) == nil {
-			readSet[bid] = struct{}{}
-		}
-	}
-	if err := rows.Err(); err != nil {
+	bids, err := db.Table("charge_bill_read").
+		WhereEq("user_id", userID).
+		WhereIn("bill_id", ids).
+		Pluck[uint64](ctx, "bill_id")
+	if err != nil {
 		return nil, err
+	}
+	for _, bid := range bids {
+		readSet[bid] = struct{}{}
 	}
 	return readSet, nil
 }
 
 // CountUserBills 统计用户账单总数。
-func CountUserBills(ctx context.Context, db *sql.DB, userID uint64) (int64, error) {
-	var total int64
-	err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM charge_bill WHERE user_id = ?", userID).Scan(&total)
-	return total, err
+func CountUserBills(ctx context.Context, sqlDB *sql.DB, userID uint64) (int64, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return 0, err
+	}
+	cnt, err := db.Table("charge_bill").WhereEq("user_id", userID).Count(ctx)
+	return int64(cnt), err
 }
 
 // ListUserBills 按出账时间倒序分页读取用户账单，返回账单编号与视图（顺序一致，Read 未回填）。
-func ListUserBills(ctx context.Context, db *sql.DB, userID uint64, page paging.Page) ([]uint64, []UserBillReply, error) {
-	rows, err := db.QueryContext(
+func ListUserBills(ctx context.Context, sqlDB *sql.DB, userID uint64, page paging.Page) ([]uint64, []UserBillReply, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := db.Select[userBillRowEntity](
 		ctx,
 		userBillFields+" WHERE user_id = ? ORDER BY issued_at DESC, id DESC LIMIT ? OFFSET ?",
-		userID, page.Size, page.Offset(),
+		userID, int(page.Size), int(page.Offset()),
 	)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer func() { _ = rows.Close() }()
 
-	items := make([]UserBillReply, 0)
-	var ids []uint64
-	for rows.Next() {
-		bid, b, err := scanUserBill(rows)
-		if err != nil {
-			return nil, nil, err
-		}
+	items := make([]UserBillReply, 0, len(rows))
+	ids := make([]uint64, 0, len(rows))
+	for _, r := range rows {
+		bid, b := r.toReply()
 		ids = append(ids, bid)
 		items = append(items, b)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
 	}
 	return ids, items, nil
 }
 
 // GetUserBill 读取用户名下的单张账单；不存在时返回 sql.ErrNoRows。
-func GetUserBill(ctx context.Context, db *sql.DB, userID, billID uint64) (uint64, UserBillReply, error) {
-	return scanUserBill(db.QueryRowContext(ctx, userBillFields+" WHERE id = ? AND user_id = ? LIMIT 1", billID, userID))
+func GetUserBill(ctx context.Context, sqlDB *sql.DB, userID, billID uint64) (uint64, UserBillReply, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return 0, UserBillReply{}, err
+	}
+	row, err := db.SelectOne[userBillRowEntity](ctx, userBillFields+" WHERE id = ? AND user_id = ? LIMIT 1", billID, userID)
+	if err != nil {
+		return 0, UserBillReply{}, err
+	}
+	id, b := row.toReply()
+	return id, b, nil
 }
 
 // MarkUserBillRead 在 READ COMMITTED 事务内共享锁定账单并幂等写入已读标记。
 // 事务开启失败或账单不存在时返回 ErrUserBillNotFound；写入或提交失败返回原始错误。
-func MarkUserBillRead(ctx context.Context, db *sql.DB, userID, billID uint64) error {
-	tx, err := mysql.BeginReadCommitted(ctx, db)
+func MarkUserBillRead(ctx context.Context, sqlDB *sql.DB, userID, billID uint64) error {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return ErrUserBillNotFound
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	var hit uint64
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT id FROM charge_bill WHERE id = ? AND user_id = ? LIMIT 1 FOR SHARE",
-		billID, userID,
-	).Scan(&hit); err != nil {
-		return ErrUserBillNotFound
+	var writeErr error
+	txErr := db.Transaction(mysql.ReadCommitted(ctx), func(ctx context.Context) error {
+		if _, err := db.Table("charge_bill").
+			WhereEq("id", billID).
+			WhereEq("user_id", userID).
+			SharedLock().
+			Value[uint64](ctx, "id"); err != nil {
+			return ErrUserBillNotFound
+		}
+		if _, err := db.Exec(
+			ctx,
+			"INSERT INTO charge_bill_read (bill_id, user_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE bill_id = bill_id",
+			billID, userID,
+		); err != nil {
+			writeErr = err
+			return err
+		}
+		return nil
+	})
+	if txErr != nil {
+		if writeErr != nil {
+			return writeErr
+		}
+		if errors.Is(txErr, ErrUserBillNotFound) {
+			return ErrUserBillNotFound
+		}
+		return txErr
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"INSERT INTO charge_bill_read (bill_id, user_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE bill_id = bill_id",
-		billID, userID,
-	); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return nil
 }

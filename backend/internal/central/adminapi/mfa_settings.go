@@ -3,7 +3,6 @@ package adminapi
 import (
 	"context"
 	"crypto/subtle"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +16,7 @@ import (
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/session"
 	"wattharbor/internal/platform/httpx"
+	"wattharbor/internal/platform/mysql"
 )
 
 const mfaEnrollmentTTL = 300 * time.Second
@@ -55,22 +55,23 @@ type mfaPendingEnrollmentEntity struct {
 }
 
 func (s *Service) handleMFASettings(r *web.Request) *web.Response {
-	profile, sid, err := s.authenticate(r)
+	profile, sid, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	req, errMsg := decodeStrictJSON[mfaSettingsRequest](r, false)
-	if errMsg != "" {
-		return httpx.Invalid(r, errMsg)
+	req, err := httpx.ValidateStrict[mfaSettingsRequest](r, r.Limits().Body, false)
+	if err != nil {
+		return web.Fail(err)
 	}
 
 	action, ok := parseMFASettingsAction(req)
 	if !ok {
-		return httpx.Invalid(r, "请按操作提供当前密码、绑定标识和六位验证码")
+		return failInvalid("请按操作提供当前密码、绑定标识和六位验证码")
 	}
 
 	ip := s.clientIP(r)
 	// 受理后使用脱离连接取消的有限超时上下文完成事务与租锁清理，避免对端中断导致半提交。
+	// 保留外层请求携带的 App 缓存与 DB 作用域，使 rate 与 db.Transaction 复用共享连接池。
 	opCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 	defer cancel()
 
@@ -147,14 +148,9 @@ func (s *Service) applyMFASettings(
 		return mfaSettingsReply{}, errSettingsUnavailable
 	}
 	lockKey := fmt.Sprintf("admin:mfa-settings:lock:%d", profile.ID)
-	rateKey := fmt.Sprintf("admin:mfa-settings:rate:%d", profile.ID)
 
-	attempts, err := s.sessionRepo.CountAttempt(ctx, rateKey)
-	if err != nil {
-		return mfaSettingsReply{}, errSettingsUnavailable
-	}
-	if attempts > 5 {
-		return mfaSettingsReply{}, errSettingsRate
+	if err := s.sessionRepo.AttemptSettingsRate(ctx, profile.ID); err != nil {
+		return mfaSettingsReply{}, err
 	}
 	acquired, err := s.cache.SetNX(ctx, lockKey, owner, 30*time.Second).Result()
 	if err != nil {
@@ -179,13 +175,17 @@ func (s *Service) runMFASettingsTx(
 	action mfaActionRequest,
 	ip string,
 ) (mfaSettingsReply, error) {
+	txCtx, err := mysql.EnsureContext(ctx, s.db)
+	if err != nil {
+		return mfaSettingsReply{}, errSettingsUnavailable
+	}
 	var reply mfaSettingsReply
-	err := identity.RunAdminSettingsTx(ctx, s.db, profile, func(tx *sql.Tx, account *identity.AdminAccount) error {
+	err = identity.RunAdminSettingsTxCtx(txCtx, profile, func(txCtx context.Context, account *identity.AdminAccount) error {
 		pendingKey := fmt.Sprintf("admin:mfa-settings:pending:%d", account.ID)
 
 		switch action.kind {
 		case "enrol":
-			ok, err := s.passwords.Verify(ctx, action.password, account.PasswordHash)
+			ok, err := s.passwords.Verify(txCtx, action.password, account.PasswordHash)
 			if err != nil {
 				return err
 			}
@@ -215,7 +215,7 @@ func (s *Service) runMFASettingsTx(
 			if err != nil {
 				return err
 			}
-			if err := s.cache.Set(ctx, pendingKey, string(pendingBytes), mfaEnrollmentTTL).Err(); err != nil {
+			if err := s.cache.Set(txCtx, pendingKey, string(pendingBytes), mfaEnrollmentTTL).Err(); err != nil {
 				return errSettingsUnavailable
 			}
 			expiresSec := uint64(mfaEnrollmentTTL.Seconds())
@@ -230,7 +230,7 @@ func (s *Service) runMFASettingsTx(
 			if account.MFAEnabled {
 				return errSettingsState
 			}
-			raw, err := s.cache.Get(ctx, pendingKey).Result()
+			raw, err := s.cache.Get(txCtx, pendingKey).Result()
 			if errors.Is(err, goredis.Nil) {
 				return errSettingsPending
 			}
@@ -257,20 +257,20 @@ func (s *Service) runMFASettingsTx(
 				account.MFALastStep != nil && step <= *account.MFALastStep {
 				return identity.ErrUsedTotp
 			}
-			deleted, err := s.sessionRepo.CompareDelete(ctx, pendingKey, raw)
+			deleted, err := s.sessionRepo.CompareDelete(txCtx, pendingKey, raw)
 			if err != nil {
 				return errSettingsUnavailable
 			}
 			if !deleted {
 				return errSettingsPending
 			}
-			if err := identity.SetAdminMFA(ctx, tx, account, &pending.Secret, &step, ip); err != nil {
+			if err := identity.SetAdminMFACtx(txCtx, account, &pending.Secret, &step, ip); err != nil {
 				return err
 			}
 			reply = mfaSettingsReply{MFAEnabled: true, SessionsRevoked: true}
 
 		case "disable":
-			ok, err := s.passwords.Verify(ctx, action.password, account.PasswordHash)
+			ok, err := s.passwords.Verify(txCtx, action.password, account.PasswordHash)
 			if err != nil {
 				return err
 			}
@@ -287,8 +287,8 @@ func (s *Service) runMFASettingsTx(
 			if account.MFALastStep != nil && step <= *account.MFALastStep {
 				return identity.ErrUsedTotp
 			}
-			_ = s.cache.Del(ctx, pendingKey).Err()
-			if err := identity.SetAdminMFA(ctx, tx, account, nil, nil, ip); err != nil {
+			_ = s.cache.Del(txCtx, pendingKey).Err()
+			if err := identity.SetAdminMFACtx(txCtx, account, nil, nil, ip); err != nil {
 				return err
 			}
 			reply = mfaSettingsReply{MFAEnabled: false, SessionsRevoked: true}
@@ -305,15 +305,15 @@ func (s *Service) runMFASettingsTx(
 func respondMFASettingsFailure(r *web.Request, err error) *web.Response {
 	switch {
 	case errors.Is(err, identity.ErrSettingsProof), errors.Is(err, identity.ErrInvalidTotp):
-		return httpx.Error(r, http.StatusBadRequest, 1002, "密码或验证码校验失败")
+		return failAPI(http.StatusBadRequest, 1002, "密码或验证码校验失败")
 	case errors.Is(err, identity.ErrUsedTotp):
-		return httpx.Error(r, http.StatusBadRequest, 1002, "该验证码已使用，请等待下一个验证码")
+		return failAPI(http.StatusBadRequest, 1002, "该验证码已使用，请等待下一个验证码")
 	case errors.Is(err, errSettingsPending):
-		return httpx.Error(r, http.StatusConflict, 2009, "绑定已过期或已被替换，请重新开始")
+		return failAPI(http.StatusConflict, 2009, "绑定已过期或已被替换，请重新开始")
 	case errors.Is(err, errSettingsState):
-		return httpx.Error(r, http.StatusConflict, 2009, "双因素认证状态已改变，请刷新后重试")
+		return failAPI(http.StatusConflict, 2009, "双因素认证状态已改变，请刷新后重试")
 	case errors.Is(err, errSettingsBusy):
-		return httpx.Error(r, http.StatusConflict, 2009, "账号安全设置正在处理中，请稍后重试")
+		return failAPI(http.StatusConflict, 2009, "账号安全设置正在处理中，请稍后重试")
 	case errors.Is(err, errSettingsRate):
 		return respondRateLimited(r, "安全验证过于频繁，请稍后重试")
 	default:

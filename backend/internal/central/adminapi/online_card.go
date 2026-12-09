@@ -12,7 +12,6 @@ import (
 	"go.laravel.com/web"
 
 	"wattharbor/internal/domain/card"
-	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/mysql"
 )
@@ -42,27 +41,27 @@ func validCardReason(raw *string) (string, bool) {
 }
 
 func (s *Service) handleOnlineCardsList(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermUserRead)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	page, filters, badMsg := parseStrictListQuery(r.Request.URL.RawQuery, 20, "card_no", "user_id", "status")
 	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+		return failInvalid(badMsg)
 	}
 	status := filters["status"]
 	if status != "" && status != "active" && status != "lost" && status != "disabled" && status != "unbound" {
-		return httpx.Invalid(r, "在线卡状态无效")
+		return failInvalid("在线卡状态无效")
 	}
 	cardNo := strings.TrimSpace(filters["card_no"])
 	if utf8.RuneCountInString(cardNo) > 64 {
-		return httpx.Invalid(r, "卡号过长")
+		return failInvalid("卡号过长")
 	}
 	var userID *uint64
 	if rawUser := strings.TrimSpace(filters["user_id"]); rawUser != "" {
 		parsed, pErr := strconv.ParseUint(rawUser, 10, 64)
 		if pErr != nil || parsed == 0 {
-			return httpx.Invalid(r, "用户编号必须为正整数")
+			return failInvalid("用户编号必须为正整数")
 		}
 		userID = &parsed
 	}
@@ -73,7 +72,7 @@ func (s *Service) handleOnlineCardsList(r *web.Request) *web.Response {
 		Status: status,
 	})
 	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
 	return httpx.OK(r, map[string]any{
 		"items":       items,
@@ -85,13 +84,13 @@ func (s *Service) handleOnlineCardsList(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleOnlineCardBind(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermOnlineCardManage)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	input, badMsg := decodeStrictJSON[adminOnlineCardBindRequest](r, true)
-	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+	input, err := httpx.ValidateStrict[adminOnlineCardBindRequest](r, r.Limits().Body, true)
+	if err != nil {
+		return web.Fail(err)
 	}
 	cardNo := ""
 	if input.CardNo != nil {
@@ -100,7 +99,7 @@ func (s *Service) handleOnlineCardBind(r *web.Request) *web.Response {
 	userID, uOK := parseFlexibleDecimalUint64(input.UserID)
 	reason, rOK := validCardReason(input.Reason)
 	if !card.ValidCardNumber(cardNo) || !uOK || !rOK {
-		return httpx.Invalid(r, "请填写32位十进制卡号、用户及核验绑定依据")
+		return failInvalid("请填写32位十进制卡号、用户及核验绑定依据")
 	}
 	cardID, err := card.AdminBind(r.Context(), s.db, profile.ID, cardNo, userID, reason)
 	if err != nil {
@@ -110,17 +109,17 @@ func (s *Service) handleOnlineCardBind(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleOnlineCardStatus(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermOnlineCardManage)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	cardID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return httpx.Invalid(r, "ID 必须为正整数")
+		return failInvalid("ID 必须为正整数")
 	}
-	input, badMsg := decodeStrictJSON[adminOnlineCardChangeRequest](r, true)
-	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+	input, err := httpx.ValidateStrict[adminOnlineCardChangeRequest](r, r.Limits().Body, true)
+	if err != nil {
+		return web.Fail(err)
 	}
 	status := ""
 	if input.Status != nil {
@@ -128,7 +127,7 @@ func (s *Service) handleOnlineCardStatus(r *web.Request) *web.Response {
 	}
 	reason, rOK := validCardReason(input.Reason)
 	if (status != "active" && status != "lost" && status != "disabled" && status != "unbound") || !rOK {
-		return httpx.Invalid(r, "卡状态与依据无效")
+		return failInvalid("卡状态与依据无效")
 	}
 	if err := card.AdminChangeStatus(r.Context(), s.db, profile.ID, cardID, status, reason); err != nil {
 		return respondCardError(r, err)
@@ -136,15 +135,15 @@ func (s *Service) handleOnlineCardStatus(r *web.Request) *web.Response {
 	return httpx.OK(r, map[string]any{"id": cardID})
 }
 
-func respondCardError(r *web.Request, err error) *web.Response {
+func respondCardError(_ *web.Request, err error) *web.Response {
 	if errors.Is(err, card.ErrCardBound) || errors.Is(err, card.ErrCardUnbound) {
-		return httpx.Error(r, http.StatusConflict, 2009, err.Error())
+		return failAPI(http.StatusConflict, 2009, err.Error())
 	}
 	if mysql.IsUniqueViolation(err) {
-		return httpx.Error(r, http.StatusConflict, 2009, "编码已存在，请使用其他编码")
+		return failAPI(http.StatusConflict, 2009, "编码已存在，请使用其他编码")
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return web.Fail(notFoundError())
 	}
-	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return web.Fail(storageUnavailableError())
 }

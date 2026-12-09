@@ -1,14 +1,11 @@
 package adminapi
 
 import (
-	"bytes"
-	"encoding/json"
+	"database/sql"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
-
-	"database/sql"
 
 	"go.laravel.com/web"
 
@@ -82,7 +79,7 @@ func (s *Service) pricingOperator(r *web.Request, profile *identity.AdminProfile
 }
 
 func (s *Service) handlePricingTemplatesList(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermPricingRead)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
@@ -117,7 +114,7 @@ func (s *Service) applyPricingTemplate(r *web.Request, hasID bool, method string
 	if hasID {
 		perm = rbac.PermPricingRuleUpdate
 	}
-	profile, err := s.requirePermission(r, perm)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
@@ -126,20 +123,20 @@ func (s *Service) applyPricingTemplate(r *web.Request, hasID bool, method string
 		var ok bool
 		targetID, ok = httpx.PathPositiveUint64(r, "id")
 		if !ok {
-			return httpx.Invalid(r, "ID 必须为正整数")
+			return failInvalid("ID 必须为正整数")
 		}
 	}
 
 	op := s.pricingOperator(r, profile, perm)
 	if method == http.MethodPut || !hasID {
-		saveIn, badMsg := decodeStrictJSON[pricing.AdminTemplateSaveRequest](r, true)
-		if badMsg != "" {
-			return httpx.Invalid(r, badMsg)
+		saveIn, err := httpx.ValidateStrict[pricing.AdminTemplateSaveRequest](r, r.Limits().Body, true)
+		if err != nil {
+			return web.Fail(err)
 		}
 		saveIn.Scheme.Name = strings.TrimSpace(saveIn.Scheme.Name)
 		saveIn.Scheme.Normalize()
 		if err := saveIn.Scheme.ValidateInput(); err != nil {
-			return httpx.Invalid(r, err.Error())
+			return failInvalid(err.Error())
 		}
 		id, ver, err := pricing.SaveAdminTemplate(r.Context(), s.db, op, targetID, saveIn)
 		if err != nil {
@@ -147,12 +144,12 @@ func (s *Service) applyPricingTemplate(r *web.Request, hasID bool, method string
 		}
 		return httpx.OK(r, map[string]any{"id": id, "version": ver})
 	}
-	statusIn, badMsg := decodeStrictJSON[pricing.AdminTemplateStatusRequest](r, true)
-	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+	statusIn, err := httpx.ValidateStrict[pricing.AdminTemplateStatusRequest](r, r.Limits().Body, true)
+	if err != nil {
+		return web.Fail(err)
 	}
 	if method != http.MethodDelete && statusIn.Status != "active" && statusIn.Status != "disabled" {
-		return httpx.Invalid(r, "状态无效")
+		return failInvalid("状态无效")
 	}
 	if err := pricing.ChangeAdminTemplateStatus(r.Context(), s.db, op, targetID, statusIn, method == http.MethodDelete); err != nil {
 		return respondPricingError(r, err)
@@ -161,39 +158,30 @@ func (s *Service) applyPricingTemplate(r *web.Request, hasID bool, method string
 }
 
 func (s *Service) handlePricingPreview(r *web.Request) *web.Response {
-	if _, err := s.requirePermission(r, rbac.PermPricingRead); err != nil {
-		return respondAuthFailure(r, err)
-	}
-	raw, err := httpx.ReadBoundedBody(r, httpx.DefaultMaxBodyBytes)
+	in, err := httpx.ValidateStrict[pricingPreviewRequest](r, r.Limits().Body, false)
 	if err != nil {
-		return httpx.Invalid(r, "请求内容无效或包含未知字段")
-	}
-	var in pricingPreviewRequest
-	dec := json.NewDecoder(bytes.NewReader(bytes.TrimSpace(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
-		return httpx.Invalid(r, "请求内容无效或包含未知字段")
+		return web.Fail(err)
 	}
 	res, err := pricing.PreviewCalculate(&in.Scheme, in.PackageID, in.Meter.toPricing(), in.Scenario, in.WalletCents)
 	if err != nil {
-		return httpx.Invalid(r, err.Error())
+		return failInvalid(err.Error())
 	}
 	return httpx.OK(r, res)
 }
 
 func (s *Service) handleDeviceCapabilities(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermPricingRead)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	raw := r.Request.URL.RawQuery
 	stationID, ok := parseSingleStationQuery(raw)
 	if !ok || stationID == nil {
-		return httpx.Invalid(r, "station_id 必须为正整数")
+		return failInvalid("station_id 必须为正整数")
 	}
 	deviceID, _ := paging.QueryFirst(raw, "device_id")
 	if !validPricingDeviceID(deviceID) {
-		return httpx.Invalid(r, "请选择设备")
+		return failInvalid("请选择设备")
 	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
@@ -204,11 +192,11 @@ func (s *Service) handleDeviceCapabilities(r *web.Request) *web.Response {
 		return respondPricingError(r, err)
 	}
 	if adapter == "" {
-		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return web.Fail(notFoundError())
 	}
 	caps, err := pricing.ProtocolCapabilitiesForAdapter(adapter)
 	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
 	return httpx.OK(r, map[string]any{
 		"protocol_adapter":        adapter,
@@ -219,16 +207,16 @@ func (s *Service) handleDeviceCapabilities(r *web.Request) *web.Response {
 }
 
 func (s *Service) handlePricingApply(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermPricingRuleCreate)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	input, badMsg := decodeStrictJSON[pricing.AdminPublicationRequest](r, true)
-	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+	input, err := httpx.ValidateStrict[pricing.AdminPublicationRequest](r, r.Limits().Body, true)
+	if err != nil {
+		return web.Fail(err)
 	}
 	if !validPricingPublication(&input) {
-		return httpx.Invalid(r, "请选择模板或完整方案，并提供请求编号与站点")
+		return failInvalid("请选择模板或完整方案，并提供请求编号与站点")
 	}
 	reply, err := pricing.PublishAdminRule(r.Context(), s.db, s.pricingOperator(r, profile, rbac.PermPricingRuleCreate), input)
 	if err != nil {
@@ -238,13 +226,13 @@ func (s *Service) handlePricingApply(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleStationPricingGet(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermPricingRead)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	stationID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return httpx.Invalid(r, "ID 必须为正整数")
+		return failInvalid("ID 必须为正整数")
 	}
 	deviceID, _ := paging.QueryFirst(r.Request.URL.RawQuery, "device_id")
 
@@ -257,7 +245,7 @@ func (s *Service) handleStationPricingGet(r *web.Request) *web.Response {
 		return respondPricingError(r, err)
 	}
 	if deviceID != "" && adapter == "" {
-		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return web.Fail(notFoundError())
 	}
 	ver, err := pricing.LatestRuleVersion(r.Context(), s.db, stationID, deviceID)
 	if err != nil {
@@ -272,7 +260,7 @@ func (s *Service) handleStationPricingGet(r *web.Request) *web.Response {
 		})
 	}
 	if errors.Is(err, pricing.ErrActiveRuleInvalid) {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
 	if err != nil {
 		return respondPricingError(r, err)
@@ -287,20 +275,20 @@ func (s *Service) handleStationPricingGet(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleStationPricingInherit(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermPricingRuleUpdate)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	stationID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return httpx.Invalid(r, "ID 必须为正整数")
+		return failInvalid("ID 必须为正整数")
 	}
-	input, badMsg := decodeStrictJSON[pricing.AdminInheritanceRequest](r, true)
-	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+	input, err := httpx.ValidateStrict[pricing.AdminInheritanceRequest](r, r.Limits().Body, true)
+	if err != nil {
+		return web.Fail(err)
 	}
 	if !validPricingDeviceID(input.DeviceID) {
-		return httpx.Invalid(r, "请选择设备")
+		return failInvalid("请选择设备")
 	}
 	if err := pricing.InheritAdminStationRule(r.Context(), s.db, s.pricingOperator(r, profile, rbac.PermPricingRuleUpdate), stationID, input); err != nil {
 		return respondPricingError(r, err)
@@ -316,21 +304,21 @@ func respondPricingError(r *web.Request, err error) *web.Response {
 	}
 	var conflict *pricing.AdminConflictError
 	if errors.As(err, &conflict) {
-		return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg+conflict.Suffix)
+		return failAPI(http.StatusConflict, 2009, deviceConflictMsg+conflict.Suffix)
 	}
 	var forbidden *pricing.AdminForbiddenError
 	if errors.As(err, &forbidden) {
-		return httpx.Error(r, http.StatusForbidden, 1003, forbidden.Message)
+		return failAPI(http.StatusForbidden, 1003, forbidden.Message)
 	}
 	var coded *codedAccountErr
 	if errors.As(err, &coded) {
-		return httpx.Error(r, coded.status, coded.code, coded.message)
+		return failAPI(coded.status, uint16(coded.code), coded.message)
 	}
 	if errors.Is(err, identity.ErrCredentials) || errors.Is(err, identity.ErrPermission) || errors.Is(err, identity.ErrLocked) {
 		return respondAuthFailure(r, err)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return web.Fail(notFoundError())
 	}
-	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return web.Fail(storageUnavailableError())
 }

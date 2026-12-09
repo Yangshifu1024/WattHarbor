@@ -6,13 +6,14 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/platform/httpx"
 )
 
 // RegisterRoutes 在公开路由器上注册管理后台 API 路由。
 // 当 svc 为 nil（仅最小冒烟启动）时，保留 /ping 探活与未配置提示；传入完整 Service 后挂载全量后台接口。
 func RegisterRoutes(route *routing.Router, svcs ...*Service) {
-	admin := route.Prefix("/api/v1/admin")
+	admin := route.Prefix("/api/v1/admin").Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
 	admin.Get("/ping", func(r *web.Request) *web.Response {
 		return httpx.WebRespond(httpx.RequestIDFromContext(r.Context()), http.StatusOK, 0, "ok", map[string]string{
 			"surface": "management",
@@ -22,129 +23,150 @@ func RegisterRoutes(route *routing.Router, svcs ...*Service) {
 		return
 	}
 	svc := svcs[0]
+	perm := func(p rbac.Permission) web.Middleware {
+		return RequirePerm{Service: svc, Perm: p}
+	}
 
-	// 管理员认证与自助安全设置。
-	admin.Post("/auth/login", svc.handleLogin).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/auth/mfa", svc.handleVerifyMFA).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/auth/refresh", svc.handleRefresh).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Get("/auth/me", svc.handleMe)
-	admin.Post("/auth/logout", svc.handleLogout).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/auth/change-password", svc.handleChangePassword).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/auth/mfa-settings", svc.handleMFASettings).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
+	// 管理员公开认证入口。
+	admin.Post("/auth/login", svc.handleLogin)
+	admin.Post("/auth/mfa", svc.handleVerifyMFA)
+	admin.Post("/auth/refresh", svc.handleRefresh)
+
+	// 需持有有效管理员会话的受保护路由组。
+	authed := admin.Middleware(AdminAuthMiddleware{Service: svc})
+
+	// 管理员自助资料与安全设置。
+	authed.Get("/auth/me", svc.handleMe)
+	authed.Post("/auth/logout", svc.handleLogout)
+	authed.Post("/auth/change-password", svc.handleChangePassword)
+	authed.Post("/auth/mfa-settings", svc.handleMFASettings)
 
 	// 管理员账号管理。
-	admin.Get("/admin-users", svc.handleAdminUsersList)
-	admin.Post("/admin-users", svc.handleAdminUserCreate).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Put("/admin-users/{id}", svc.handleAdminUserUpdate).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Delete("/admin-users/{id}", svc.handleAdminUserDelete).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/admin-users/{id}/unlock", svc.handleAdminUserUnlock).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/admin-users/{id}/reset-password", svc.handleAdminUserResetPassword).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/admin-users/{id}/mfa", svc.handleAdminUserMFA).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
+	authed.Get("/admin-users", svc.handleAdminUsersList).Middleware(perm(rbac.PermAdminUserRead))
+	authed.Post("/admin-users", svc.handleAdminUserCreate).Middleware(perm(rbac.PermAdminUserCreate))
+	authed.Put("/admin-users/{id}", svc.handleAdminUserUpdate).Middleware(perm(rbac.PermAdminUserUpdate))
+	authed.Delete("/admin-users/{id}", svc.handleAdminUserDelete).Middleware(perm(rbac.PermAdminUserDelete))
+	authed.Post("/admin-users/{id}/unlock", svc.handleAdminUserUnlock).Middleware(perm(rbac.PermAdminUserUpdate))
+	authed.Post("/admin-users/{id}/reset-password", svc.handleAdminUserResetPassword).Middleware(perm(rbac.PermAdminUserResetPassword))
+	authed.Post("/admin-users/{id}/mfa", svc.handleAdminUserMFA).Middleware(perm(rbac.PermAdminUserUpdate))
 
 	// 角色与权限字典只读接口（基于 shipfastlabs/grant 静态 Go 枚举授权，不注册 POST/PUT/DELETE）。
-	admin.Get("/roles", svc.handleRolesList)
-	admin.Get("/permissions", svc.handlePermissionsList)
+	authed.Middleware(perm(rbac.PermAdminUserRead)).Group(func(r *routing.Router) {
+		r.Get("/roles", svc.handleRolesList)
+		r.Get("/permissions", svc.handlePermissionsList)
+	})
 
 	// 审计日志与运行诊断。
-	admin.Get("/audit-logs", svc.handleAuditLogsList)
-	admin.Get("/diagnostics", svc.handleDiagnosticsRead)
+	authed.Middleware(perm(rbac.PermAuditRead)).Group(func(r *routing.Router) {
+		r.Get("/audit-logs", svc.handleAuditLogsList)
+		r.Get("/diagnostics", svc.handleDiagnosticsRead)
+	})
 
 	// 厂商与站点档案。
-	admin.Get("/vendors", svc.handleVendorsList)
-	admin.Post("/vendors", svc.handleVendorCreate).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Get("/vendors/{id}", svc.handleVendorDetail)
-	admin.Put("/vendors/{id}", svc.handleVendorUpdate).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Get("/vendor-options", svc.handleVendorOptionsList)
+	authed.Get("/vendors", svc.handleVendorsList).Middleware(perm(rbac.PermVendorRead))
+	authed.Post("/vendors", svc.handleVendorCreate).Middleware(perm(rbac.PermVendorCreate))
+	authed.Get("/vendors/{id}", svc.handleVendorDetail).Middleware(perm(rbac.PermVendorRead))
+	authed.Put("/vendors/{id}", svc.handleVendorUpdate).Middleware(perm(rbac.PermVendorUpdate))
+	authed.Get("/vendor-options", svc.handleVendorOptionsList).Middleware(perm(rbac.PermDeviceImport))
 
-	admin.Get("/stations", svc.handleStationsList)
-	admin.Post("/stations", svc.handleStationCreate).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Get("/stations/{id}", svc.handleStationDetail)
-	admin.Put("/stations/{id}", svc.handleStationUpdate).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
+	authed.Get("/stations", svc.handleStationsList).Middleware(perm(rbac.PermStationRead))
+	authed.Post("/stations", svc.handleStationCreate).Middleware(perm(rbac.PermStationCreate))
+	authed.Get("/stations/{id}", svc.handleStationDetail).Middleware(perm(rbac.PermStationRead))
+	authed.Put("/stations/{id}", svc.handleStationUpdate).Middleware(perm(rbac.PermStationUpdate))
 
 	// 设备运营与批量导入。
-	admin.Get("/devices", svc.handleDevicesList)
-	admin.Get("/devices/{id}", svc.handleDeviceDetail)
-	admin.Put("/devices/{id}", svc.handleDeviceUpdate).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Put("/devices/{id}/status", svc.handleDeviceStatus).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
+	authed.Get("/devices", svc.handleDevicesList).Middleware(perm(rbac.PermDeviceRead))
+	authed.Get("/devices/{id}", svc.handleDeviceDetail).Middleware(perm(rbac.PermDeviceRead))
+	authed.Put("/devices/{id}", svc.handleDeviceUpdate).Middleware(perm(rbac.PermDeviceOperate))
+	authed.Put("/devices/{id}/status", svc.handleDeviceStatus).Middleware(perm(rbac.PermDeviceOperate))
 
-	admin.Get("/device-imports", svc.handleDeviceImportsList)
-	admin.Post("/device-imports", svc.handleDeviceImportCreate).Limits(web.Limits{Body: 512 << 10})
-	admin.Post("/device-imports/{import_id}/retry", svc.handleDeviceImportRetry)
+	authed.Middleware(perm(rbac.PermDeviceImport)).Group(func(r *routing.Router) {
+		r.Get("/device-imports", svc.handleDeviceImportsList)
+		r.Post("/device-imports", svc.handleDeviceImportCreate).Limits(web.Limits{Body: 512 << 10})
+		r.Post("/device-imports/{import_id}/retry", svc.handleDeviceImportRetry)
+	})
 
 	// 计费方案模板、试算预览与站点/设备发布。
-	admin.Get("/settings/charging-schemes", svc.handlePricingTemplatesList)
-	admin.Post("/settings/charging-schemes", svc.handlePricingTemplateCreate).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/settings/charging-schemes/preview", svc.handlePricingPreview).Limits(web.Limits{Body: 256 << 10})
-	admin.Post("/settings/charging-schemes/apply", svc.handlePricingApply).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Get("/settings/device-capabilities", svc.handleDeviceCapabilities)
-	admin.Put("/settings/charging-schemes/{id}", svc.handlePricingTemplateUpdate).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Delete("/settings/charging-schemes/{id}", svc.handlePricingTemplateDelete).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/settings/charging-schemes/{id}/status", svc.handlePricingTemplateStatus).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Get("/stations/{id}/charging-scheme", svc.handleStationPricingGet)
-	admin.Post("/stations/{id}/charging-scheme/inherit", svc.handleStationPricingInherit).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
+	authed.Get("/settings/charging-schemes", svc.handlePricingTemplatesList).Middleware(perm(rbac.PermPricingRead))
+	authed.Post("/settings/charging-schemes", svc.handlePricingTemplateCreate).Middleware(perm(rbac.PermPricingRuleCreate))
+	authed.Post("/settings/charging-schemes/preview", svc.handlePricingPreview).
+		Middleware(perm(rbac.PermPricingRead)).
+		Limits(web.Limits{Body: 256 << 10})
+	authed.Post("/settings/charging-schemes/apply", svc.handlePricingApply).Middleware(perm(rbac.PermPricingRuleCreate))
+	authed.Get("/settings/device-capabilities", svc.handleDeviceCapabilities).Middleware(perm(rbac.PermPricingRead))
+	authed.Put("/settings/charging-schemes/{id}", svc.handlePricingTemplateUpdate).Middleware(perm(rbac.PermPricingRuleUpdate))
+	authed.Delete("/settings/charging-schemes/{id}", svc.handlePricingTemplateDelete).Middleware(perm(rbac.PermPricingRuleUpdate))
+	authed.Post("/settings/charging-schemes/{id}/status", svc.handlePricingTemplateStatus).Middleware(perm(rbac.PermPricingRuleUpdate))
+	authed.Get("/stations/{id}/charging-scheme", svc.handleStationPricingGet).Middleware(perm(rbac.PermPricingRead))
+	authed.Post("/stations/{id}/charging-scheme/inherit", svc.handleStationPricingInherit).Middleware(perm(rbac.PermPricingRuleUpdate))
 
 	// 公告、告警、报修、评价、优惠券与在线卡。
-	admin.Get("/announcements", svc.handleAnnouncementsList)
-	admin.Post("/announcements", svc.handleAnnouncementCreate).Limits(web.Limits{Body: 64 << 10})
-	admin.Get("/alerts", svc.handleAlertsList)
-	admin.Post("/alerts/{id}/ack", svc.handleAlertAck)
+	authed.Get("/announcements", svc.handleAnnouncementsList).Middleware(perm(rbac.PermAnnouncementRead))
+	authed.Post("/announcements", svc.handleAnnouncementCreate).Middleware(perm(rbac.PermAnnouncementCreate))
+	authed.Get("/alerts", svc.handleAlertsList).Middleware(perm(rbac.PermAlertRead))
+	authed.Post("/alerts/{id}/ack", svc.handleAlertAck).Middleware(perm(rbac.PermAlertAck))
 
-	admin.Get("/device-fault-reports", svc.handleFaultsList)
-	admin.Get("/device-fault-reports/{id}/history", svc.handleFaultHistory)
-	admin.Post("/device-fault-reports/{id}/dispatch", svc.handleFaultDispatch).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/device-fault-reports/{id}/resolve", svc.handleFaultResolve).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
+	authed.Get("/device-fault-reports", svc.handleFaultsList).Middleware(perm(rbac.PermFaultRead))
+	authed.Get("/device-fault-reports/{id}/history", svc.handleFaultHistory).Middleware(perm(rbac.PermFaultRead))
+	authed.Post("/device-fault-reports/{id}/dispatch", svc.handleFaultDispatch).Middleware(perm(rbac.PermFaultDispatch))
+	authed.Post("/device-fault-reports/{id}/resolve", svc.handleFaultResolve).Middleware(perm(rbac.PermFaultResolve))
 
-	admin.Get("/feedback", svc.handleFeedbackList)
-	admin.Post("/feedback/{id}/reply", svc.handleFeedbackReply).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
+	authed.Get("/feedback", svc.handleFeedbackList).Middleware(perm(rbac.PermFeedbackRead))
+	authed.Post("/feedback/{id}/reply", svc.handleFeedbackReply).Middleware(perm(rbac.PermFeedbackReply))
 
-	admin.Get("/coupons", svc.handleCouponsList)
-	admin.Post("/coupons", svc.handleCouponCreate).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Put("/coupons/{id}", svc.handleCouponUpdate).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Get("/coupons/{id}/stats", svc.handleCouponStats)
-	admin.Post("/coupons/{id}/grants", svc.handleCouponGrant).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
+	authed.Get("/coupons", svc.handleCouponsList).Middleware(perm(rbac.PermCouponRead))
+	authed.Post("/coupons", svc.handleCouponCreate).Middleware(perm(rbac.PermCouponCreate))
+	authed.Put("/coupons/{id}", svc.handleCouponUpdate).Middleware(perm(rbac.PermCouponUpdate))
+	authed.Get("/coupons/{id}/stats", svc.handleCouponStats).Middleware(perm(rbac.PermCouponRead))
+	authed.Post("/coupons/{id}/grants", svc.handleCouponGrant).Middleware(perm(rbac.PermCouponGrant))
 
-	admin.Get("/coupon-activities", svc.handleCouponActivitiesList)
-	admin.Post("/coupon-activities", svc.handleCouponActivityCreate).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Put("/coupon-activities/{id}", svc.handleCouponActivityUpdate).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
+	authed.Get("/coupon-activities", svc.handleCouponActivitiesList).Middleware(perm(rbac.PermCouponActivityRead))
+	authed.Post("/coupon-activities", svc.handleCouponActivityCreate).Middleware(perm(rbac.PermCouponActivityManage))
+	authed.Put("/coupon-activities/{id}", svc.handleCouponActivityUpdate).Middleware(perm(rbac.PermCouponActivityManage))
 
-	admin.Get("/users", svc.handleEndUsersList)
-	admin.Get("/users/{id}", svc.handleEndUserDetail)
-	admin.Get("/users/{id}/recharges", svc.handleEndUserRecharges)
-
-	admin.Get("/online-cards", svc.handleOnlineCardsList)
-	admin.Post("/online-cards/bind", svc.handleOnlineCardBind).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/online-cards/{id}/status", svc.handleOnlineCardStatus).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
+	authed.Middleware(perm(rbac.PermUserRead)).Group(func(r *routing.Router) {
+		r.Get("/users", svc.handleEndUsersList)
+		r.Get("/users/{id}", svc.handleEndUserDetail)
+		r.Get("/users/{id}/recharges", svc.handleEndUserRecharges)
+		r.Get("/online-cards", svc.handleOnlineCardsList)
+	})
+	authed.Post("/online-cards/bind", svc.handleOnlineCardBind).Middleware(perm(rbac.PermOnlineCardManage))
+	authed.Post("/online-cards/{id}/status", svc.handleOnlineCardStatus).Middleware(perm(rbac.PermOnlineCardManage))
 
 	// 支付订单、人工/渠道退款审核与重试、钱包风控及发票审核。
-	admin.Get("/payment-orders", svc.handlePaymentOrdersList)
-	admin.Get("/orders/{id}/refunds", svc.handleOrderRefundsList)
-	admin.Post("/orders/{id}/refunds", svc.handleOrderRefundCreate).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Get("/billing/refunds", svc.handleBillingRefundsList)
-	admin.Post("/billing/refunds/{number}/approve", svc.handleBillingRefundApprove).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/billing/refunds/{number}/reject", svc.handleBillingRefundReject).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/billing/refunds/{number}/retry", svc.handleBillingRefundRetry).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Get("/billing/wallet-risks", svc.handleWalletRiskList)
-	admin.Post("/billing/wallet-risks/{request_id}/review", svc.handleWalletRiskReview).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/billing/wallet-risks/{request_id}/release", svc.handleWalletRiskRelease).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Get("/billing/invoices", svc.handleBillingInvoicesList)
-	admin.Post("/billing/invoices/{id}/approve", svc.handleBillingInvoiceApprove).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/billing/invoices/{id}/reject", svc.handleBillingInvoiceReject).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
+	authed.Get("/payment-orders", svc.handlePaymentOrdersList).Middleware(perm(rbac.PermOrderRead))
+	authed.Get("/orders/{id}/refunds", svc.handleOrderRefundsList).Middleware(perm(rbac.PermFinanceRefundRead))
+	authed.Post("/orders/{id}/refunds", svc.handleOrderRefundCreate).Middleware(perm(rbac.PermOrderRefundCreate))
+	authed.Get("/billing/refunds", svc.handleBillingRefundsList).Middleware(perm(rbac.PermFinanceRefundRead))
+	authed.Post("/billing/refunds/{number}/approve", svc.handleBillingRefundApprove).Middleware(perm(rbac.PermOrderRefundReview))
+	authed.Post("/billing/refunds/{number}/reject", svc.handleBillingRefundReject).Middleware(perm(rbac.PermOrderRefundReview))
+	authed.Post("/billing/refunds/{number}/retry", svc.handleBillingRefundRetry).Middleware(perm(rbac.PermFinanceRefundRetry))
+	authed.Get("/billing/wallet-risks", svc.handleWalletRiskList).Middleware(perm(rbac.PermFinanceWalletRiskReview))
+	authed.Post("/billing/wallet-risks/{request_id}/review", svc.handleWalletRiskReview).Middleware(perm(rbac.PermFinanceWalletRiskReview))
+	authed.Post("/billing/wallet-risks/{request_id}/release", svc.handleWalletRiskRelease).Middleware(perm(rbac.PermFinanceWalletRiskRelease))
+	authed.Get("/billing/invoices", svc.handleBillingInvoicesList).Middleware(perm(rbac.PermFinanceRead))
+	authed.Post("/billing/invoices/{id}/approve", svc.handleBillingInvoiceApprove).Middleware(perm(rbac.PermInvoiceReview))
+	authed.Post("/billing/invoices/{id}/reject", svc.handleBillingInvoiceReject).Middleware(perm(rbac.PermInvoiceReview))
 
 	// 充电订单、过程时间线、人工计量复核与经营看板。
-	admin.Get("/orders", svc.handleOrdersList)
-	admin.Get("/orders/{id}", svc.handleOrderDetail)
-	admin.Get("/orders/{id}/timeline", svc.handleOrderTimeline)
-	admin.Get("/orders/{id}/process", svc.handleOrderProcess)
-	admin.Get("/billing/meter-reviews", svc.handleMeterReviewsList)
-	admin.Post("/billing/meter-reviews/{id}/propose", svc.handleMeterReviewPropose).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/billing/meter-reviews/{id}/decide", svc.handleMeterReviewDecide).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Post("/billing/meter-reviews/{id}/resolve-amount", svc.handleMeterReviewResolveAmount).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Get("/dashboard", svc.handleDashboardRead)
+	authed.Middleware(perm(rbac.PermOrderRead)).Group(func(r *routing.Router) {
+		r.Get("/orders", svc.handleOrdersList)
+		r.Get("/orders/{id}", svc.handleOrderDetail)
+		r.Get("/orders/{id}/timeline", svc.handleOrderTimeline)
+		r.Get("/orders/{id}/process", svc.handleOrderProcess)
+	})
+	authed.Get("/billing/meter-reviews", svc.handleMeterReviewsList).Middleware(perm(rbac.PermFinanceRead))
+	authed.Middleware(perm(rbac.PermBillingMeterReview)).Group(func(r *routing.Router) {
+		r.Post("/billing/meter-reviews/{id}/propose", svc.handleMeterReviewPropose)
+		r.Post("/billing/meter-reviews/{id}/decide", svc.handleMeterReviewDecide)
+		r.Post("/billing/meter-reviews/{id}/resolve-amount", svc.handleMeterReviewResolveAmount)
+	})
+	authed.Get("/dashboard", svc.handleDashboardRead).Middleware(perm(rbac.PermDashboardRead))
 
 	// 数据导出任务与受控下载（/exports/resources 静态段须先于参数段注册）。
-	admin.Get("/exports", svc.handleExportsList)
-	admin.Post("/exports", svc.handleExportsCreate).Limits(web.Limits{Body: httpx.DefaultMaxBodyBytes})
-	admin.Get("/exports/resources", svc.handleExportsResources)
-	admin.Get("/exports/{id}", svc.handleExportsDetail)
-	admin.Get("/exports/{id}/download", svc.handleExportsDownload)
+	authed.Get("/exports", svc.handleExportsList).Middleware(perm(rbac.PermFinanceRead))
+	authed.Post("/exports", svc.handleExportsCreate).Middleware(perm(rbac.PermExportCreate))
+	authed.Get("/exports/resources", svc.handleExportsResources).Middleware(perm(rbac.PermExportCreate))
+	authed.Get("/exports/{id}", svc.handleExportsDetail).Middleware(perm(rbac.PermFinanceRead))
+	authed.Get("/exports/{id}/download", svc.handleExportsDownload).Middleware(perm(rbac.PermExportCreate))
 }

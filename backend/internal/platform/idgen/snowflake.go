@@ -3,9 +3,10 @@ package idgen
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"time"
+
+	"go.laravel.com/db"
 )
 
 const (
@@ -18,35 +19,35 @@ const (
 // ErrClock 表示系统时钟早于纪元或超过 41 位毫秒上限。
 var ErrClock = errors.New("Snowflake 时钟或状态无效")
 
-// QueryTx 抽象在同一数据库事务内读写 `snowflake_state` 的最小执行接口。
-type QueryTx interface {
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+type snowflakeStateEntity struct {
+	LastMillisecond uint64
+	Sequence        uint16
 }
 
-// Next 在调用方事务中锁定 `snowflake_state`（id=1 FOR UPDATE）并推进序列，返回唯一 uint64 ID。
-func Next(ctx context.Context, tx QueryTx) (uint64, error) {
-	var last uint64
-	var seq uint16
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT last_millisecond, sequence FROM snowflake_state WHERE id = 1 FOR UPDATE",
-	).Scan(&last, &seq); err != nil {
+// NextCtx 在 ctx 携带的数据库事务中锁定 `snowflake_state`（id=1 FOR UPDATE）并推进序列，返回唯一 uint64 ID。
+func NextCtx(ctx context.Context) (uint64, error) {
+	row, err := db.Table("snowflake_state").
+		Select("last_millisecond", "sequence").
+		WhereEq("id", 1).
+		LockForUpdate().
+		First[snowflakeStateEntity](ctx)
+	if err != nil {
 		return 0, err
 	}
 	unixMillis := time.Now().UTC().UnixMilli()
 	if unixMillis <= epochMillis {
 		return 0, ErrClock
 	}
-	millis, nextSeq, err := advance(last, seq, uint64(unixMillis-epochMillis))
+	millis, nextSeq, err := advance(row.LastMillisecond, row.Sequence, uint64(unixMillis-epochMillis))
 	if err != nil {
 		return 0, err
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"UPDATE snowflake_state SET last_millisecond = ?, sequence = ? WHERE id = 1",
-		millis, nextSeq,
-	); err != nil {
+	if _, err := db.Table("snowflake_state").
+		WhereEq("id", 1).
+		Update(ctx, db.Values{
+			"last_millisecond": millis,
+			"sequence":         nextSeq,
+		}); err != nil {
 		return 0, err
 	}
 	return (millis << 22) | uint64(nextSeq), nil

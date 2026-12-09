@@ -3,11 +3,14 @@ package alert
 import (
 	"context"
 	"database/sql"
-	"slices"
+	"strings"
 	"time"
+
+	"go.laravel.com/db"
 
 	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/mysql"
 )
 
 // AdminListRequest 描述后台告警分页筛选条件。
@@ -20,103 +23,105 @@ type AdminListRequest struct {
 
 // AlertEntity 为后台告警列表行；CreatedAt 为 UTC。
 type AlertEntity struct {
-	ID        uint64    `json:"id"`
-	DeviceID  string    `json:"device_id"`
-	Severity  string    `json:"severity"`
-	Metric    string    `json:"metric"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
+	ID        uint64    `json:"id" db:"id"`
+	DeviceID  string    `json:"device_id" db:"device_id"`
+	Severity  string    `json:"severity" db:"severity"`
+	Metric    string    `json:"metric" db:"metric"`
+	Status    string    `json:"status" db:"status"`
+	CreatedAt time.Time `json:"created_at" db:"created_at"`
 }
+
+// TableName 指定 AlertEntity 对应的数据库表名。
+func (AlertEntity) TableName() string { return "alert_event" }
 
 // AckTargetEntity 为确认告警时锁定的告警行关键字段。
 type AckTargetEntity struct {
-	DeviceID string
-	Status   string
+	DeviceID string `db:"device_id"`
+	Status   string `db:"status"`
 }
 
+// TableName 指定 AckTargetEntity 对应的数据库表名。
+func (AckTargetEntity) TableName() string { return "alert_event" }
+
 // ListAdmin 按数据范围与筛选条件分页列出告警（编号倒序）；受限范围通过 device_meta 关联过滤，无数据返回空切片。
-func ListAdmin(ctx context.Context, db *sql.DB, ds scope.DataScope, req AdminListRequest) ([]AlertEntity, int64, error) {
-	fromWhere := " FROM alert_event a"
-	var args []any
+func ListAdmin(ctx context.Context, sqlDB *sql.DB, ds scope.DataScope, req AdminListRequest) ([]AlertEntity, int64, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	q := db.Table("alert_event as a")
 	if !ds.Unrestricted {
-		fromWhere += " JOIN device_meta d ON d.live_device_id = a.device_id WHERE TRUE"
-		scFrag, scArgs := ds.RestrictDevices("d")
-		fromWhere += scFrag
-		args = append(args, scArgs...)
-	} else {
-		fromWhere += " WHERE TRUE"
+		q = q.Join("device_meta as d", "d.live_device_id", "=", "a.device_id")
+		if scFrag, scArgs := ds.RestrictDevices("d"); scFrag != "" {
+			q = q.WhereRaw(strings.TrimPrefix(scFrag, " AND "), scArgs...)
+		}
 	}
 	if req.Status != "" {
-		fromWhere += " AND a.status = ?"
-		args = append(args, req.Status)
+		q = q.WhereEq("a.status", req.Status)
 	}
 	if req.Severity != "" {
-		fromWhere += " AND a.severity = ?"
-		args = append(args, req.Severity)
+		q = q.WhereEq("a.severity", req.Severity)
 	}
 	if req.DeviceID != "" {
-		fromWhere += " AND a.device_id LIKE ? ESCAPE '!'"
-		args = append(args, paging.LikePattern(req.DeviceID))
+		q = q.WhereRaw("a.device_id LIKE ? ESCAPE '!'", paging.LikePattern(req.DeviceID))
 	}
 
-	var total int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+fromWhere, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-
-	query := "SELECT a.id, a.device_id, CAST(a.severity AS CHAR) AS severity, a.metric, CAST(a.status AS CHAR) AS status, a.created_at" +
-		fromWhere + " ORDER BY a.id DESC LIMIT ? OFFSET ?"
-	rows, err := db.QueryContext(ctx, query, append(slices.Clone(args), req.Page.Size, req.Page.Offset())...)
+	total, err := q.Count(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]AlertEntity, 0)
-	for rows.Next() {
-		var it AlertEntity
-		if err := rows.Scan(&it.ID, &it.DeviceID, &it.Severity, &it.Metric, &it.Status, &it.CreatedAt); err != nil {
-			return nil, 0, err
-		}
-		it.CreatedAt = it.CreatedAt.UTC()
-		items = append(items, it)
-	}
-	if err := rows.Err(); err != nil {
+	items, err := q.Select("a.id", "a.device_id", "a.metric", "a.created_at").
+		SelectRaw("CAST(a.severity AS CHAR) AS severity").
+		SelectRaw("CAST(a.status AS CHAR) AS status").
+		OrderByDesc("a.id").
+		Limit(int(req.Page.Size)).
+		Offset(int(req.Page.Offset())).
+		Get[AlertEntity](ctx)
+	if err != nil {
 		return nil, 0, err
 	}
-	return items, total, nil
+	for i := range items {
+		items[i].CreatedAt = items[i].CreatedAt.UTC()
+	}
+	return items, int64(total), nil
 }
 
-// LockForAck 在调用方事务内以 FOR UPDATE 锁定告警行；不存在时返回 sql.ErrNoRows。
-func LockForAck(ctx context.Context, tx *sql.Tx, alertID uint64) (AckTargetEntity, error) {
-	var t AckTargetEntity
-	err := tx.QueryRowContext(
-		ctx,
-		"SELECT device_id, CAST(status AS CHAR) FROM alert_event WHERE id = ? LIMIT 1 FOR UPDATE",
-		alertID,
-	).Scan(&t.DeviceID, &t.Status)
-	return t, err
+// LockForAckCtx 在当前上下文事务内以 FOR UPDATE 锁定告警行；不存在时返回匹配 sql.ErrNoRows 的错误。
+func LockForAckCtx(ctx context.Context, alertID uint64) (AckTargetEntity, error) {
+	return db.Table("alert_event").
+		Select("device_id").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("id", alertID).
+		Limit(1).
+		LockForUpdate().
+		First[AckTargetEntity](ctx)
 }
 
-// CheckDeviceInScope 在调用方事务内以 FOR SHARE 核对设备落在受限数据范围内；
-// 不在范围或设备不存在时返回 sql.ErrNoRows。调用方仅在范围受限时调用。
-func CheckDeviceInScope(ctx context.Context, tx *sql.Tx, deviceID string, ds scope.DataScope) error {
-	scFrag, scArgs := ds.RestrictDevices("d")
-	var hit uint64
-	return tx.QueryRowContext(
-		ctx,
-		"SELECT id FROM device_meta d WHERE d.live_device_id = ?"+scFrag+" FOR SHARE",
-		append([]any{deviceID}, scArgs...)...,
-	).Scan(&hit)
+// CheckDeviceInScopeCtx 在当前上下文事务内以 FOR SHARE 核对设备落在受限数据范围内；
+// 不在范围或设备不存在时返回匹配 sql.ErrNoRows 的错误。调用方仅在范围受限时调用。
+func CheckDeviceInScopeCtx(ctx context.Context, deviceID string, ds scope.DataScope) error {
+	q := db.Table("device_meta as d").
+		Select("d.id").
+		WhereEq("d.live_device_id", deviceID)
+	if scFrag, scArgs := ds.RestrictDevices("d"); scFrag != "" {
+		q = q.WhereRaw(strings.TrimPrefix(scFrag, " AND "), scArgs...)
+	}
+	_, err := q.SharedLock().First[uint64](ctx)
+	return err
 }
 
-// Acknowledge 在调用方事务内把告警置为 acknowledged 并记录确认人与 UTC 确认时间；
+// AcknowledgeCtx 在当前上下文事务内把告警置为 acknowledged 并记录确认人与 UTC 确认时间；
 // 调用方须已持有行锁。
-func Acknowledge(ctx context.Context, tx *sql.Tx, adminID, alertID uint64) error {
-	_, err := tx.ExecContext(
-		ctx,
-		"UPDATE alert_event SET status = 'acknowledged', acked_by = ?, acked_at = UTC_TIMESTAMP(3) WHERE id = ?",
-		adminID, alertID,
-	)
+func AcknowledgeCtx(ctx context.Context, adminID, alertID uint64) error {
+	_, err := db.Table("alert_event").
+		WhereEq("id", alertID).
+		Update(ctx, db.Values{
+			"status":   "acknowledged",
+			"acked_by": adminID,
+			"acked_at": db.Raw("UTC_TIMESTAMP(3)"),
+		})
 	return err
 }

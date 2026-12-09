@@ -8,7 +8,6 @@ func TestParseGatewayFlagsParity(t *testing.T) {
 		"--http-addr", "127.0.0.1:8083",
 		"--device-max-connections", "5000",
 		"--database-url", "mysql://localhost/wattharbor",
-		"--mysql-ca", "ca.pem",
 		"--db-max-open-conns", "30",
 		"--redis-url", "redis://localhost:6380",
 		"--service-token", "tok",

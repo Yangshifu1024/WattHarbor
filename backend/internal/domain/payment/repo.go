@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/domain/marketing"
 	"wattharbor/internal/domain/wallet"
 	"wattharbor/internal/integration/paychannel"
@@ -34,185 +36,198 @@ type CallbackReply struct {
 	Replayed       bool    `json:"replayed"`
 }
 
-type lockedPayment struct {
-	id          uint64
-	userID      uint64
-	bizID       uint64
-	bizType     string
-	status      string
-	transaction sql.NullString
-	totalCents  int64
-	paidCents   int64
+type initialPaymentEntity struct {
+	ID      uint64 `db:"id"`
+	UserID  uint64 `db:"user_id"`
+	BizType string `db:"biz_type"`
+	Status  string `db:"status"`
 }
 
-type lockedIntent struct {
-	id         string
-	userID     uint64
-	paymentID  uint64
-	portNo     uint8
-	deviceID   string
-	portCode   string
-	totalCents int64
-	discount   int64
-	openid     []byte
-	status     string
-	expiresAt  time.Time
-	orderID    sql.NullInt64
-	couponID   sql.NullInt64
-	mode       uint8
-	quantity   uint16
-	snapshot   string
+type lockedPaymentEntity struct {
+	ID          uint64         `db:"id"`
+	UserID      uint64         `db:"user_id"`
+	BizID       uint64         `db:"biz_id"`
+	BizType     string         `db:"kind"`
+	Status      string         `db:"status"`
+	Transaction sql.NullString `db:"wechat_transaction_id"`
+	TotalCents  int64          `db:"total_cents"`
+	PaidCents   int64          `db:"paid_cents"`
+}
+
+type lockedIntentEntity struct {
+	ID         string        `db:"intent_id"`
+	UserID     uint64        `db:"user_id"`
+	PaymentID  uint64        `db:"payment_order_id"`
+	PortNo     uint8         `db:"port_no"`
+	DeviceID   string        `db:"device_id"`
+	PortCode   string        `db:"port_code"`
+	TotalCents int64         `db:"total_cents"`
+	Discount   int64         `db:"discount_cents"`
+	OpenID     []byte        `db:"openid"`
+	Status     string        `db:"status"`
+	ExpiresAt  time.Time     `db:"expires_at"`
+	OrderID    sql.NullInt64 `db:"charge_order_id"`
+	CouponID   sql.NullInt64 `db:"coupon_grant_id"`
+	Mode       uint8         `db:"charge_mode"`
+	Quantity   uint16        `db:"charge_quantity"`
+	Snapshot   string        `db:"pricing_snapshot"`
 }
 
 // ApplyVerifiedPayment 在 READ COMMITTED 事务内按严格锁序完成已验签微信/模拟回调入账与权益履约。
-func ApplyVerifiedPayment(ctx context.Context, db *sql.DB, verified paychannel.VerifiedPayment) (CallbackReply, error) {
+func ApplyVerifiedPayment(ctx context.Context, sqlDB *sql.DB, verified paychannel.VerifiedPayment) (CallbackReply, error) {
 	if !validVerifiedPayment(verified) {
 		return CallbackReply{}, ErrConflict
 	}
 	at := dbtime.UTCMillis(verified.At)
 	dig := VerifiedPaymentDigest(verified)
 
-	var payID, userID uint64
-	var kind, initStatus string
-	err := db.QueryRowContext(
-		ctx,
-		"SELECT id, user_id, CAST(biz_type AS CHAR), CAST(status AS CHAR) FROM payment_order WHERE order_no = ? AND pay_method = 'wechat' AND deleted_at IS NULL LIMIT 1",
-		verified.OrderNo,
-	).Scan(&payID, &userID, &kind, &initStatus)
-	if errors.Is(err, sql.ErrNoRows) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return CallbackReply{}, err
+	}
+	initPay, err := db.Table("payment_order").
+		Select("id", "user_id").
+		SelectRaw("CAST(biz_type AS CHAR) AS biz_type, CAST(status AS CHAR) AS status").
+		WhereEq("order_no", verified.OrderNo).
+		WhereEq("pay_method", "wechat").
+		WhereNull("deleted_at").
+		First[initialPaymentEntity](ctx)
+	if db.IsNotFound(err) {
 		return CallbackReply{}, ErrConflict
 	}
 	if err != nil {
 		return CallbackReply{}, err
 	}
 
-	tx, err := mysql.BeginReadCommitted(ctx, db)
-	if err != nil {
-		return CallbackReply{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var lockedW *wallet.LockedWallet
-	if kind == "wallet_recharge" && initStatus == "initiated" {
-		lockedW, err = wallet.Lock(ctx, tx, userID)
-		if err != nil {
-			return CallbackReply{}, err
-		}
-	}
-
-	payment, err := lockPaymentOrder(ctx, tx, payID, verified.OrderNo)
-	if err != nil {
-		return CallbackReply{}, err
-	}
-	if payment.userID != userID || payment.bizType != kind || payment.totalCents != verified.Cents {
-		return CallbackReply{}, ErrConflict
-	}
-
-	var savedDigest sql.NullString
-	hasPrev := false
-	err = tx.QueryRowContext(
-		ctx,
-		"SELECT request_digest FROM payment_callback_idempotent WHERE wechat_transaction_id = ?",
-		verified.Transaction,
-	).Scan(&savedDigest)
-	if err == nil {
-		hasPrev = true
-		if !savedDigest.Valid || savedDigest.String != dig {
-			return CallbackReply{}, ErrConflict
-		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return CallbackReply{}, err
-	}
-
-	alreadyPaid := payment.status == "paid" || payment.status == "partial_refunded" || payment.status == "refunded"
-	if alreadyPaid {
-		if !hasPrev || !payment.transaction.Valid || payment.transaction.String != verified.Transaction || payment.paidCents != verified.Cents {
-			return CallbackReply{}, ErrConflict
-		}
-	} else if payment.status != "initiated" || payment.bizID != 0 || payment.paidCents != 0 || hasPrev {
-		return CallbackReply{}, ErrConflict
-	}
-
-	var reply CallbackReply
-	switch payment.bizType {
+	switch initPay.BizType {
 	case "charge":
-		reply, err = applyChargePayment(ctx, tx, payment, verified, dig, at, alreadyPaid)
+		return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (CallbackReply, error) {
+			payment, err := lockPaymentOrderCtx(ctx, initPay.ID, verified.OrderNo)
+			if err != nil {
+				return CallbackReply{}, err
+			}
+			alreadyPaid, err := verifyPaymentPreconditions(payment, initPay, verified, func() (sql.NullString, bool, error) {
+				return loadCallbackDigestCtx(ctx, verified.Transaction)
+			}, dig)
+			if err != nil {
+				return CallbackReply{}, err
+			}
+			if payment.BizType != "charge" {
+				return CallbackReply{}, ErrConflict
+			}
+			return applyChargePaymentCtx(ctx, payment, verified, dig, at, alreadyPaid)
+		})
 	case "wallet_recharge":
-		reply, err = applyRechargePayment(ctx, tx, payment, verified, dig, at, lockedW)
+		return applyRechargePaymentCtx(ctx, initPay, verified, dig, at)
 	default:
 		return CallbackReply{}, ErrConflict
 	}
-	if err != nil {
-		return CallbackReply{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return CallbackReply{}, err
-	}
-	return reply, nil
 }
 
-func lockPaymentOrder(ctx context.Context, tx *sql.Tx, id uint64, orderNo string) (lockedPayment, error) {
-	var p lockedPayment
-	err := tx.QueryRowContext(
-		ctx,
-		`SELECT id, user_id, biz_id, CAST(biz_type AS CHAR) AS kind, CAST(status AS CHAR) AS status,
-		 wechat_transaction_id, total_cents, paid_cents FROM payment_order
-		 WHERE id = ? AND order_no = ? AND pay_method = 'wechat' AND deleted_at IS NULL LIMIT 1 FOR UPDATE`,
-		id, orderNo,
-	).Scan(&p.id, &p.userID, &p.bizID, &p.bizType, &p.status, &p.transaction, &p.totalCents, &p.paidCents)
-	if errors.Is(err, sql.ErrNoRows) {
-		return lockedPayment{}, ErrConflict
+func loadCallbackDigestCtx(ctx context.Context, transaction string) (sql.NullString, bool, error) {
+	digest, err := db.Table("payment_callback_idempotent").
+		WhereEq("wechat_transaction_id", transaction).
+		Value[sql.NullString](ctx, "request_digest")
+	if db.IsNotFound(err) {
+		return sql.NullString{}, false, nil
+	}
+	if err != nil {
+		return sql.NullString{}, false, err
+	}
+	return digest, true, nil
+}
+
+func verifyPaymentPreconditions(
+	payment lockedPaymentEntity,
+	initPay initialPaymentEntity,
+	verified paychannel.VerifiedPayment,
+	loadDigest func() (sql.NullString, bool, error),
+	dig string,
+) (bool, error) {
+	if payment.UserID != initPay.UserID || payment.BizType != initPay.BizType || payment.TotalCents != verified.Cents {
+		return false, ErrConflict
+	}
+	savedDigest, hasPrev, err := loadDigest()
+	if err != nil {
+		return false, err
+	}
+	if hasPrev && (!savedDigest.Valid || savedDigest.String != dig) {
+		return false, ErrConflict
+	}
+	alreadyPaid := payment.Status == "paid" || payment.Status == "partial_refunded" || payment.Status == "refunded"
+	if alreadyPaid {
+		if !hasPrev || !payment.Transaction.Valid || payment.Transaction.String != verified.Transaction || payment.PaidCents != verified.Cents {
+			return false, ErrConflict
+		}
+	} else if payment.Status != "initiated" || payment.BizID != 0 || payment.PaidCents != 0 || hasPrev {
+		return false, ErrConflict
+	}
+	return alreadyPaid, nil
+}
+
+func lockPaymentOrderCtx(ctx context.Context, id uint64, orderNo string) (lockedPaymentEntity, error) {
+	p, err := db.Table("payment_order").
+		Select("id", "user_id", "biz_id").
+		SelectRaw("CAST(biz_type AS CHAR) AS kind, CAST(status AS CHAR) AS status").
+		Select("wechat_transaction_id", "total_cents", "paid_cents").
+		WhereEq("id", id).
+		WhereEq("order_no", orderNo).
+		WhereEq("pay_method", "wechat").
+		WhereNull("deleted_at").
+		LockForUpdate().
+		First[lockedPaymentEntity](ctx)
+	if db.IsNotFound(err) {
+		return lockedPaymentEntity{}, ErrConflict
 	}
 	return p, err
 }
 
-func lockPaymentIntent(ctx context.Context, tx *sql.Tx, merchantOrderNo string) (lockedIntent, error) {
-	var it lockedIntent
-	err := tx.QueryRowContext(
-		ctx,
-		`SELECT intent_id, user_id, payment_order_id, port_no, device_id, port_code, total_cents, discount_cents, openid,
-		 CAST(status AS CHAR) AS status, expires_at, charge_order_id, coupon_grant_id, charge_mode, charge_quantity, pricing_snapshot
-		 FROM charge_payment_intent WHERE merchant_order_no = ? FOR UPDATE`,
-		merchantOrderNo,
-	).Scan(
-		&it.id, &it.userID, &it.paymentID, &it.portNo, &it.deviceID, &it.portCode, &it.totalCents, &it.discount, &it.openid,
-		&it.status, &it.expiresAt, &it.orderID, &it.couponID, &it.mode, &it.quantity, &it.snapshot,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return lockedIntent{}, ErrConflict
+func lockPaymentIntentCtx(ctx context.Context, merchantOrderNo string) (lockedIntentEntity, error) {
+	it, err := db.Table("charge_payment_intent").
+		Select("intent_id", "user_id", "payment_order_id", "port_no", "device_id", "port_code", "total_cents", "discount_cents", "openid").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		Select("expires_at", "charge_order_id", "coupon_grant_id", "charge_mode", "charge_quantity", "pricing_snapshot").
+		WhereEq("merchant_order_no", merchantOrderNo).
+		LockForUpdate().
+		First[lockedIntentEntity](ctx)
+	if db.IsNotFound(err) {
+		return lockedIntentEntity{}, ErrConflict
 	}
-	it.expiresAt = it.expiresAt.UTC()
-	return it, err
+	if err != nil {
+		return lockedIntentEntity{}, err
+	}
+	it.ExpiresAt = it.ExpiresAt.UTC()
+	return it, nil
 }
 
-func applyChargePayment(ctx context.Context, tx *sql.Tx, payment lockedPayment, verified paychannel.VerifiedPayment, dig string, at time.Time, alreadyPaid bool) (CallbackReply, error) {
-	intent, err := lockPaymentIntent(ctx, tx, verified.OrderNo)
+func applyChargePaymentCtx(ctx context.Context, payment lockedPaymentEntity, verified paychannel.VerifiedPayment, dig string, at time.Time, alreadyPaid bool) (CallbackReply, error) {
+	intent, err := lockPaymentIntentCtx(ctx, verified.OrderNo)
 	if err != nil {
 		return CallbackReply{}, err
 	}
-	payable, ok := PayableCents(intent.totalCents, intent.discount)
-	if !ok || intent.paymentID != payment.id || intent.userID != payment.userID ||
-		string(intent.openid) != verified.OpenID || payable != payment.totalCents ||
-		verified.Cents != payable || intent.quantity == 0 || intent.portNo == 0 {
+	payable, ok := PayableCents(intent.TotalCents, intent.Discount)
+	if !ok || intent.PaymentID != payment.ID || intent.UserID != payment.UserID ||
+		string(intent.OpenID) != verified.OpenID || payable != payment.TotalCents ||
+		verified.Cents != payable || intent.Quantity == 0 || intent.PortNo == 0 {
 		return CallbackReply{}, ErrConflict
 	}
 
 	if alreadyPaid {
-		if intent.status == "refund_required" && !intent.orderID.Valid && payment.bizID == 0 {
+		if intent.Status == "refund_required" && !intent.OrderID.Valid && payment.BizID == 0 {
 			return CallbackReply{RefundRequired: true, Replayed: true}, nil
 		}
-		if intent.status != "paid" || !intent.orderID.Valid || uint64(intent.orderID.Int64) != payment.bizID || payment.bizID == 0 {
+		if intent.Status != "paid" || !intent.OrderID.Valid || uint64(intent.OrderID.Int64) != payment.BizID || payment.BizID == 0 {
 			return CallbackReply{}, ErrConflict
 		}
-		var ordNo string
-		if err := tx.QueryRowContext(
-			ctx,
-			"SELECT order_no FROM charge_order WHERE id = ? AND payment_order_id = ? AND deleted_at IS NULL LIMIT 1",
-			payment.bizID, payment.id,
-		).Scan(&ordNo); err != nil {
+		ordNo, err := db.Table("charge_order").
+			WhereEq("id", payment.BizID).
+			WhereEq("payment_order_id", payment.ID).
+			WhereNull("deleted_at").
+			Value[string](ctx, "order_no")
+		if err != nil {
 			return CallbackReply{}, err
 		}
-		cid := payment.bizID
+		cid := payment.BizID
 		return CallbackReply{
 			ChargeOrderID: &cid,
 			ChargeOrderNo: &ordNo,
@@ -220,34 +235,34 @@ func applyChargePayment(ctx context.Context, tx *sql.Tx, payment lockedPayment, 
 		}, nil
 	}
 
-	if err := markPaymentPaid(ctx, tx, payment, verified, dig, at); err != nil {
+	if err := markPaymentPaidCtx(ctx, payment, verified, dig, at); err != nil {
 		return CallbackReply{}, err
 	}
 	nowUTC := time.Now().UTC()
-	if intent.status != "initiated" || at.After(intent.expiresAt) || nowUTC.After(intent.expiresAt) {
-		if intent.couponID.Valid && intent.couponID.Int64 > 0 {
-			if err := ReleaseReservation(ctx, tx, uint64(intent.couponID.Int64), intent.userID, intent.id, payment.id); err != nil {
+	if intent.Status != "initiated" || at.After(intent.ExpiresAt) || nowUTC.After(intent.ExpiresAt) {
+		if intent.CouponID.Valid && intent.CouponID.Int64 > 0 {
+			if err := ReleaseReservationCtx(ctx, uint64(intent.CouponID.Int64), intent.UserID, intent.ID, payment.ID); err != nil {
 				return CallbackReply{}, err
 			}
 		}
-		if err := markLatePaymentRefund(ctx, tx, intent, payment, dig, at); err != nil {
+		if err := markLatePaymentRefundCtx(ctx, intent, payment, dig, at); err != nil {
 			return CallbackReply{}, err
 		}
 		return CallbackReply{RefundRequired: true}, nil
 	}
 
-	orderID, orderNo, err := createChargeOrder(ctx, tx, intent, payment, at)
+	orderID, orderNo, err := createChargeOrderCtx(ctx, intent, payment, at)
 	if err != nil {
 		return CallbackReply{}, err
 	}
-	if intent.couponID.Valid && intent.couponID.Int64 > 0 {
-		if err := Redeem(ctx, tx, Redemption{
-			GrantID:  uint64(intent.couponID.Int64),
-			UserID:   intent.userID,
-			Payment:  payment.id,
-			IntentID: intent.id,
-			Total:    intent.totalCents,
-			Discount: intent.discount,
+	if intent.CouponID.Valid && intent.CouponID.Int64 > 0 {
+		if err := RedeemCtx(ctx, Redemption{
+			GrantID:  uint64(intent.CouponID.Int64),
+			UserID:   intent.UserID,
+			Payment:  payment.ID,
+			IntentID: intent.ID,
+			Total:    intent.TotalCents,
+			Discount: intent.Discount,
 			OrderNo:  orderNo,
 		}); err != nil {
 			return CallbackReply{}, err
@@ -255,18 +270,21 @@ func applyChargePayment(ctx context.Context, tx *sql.Tx, payment lockedPayment, 
 	}
 
 	evID := "P" + dig[:32]
-	if _, err := tx.ExecContext(
-		ctx,
-		"INSERT INTO charge_event_log (charge_order_id, event_id, event, actor, detail, occurred_at) VALUES (?, ?, 'payment_confirmed', 'payment_callback', 'verified payment callback', ?)",
-		orderID, evID, dbtime.FormatMySQLParam(at),
-	); err != nil {
+	if err := db.Table("charge_event_log").Insert(ctx, db.Values{
+		"charge_order_id": orderID,
+		"event_id":        evID,
+		"event":           "payment_confirmed",
+		"actor":           "payment_callback",
+		"detail":          "verified payment callback",
+		"occurred_at":     dbtime.FormatMySQLParam(at),
+	}); err != nil {
 		return CallbackReply{}, err
 	}
-	if err := outbox.Enqueue(ctx, tx, evID, "charge_payment_confirmed_stream", map[string]any{
+	if err := outbox.EnqueueCtx(ctx, evID, "charge_payment_confirmed_stream", map[string]any{
 		"event_id":         evID,
 		"charge_order_id":  orderID,
 		"order_no":         orderNo,
-		"payment_order_id": payment.id,
+		"payment_order_id": payment.ID,
 	}); err != nil {
 		return CallbackReply{}, err
 	}
@@ -276,176 +294,229 @@ func applyChargePayment(ctx context.Context, tx *sql.Tx, payment lockedPayment, 
 	}, nil
 }
 
-func markPaymentPaid(ctx context.Context, tx *sql.Tx, payment lockedPayment, verified paychannel.VerifiedPayment, dig string, at time.Time) error {
-	if _, err := tx.ExecContext(
-		ctx,
-		"INSERT INTO payment_callback_idempotent (wechat_transaction_id, request_digest) VALUES (?, ?)",
-		verified.Transaction, dig,
-	); err != nil {
+func markPaymentPaidCtx(ctx context.Context, payment lockedPaymentEntity, verified paychannel.VerifiedPayment, dig string, at time.Time) error {
+	if err := db.Table("payment_callback_idempotent").Insert(ctx, db.Values{
+		"wechat_transaction_id": verified.Transaction,
+		"request_digest":        dig,
+	}); err != nil {
 		if mysql.IsUniqueViolation(err) {
 			return ErrConflict
 		}
 		return err
 	}
-	res, err := tx.ExecContext(
-		ctx,
-		"UPDATE payment_order SET status = 'paid', paid_cents = ?, wechat_transaction_id = ?, paid_at = ? WHERE id = ? AND order_no = ? AND status = 'initiated' AND total_cents = ? AND paid_cents = 0",
-		verified.Cents, verified.Transaction, dbtime.FormatMySQLParam(at), payment.id, verified.OrderNo, verified.Cents,
-	)
+	aff, err := db.Table("payment_order").
+		WhereEq("id", payment.ID).
+		WhereEq("order_no", verified.OrderNo).
+		WhereEq("status", "initiated").
+		WhereEq("total_cents", verified.Cents).
+		WhereEq("paid_cents", 0).
+		Update(ctx, db.Values{
+			"status":                "paid",
+			"paid_cents":            verified.Cents,
+			"wechat_transaction_id": verified.Transaction,
+			"paid_at":               dbtime.FormatMySQLParam(at),
+		})
 	if err != nil {
 		return err
 	}
-	aff, err := res.RowsAffected()
-	if err != nil || aff != 1 {
+	if aff != 1 {
 		return ErrConflict
 	}
 	return nil
 }
 
-func markLatePaymentRefund(ctx context.Context, tx *sql.Tx, intent lockedIntent, payment lockedPayment, dig string, at time.Time) error {
-	res, err := tx.ExecContext(
-		ctx,
-		"UPDATE charge_payment_intent SET status = 'refund_required', paid_at = ? WHERE intent_id = ? AND status IN ('initiated', 'expired') AND charge_order_id IS NULL",
-		dbtime.FormatMySQLParam(at), intent.id,
-	)
+func markLatePaymentRefundCtx(ctx context.Context, intent lockedIntentEntity, payment lockedPaymentEntity, dig string, at time.Time) error {
+	aff, err := db.Table("charge_payment_intent").
+		WhereEq("intent_id", intent.ID).
+		WhereIn("status", []string{"initiated", "expired"}).
+		WhereNull("charge_order_id").
+		Update(ctx, db.Values{
+			"status":  "refund_required",
+			"paid_at": dbtime.FormatMySQLParam(at),
+		})
 	if err != nil {
 		return err
 	}
-	if aff, _ := res.RowsAffected(); aff != 1 {
+	if aff != 1 {
 		return ErrConflict
 	}
 	evID := "R" + dig[:32]
 	refundNo := "REF" + dig[:32]
-	if err := RecordChargeRefund(ctx, tx, ChargeRefund{
+	if err := RecordChargeRefundCtx(ctx, ChargeRefund{
 		Number:  refundNo,
-		Payment: payment.id,
-		User:    intent.userID,
+		Payment: payment.ID,
+		User:    intent.UserID,
 		Order:   0,
-		Cents:   payment.totalCents,
+		Cents:   payment.TotalCents,
 		Reason:  "payment arrived after intent expired",
 		Status:  "pending",
 	}); err != nil {
 		return err
 	}
-	return outbox.Enqueue(ctx, tx, evID, "refund_required_stream", map[string]any{
+	return outbox.EnqueueCtx(ctx, evID, "refund_required_stream", map[string]any{
 		"event_id":         evID,
 		"refund_no":        refundNo,
-		"payment_order_id": payment.id,
-		"amount_cents":     payment.totalCents,
+		"payment_order_id": payment.ID,
+		"amount_cents":     payment.TotalCents,
 	})
 }
 
-func createChargeOrder(ctx context.Context, tx *sql.Tx, intent lockedIntent, payment lockedPayment, at time.Time) (uint64, string, error) {
-	orderNo, ok := ChargeOrderNo(intent.deviceID, intent.portNo, time.Now().UTC())
+func createChargeOrderCtx(ctx context.Context, intent lockedIntentEntity, payment lockedPaymentEntity, at time.Time) (uint64, string, error) {
+	orderNo, ok := ChargeOrderNo(intent.DeviceID, intent.PortNo, time.Now().UTC())
 	if !ok {
 		return 0, "", ErrOrderNumber
 	}
-	var exists bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM charge_order WHERE order_no = ? AND deleted_at IS NULL)", orderNo).Scan(&exists); err != nil {
+	exists, err := db.Table("charge_order").
+		WhereEq("order_no", orderNo).
+		WhereNull("deleted_at").
+		Exists(ctx)
+	if err != nil {
 		return 0, "", err
 	}
 	if exists {
 		return 0, "", ErrOrderNumber
 	}
 
-	res, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO charge_order (order_no, user_id, device_id, port_no, port_code, payment_order_id,
-		 business_status, payment_status, charge_mode, charge_quantity, discount_cents)
-		 VALUES (?, ?, ?, ?, ?, ?, 'pending_start', 'paid', ?, ?, ?)`,
-		orderNo, intent.userID, intent.deviceID, intent.portNo, intent.portCode, payment.id, intent.mode, intent.quantity, intent.discount,
-	)
+	id64, err := db.Table("charge_order").InsertGetID(ctx, db.Values{
+		"order_no":         orderNo,
+		"user_id":          intent.UserID,
+		"device_id":        intent.DeviceID,
+		"port_no":          intent.PortNo,
+		"port_code":        intent.PortCode,
+		"payment_order_id": payment.ID,
+		"business_status":  "pending_start",
+		"payment_status":   "paid",
+		"charge_mode":      intent.Mode,
+		"charge_quantity":  intent.Quantity,
+		"discount_cents":   intent.Discount,
+	})
 	if err != nil {
 		return 0, "", err
 	}
-	id64, err := res.LastInsertId()
-	if err != nil || id64 <= 0 {
+	if id64 <= 0 {
 		return 0, "", ErrConflict
 	}
 	orderID := uint64(id64)
-	if _, err := tx.ExecContext(
-		ctx,
-		"INSERT INTO charge_order_pricing (charge_order_id, payment_intent_id, user_id, port_code, pricing_snapshot) VALUES (?, ?, ?, ?, ?)",
-		orderID, intent.id, intent.userID, intent.portCode, intent.snapshot,
-	); err != nil {
+	if err := db.Table("charge_order_pricing").Insert(ctx, db.Values{
+		"charge_order_id":   orderID,
+		"payment_intent_id": intent.ID,
+		"user_id":           intent.UserID,
+		"port_code":         intent.PortCode,
+		"pricing_snapshot":  intent.Snapshot,
+	}); err != nil {
 		return 0, "", err
 	}
-	linkedRes, err := tx.ExecContext(
-		ctx,
-		"UPDATE payment_order SET biz_id = ? WHERE id = ? AND biz_id = 0 AND status = 'paid'",
-		orderID, payment.id,
-	)
+	affL, err := db.Table("payment_order").
+		WhereEq("id", payment.ID).
+		WhereEq("biz_id", 0).
+		WhereEq("status", "paid").
+		Update(ctx, db.Values{"biz_id": orderID})
 	if err != nil {
 		return 0, "", err
 	}
-	changedRes, err := tx.ExecContext(
-		ctx,
-		"UPDATE charge_payment_intent SET status = 'paid', paid_at = ?, charge_order_id = ? WHERE intent_id = ? AND status = 'initiated' AND charge_order_id IS NULL",
-		dbtime.FormatMySQLParam(at), orderID, intent.id,
-	)
+	affC, err := db.Table("charge_payment_intent").
+		WhereEq("intent_id", intent.ID).
+		WhereEq("status", "initiated").
+		WhereNull("charge_order_id").
+		Update(ctx, db.Values{
+			"status":          "paid",
+			"paid_at":         dbtime.FormatMySQLParam(at),
+			"charge_order_id": orderID,
+		})
 	if err != nil {
 		return 0, "", err
 	}
-	affL, _ := linkedRes.RowsAffected()
-	affC, _ := changedRes.RowsAffected()
 	if affL != 1 || affC != 1 {
 		return 0, "", ErrConflict
 	}
 	return orderID, orderNo, nil
 }
 
-func applyRechargePayment(ctx context.Context, tx *sql.Tx, payment lockedPayment, verified paychannel.VerifiedPayment, dig string, at time.Time, w *wallet.LockedWallet) (CallbackReply, error) {
-	var reqID string
-	var userID uint64
-	var cents int64
-	err := tx.QueryRowContext(
-		ctx,
-		"SELECT request_id, user_id, amount_cents FROM wallet_recharge_request WHERE payment_order_id = ? LIMIT 1 FOR UPDATE",
-		payment.id,
-	).Scan(&reqID, &userID, &cents)
-	if errors.Is(err, sql.ErrNoRows) {
-		return CallbackReply{}, ErrConflict
-	}
-	if err != nil {
-		return CallbackReply{}, err
-	}
-	var openIDBytes []byte
-	err = tx.QueryRowContext(ctx, "SELECT openid FROM `user` WHERE id = ? AND deleted_at IS NULL", userID).Scan(&openIDBytes)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return CallbackReply{}, err
-	}
-	if payment.userID != userID || cents != verified.Cents || string(openIDBytes) != verified.OpenID {
-		return CallbackReply{}, ErrConflict
-	}
-	if payment.status != "initiated" {
-		return CallbackReply{Replayed: true}, nil
-	}
-	if w == nil {
-		return CallbackReply{}, ErrConflict
-	}
-	if err := markPaymentPaid(ctx, tx, payment, verified, dig, at); err != nil {
-		return CallbackReply{}, err
-	}
-	firstRecharge, err := w.CreditRecharge(ctx, tx, cents, reqID, "RC"+strings.ToUpper(dig[:32]))
-	if err != nil {
-		return CallbackReply{}, err
-	}
-	if firstRecharge {
-		if err := marketing.GrantFor(ctx, tx, "first_recharge", userID, "recharge:"+reqID, cents, at); err != nil {
+type rechargeReqLockEntity struct {
+	RequestID   string `db:"request_id"`
+	UserID      uint64 `db:"user_id"`
+	AmountCents int64  `db:"amount_cents"`
+}
+
+func applyRechargePaymentCtx(ctx context.Context, initPay initialPaymentEntity, verified paychannel.VerifiedPayment, dig string, at time.Time) (CallbackReply, error) {
+	return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (CallbackReply, error) {
+		var lockedW *wallet.LockedWallet
+		if initPay.Status == "initiated" {
+			var err error
+			lockedW, err = wallet.LockCtx(ctx, initPay.UserID)
+			if err != nil {
+				return CallbackReply{}, err
+			}
+		}
+
+		payment, err := lockPaymentOrderCtx(ctx, initPay.ID, verified.OrderNo)
+		if err != nil {
 			return CallbackReply{}, err
 		}
-	}
-	evID := "W" + dig[:32]
-	if err := outbox.Enqueue(ctx, tx, evID, "wallet_recharge_settled_stream", map[string]any{
-		"event_id":            evID,
-		"user_id":             userID,
-		"payment_order_id":    payment.id,
-		"recharge_request_id": reqID,
-		"amount_cents":        cents,
-	}); err != nil {
-		return CallbackReply{}, err
-	}
-	return CallbackReply{}, nil
+
+		_, err = verifyPaymentPreconditions(payment, initPay, verified, func() (sql.NullString, bool, error) {
+			return loadCallbackDigestCtx(ctx, verified.Transaction)
+		}, dig)
+		if err != nil {
+			return CallbackReply{}, err
+		}
+		if payment.BizType != "wallet_recharge" {
+			return CallbackReply{}, ErrConflict
+		}
+
+		req, err := db.Table("wallet_recharge_request").
+			Select("request_id", "user_id", "amount_cents").
+			WhereEq("payment_order_id", payment.ID).
+			LockForUpdate().
+			First[rechargeReqLockEntity](ctx)
+		if db.IsNotFound(err) {
+			return CallbackReply{}, ErrConflict
+		}
+		if err != nil {
+			return CallbackReply{}, err
+		}
+		openIDBytes, err := db.Table("user").
+			WhereEq("id", req.UserID).
+			WhereNull("deleted_at").
+			Value[[]byte](ctx, "openid")
+		if err != nil && !db.IsNotFound(err) {
+			return CallbackReply{}, err
+		}
+		if payment.UserID != req.UserID || req.AmountCents != verified.Cents || string(openIDBytes) != verified.OpenID {
+			return CallbackReply{}, ErrConflict
+		}
+		if payment.Status != "initiated" {
+			return CallbackReply{Replayed: true}, nil
+		}
+		if lockedW == nil {
+			return CallbackReply{}, ErrConflict
+		}
+
+		if err := markPaymentPaidCtx(ctx, payment, verified, dig, at); err != nil {
+			return CallbackReply{}, err
+		}
+
+		firstRecharge, err := lockedW.CreditRechargeCtx(ctx, req.AmountCents, req.RequestID, "RC"+strings.ToUpper(dig[:32]))
+		if err != nil {
+			return CallbackReply{}, err
+		}
+		if firstRecharge {
+			if err := marketing.GrantForCtx(ctx, "first_recharge", req.UserID, "recharge:"+req.RequestID, req.AmountCents, at); err != nil {
+				return CallbackReply{}, err
+			}
+		}
+		evID := "W" + dig[:32]
+		if err := outbox.EnqueueCtx(ctx, evID, "wallet_recharge_settled_stream", map[string]any{
+			"event_id":            evID,
+			"user_id":             req.UserID,
+			"payment_order_id":    payment.ID,
+			"recharge_request_id": req.RequestID,
+			"amount_cents":        req.AmountCents,
+		}); err != nil {
+			return CallbackReply{}, err
+		}
+		return CallbackReply{}, nil
+	})
 }
 
 func validVerifiedPayment(v paychannel.VerifiedPayment) bool {

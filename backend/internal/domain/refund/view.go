@@ -6,7 +6,10 @@ import (
 	"slices"
 	"time"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/mysql"
 )
 
 // AdminQueueReply 描述后台退款审核与执行队列列表条目，字段精确对齐历史 JSON 契约。
@@ -50,8 +53,51 @@ type OrderRefundReply struct {
 	CreatedAt   *time.Time `json:"created_at"`
 }
 
+type adminQueueRowEntity struct {
+	ID              uint64         `db:"id"`
+	RefundNo        string         `db:"refund_no"`
+	PaymentOrderID  uint64         `db:"payment_order_id"`
+	UserID          uint64         `db:"user_id"`
+	BizType         string         `db:"biz_type"`
+	BizID           uint64         `db:"biz_id"`
+	RefundCents     int64          `db:"refund_cents"`
+	Reason          sql.NullString `db:"reason"`
+	Status          string         `db:"status"`
+	RetryCount      uint32         `db:"retry_count"`
+	WechatRefundID  sql.NullString `db:"wechat_refund_id"`
+	ClaimedBy       sql.NullInt64  `db:"claimed_by"`
+	ClaimedAt       sql.NullTime   `db:"claimed_at"`
+	CompletedAt     sql.NullTime   `db:"completed_at"`
+	FailureReason   sql.NullString `db:"failure_reason"`
+	UpdatedAt       sql.NullTime   `db:"updated_at"`
+	DeletedAt       sql.NullTime   `db:"deleted_at"`
+	DeletedBy       sql.NullInt64  `db:"deleted_by"`
+	ExecutionPolicy string         `db:"execution_policy"`
+	NextAttemptAt   sql.NullTime   `db:"next_attempt_at"`
+	RefundRecordID  sql.NullInt64  `db:"refund_record_id"`
+	SnapshotJSON    sql.NullString `db:"snapshot_json"`
+	FirstSigner     sql.NullInt64  `db:"first_signer"`
+	FirstComment    sql.NullString `db:"first_comment"`
+	SecondSigner    sql.NullInt64  `db:"second_signer"`
+	SecondComment   sql.NullString `db:"second_comment"`
+	CreatedAt       sql.NullTime   `db:"created_at"`
+	ApprovedAt      sql.NullTime   `db:"approved_at"`
+}
+
+type orderRefundRowEntity struct {
+	RefundNo    string         `db:"refund_no"`
+	RefundCents int64          `db:"refund_cents"`
+	Status      string         `db:"status"`
+	Reason      sql.NullString `db:"reason"`
+	CreatedAt   sql.NullTime   `db:"created_at"`
+}
+
 // ListAdmin 分页查询后台退款队列及双签审核附表状态。
-func ListAdmin(ctx context.Context, db *sql.DB, page paging.Page, status, number string) ([]AdminQueueReply, int64, error) {
+func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, number string) ([]AdminQueueReply, int64, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return nil, 0, err
+	}
 	where := " FROM refund_record r LEFT JOIN refund_review v ON v.refund_record_id = r.id WHERE r.deleted_at IS NULL"
 	var args []any
 	if status != "" {
@@ -62,12 +108,12 @@ func ListAdmin(ctx context.Context, db *sql.DB, page paging.Page, status, number
 		where += " AND r.refund_no = ?"
 		args = append(args, number)
 	}
-	var total int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+where, args...).Scan(&total); err != nil {
+	total, err := db.SelectOne[int64](ctx, "SELECT COUNT(*)"+where, args...)
+	if err != nil {
 		return nil, 0, err
 	}
 
-	rows, err := db.QueryContext(
+	rows, err := db.Select[adminQueueRowEntity](
 		ctx,
 		`SELECT r.id, r.refund_no, r.payment_order_id, r.user_id, CAST(r.biz_type AS CHAR) AS biz_type,
 		 r.biz_id, r.refund_cents, r.reason, CAST(r.status AS CHAR) AS status, r.retry_count, r.wechat_refund_id,
@@ -81,96 +127,88 @@ func ListAdmin(ctx context.Context, db *sql.DB, page paging.Page, status, number
 	if err != nil {
 		return nil, 0, err
 	}
-	defer func() { _ = rows.Close() }()
 
-	items := make([]AdminQueueReply, 0)
-	for rows.Next() {
-		var it AdminQueueReply
-		var reason, wxRef, failReason, snapJSON, c1, c2 sql.NullString
-		var claimedBy, delBy, revRecID, s1, s2 sql.NullInt64
-		var claimedAt, compAt, createdAt, updAt, delAt, nextAt, appAt sql.NullTime
-		if err := rows.Scan(
-			&it.ID, &it.RefundNo, &it.PaymentOrderID, &it.UserID, &it.BizType,
-			&it.BizID, &it.RefundCents, &reason, &it.Status, &it.RetryCount, &wxRef,
-			&claimedBy, &claimedAt, &compAt, &failReason, &updAt, &delAt,
-			&delBy, &it.ExecutionPolicy, &nextAt,
-			&revRecID, &snapJSON, &s1, &c1, &s2, &c2, &createdAt, &appAt,
-		); err != nil {
-			return nil, 0, err
+	items := make([]AdminQueueReply, 0, len(rows))
+	for _, r := range rows {
+		it := AdminQueueReply{
+			ID:              r.ID,
+			RefundNo:        r.RefundNo,
+			PaymentOrderID:  r.PaymentOrderID,
+			UserID:          r.UserID,
+			BizType:         r.BizType,
+			BizID:           r.BizID,
+			RefundCents:     r.RefundCents,
+			Reason:          nullStrPtr(r.Reason),
+			Status:          r.Status,
+			RetryCount:      r.RetryCount,
+			WechatRefundID:  nullStrPtr(r.WechatRefundID),
+			ClaimedBy:       nullUintPtr(r.ClaimedBy),
+			ClaimedAt:       nullTimePtr(r.ClaimedAt),
+			CompletedAt:     nullTimePtr(r.CompletedAt),
+			FailureReason:   nullStrPtr(r.FailureReason),
+			CreatedAt:       nullTimePtr(r.CreatedAt),
+			UpdatedAt:       nullTimePtr(r.UpdatedAt),
+			DeletedAt:       nullTimePtr(r.DeletedAt),
+			DeletedBy:       nullUintPtr(r.DeletedBy),
+			ExecutionPolicy: r.ExecutionPolicy,
+			NextAttemptAt:   nullTimePtr(r.NextAttemptAt),
+			RefundRecordID:  nullUintPtr(r.RefundRecordID),
+			SnapshotJSON:    nullStrPtr(r.SnapshotJSON),
+			FirstSigner:     nullUintPtr(r.FirstSigner),
+			FirstComment:    nullStrPtr(r.FirstComment),
+			SecondSigner:    nullUintPtr(r.SecondSigner),
+			SecondComment:   nullStrPtr(r.SecondComment),
+			ApprovedAt:      nullTimePtr(r.ApprovedAt),
 		}
-		if reason.Valid {
-			v := reason.String
-			it.Reason = &v
-		}
-		if wxRef.Valid {
-			v := wxRef.String
-			it.WechatRefundID = &v
-		}
-		if failReason.Valid {
-			v := failReason.String
-			it.FailureReason = &v
-		}
-		if snapJSON.Valid {
-			v := snapJSON.String
-			it.SnapshotJSON = &v
-		}
-		if c1.Valid {
-			v := c1.String
-			it.FirstComment = &v
-		}
-		if c2.Valid {
-			v := c2.String
-			it.SecondComment = &v
-		}
-		it.ClaimedBy = nullUintPtr(claimedBy)
-		it.DeletedBy = nullUintPtr(delBy)
-		it.RefundRecordID = nullUintPtr(revRecID)
-		it.FirstSigner = nullUintPtr(s1)
-		it.SecondSigner = nullUintPtr(s2)
-		it.ClaimedAt = nullTimePtr(claimedAt)
-		it.CompletedAt = nullTimePtr(compAt)
-		it.CreatedAt = nullTimePtr(createdAt)
-		it.UpdatedAt = nullTimePtr(updAt)
-		it.DeletedAt = nullTimePtr(delAt)
-		it.NextAttemptAt = nullTimePtr(nextAt)
-		it.ApprovedAt = nullTimePtr(appAt)
 		items = append(items, it)
 	}
-	return items, total, rows.Err()
+	return items, total, nil
 }
 
 // ListForOrder 查询指定充电订单下的全部关联退款单明细。
-func ListForOrder(ctx context.Context, db *sql.DB, orderID uint64) ([]OrderRefundReply, error) {
-	var hit uint64
-	if err := db.QueryRowContext(ctx, "SELECT id FROM charge_order WHERE id = ? AND deleted_at IS NULL LIMIT 1", orderID).Scan(&hit); err != nil {
-		return nil, err
-	}
-	rows, err := db.QueryContext(
-		ctx,
-		"SELECT refund_no, refund_cents, CAST(status AS CHAR) AS status, reason, created_at FROM refund_record WHERE biz_type = 'charge' AND biz_id = ? AND deleted_at IS NULL ORDER BY id DESC",
-		orderID,
-	)
+func ListForOrder(ctx context.Context, sqlDB *sql.DB, orderID uint64) ([]OrderRefundReply, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]OrderRefundReply, 0)
-	for rows.Next() {
-		var it OrderRefundReply
-		var reason sql.NullString
-		var createdAt sql.NullTime
-		if err := rows.Scan(&it.RefundNo, &it.RefundCents, &it.Status, &reason, &createdAt); err != nil {
-			return nil, err
-		}
-		if reason.Valid {
-			v := reason.String
-			it.Reason = &v
-		}
-		it.CreatedAt = nullTimePtr(createdAt)
-		items = append(items, it)
+	if _, err := db.Table("charge_order").
+		WhereEq("id", orderID).
+		WhereNull("deleted_at").
+		Value[uint64](ctx, "id"); err != nil {
+		return nil, err
 	}
-	return items, rows.Err()
+	rows, err := db.Table("refund_record").
+		Select("refund_no", "refund_cents").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		Select("reason", "created_at").
+		WhereEq("biz_type", "charge").
+		WhereEq("biz_id", orderID).
+		WhereNull("deleted_at").
+		OrderByDesc("id").
+		Get[orderRefundRowEntity](ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]OrderRefundReply, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, OrderRefundReply{
+			RefundNo:    r.RefundNo,
+			RefundCents: r.RefundCents,
+			Status:      r.Status,
+			Reason:      nullStrPtr(r.Reason),
+			CreatedAt:   nullTimePtr(r.CreatedAt),
+		})
+	}
+	return items, nil
+}
+
+func nullStrPtr(v sql.NullString) *string {
+	if !v.Valid {
+		return nil
+	}
+	s := v.String
+	return &s
 }
 
 func nullUintPtr(v sql.NullInt64) *uint64 {

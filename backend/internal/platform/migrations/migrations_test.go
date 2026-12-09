@@ -1,59 +1,98 @@
 package migrations
 
 import (
+	"context"
 	"database/sql"
-	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
-	_ "github.com/go-sql-driver/mysql"
+	"go.laravel.com/db"
+	_ "modernc.org/sqlite"
 
+	"wattharbor/internal/platform/mysql"
 	repomigrations "wattharbor/migrations"
 )
 
-func TestEmbeddedSQLParsedByGooseProvider(t *testing.T) {
-	db, err := sql.Open("mysql", "wattharbor:pass@tcp(127.0.0.1:3306)/wattharbor")
-	if err != nil {
-		t.Fatalf("构造测试 sql.DB 失败: %v", err)
+func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
+	if len(repomigrations.All) != 10 {
+		t.Fatalf("期望注册 10 个迁移，实际为 %d", len(repomigrations.All))
 	}
-	defer func() { _ = db.Close() }()
 
-	provider, err := NewProvider(db, nil)
-	if err != nil {
-		t.Fatalf("NewProvider 解析内嵌迁移失败: %v", err)
+	seen := make(map[string]bool, len(repomigrations.All))
+	for _, m := range repomigrations.All {
+		if m.Name == "" || m.Run == nil {
+			t.Fatalf("迁移注册项不完整: %+v", m)
+		}
+		if seen[m.Name] {
+			t.Fatalf("重复的迁移名称: %s", m.Name)
+		}
+		seen[m.Name] = true
 	}
-	sources := provider.ListSources()
-	if len(sources) != 1 || sources[0].Version != 1 {
-		t.Fatalf("期望唯一初始迁移版本 1，实际: %+v", sources)
+
+	sqlDB, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("打开 SQLite 失败: %v", err)
+	}
+	defer func() { _ = sqlDB.Close() }()
+
+	ldb, err := mysql.WrapLaravelDB(sqlDB, db.SQLite)
+	if err != nil {
+		t.Fatalf("WrapLaravelDB 失败: %v", err)
+	}
+	statuses, err := NewMigrator(ldb).Status(context.Background())
+	if err != nil {
+		t.Fatalf("Migrator.Status 失败: %v", err)
+	}
+	if len(statuses) != len(repomigrations.All) {
+		t.Fatalf("Status 数量不匹配: got=%d want=%d", len(statuses), len(repomigrations.All))
+	}
+	for _, st := range statuses {
+		if st.Batch != 0 || !st.Registered {
+			t.Fatalf("期望未迁移且已注册状态，实际: %+v", st)
+		}
 	}
 }
 
-func TestMergedInitSQLContainsUnifiedSchemaAndDropsLegacyStatus(t *testing.T) {
-	raw, err := fs.ReadFile(repomigrations.FS, "0001_init.sql")
+func TestSchemaMigrationsCoverAll85Tables(t *testing.T) {
+	migDir := filepath.Clean(filepath.Join("..", "..", "..", "migrations"))
+	entries, err := os.ReadDir(migDir)
 	if err != nil {
-		t.Fatalf("读取内嵌 0001_init.sql 失败: %v", err)
+		t.Fatalf("读取 migrations 目录失败: %v", err)
 	}
-	text := string(raw)
-	for _, token := range []string{
-		"CREATE TABLE `event_outbox`",
-		"CREATE TABLE `gateway_event_outbox`",
-		"CREATE TABLE `admin_event_outbox`",
-		"CREATE TABLE `scheduled_task`",
-		"CREATE TABLE `role_assignments`",
-		"UNIQUE KEY `uk_invoice_active`",
-		"UNIQUE KEY `uk_coupon_grant_reserved_intent`",
-		"UNIQUE KEY `uk_active_coupon_grant`",
-		"UNIQUE KEY `uk_coupon_redemption_biz`",
-		"`business_status` enum('pending_start','charging','completed','failed','cancelled')",
-	} {
-		if !strings.Contains(text, token) {
-			t.Fatalf("0001_init.sql 缺少预期定义: %s", token)
+	tableCount := 0
+	var combined strings.Builder
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+			continue
 		}
+		raw, err := os.ReadFile(filepath.Join(migDir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		tableCount += strings.Count(text, "schema.Create(ctx,")
+		combined.WriteString(text)
 	}
-	orderStart := strings.Index(text, "CREATE TABLE `charge_order`")
-	orderEnd := strings.Index(text[orderStart:], ") ENGINE=InnoDB")
-	orderDDL := text[orderStart : orderStart+orderEnd]
-	if strings.Contains(orderDDL, "`status`") || strings.Contains(orderDDL, "GENERATED ALWAYS") {
-		t.Fatalf("charge_order 不应保留旧混装 status 列或生成列")
+	if tableCount != 85 {
+		t.Fatalf("期望 schema.Create 定义 85 张表，实际统计 %d 张", tableCount)
+	}
+	allText := combined.String()
+	for _, token := range []string{
+		`"event_outbox"`,
+		`"gateway_event_outbox"`,
+		`"admin_event_outbox"`,
+		`"scheduled_task"`,
+		`"role_assignments"`,
+		`"uk_invoice_active"`,
+		`"uk_coupon_grant_reserved_intent"`,
+		`"uk_active_coupon_grant"`,
+		`"uk_coupon_redemption_biz"`,
+		`table.Enum("business_status", "pending_start", "charging", "completed", "failed", "cancelled")`,
+	} {
+		if !strings.Contains(allText, token) {
+			t.Fatalf("Schema 迁移缺少预期定义: %s", token)
+		}
 	}
 }

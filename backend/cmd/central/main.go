@@ -1,13 +1,19 @@
-// Package main 提供 WattHarbor Central 应用入口，支持 serve、migrate、provision-runtime、dev-seed 与 dev-prepare 子命令。
+// Package main 提供 WattHarbor Central 应用入口，基于 go.laravel.com/console 与 laravel.Command
+// 统一托管 serve、migrate、migrate:status、provision-runtime、dev-seed、dev-prepare 与 version 子命令。
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"strconv"
 	"time"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
 
 	"wattharbor/internal/central"
 	"wattharbor/internal/devtools/prepare"
@@ -25,6 +31,25 @@ func main() {
 	}
 }
 
+func newCLIApp() (*laravel.App, error) {
+	return laravel.New(laravel.Options{
+		Env: config.NewEnv(map[string]string{
+			"APP_ENV":     "production",
+			"APP_KEY":     "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+			"LOG_CHANNEL": "stderr",
+		}),
+		Commands: []laravel.Command{
+			&serveCommand{},
+			&migrateCommand{},
+			&migrateStatusCommand{},
+			&provisionRuntimeCommand{},
+			&devSeedCommand{},
+			&devPrepareCommand{},
+			&versionCommand{},
+		},
+	})
+}
+
 func run(args []string) error {
 	if len(args) == 0 {
 		printUsage()
@@ -37,51 +62,152 @@ func run(args []string) error {
 	case "--help", "-h", "help":
 		printUsage()
 		return nil
-	case "serve":
-		cfg, err := parseServeConfig(args[1:])
-		if err != nil {
-			return err
-		}
-		return central.Run(context.Background(), cfg)
-	case "migrate":
-		fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
-		caPath := fs.String("mysql-ca", os.Getenv("MYSQL_CA_PATH"), "可选的 MySQL 服务端 CA 证书路径")
-		migrationsDir := fs.String("migrations-dir", "", "可选的外部 Goose SQL 迁移目录（默认使用二进制内嵌迁移）")
-		if err := fs.Parse(args[1:]); err != nil {
-			return err
-		}
-		return migrations.Run(context.Background(), *caPath, *migrationsDir)
-	case "provision-runtime":
-		opts, err := parseProvisionRuntimeOptions(args[1:])
-		if err != nil {
-			return err
-		}
-		return dbops.RunProvisionRuntime(context.Background(), opts)
-	case "dev-seed":
-		opts, err := parseDevSeedOptions(args[1:])
-		if err != nil {
-			return err
-		}
-		return seed.Run(context.Background(), opts)
-	case "dev-prepare":
-		opts, err := parseDevPrepareOptions(args[1:])
-		if err != nil {
-			return err
-		}
-		return prepare.Run(context.Background(), opts)
-	default:
-		printUsage()
-		return fmt.Errorf("未知子命令: %s", args[0])
 	}
+
+	app, err := newCLIApp()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = app.Close() }()
+
+	c := console.New(os.Stdin, os.Stdout, os.Stderr)
+	if err := app.Call(context.Background(), c, args...); err != nil {
+		var exitErr *console.ExitError
+		if errors.As(err, &exitErr) && exitErr.Err == nil {
+			return fmt.Errorf("命令退出码 %d", exitErr.Code)
+		}
+		return err
+	}
+	return nil
 }
 
-func parseServeConfig(args []string) (central.Config, error) {
-	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	cfg := central.ConfigFromEnv(version)
+type serveCommand struct {
+	cfg               central.Config
+	rawAutoStopUnix   string
+	parseClockApplied bool
+}
+
+func (*serveCommand) Name() string { return "serve" }
+func (*serveCommand) Description() string {
+	return "启动 Central 公开与内网双 HTTP 服务及后台任务"
+}
+func (*serveCommand) LongRunning() bool { return true }
+func (cmd *serveCommand) Flags(fs *flag.FlagSet) {
+	cmd.cfg = central.ConfigFromEnv(version)
+	bindServeFlags(fs, &cmd.cfg)
+	cmd.rawAutoStopUnix = os.Getenv("TEST_LONG_ORDER_SCAN_UNIX")
+	cmd.parseClockApplied = true
+}
+
+func (cmd *serveCommand) Run(ctx context.Context, _ *console.Console) error {
+	if cmd.rawAutoStopUnix != "" {
+		ts, err := strconv.ParseInt(cmd.rawAutoStopUnix, 10, 64)
+		if err != nil {
+			return fmt.Errorf("TEST_LONG_ORDER_SCAN_UNIX 无效: %w", err)
+		}
+		fixedAt := time.Unix(ts, 0).UTC()
+		cmd.cfg.AutoStopClock = func() time.Time { return fixedAt }
+	}
+	return central.Run(ctx, cmd.cfg)
+}
+
+type migrateCommand struct{}
+
+func (*migrateCommand) Name() string { return "migrate" }
+func (*migrateCommand) Description() string {
+	return "基于 go.laravel.com/schema 非交互执行 wattharbor 迁移"
+}
+func (*migrateCommand) Run(ctx context.Context, _ *console.Console) error {
+	return migrations.Run(ctx)
+}
+
+type migrateStatusCommand struct{}
+
+func (*migrateStatusCommand) Name() string { return "migrate:status" }
+func (*migrateStatusCommand) Description() string {
+	return "查看 wattharbor 各 Schema 迁移版本状态"
+}
+func (*migrateStatusCommand) Run(ctx context.Context, c *console.Console) error {
+	statuses, err := migrations.Status(ctx)
+	if err != nil {
+		return err
+	}
+	for _, st := range statuses {
+		state := "pending"
+		if st.Batch > 0 {
+			state = fmt.Sprintf("ran (batch %d)", st.Batch)
+		}
+		c.Infof("%s\t%s", st.Name, state)
+	}
+	return nil
+}
+
+type provisionRuntimeCommand struct{}
+
+func (*provisionRuntimeCommand) Name() string { return "provision-runtime" }
+func (*provisionRuntimeCommand) Description() string {
+	return "初始化或更新 wattharbor_app 最小权限运行账号"
+}
+func (*provisionRuntimeCommand) Run(ctx context.Context, _ *console.Console) error {
+	opts, err := parseProvisionRuntimeOptions(nil)
+	if err != nil {
+		return err
+	}
+	return dbops.RunProvisionRuntime(ctx, opts)
+}
+
+type devSeedCommand struct {
+	opts seed.Options
+}
+
+func (*devSeedCommand) Name() string        { return "dev-seed" }
+func (*devSeedCommand) Description() string { return "清理或幂等重建本地开发示例数据" }
+func (cmd *devSeedCommand) Flags(fs *flag.FlagSet) {
+	cmd.opts = seed.Options{
+		DatabaseURL: os.Getenv("DATABASE_URL"),
+		BaselineNow: os.Getenv("BASELINE_NOW"),
+	}
+	fs.StringVar(&cmd.opts.DatabaseURL, "database-url", cmd.opts.DatabaseURL, "Central 数据库连接串")
+	fs.BoolVar(&cmd.opts.Clean, "clean", false, "仅移除已有开发示例数据")
+	fs.StringVar(&cmd.opts.BaselineNow, "baseline-now", cmd.opts.BaselineNow, "固定造数参考时刻（RFC3339）")
+}
+func (cmd *devSeedCommand) Run(ctx context.Context, _ *console.Console) error {
+	return seed.Run(ctx, cmd.opts)
+}
+
+type devPrepareCommand struct {
+	opts prepare.Options
+}
+
+func (*devPrepareCommand) Name() string        { return "dev-prepare" }
+func (*devPrepareCommand) Description() string { return "调用管理端 API 准备联调前置状态" }
+func (cmd *devPrepareCommand) Flags(fs *flag.FlagSet) {
+	cmd.opts = prepare.Options{
+		APIBaseURL: os.Getenv("DEV_API_BASE_URL"),
+		Username:   os.Getenv("ADMIN_BOOTSTRAP_USER"),
+		Password:   os.Getenv("ADMIN_BOOTSTRAP_PASSWORD"),
+	}
+	fs.StringVar(&cmd.opts.APIBaseURL, "api-base-url", cmd.opts.APIBaseURL, "Central API 基址")
+	fs.StringVar(&cmd.opts.Username, "username", cmd.opts.Username, "管理员登录账号")
+	fs.StringVar(&cmd.opts.Password, "password", cmd.opts.Password, "管理员登录密码")
+}
+func (cmd *devPrepareCommand) Run(ctx context.Context, _ *console.Console) error {
+	return prepare.Run(ctx, cmd.opts)
+}
+
+type versionCommand struct{}
+
+func (*versionCommand) Name() string        { return "version" }
+func (*versionCommand) Description() string { return "输出 Central 版本号" }
+func (*versionCommand) Run(_ context.Context, _ *console.Console) error {
+	fmt.Printf("central %s\n", version)
+	return nil
+}
+
+func bindServeFlags(fs *flag.FlagSet, cfg *central.Config) {
 	fs.StringVar(&cfg.PublicAddr, "http-addr", cfg.PublicAddr, "公开 HTTP 监听地址")
 	fs.StringVar(&cfg.InternalAddr, "internal-addr", cfg.InternalAddr, "受控内网 HTTP 监听地址")
 	fs.StringVar(&cfg.DatabaseURL, "database-url", cfg.DatabaseURL, "Central 数据库连接串")
-	fs.StringVar(&cfg.MySQLCAPath, "mysql-ca", cfg.MySQLCAPath, "可选的 MySQL CA 证书路径")
 	fs.IntVar(&cfg.DBMaxOpenConns, "db-max-open-conns", cfg.DBMaxOpenConns, "数据库连接池最大连接数")
 	fs.StringVar(&cfg.RedisCacheURL, "redis-url", cfg.RedisCacheURL, "缓存 Redis 连接串")
 	fs.StringVar(&cfg.RedisStreamURL, "stream-url", cfg.RedisStreamURL, "业务事件流 Redis 连接串")
@@ -102,6 +228,12 @@ func parseServeConfig(args []string) (central.Config, error) {
 	fs.StringVar(&cfg.AdminTrustedProxies, "admin-trusted-proxies", cfg.AdminTrustedProxies, "逗号分隔的受可信代理 IP 或网段")
 	fs.StringVar(&cfg.AdminBootstrapUser, "admin-bootstrap-user", cfg.AdminBootstrapUser, "空库初始化管理员用户名")
 	fs.StringVar(&cfg.AdminBootstrapPassword, "admin-bootstrap-password", cfg.AdminBootstrapPassword, "空库初始化管理员密码")
+}
+
+func parseServeConfig(args []string) (central.Config, error) {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	cfg := central.ConfigFromEnv(version)
+	bindServeFlags(fs, &cfg)
 	if err := fs.Parse(args); err != nil {
 		return central.Config{}, err
 	}
@@ -120,11 +252,9 @@ func parseDevSeedOptions(args []string) (seed.Options, error) {
 	fs := flag.NewFlagSet("dev-seed", flag.ContinueOnError)
 	opts := seed.Options{
 		DatabaseURL: os.Getenv("DATABASE_URL"),
-		MySQLCAPath: os.Getenv("MYSQL_CA_PATH"),
 		BaselineNow: os.Getenv("BASELINE_NOW"),
 	}
 	fs.StringVar(&opts.DatabaseURL, "database-url", opts.DatabaseURL, "Central 数据库连接串")
-	fs.StringVar(&opts.MySQLCAPath, "mysql-ca", opts.MySQLCAPath, "MySQL CA 证书路径")
 	fs.BoolVar(&opts.Clean, "clean", false, "仅移除已有开发示例数据")
 	fs.StringVar(&opts.BaselineNow, "baseline-now", opts.BaselineNow, "固定造数参考时刻（RFC3339）")
 	if err := fs.Parse(args); err != nil {
@@ -163,5 +293,5 @@ func parseProvisionRuntimeOptions(args []string) (dbops.ProvisionOptions, error)
 }
 
 func printUsage() {
-	fmt.Println("用法: central <serve|migrate|provision-runtime|dev-seed|dev-prepare|version>")
+	fmt.Println("用法: central <serve|migrate|migrate:status|provision-runtime|dev-seed|dev-prepare|version>")
 }

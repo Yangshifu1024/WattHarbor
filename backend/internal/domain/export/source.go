@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/domain/identity/scope"
 )
@@ -138,77 +140,78 @@ func formatExportTime(t time.Time) string {
 	return base + "." + frac + " +0000 UTC"
 }
 
-// QueryRecords 在当前事务与数据范围/字段脱敏约束下查询导出数据集（最多读取 MaxRows+1 行以便触发超限校验）。
-func QueryRecords(ctx context.Context, tx *sql.Tx, res *Resource, ds scope.DataScope, period *[2]time.Time, masks []string) ([][]string, error) {
+// QueryRecordsCtx 在当前上下文事务与数据范围/字段脱敏约束下通过 Laravel Query Builder 查询导出数据集（最多读取 MaxRows+1 行）。
+func QueryRecordsCtx(ctx context.Context, res *Resource, ds scope.DataScope, period *[2]time.Time, masks []string) ([][]string, error) {
 	if res == nil {
 		return nil, errors.New("未知导出资源")
 	}
-	maskSet := make(map[string]struct{}, len(masks))
-	for _, m := range masks {
-		maskSet[m] = struct{}{}
-	}
 
-	var b strings.Builder
-	b.WriteString("SELECT ")
-	for i, col := range res.Columns {
-		if i > 0 {
-			b.WriteByte(',')
-		}
+	q := db.Table(res.Table + " as r")
+	for _, col := range res.Columns {
 		if isTimeColumn(col.Field) {
-			b.WriteString("r.")
-			b.WriteString(col.Field)
+			q = q.Select("r." + col.Field)
 		} else {
-			b.WriteString("CAST(r.")
-			b.WriteString(col.Field)
-			b.WriteString(" AS CHAR)")
+			q = q.SelectRaw("CAST(r." + col.Field + " AS CHAR) AS " + col.Field)
 		}
 	}
-	b.WriteString(" FROM ")
-	b.WriteString(res.Table)
-	b.WriteString(" r")
 
 	stationIDs := ds.StationIDs()
 	if res.Name == "orders" && len(stationIDs) > 0 {
-		b.WriteString(" JOIN charge_payment_intent i ON i.charge_order_id=r.id AND i.user_id=r.user_id AND i.device_id=r.device_id")
+		q = q.JoinOn("charge_payment_intent as i", func(j *db.Query) *db.Query {
+			return j.WhereColumn("i.charge_order_id", "=", "r.id").
+				WhereColumn("i.user_id", "=", "r.user_id").
+				WhereColumn("i.device_id", "=", "r.device_id")
+		})
 	}
 	if res.Name != "bills" {
-		b.WriteString(" WHERE r.deleted_at IS NULL")
+		q = q.WhereNull("r.deleted_at")
 	}
 
-	var args []any
 	switch res.Name {
 	case "orders":
-		frag, a := ds.RestrictStations("i.station_id")
-		b.WriteString(frag)
-		args = append(args, a...)
+		if frag, a := ds.RestrictStations("i.station_id"); frag != "" {
+			q = q.WhereRaw(strings.TrimPrefix(frag, " AND "), a...)
+		}
 	case "stations":
-		frag, a := ds.RestrictStations("r.id")
-		b.WriteString(frag)
-		args = append(args, a...)
+		if frag, a := ds.RestrictStations("r.id"); frag != "" {
+			q = q.WhereRaw(strings.TrimPrefix(frag, " AND "), a...)
+		}
 	case "devices":
-		fragS, aS := ds.RestrictStations("r.station_id")
-		b.WriteString(fragS)
-		args = append(args, aS...)
-		fragV, aV := ds.RestrictVendors("r.vendor_id")
-		b.WriteString(fragV)
-		args = append(args, aV...)
+		if fragS, aS := ds.RestrictStations("r.station_id"); fragS != "" {
+			q = q.WhereRaw(strings.TrimPrefix(fragS, " AND "), aS...)
+		}
+		if fragV, aV := ds.RestrictVendors("r.vendor_id"); fragV != "" {
+			q = q.WhereRaw(strings.TrimPrefix(fragV, " AND "), aV...)
+		}
 	case "bills":
 		if period == nil {
 			return nil, errors.New("账单时间范围缺失")
 		}
-		b.WriteString(" WHERE r.issued_at>=? AND r.issued_at<?")
-		args = append(args, period[0].UTC().Format("2006-01-02 15:04:05.000000"), period[1].UTC().Format("2006-01-02 15:04:05.000000"))
+		q = q.WhereGe("r.issued_at", period[0].UTC().Format("2006-01-02 15:04:05.000000")).
+			WhereLt("r.issued_at", period[1].UTC().Format("2006-01-02 15:04:05.000000"))
 	default:
 		return nil, errors.New("未登记的导出资源")
 	}
-	b.WriteString(" LIMIT ?")
-	args = append(args, MaxRows+1)
+	q = q.Limit(MaxRows + 1)
 
-	rows, err := tx.QueryContext(ctx, b.String(), args...)
+	querySQL, queryArgs, err := q.ToSQL(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.From(ctx).QueryContext(ctx, querySQL, queryArgs...)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
+
+	return scanExportRows(rows, res, masks)
+}
+
+func scanExportRows(rows *sql.Rows, res *Resource, masks []string) ([][]string, error) {
+	maskSet := make(map[string]struct{}, len(masks))
+	for _, m := range masks {
+		maskSet[m] = struct{}{}
+	}
 
 	colCount := len(res.Columns)
 	out := make([][]string, 0)

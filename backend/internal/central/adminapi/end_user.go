@@ -3,14 +3,12 @@ package adminapi
 import (
 	"database/sql"
 	"errors"
-	"net/http"
 	"strings"
 	"unicode/utf8"
 
 	"go.laravel.com/web"
 
 	"wattharbor/internal/domain/customer"
-	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/httpx"
 )
@@ -18,24 +16,24 @@ import (
 // ==================== 终端用户列表与详情（充值分页） ====================
 
 func (s *Service) handleEndUsersList(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermUserRead)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
-		return httpx.Invalid(r, err.Error())
+		return failInvalid(err.Error())
 	}
 	status, _ := paging.QueryFirst(raw, "status")
 	keywordRaw, _ := paging.QueryFirst(raw, "keyword")
 	keyword := strings.TrimSpace(keywordRaw)
 	if utf8.RuneCountInString(keyword) > 128 || (status != "" && status != "active" && status != "frozen") {
-		return httpx.Invalid(r, "关键词过长或状态无效")
+		return failInvalid("关键词过长或状态无效")
 	}
 	items, total, err := customer.ListAdminEndUsers(r.Context(), s.db, page, status, keyword)
 	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
 	return httpx.OK(r, map[string]any{
 		"items":       items,
@@ -47,19 +45,16 @@ func (s *Service) handleEndUsersList(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleEndUserDetail(r *web.Request) *web.Response {
-	if _, err := s.requirePermission(r, rbac.PermUserRead); err != nil {
-		return respondAuthFailure(r, err)
-	}
 	userID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return httpx.Invalid(r, "ID 必须为正整数")
+		return failInvalid("ID 必须为正整数")
 	}
 	detail, err := customer.LoadAdminEndUserDetail(r.Context(), s.db, userID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return web.Fail(notFoundError())
 	}
 	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
 	return httpx.OK(r, detail)
 }
@@ -113,23 +108,20 @@ func isHexDigit(b byte) bool {
 }
 
 func (s *Service) handleEndUserRecharges(r *web.Request) *web.Response {
-	if _, err := s.requirePermission(r, rbac.PermUserRead); err != nil {
-		return respondAuthFailure(r, err)
-	}
 	userID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return httpx.Invalid(r, "ID 必须为正整数")
+		return failInvalid("ID 必须为正整数")
 	}
 	page, badMsg := parseStrictPageOnly(r.Request.URL.RawQuery)
 	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+		return failInvalid(badMsg)
 	}
 	items, total, err := customer.ListAdminRecharges(r.Context(), s.db, userID, page)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+			return web.Fail(notFoundError())
 		}
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
 	return httpx.OK(r, map[string]any{
 		"items":     items,

@@ -3,12 +3,13 @@ package customer
 import (
 	"context"
 	"database/sql"
-	"slices"
 	"strconv"
-	"strings"
 	"time"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/mysql"
 )
 
 // EndUserReply 为后台终端用户列表/详情行；用户编号以十进制字符串输出，
@@ -74,307 +75,373 @@ type PaymentOrderReply struct {
 	CreatedAt         time.Time  `json:"created_at"`
 }
 
-const adminEndUserCols = `SELECT id, openid, unionid, nickname, avatar_url, phone, CAST(gender AS CHAR) AS gender,
- CAST(status AS CHAR) AS status, first_seen_at, last_login_at, inviter_id, created_at FROM ` + "`user`"
-
-func scanEndUser(scanner interface {
-	Scan(dest ...any) error
-}) (uint64, EndUserReply, error) {
-	var id uint64
-	var openidBytes, unionBytes []byte
-	var nick, avatar, phone sql.NullString
-	var gender, status string
-	var firstSeen, createdAt time.Time
-	var lastLogin sql.NullTime
-	var inviterID sql.NullInt64
-	if err := scanner.Scan(
-		&id, &openidBytes, &unionBytes, &nick, &avatar, &phone,
-		&gender, &status, &firstSeen, &lastLogin, &inviterID, &createdAt,
-	); err != nil {
-		return 0, EndUserReply{}, err
-	}
-	u := EndUserReply{
-		ID:          strconv.FormatUint(id, 10),
-		OpenID:      string(openidBytes),
-		Gender:      gender,
-		Status:      status,
-		FirstSeenAt: firstSeen.UTC(),
-		CreatedAt:   createdAt.UTC(),
-		Phone:       phone.String,
-		PhoneBound:  phone.String != "",
-	}
-	if len(unionBytes) > 0 {
-		v := string(unionBytes)
-		u.UnionID = &v
-	}
-	if nick.Valid {
-		v := nick.String
-		u.Nickname = &v
-	}
-	if avatar.Valid {
-		v := avatar.String
-		u.AvatarURL = &v
-	}
-	if lastLogin.Valid {
-		t := lastLogin.Time.UTC()
-		u.LastLoginAt = &t
-	}
-	if inviterID.Valid {
-		v := strconv.FormatInt(inviterID.Int64, 10)
-		u.InviterID = &v
-	}
-	return id, u, nil
+type endUserEntity struct {
+	ID          uint64     `db:"id"`
+	OpenID      []byte     `db:"openid"`
+	UnionID     []byte     `db:"unionid"`
+	Nickname    *string    `db:"nickname"`
+	AvatarURL   *string    `db:"avatar_url"`
+	Phone       *string    `db:"phone"`
+	Gender      string     `db:"gender"`
+	Status      string     `db:"status"`
+	FirstSeenAt time.Time  `db:"first_seen_at"`
+	LastLoginAt *time.Time `db:"last_login_at"`
+	InviterID   *int64     `db:"inviter_id"`
+	CreatedAt   time.Time  `db:"created_at"`
 }
 
+func (endUserEntity) TableName() string { return "user" }
+
+func (u endUserEntity) toReply() EndUserReply {
+	reply := EndUserReply{
+		ID:          strconv.FormatUint(u.ID, 10),
+		OpenID:      string(u.OpenID),
+		Nickname:    u.Nickname,
+		AvatarURL:   u.AvatarURL,
+		Gender:      u.Gender,
+		Status:      u.Status,
+		FirstSeenAt: u.FirstSeenAt.UTC(),
+		CreatedAt:   u.CreatedAt.UTC(),
+	}
+	if u.Phone != nil {
+		reply.Phone = *u.Phone
+		reply.PhoneBound = *u.Phone != ""
+	}
+	if len(u.UnionID) > 0 {
+		v := string(u.UnionID)
+		reply.UnionID = &v
+	}
+	if u.LastLoginAt != nil {
+		t := u.LastLoginAt.UTC()
+		reply.LastLoginAt = &t
+	}
+	if u.InviterID != nil {
+		v := strconv.FormatInt(*u.InviterID, 10)
+		reply.InviterID = &v
+	}
+	return reply
+}
+
+type walletSummaryEntity struct {
+	UserID       uint64 `db:"user_id"`
+	BalanceCents int64  `db:"balance_cents"`
+	FrozenCents  int64  `db:"frozen_cents"`
+}
+
+func (walletSummaryEntity) TableName() string { return "wallet_account" }
+
+type orderAggEntity struct {
+	UserID        uint64    `db:"user_id"`
+	OrderCount    int64     `db:"order_count"`
+	TotalCentsStr string    `db:"total_cents_str"`
+	LastOrderAt   time.Time `db:"last_order_at"`
+}
+
+func (orderAggEntity) TableName() string { return "charge_order" }
+
+type endUserOrderEntity struct {
+	OrderID       uint64     `db:"id"`
+	OrderNo       string     `db:"order_no"`
+	DeviceID      string     `db:"device_id"`
+	StationID     *int64     `db:"station_id"`
+	BusinessState string     `db:"business_status"`
+	PaymentStatus string     `db:"payment_status"`
+	TotalCents    *int64     `db:"total_cents"`
+	CreatedAt     time.Time  `db:"created_at"`
+	StartedAt     *time.Time `db:"started_at"`
+}
+
+func (endUserOrderEntity) TableName() string { return "charge_order" }
+
+type endUserCountsEntity struct {
+	CouponGranted int64 `db:"coupon_granted"`
+	CouponUnused  int64 `db:"coupon_unused"`
+	FaultReports  int64 `db:"fault_reports"`
+}
+
+func (endUserCountsEntity) TableName() string { return "coupon_grant" }
+
+type paymentOrderEntity struct {
+	PaymentOrderID    uint64     `db:"id"`
+	OutTradeNo        string     `db:"out_trade_no"`
+	UserID            uint64     `db:"user_id"`
+	BizType           string     `db:"biz_type"`
+	Channel           string     `db:"channel"`
+	AmountCents       int64      `db:"amount_cents"`
+	DiscountCents     int64      `db:"discount_cents"`
+	CashAmountCents   int64      `db:"cash_amount_cents"`
+	ChannelTradeNo    string     `db:"channel_trade_no"`
+	ChannelRefundedAt *time.Time `db:"channel_refunded_at"`
+	Status            string     `db:"status"`
+	PaidAt            *time.Time `db:"paid_at"`
+	CreatedAt         time.Time  `db:"created_at"`
+}
+
+func (paymentOrderEntity) TableName() string { return "payment_order" }
+
 // decorateEndUsers 按用户编号批量补充钱包余额与订单汇总（IN 列表逐值绑定），原地写入 items。
-func decorateEndUsers(ctx context.Context, db *sql.DB, ids []uint64, items []EndUserReply) error {
+func decorateEndUsers(ctx context.Context, ids []uint64, items []EndUserReply) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	ph := make([]string, len(ids))
-	args := make([]any, len(ids))
 	idxMap := make(map[uint64]int, len(ids))
 	for i, id := range ids {
-		ph[i] = "?"
-		args[i] = id
 		idxMap[id] = i
 	}
-	inClause := strings.Join(ph, ",")
 
-	wRows, err := db.QueryContext(ctx, "SELECT user_id, balance_cents, frozen_cents FROM wallet_account WHERE deleted_at IS NULL AND user_id IN ("+inClause+")", args...)
+	wallets, err := db.Table("wallet_account").
+		Select("user_id", "balance_cents", "frozen_cents").
+		WhereNull("deleted_at").
+		WhereIn("user_id", ids).
+		Get[walletSummaryEntity](ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = wRows.Close() }()
-	for wRows.Next() {
-		var uid uint64
-		var bal, frz int64
-		if err := wRows.Scan(&uid, &bal, &frz); err != nil {
-			return err
+	for _, w := range wallets {
+		if idx, ok := idxMap[w.UserID]; ok {
+			items[idx].BalanceCents = w.BalanceCents
+			items[idx].FrozenCents = w.FrozenCents
 		}
-		if idx, ok := idxMap[uid]; ok {
-			items[idx].BalanceCents = bal
-			items[idx].FrozenCents = frz
-		}
-	}
-	if err := wRows.Err(); err != nil {
-		return err
 	}
 
-	oRows, err := db.QueryContext(
-		ctx,
-		"SELECT user_id, COUNT(*), CAST(COALESCE(SUM(total_cents), 0) AS CHAR), MAX(created_at) FROM charge_order WHERE deleted_at IS NULL AND user_id IN ("+inClause+") GROUP BY user_id",
-		args...,
-	)
+	orders, err := db.Table("charge_order").
+		Select("user_id").
+		SelectRaw("COUNT(*) AS order_count").
+		SelectRaw("CAST(COALESCE(SUM(total_cents), 0) AS CHAR) AS total_cents_str").
+		SelectRaw("MAX(created_at) AS last_order_at").
+		WhereNull("deleted_at").
+		WhereIn("user_id", ids).
+		GroupBy("user_id").
+		Get[orderAggEntity](ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = oRows.Close() }()
-	for oRows.Next() {
-		var uid uint64
-		var cnt int64
-		var totStr string
-		var lastOrd time.Time
-		if err := oRows.Scan(&uid, &cnt, &totStr, &lastOrd); err != nil {
-			return err
-		}
-		if idx, ok := idxMap[uid]; ok {
-			tot, err := strconv.ParseInt(totStr, 10, 64)
+	for _, o := range orders {
+		if idx, ok := idxMap[o.UserID]; ok {
+			tot, err := strconv.ParseInt(o.TotalCentsStr, 10, 64)
 			if err != nil {
 				return err
 			}
-			items[idx].OrderCount = cnt
+			items[idx].OrderCount = o.OrderCount
 			items[idx].TotalCents = tot
-			t := lastOrd.UTC().Truncate(time.Second)
+			t := o.LastOrderAt.UTC().Truncate(time.Second)
 			items[idx].LastOrderAt = &t
 		}
 	}
-	return oRows.Err()
+	return nil
 }
 
 // ListAdminEndUsers 按状态（空串不过滤）与关键词分页查询终端用户并补充钱包/订单汇总；
 // 关键词为合法手机号时精确匹配手机号，否则模糊匹配昵称、openid、unionid 与手机号。
-func ListAdminEndUsers(ctx context.Context, db *sql.DB, page paging.Page, status, keyword string) ([]EndUserReply, int64, error) {
-	where := " WHERE deleted_at IS NULL"
-	var args []any
-	if status != "" {
-		where += " AND status = ?"
-		args = append(args, status)
-	}
-	if ValidPhone(keyword) {
-		where += " AND phone = ?"
-		args = append(args, keyword)
-	} else if keyword != "" {
-		pat := paging.LikePattern(keyword)
-		where += " AND (nickname LIKE ? ESCAPE '!' OR openid LIKE ? ESCAPE '!' OR unionid LIKE ? ESCAPE '!' OR phone LIKE ? ESCAPE '!')"
-		args = append(args, pat, pat, pat, pat)
-	}
-
-	var total int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM `user`"+where, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	rows, err := db.QueryContext(
-		ctx,
-		adminEndUserCols+where+" ORDER BY last_login_at DESC, id DESC LIMIT ? OFFSET ?",
-		append(slices.Clone(args), page.Size, page.Offset())...,
-	)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]EndUserReply, 0)
-	var ids []uint64
-	for rows.Next() {
-		uid, item, err := scanEndUser(rows)
+func ListAdminEndUsers(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, keyword string) ([]EndUserReply, int64, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
 		if err != nil {
 			return nil, 0, err
 		}
-		ids = append(ids, uid)
-		items = append(items, item)
 	}
-	if err := rows.Err(); err != nil {
+	q := db.Table("user").WhereNull("deleted_at")
+	if status != "" {
+		q = q.WhereEq("status", status)
+	}
+	if ValidPhone(keyword) {
+		q = q.WhereEq("phone", keyword)
+	} else if keyword != "" {
+		pat := paging.LikePattern(keyword)
+		q = q.WhereGroup(func(g *db.Query) *db.Query {
+			return g.WhereRaw("nickname LIKE ? ESCAPE '!'", pat).
+				OrWhereRaw("openid LIKE ? ESCAPE '!'", pat).
+				OrWhereRaw("unionid LIKE ? ESCAPE '!'", pat).
+				OrWhereRaw("phone LIKE ? ESCAPE '!'", pat)
+		})
+	}
+
+	total, err := q.Count(ctx)
+	if err != nil {
 		return nil, 0, err
 	}
-	if err := decorateEndUsers(ctx, db, ids, items); err != nil {
+	rows, err := q.Select("id", "openid", "unionid", "nickname", "avatar_url", "phone", "first_seen_at", "last_login_at", "inviter_id", "created_at").
+		SelectRaw("CAST(gender AS CHAR) AS gender").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		OrderByDesc("last_login_at").
+		OrderByDesc("id").
+		Limit(int(page.Size)).
+		Offset(int(page.Offset())).
+		Get[endUserEntity](ctx)
+	if err != nil {
 		return nil, 0, err
 	}
-	return items, total, nil
+
+	items := make([]EndUserReply, 0, len(rows))
+	ids := make([]uint64, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+		items = append(items, row.toReply())
+	}
+	if err := decorateEndUsers(ctx, ids, items); err != nil {
+		return nil, 0, err
+	}
+	return items, int64(total), nil
 }
 
 // LoadAdminEndUserDetail 读取终端用户详情、最近 20 笔充电订单与券/报修计数；
 // 用户不存在或已删除时返回 sql.ErrNoRows。
-func LoadAdminEndUserDetail(ctx context.Context, db *sql.DB, userID uint64) (EndUserDetailReply, error) {
-	uid, item, err := scanEndUser(db.QueryRowContext(ctx, adminEndUserCols+" WHERE id = ? AND deleted_at IS NULL", userID))
-	if err != nil {
-		return EndUserDetailReply{}, err
-	}
-	items := []EndUserReply{item}
-	if err := decorateEndUsers(ctx, db, []uint64{uid}, items); err != nil {
-		return EndUserDetailReply{}, err
-	}
-	var walletStatus string
-	// 钱包状态缺失时按空串展示，读取错误不影响详情。
-	_ = db.QueryRowContext(ctx, "SELECT CAST(status AS CHAR) FROM wallet_account WHERE user_id = ? AND deleted_at IS NULL LIMIT 1", userID).Scan(&walletStatus)
-
-	oRows, err := db.QueryContext(
-		ctx,
-		`SELECT c.id, c.order_no, c.device_id, i.station_id,
-		 CAST(c.business_status AS CHAR) AS business_status, CAST(c.payment_status AS CHAR) AS payment_status,
-		 c.total_cents, c.created_at, c.started_at FROM charge_order c
-		 LEFT JOIN charge_payment_intent i ON i.charge_order_id = c.id
-		 WHERE c.user_id = ? AND c.deleted_at IS NULL ORDER BY c.id DESC LIMIT 20`,
-		userID,
-	)
-	if err != nil {
-		return EndUserDetailReply{}, err
-	}
-	defer func() { _ = oRows.Close() }()
-	orders := make([]EndUserOrderReply, 0)
-	for oRows.Next() {
-		var o EndUserOrderReply
-		var stID, tot sql.NullInt64
-		var startAt sql.NullTime
-		if err := oRows.Scan(&o.OrderID, &o.OrderNo, &o.DeviceID, &stID, &o.BusinessState, &o.PaymentStatus, &tot, &o.CreatedAt, &startAt); err != nil {
+func LoadAdminEndUserDetail(ctx context.Context, sqlDB *sql.DB, userID uint64) (EndUserDetailReply, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
 			return EndUserDetailReply{}, err
 		}
-		o.CreatedAt = o.CreatedAt.UTC()
-		if stID.Valid {
-			v := uint64(stID.Int64)
+	}
+	userRow, err := db.Table("user").
+		Select("id", "openid", "unionid", "nickname", "avatar_url", "phone", "first_seen_at", "last_login_at", "inviter_id", "created_at").
+		SelectRaw("CAST(gender AS CHAR) AS gender").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("id", userID).
+		WhereNull("deleted_at").
+		First[endUserEntity](ctx)
+	if err != nil {
+		return EndUserDetailReply{}, err
+	}
+
+	items := []EndUserReply{userRow.toReply()}
+	if err := decorateEndUsers(ctx, []uint64{userRow.ID}, items); err != nil {
+		return EndUserDetailReply{}, err
+	}
+	// 钱包状态缺失时按空串展示，读取错误不影响详情。
+	walletStatus, err := db.Table("wallet_account").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("user_id", userID).
+		WhereNull("deleted_at").
+		Limit(1).
+		First[string](ctx)
+	if err != nil {
+		walletStatus = ""
+	}
+
+	orderRows, err := db.Table("charge_order as c").
+		LeftJoin("charge_payment_intent as i", "i.charge_order_id", "=", "c.id").
+		Select("c.id", "c.order_no", "c.device_id", "i.station_id", "c.total_cents", "c.created_at", "c.started_at").
+		SelectRaw("CAST(c.business_status AS CHAR) AS business_status").
+		SelectRaw("CAST(c.payment_status AS CHAR) AS payment_status").
+		WhereEq("c.user_id", userID).
+		WhereNull("c.deleted_at").
+		OrderByDesc("c.id").
+		Limit(20).
+		Get[endUserOrderEntity](ctx)
+	if err != nil {
+		return EndUserDetailReply{}, err
+	}
+
+	orders := make([]EndUserOrderReply, 0, len(orderRows))
+	for _, row := range orderRows {
+		o := EndUserOrderReply{
+			OrderID:       row.OrderID,
+			OrderNo:       row.OrderNo,
+			DeviceID:      row.DeviceID,
+			BusinessState: row.BusinessState,
+			PaymentStatus: row.PaymentStatus,
+			TotalCents:    row.TotalCents,
+			CreatedAt:     row.CreatedAt.UTC(),
+		}
+		if row.StationID != nil {
+			v := uint64(*row.StationID)
 			o.StationID = &v
 		}
-		if tot.Valid {
-			v := tot.Int64
-			o.TotalCents = &v
-		}
-		if startAt.Valid {
-			t := startAt.Time.UTC()
+		if row.StartedAt != nil {
+			t := row.StartedAt.UTC()
 			o.StartedAt = &t
 		}
 		orders = append(orders, o)
 	}
-	if err := oRows.Err(); err != nil {
-		return EndUserDetailReply{}, err
-	}
 
-	var granted, unused, faultsCount int64
-	if err := db.QueryRowContext(
+	counts, err := db.SelectOne[endUserCountsEntity](
 		ctx,
-		`SELECT (SELECT COUNT(*) FROM coupon_grant WHERE user_id = ? AND deleted_at IS NULL),
-		 (SELECT COUNT(*) FROM coupon_grant WHERE user_id = ? AND deleted_at IS NULL AND status = 'unused'),
-		 (SELECT COUNT(*) FROM device_fault_report WHERE user_id = ? AND deleted_at IS NULL)`,
+		`SELECT (SELECT COUNT(*) FROM coupon_grant WHERE user_id = ? AND deleted_at IS NULL) AS coupon_granted,
+		 (SELECT COUNT(*) FROM coupon_grant WHERE user_id = ? AND deleted_at IS NULL AND status = 'unused') AS coupon_unused,
+		 (SELECT COUNT(*) FROM device_fault_report WHERE user_id = ? AND deleted_at IS NULL) AS fault_reports`,
 		userID, userID, userID,
-	).Scan(&granted, &unused, &faultsCount); err != nil {
+	)
+	if err != nil {
 		return EndUserDetailReply{}, err
 	}
 	return EndUserDetailReply{
 		EndUserReply:  items[0],
 		WalletStatus:  walletStatus,
 		RecentOrders:  orders,
-		CouponGranted: granted,
-		CouponUnused:  unused,
-		FaultReports:  faultsCount,
+		CouponGranted: counts.CouponGranted,
+		CouponUnused:  counts.CouponUnused,
+		FaultReports:  counts.FaultReports,
 	}, nil
 }
 
 // ListAdminRecharges 分页查询用户的钱包充值支付单（编号倒序）并返回总数；
 // 用户不存在或已删除时返回 sql.ErrNoRows。
-func ListAdminRecharges(ctx context.Context, db *sql.DB, userID uint64, page paging.Page) ([]PaymentOrderReply, int64, error) {
-	var hit uint64
-	if err := db.QueryRowContext(ctx, "SELECT id FROM `user` WHERE id = ? AND deleted_at IS NULL", userID).Scan(&hit); err != nil {
+func ListAdminRecharges(ctx context.Context, sqlDB *sql.DB, userID uint64, page paging.Page) ([]PaymentOrderReply, int64, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	if _, err := db.Table("user").
+		Select("id").
+		WhereEq("id", userID).
+		WhereNull("deleted_at").
+		First[uint64](ctx); err != nil {
 		return nil, 0, err
 	}
 
-	var total int64
-	if err := db.QueryRowContext(
-		ctx,
-		"SELECT COUNT(*) FROM payment_order WHERE deleted_at IS NULL AND user_id = ? AND biz_type = 'wallet_recharge'",
-		userID,
-	).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	rows, err := db.QueryContext(
-		ctx,
-		`SELECT id, out_trade_no, user_id, CAST(biz_type AS CHAR) AS biz_type, CAST(channel AS CHAR) AS channel,
-		 amount_cents, COALESCE(discount_cents, 0) AS discount_cents, COALESCE(cash_amount_cents, amount_cents) AS cash_amount_cents,
-		 COALESCE(channel_trade_no, '') AS channel_trade_no, channel_refunded_at, CAST(status AS CHAR) AS status,
-		 paid_at, created_at FROM payment_order
-		 WHERE deleted_at IS NULL AND user_id = ? AND biz_type = 'wallet_recharge'
-		 ORDER BY id DESC LIMIT ? OFFSET ?`,
-		userID, page.Size, page.Offset(),
-	)
+	q := db.Table("payment_order").
+		WhereNull("deleted_at").
+		WhereEq("user_id", userID).
+		WhereEq("biz_type", "wallet_recharge")
+	total, err := q.Count(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer func() { _ = rows.Close() }()
+	rows, err := q.Select("id", "out_trade_no", "user_id", "amount_cents", "channel_refunded_at", "paid_at", "created_at").
+		SelectRaw("CAST(biz_type AS CHAR) AS biz_type").
+		SelectRaw("CAST(channel AS CHAR) AS channel").
+		SelectRaw("COALESCE(discount_cents, 0) AS discount_cents").
+		SelectRaw("COALESCE(cash_amount_cents, amount_cents) AS cash_amount_cents").
+		SelectRaw("COALESCE(channel_trade_no, '') AS channel_trade_no").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		OrderByDesc("id").
+		Limit(int(page.Size)).
+		Offset(int(page.Offset())).
+		Get[paymentOrderEntity](ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 
-	items := make([]PaymentOrderReply, 0)
-	for rows.Next() {
-		var p PaymentOrderReply
-		var uid uint64
-		var refAt, paidAt sql.NullTime
-		if err := rows.Scan(
-			&p.PaymentOrderID, &p.OutTradeNo, &uid, &p.BizType, &p.Channel,
-			&p.AmountCents, &p.DiscountCents, &p.CashAmountCents, &p.ChannelTradeNo,
-			&refAt, &p.Status, &paidAt, &p.CreatedAt,
-		); err != nil {
-			return nil, 0, err
+	items := make([]PaymentOrderReply, 0, len(rows))
+	for _, r := range rows {
+		p := PaymentOrderReply{
+			PaymentOrderID:  r.PaymentOrderID,
+			OutTradeNo:      r.OutTradeNo,
+			UserID:          strconv.FormatUint(r.UserID, 10),
+			BizType:         r.BizType,
+			Channel:         r.Channel,
+			AmountCents:     r.AmountCents,
+			DiscountCents:   r.DiscountCents,
+			CashAmountCents: r.CashAmountCents,
+			ChannelTradeNo:  r.ChannelTradeNo,
+			Status:          r.Status,
+			CreatedAt:       r.CreatedAt.UTC(),
 		}
-		p.UserID = strconv.FormatUint(uid, 10)
-		p.CreatedAt = p.CreatedAt.UTC()
-		if refAt.Valid {
-			t := refAt.Time.UTC()
+		if r.ChannelRefundedAt != nil {
+			t := r.ChannelRefundedAt.UTC()
 			p.ChannelRefundedAt = &t
 		}
-		if paidAt.Valid {
-			t := paidAt.Time.UTC()
+		if r.PaidAt != nil {
+			t := r.PaidAt.UTC()
 			p.PaidAt = &t
 		}
 		items = append(items, p)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
-	return items, total, nil
+	return items, int64(total), nil
 }

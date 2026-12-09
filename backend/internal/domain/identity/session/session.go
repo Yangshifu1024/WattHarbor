@@ -60,7 +60,7 @@ return 0
 `)
 )
 
-// ExactID 以十进制字符串在 JSON 中序列化/反序列化，同时兼容旧数字形式；
+// ExactID 仅以十进制字符串在 JSON 中序列化与反序列化（null 映射为 0），
 // 防止 64 位整数在 Redis Lua / 前端 JSON 解析中发生双精度舍入。
 type ExactID uint64
 
@@ -69,36 +69,31 @@ func (id ExactID) MarshalJSON() ([]byte, error) {
 	return json.Marshal(strconv.FormatUint(uint64(id), 10))
 }
 
-// UnmarshalJSON 兼容十进制字符串与传统整型数字两种 JSON 表示。
+// UnmarshalJSON 仅接受十进制字符串或 null（映射为 0）两种 JSON 表示，拒绝裸数字。
 func (id *ExactID) UnmarshalJSON(data []byte) error {
 	trimmed := strings.TrimSpace(string(data))
 	if trimmed == "null" || trimmed == "" {
 		*id = 0
 		return nil
 	}
-	if strings.HasPrefix(trimmed, "\"") {
-		var s string
-		if err := json.Unmarshal(data, &s); err != nil {
-			return err
-		}
-		if s == "" {
-			return errors.New("会话整数不能为空")
-		}
-		for i := 0; i < len(s); i++ {
-			if s[i] < '0' || s[i] > '9' {
-				return errors.New("会话整数无效")
-			}
-		}
-		v, err := strconv.ParseUint(s, 10, 64)
-		if err != nil {
-			return errors.New("会话整数超出范围")
-		}
-		*id = ExactID(v)
-		return nil
+	if !strings.HasPrefix(trimmed, "\"") {
+		return errors.New("会话整数必须为十进制字符串")
 	}
-	v, err := strconv.ParseUint(trimmed, 10, 64)
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	if s == "" {
+		return errors.New("会话整数不能为空")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return errors.New("会话整数无效")
+		}
+	}
+	v, err := strconv.ParseUint(s, 10, 64)
 	if err != nil {
-		return errors.New("会话整数无效")
+		return errors.New("会话整数超出范围")
 	}
 	*id = ExactID(v)
 	return nil

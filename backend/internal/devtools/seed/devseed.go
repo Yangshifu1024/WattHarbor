@@ -3,7 +3,6 @@ package seed
 
 import (
 	"context"
-	"database/sql"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -13,6 +12,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	laravel "go.laravel.com"
+	"go.laravel.com/db"
 
 	"wattharbor/internal/domain/charging"
 	"wattharbor/internal/domain/pricing"
@@ -34,7 +35,6 @@ const (
 // Options 描述 `central dev-seed` 命令的运行参数。
 type Options struct {
 	DatabaseURL string
-	MySQLCAPath string
 	Clean       bool
 	BaselineNow string
 }
@@ -66,116 +66,122 @@ func Run(ctx context.Context, opts Options) error {
 	if strings.TrimSpace(opts.DatabaseURL) == "" {
 		return fmt.Errorf("缺少 DATABASE_URL")
 	}
-	db, err := mysql.Connect(ctx, opts.DatabaseURL, opts.MySQLCAPath, mysql.DefaultPoolLimits(), mysql.IsolationReadCommitted)
+	sqlDB, err := mysql.Connect(ctx, opts.DatabaseURL, mysql.DefaultPoolLimits(), mysql.IsolationReadCommitted)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
+	defer func() { _ = sqlDB.Close() }()
 
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	ctx, err = mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	return seedCtx(ctx, opts)
+}
 
-	// 两次造数共用现有序列行锁，防止并发清理刚提交的示例关联。
-	var seqID uint64
-	if err := tx.QueryRowContext(ctx, "SELECT id FROM snowflake_state WHERE id=1 FOR UPDATE").Scan(&seqID); err != nil {
-		return fmt.Errorf("锁定 snowflake_state 失败: %w", err)
-	}
-	if err := removeDemoData(ctx, tx); err != nil {
-		return fmt.Errorf("删除开发示例失败: %w", err)
-	}
-	if opts.Clean {
-		if err := tx.Commit(); err != nil {
-			return err
+func seedCtx(ctx context.Context, opts Options) error {
+	return db.Transaction(mysql.ReadCommitted(ctx), func(ctx context.Context) error {
+		// 两次造数共用现有序列行锁，防止并发清理刚提交的示例关联。
+		if _, err := db.Table("snowflake_state").WhereEq("id", 1).LockForUpdate().Value[uint64](ctx, "id"); err != nil {
+			return fmt.Errorf("锁定 snowflake_state 失败: %w", err)
 		}
-		fmt.Println("示例数据已清理")
-		return nil
-	}
-
-	users, err := loadDemoUsers()
-	if err != nil {
-		return err
-	}
-	now := fixtureTime(opts.BaselineNow)
-	site, err := seedSiteAndPricing(ctx, tx)
-	if err != nil {
-		return fmt.Errorf("创建示例站点、设备和方案失败: %w", err)
-	}
-
-	bjZone := time.FixedZone("Asia/Shanghai", 8*3600)
-	orderCount := 0
-	for index, u := range users {
-		first := now.Add(-time.Duration(u.DaysAgo) * 24 * time.Hour)
-		var lastLogin any
-		if u.LoginDays != nil {
-			lastLogin = dbtime.FormatMySQLParam(now.Add(-time.Duration(*u.LoginDays) * 24 * time.Hour))
+		if err := removeDemoDataCtx(ctx); err != nil {
+			return fmt.Errorf("删除开发示例失败: %w", err)
 		}
-		uid, err := idgen.Next(ctx, tx)
+		if opts.Clean {
+			fmt.Println("示例数据已清理")
+			return nil
+		}
+
+		users, err := loadDemoUsers()
 		if err != nil {
 			return err
 		}
-		firstStr := dbtime.FormatMySQLParam(first)
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO user(id,openid,nickname,phone,gender,status,first_seen_at,last_login_at,created_at)
-			 VALUES (?,?,?,?,?,?,?,?,?)`,
-			uid, u.OpenID, u.Nickname, u.Phone, u.Gender, u.Status, firstStr, lastLogin, firstStr,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO wallet_account(user_id,balance_cents,frozen_cents,status,created_at)
-			 VALUES (?,?,?,'active',?)`,
-			uid, u.Balance, u.Frozen, firstStr,
-		); err != nil {
-			return err
+		now := fixtureTime(opts.BaselineNow)
+		site, err := seedSiteAndPricingCtx(ctx)
+		if err != nil {
+			return fmt.Errorf("创建示例站点、设备和方案失败: %w", err)
 		}
 
-		for _, ord := range u.Orders {
-			created := now.Add(-time.Duration(ord.DaysAgo)*24*time.Hour - time.Duration(index)*time.Second)
-			stamp := created.In(bjZone).Format("20060102150405")
-			orderNo := fmt.Sprintf("C%s%s01", stamp, demoDeviceID)
-			if err := site.seedOrder(ctx, tx, uid, u.OpenID, ord, created, orderNo); err != nil {
-				return fmt.Errorf("创建示例订单失败: %w", err)
+		bjZone := time.FixedZone("Asia/Shanghai", 8*3600)
+		orderCount := 0
+		for index, u := range users {
+			first := now.Add(-time.Duration(u.DaysAgo) * 24 * time.Hour)
+			var lastLogin any
+			if u.LoginDays != nil {
+				lastLogin = dbtime.FormatMySQLParam(now.Add(-time.Duration(*u.LoginDays) * 24 * time.Hour))
 			}
-			orderCount++
-		}
-
-		faultSpecs := []struct {
-			kind   string
-			status string
-		}{
-			{kind: "mechanical", status: "open"},
-			{kind: "communication", status: "dispatched"},
-			{kind: "electrical", status: "fixed"},
-		}
-		limit := int(u.Faults)
-		if limit > len(faultSpecs) {
-			limit = len(faultSpecs)
-		}
-		for i := 0; i < limit; i++ {
-			desc := fmt.Sprintf("示例报障单 #%d：扫码后无法启动充电", i+1)
-			faultAt := dbtime.FormatMySQLParam(first.Add(time.Duration(i+1) * 24 * time.Hour))
-			if _, err := tx.ExecContext(
-				ctx,
-				`INSERT INTO device_fault_report(device_id,user_id,report_source,fault_type,description,status,created_at)
-				 VALUES (?,?,'user',?,?,?,?)`,
-				demoDeviceID, uid, faultSpecs[i].kind, desc, faultSpecs[i].status, faultAt,
-			); err != nil {
+			uid, err := idgen.NextCtx(ctx)
+			if err != nil {
 				return err
 			}
-		}
-	}
+			firstStr := dbtime.FormatMySQLParam(first)
+			if err := db.Table("user").Insert(ctx, db.Values{
+				"id":            uid,
+				"openid":        u.OpenID,
+				"nickname":      u.Nickname,
+				"phone":         u.Phone,
+				"gender":        u.Gender,
+				"status":        u.Status,
+				"first_seen_at": firstStr,
+				"last_login_at": lastLogin,
+				"created_at":    firstStr,
+			}); err != nil {
+				return err
+			}
+			if err := db.Table("wallet_account").Insert(ctx, db.Values{
+				"user_id":       uid,
+				"balance_cents": u.Balance,
+				"frozen_cents":  u.Frozen,
+				"status":        "active",
+				"created_at":    firstStr,
+			}); err != nil {
+				return err
+			}
 
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	fmt.Printf("示例数据写入完成：%d 位充电用户、%d 笔订单、1 个站点、1 台设备\n", len(users), orderCount)
-	fmt.Println("清理命令：central dev-seed --clean")
-	return nil
+			for _, ord := range u.Orders {
+				created := now.Add(-time.Duration(ord.DaysAgo)*24*time.Hour - time.Duration(index)*time.Second)
+				stamp := created.In(bjZone).Format("20060102150405")
+				orderNo := fmt.Sprintf("C%s%s01", stamp, demoDeviceID)
+				if err := site.seedOrderCtx(ctx, uid, u.OpenID, ord, created, orderNo); err != nil {
+					return fmt.Errorf("创建示例订单失败: %w", err)
+				}
+				orderCount++
+			}
+
+			faultSpecs := []struct {
+				kind   string
+				status string
+			}{
+				{kind: "mechanical", status: "open"},
+				{kind: "communication", status: "dispatched"},
+				{kind: "electrical", status: "fixed"},
+			}
+			limit := int(u.Faults)
+			if limit > len(faultSpecs) {
+				limit = len(faultSpecs)
+			}
+			for i := 0; i < limit; i++ {
+				desc := fmt.Sprintf("示例报障单 #%d：扫码后无法启动充电", i+1)
+				faultAt := dbtime.FormatMySQLParam(first.Add(time.Duration(i+1) * 24 * time.Hour))
+				if err := db.Table("device_fault_report").Insert(ctx, db.Values{
+					"device_id":     demoDeviceID,
+					"user_id":       uid,
+					"report_source": "user",
+					"fault_type":    faultSpecs[i].kind,
+					"description":   desc,
+					"status":        faultSpecs[i].status,
+					"created_at":    faultAt,
+				}); err != nil {
+					return err
+				}
+			}
+		}
+
+		fmt.Printf("示例数据写入完成：%d 位充电用户、%d 笔订单、1 个站点、1 台设备\n", len(users), orderCount)
+		fmt.Println("清理命令：central dev-seed --clean")
+		return nil
+	})
 }
 
 func loadDemoUsers() ([]demoUser, error) {
@@ -198,7 +204,7 @@ func fixtureTime(raw string) time.Time {
 	return time.Now().UTC()
 }
 
-func removeDemoData(ctx context.Context, tx *sql.Tx) error {
+func removeDemoDataCtx(ctx context.Context) error {
 	deletes := []struct {
 		query string
 		arg   string
@@ -218,7 +224,7 @@ func removeDemoData(ctx context.Context, tx *sql.Tx) error {
 		{"DELETE FROM station WHERE name=?", demoStationName},
 	}
 	for _, item := range deletes {
-		if _, err := tx.ExecContext(ctx, item.query, item.arg); err != nil {
+		if _, err := db.Exec(ctx, item.query, item.arg); err != nil {
 			return err
 		}
 	}
@@ -299,28 +305,29 @@ func buildHistoricalScheme(priceCents int64, minutes uint16) (pricing.Scheme, st
 	return scheme, spec, nil
 }
 
-func seedSiteAndPricing(ctx context.Context, tx *sql.Tx) (*seededSite, error) {
-	res, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO station(name,address,longitude,latitude,contact_phone,status)
-		 VALUES (?,'北京市朝阳区望京SOHO T1 楼 B1',116.48100000,39.99600000,'010-88880000','active')`,
-		demoStationName,
-	)
-	if err != nil {
-		return nil, err
-	}
-	sid, err := res.LastInsertId()
+func seedSiteAndPricingCtx(ctx context.Context) (*seededSite, error) {
+	sid, err := db.Table("station").InsertGetID(ctx, db.Values{
+		"name":          demoStationName,
+		"address":       "北京市朝阳区望京SOHO T1 楼 B1",
+		"longitude":     116.48100000,
+		"latitude":      39.99600000,
+		"contact_phone": "010-88880000",
+		"status":        "active",
+	})
 	if err != nil {
 		return nil, err
 	}
 	stationID := uint64(sid)
 
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO device_meta(device_id,station_id,model,serial_no,status,charge_mode,protocol_adapter)
-		 VALUES (?,?,'DC589 8路充电桩',?,'enabled','server_energy','dc589')`,
-		demoDeviceID, stationID, demoDeviceID,
-	); err != nil {
+	if err := db.Table("device_meta").Insert(ctx, db.Values{
+		"device_id":        demoDeviceID,
+		"station_id":       stationID,
+		"model":            "DC589 8路充电桩",
+		"serial_no":        demoDeviceID,
+		"status":           "enabled",
+		"charge_mode":      "server_energy",
+		"protocol_adapter": "dc589",
+	}); err != nil {
 		return nil, err
 	}
 
@@ -333,29 +340,26 @@ func seedSiteAndPricing(ctx context.Context, tx *sql.Tx) (*seededSite, error) {
 		return nil, err
 	}
 
-	tplRes, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO pricing_template(name,spec_json,display_json,status,version) VALUES (?,?,?,'active',1)`,
-		demoTemplateName, snapshot, string(displayBytes),
-	)
-	if err != nil {
-		return nil, err
-	}
-	tid, err := tplRes.LastInsertId()
+	tid, err := db.Table("pricing_template").InsertGetID(ctx, db.Values{
+		"name":         demoTemplateName,
+		"spec_json":    snapshot,
+		"display_json": string(displayBytes),
+		"status":       "active",
+		"version":      1,
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	ruleRes, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO pricing_rule(name,station_id,template_id,spec_json,status,version,channel)
-		 VALUES (?,?,?,?,'active',1,'default')`,
-		demoTemplateName, stationID, uint64(tid), snapshot,
-	)
-	if err != nil {
-		return nil, err
-	}
-	rid, err := ruleRes.LastInsertId()
+	rid, err := db.Table("pricing_rule").InsertGetID(ctx, db.Values{
+		"name":        demoTemplateName,
+		"station_id":  stationID,
+		"template_id": uint64(tid),
+		"spec_json":   snapshot,
+		"status":      "active",
+		"version":     1,
+		"channel":     "default",
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -363,9 +367,8 @@ func seedSiteAndPricing(ctx context.Context, tx *sql.Tx) (*seededSite, error) {
 	return &seededSite{id: stationID, rule: uint64(rid)}, nil
 }
 
-func (s *seededSite) seedOrder(
+func (s *seededSite) seedOrderCtx(
 	ctx context.Context,
-	tx *sql.Tx,
 	userID uint64,
 	openid string,
 	ord demoOrder,
@@ -396,18 +399,22 @@ func (s *seededSite) seedOrder(
 	}
 	createdStr := dbtime.FormatMySQLParam(created)
 
-	ordRes, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO charge_order(order_no,user_id,device_id,port_no,business_status,payment_status,started_at,ended_at,charged_kwh,
-		 charged_seconds,electric_cents,service_cents,total_cents,created_at)
-		 VALUES (?,?,?,1,?,?,?,?,?,3600,?,?,?,?)`,
-		orderNo, userID, demoDeviceID, ord.BusinessStatus, payStatus, createdStr, endedParam, quantity,
-		electricParam, serviceParam, totalParam, createdStr,
-	)
-	if err != nil {
-		return err
-	}
-	oid, err := ordRes.LastInsertId()
+	oid, err := db.Table("charge_order").InsertGetID(ctx, db.Values{
+		"order_no":        orderNo,
+		"user_id":         userID,
+		"device_id":       demoDeviceID,
+		"port_no":         1,
+		"business_status": ord.BusinessStatus,
+		"payment_status":  payStatus,
+		"started_at":      createdStr,
+		"ended_at":        endedParam,
+		"charged_kwh":     quantity,
+		"charged_seconds": 3600,
+		"electric_cents":  electricParam,
+		"service_cents":   serviceParam,
+		"total_cents":     totalParam,
+		"created_at":      createdStr,
+	})
 	if err != nil {
 		return err
 	}
@@ -435,33 +442,34 @@ func (s *seededSite) seedOrder(
 		priceCents, minutes, paidCents, refundedCents, pStatus = t, 60, t, 0, "paid"
 	}
 
-	paySeq, err := idgen.Next(ctx, tx)
+	paySeq, err := idgen.NextCtx(ctx)
 	if err != nil {
 		return err
 	}
 	merchantNo := fmt.Sprintf("P%d", paySeq)
-	payRes, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO payment_order(order_no,biz_type,biz_id,user_id,pay_method,total_cents,
-		 paid_cents,refunded_cents,status) VALUES (?,'charge',?,?,'balance',?,?,?,?)`,
-		merchantNo, orderID, userID, priceCents, paidCents, refundedCents, pStatus,
-	)
-	if err != nil {
-		return err
-	}
-	pid, err := payRes.LastInsertId()
+	pid, err := db.Table("payment_order").InsertGetID(ctx, db.Values{
+		"order_no":       merchantNo,
+		"biz_type":       "charge",
+		"biz_id":         orderID,
+		"user_id":        userID,
+		"pay_method":     "balance",
+		"total_cents":    priceCents,
+		"paid_cents":     paidCents,
+		"refunded_cents": refundedCents,
+		"status":         pStatus,
+	})
 	if err != nil {
 		return err
 	}
 	paymentID := uint64(pid)
 
 	portCode := fmt.Sprintf("%s:1", demoDeviceID)
-	if _, err := tx.ExecContext(
-		ctx,
-		`UPDATE charge_order SET payment_order_id=?,charge_mode=0,charge_quantity=?,port_code=?
-		 WHERE id=?`,
-		paymentID, minutes, portCode, orderID,
-	); err != nil {
+	if _, err := db.Table("charge_order").WhereEq("id", orderID).Update(ctx, db.Values{
+		"payment_order_id": paymentID,
+		"charge_mode":      0,
+		"charge_quantity":  minutes,
+		"port_code":        portCode,
+	}); err != nil {
 		return err
 	}
 
@@ -498,27 +506,44 @@ func (s *seededSite) seedOrder(
 	}
 	expiresStr := dbtime.FormatMySQLParam(created.Add(15 * time.Minute))
 
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO charge_payment_intent(intent_id,client_request_id,merchant_order_no,payment_order_id,user_id,
-		 openid,device_id,port_no,port_code,station_id,pricing_rule_id,pricing_rule_version,pricing_snapshot,
-		 estimated_kwh,estimated_minutes,electric_cents,service_cents,total_cents,charge_mode,charge_quantity,
-		 status,expires_at,paid_at,created_at,charge_order_id,offer_id)
-		 VALUES (?,?,?,?,?,?,?,1,?,?,?,1,?,'0.000',?,0,?,?,0,?,?,?,?,?,?,?)`,
-		intentID, uuid.NewString(), merchantNo, paymentID, userID,
-		openid, demoDeviceID, portCode, s.id, s.rule, snapshotStr,
-		minutes, priceCents, priceCents, minutes,
-		intentStatus, expiresStr, createdStr, createdStr, orderID, offer.ID,
-	); err != nil {
+	if err := db.Table("charge_payment_intent").Insert(ctx, db.Values{
+		"intent_id":            intentID,
+		"client_request_id":    uuid.NewString(),
+		"merchant_order_no":    merchantNo,
+		"payment_order_id":     paymentID,
+		"user_id":              userID,
+		"openid":               openid,
+		"device_id":            demoDeviceID,
+		"port_no":              1,
+		"port_code":            portCode,
+		"station_id":           s.id,
+		"pricing_rule_id":      s.rule,
+		"pricing_rule_version": 1,
+		"pricing_snapshot":     snapshotStr,
+		"estimated_kwh":        "0.000",
+		"estimated_minutes":    minutes,
+		"electric_cents":       0,
+		"service_cents":        priceCents,
+		"total_cents":          priceCents,
+		"charge_mode":          0,
+		"charge_quantity":      minutes,
+		"status":               intentStatus,
+		"expires_at":           expiresStr,
+		"paid_at":              createdStr,
+		"created_at":           createdStr,
+		"charge_order_id":      orderID,
+		"offer_id":             offer.ID,
+	}); err != nil {
 		return err
 	}
 
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO charge_order_pricing(charge_order_id,payment_intent_id,user_id,port_code,pricing_snapshot)
-		 VALUES (?,?,?,?,?)`,
-		orderID, intentID, userID, portCode, snapshotStr,
-	); err != nil {
+	if err := db.Table("charge_order_pricing").Insert(ctx, db.Values{
+		"charge_order_id":   orderID,
+		"payment_intent_id": intentID,
+		"user_id":           userID,
+		"port_code":         portCode,
+		"pricing_snapshot":  snapshotStr,
+	}); err != nil {
 		return err
 	}
 
@@ -557,14 +582,27 @@ func (s *seededSite) seedOrder(
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO charge_fee_receipt(charge_order_id,calculation_no,result_json,shortfall_cents)
-			 VALUES (?,?,?,0)`,
-			orderID, calcNo, string(receiptBytes),
-		); err != nil {
+		if err := db.Table("charge_fee_receipt").Insert(ctx, db.Values{
+			"charge_order_id": orderID,
+			"calculation_no":  calcNo,
+			"result_json":     string(receiptBytes),
+			"shortfall_cents": 0,
+		}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// LaravelSeeder 返回接入 go.laravel.com db:seed 的示例数据 Seeder（复用现有事务与雪花锁逻辑）。
+func LaravelSeeder(opts Options) laravel.Seeder {
+	return laravel.Seeder{
+		Name: "dev",
+		Run: func(ctx context.Context) error {
+			if db.From(ctx).Pool() == nil {
+				return Run(ctx, opts)
+			}
+			return seedCtx(ctx, opts)
+		},
+	}
 }

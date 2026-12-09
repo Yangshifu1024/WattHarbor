@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"slices"
 	"time"
+
+	"go.laravel.com/db"
 
 	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/domain/identity/rbac"
+	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/mysql"
 )
@@ -29,99 +31,76 @@ var (
 
 // AdminUserEntity 是后台账号列表中的单个管理员视图，时间均为 UTC，可空列以 nil 表示。
 type AdminUserEntity struct {
-	ID               uint64     `json:"id"`
-	Username         string     `json:"username"`
-	DisplayName      *string    `json:"display_name"`
-	RoleID           *uint64    `json:"role_id"`
-	RoleCode         *string    `json:"role_code"`
-	RoleName         *string    `json:"role_name"`
-	Phone            *string    `json:"phone"`
-	Email            *string    `json:"email"`
-	Status           string     `json:"status"`
-	MFAEnabled       bool       `json:"mfa_enabled"`
-	LastLoginAt      *time.Time `json:"last_login_at"`
-	LockedUntil      *time.Time `json:"locked_until"`
-	FailedLoginCount uint32     `json:"failed_login_count"`
+	ID               uint64     `json:"id" db:"id"`
+	Username         string     `json:"username" db:"username"`
+	DisplayName      *string    `json:"display_name" db:"display_name"`
+	RoleID           *uint64    `json:"role_id" db:"role_id"`
+	RoleCode         *string    `json:"role_code" db:"role_code"`
+	RoleName         *string    `json:"role_name" db:"role_name"`
+	Phone            *string    `json:"phone" db:"phone"`
+	Email            *string    `json:"email" db:"email"`
+	Status           string     `json:"status" db:"status"`
+	MFAEnabled       bool       `json:"mfa_enabled" db:"mfa_enabled"`
+	LastLoginAt      *time.Time `json:"last_login_at" db:"last_login_at"`
+	LockedUntil      *time.Time `json:"locked_until" db:"locked_until"`
+	FailedLoginCount uint32     `json:"failed_login_count" db:"failed_login_count"`
 }
+
+// TableName 指定 AdminUserEntity 对应的数据库表名。
+func (AdminUserEntity) TableName() string { return "admin_user" }
 
 // ListAdminUsers 分页查询未删除管理员，按 ID 倒序；status 为空不过滤，keyword 非空时按用户名或显示名模糊匹配。
 // 返回当前页列表（空页为非 nil 空切片）与满足条件的总数。
-func ListAdminUsers(ctx context.Context, db *sql.DB, page paging.Page, keyword, status string) ([]AdminUserEntity, int64, error) {
-	where := " WHERE u.deleted_at IS NULL"
-	var args []any
-	if status != "" {
-		where += " AND u.status = ?"
-		args = append(args, status)
+func ListAdminUsers(ctx context.Context, sqlDB *sql.DB, page paging.Page, keyword, status string) ([]AdminUserEntity, int64, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, 0, err
+		}
 	}
-	if keyword != "" {
-		pat := paging.LikePattern(keyword)
-		where += " AND (u.username LIKE ? ESCAPE '!' OR u.display_name LIKE ? ESCAPE '!')"
-		args = append(args, pat, pat)
-	}
+	base := db.Table("admin_user as u").
+		WhereNull("u.deleted_at").
+		When(status != "", func(q *db.Query) *db.Query {
+			return q.WhereEq("u.status", status)
+		}).
+		When(keyword != "", func(q *db.Query) *db.Query {
+			pat := paging.LikePattern(keyword)
+			return q.WhereRaw("(u.username LIKE ? ESCAPE '!' OR u.display_name LIKE ? ESCAPE '!')", pat, pat)
+		})
 
-	var total int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM admin_user u"+where, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-
-	query := `SELECT u.id, u.username, u.display_name, u.role_id, r.code AS role_code, r.name AS role_name,
-		u.phone, u.email, CAST(u.status AS CHAR) AS status, u.mfa_enabled, u.last_login_at, u.locked_until, u.failed_login_count
-		FROM admin_user u LEFT JOIN role r ON r.id = u.role_id AND r.deleted_at IS NULL` +
-		where + " ORDER BY u.id DESC LIMIT ? OFFSET ?"
-	qArgs := append(slices.Clone(args), page.Size, page.Offset())
-	rows, err := db.QueryContext(ctx, query, qArgs...)
+	totalInt, err := base.Count(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer func() { _ = rows.Close() }()
 
-	items := make([]AdminUserEntity, 0)
-	for rows.Next() {
-		var item AdminUserEntity
-		var disp, rCode, rName, phone, email sql.NullString
-		var roleID sql.NullInt64
-		var lastLogin, lockedUntil sql.NullTime
-		if err := rows.Scan(
-			&item.ID, &item.Username, &disp, &roleID, &rCode, &rName,
-			&phone, &email, &item.Status, &item.MFAEnabled, &lastLogin, &lockedUntil, &item.FailedLoginCount,
-		); err != nil {
-			return nil, 0, err
-		}
-		if disp.Valid {
-			v := disp.String
-			item.DisplayName = &v
-		}
-		if roleID.Valid {
-			v := uint64(roleID.Int64)
-			item.RoleID = &v
-		}
-		if rCode.Valid {
-			v := rCode.String
-			item.RoleCode = &v
-		}
-		if rName.Valid {
-			v := rName.String
-			item.RoleName = &v
-		}
-		if phone.Valid {
-			v := phone.String
-			item.Phone = &v
-		}
-		if email.Valid {
-			v := email.String
-			item.Email = &v
-		}
-		if lastLogin.Valid {
-			t := lastLogin.Time.UTC()
-			item.LastLoginAt = &t
-		}
-		if lockedUntil.Valid {
-			t := lockedUntil.Time.UTC()
-			item.LockedUntil = &t
-		}
-		items = append(items, item)
+	items, err := base.
+		LeftJoinOn("role as r", func(q *db.Query) *db.Query {
+			return q.WhereColumn("r.id", "=", "u.role_id").WhereNull("r.deleted_at")
+		}).
+		SelectRaw(`u.id, u.username, u.display_name, u.role_id, r.code AS role_code, r.name AS role_name,
+		 u.phone, u.email, CAST(u.status AS CHAR) AS status, u.mfa_enabled, u.last_login_at, u.locked_until, u.failed_login_count`).
+		OrderByDesc("u.id").
+		Limit(int(page.Size)).
+		Offset(int(page.Offset())).
+		Get[AdminUserEntity](ctx)
+	if err != nil {
+		return nil, 0, err
 	}
-	return items, total, rows.Err()
+	if items == nil {
+		items = make([]AdminUserEntity, 0)
+	}
+	for i := range items {
+		if items[i].LastLoginAt != nil {
+			t := items[i].LastLoginAt.UTC()
+			items[i].LastLoginAt = &t
+		}
+		if items[i].LockedUntil != nil {
+			t := items[i].LockedUntil.UTC()
+			items[i].LockedUntil = &t
+		}
+	}
+	return items, int64(totalInt), nil
 }
 
 // CreateAdminUserRequest 描述新建管理员所需的已校验入参；PasswordHash 为已计算的口令哈希。
@@ -139,198 +118,170 @@ type CreateAdminUserRequest struct {
 // 同步 `role_assignments` 并写入审计，成功返回新账号 ID。
 // 错误：操作者失效或缺权限返回 ErrCredentials/ErrPermission，角色无效返回 ErrAdminRoleInvalid，
 // 越权授予返回 ErrAdminGrantExceeds，用户名重复返回底层唯一键冲突错误。
-func CreateAdminUser(ctx context.Context, db *sql.DB, original *AdminProfile, req CreateAdminUserRequest) (int64, error) {
-	tx, err := mysql.BeginReadCommitted(ctx, db)
-	if err != nil {
-		return 0, err
+func CreateAdminUser(ctx context.Context, sqlDB *sql.DB, original *AdminProfile, req CreateAdminUserRequest) (int64, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return 0, err
+		}
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	actor, err := LockManagementProfile(ctx, tx, original, rbac.PermAdminUserCreate)
-	if err != nil {
-		return 0, err
-	}
-	roleCode, err := AssignAdminRole(ctx, tx, actor, req.RoleID, true)
-	if err != nil {
-		return 0, err
-	}
-	res, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO admin_user (username, display_name, password_hash, phone, role_id, status)
-		 VALUES (?, ?, ?, ?, ?, 'active')`,
-		req.Username, req.DisplayName, req.PasswordHash, req.Phone, req.RoleID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return 0, err
-	}
-	if err := SyncRoleAssignments(ctx, tx, uint64(id), roleCode); err != nil {
-		return 0, err
-	}
-	if err := audit.Append(ctx, tx, audit.Actor{
-		ID:       actor.ID,
-		Username: actor.Username,
-		ClientIP: req.ClientIP,
-	}, audit.Change{
-		Module:    "admin_user",
-		Action:    "create",
-		TargetID:  uint64(id),
-		RequestID: req.RequestID,
-		Before:    nil,
-		After: map[string]any{
-			"username": req.Username,
-			"role_id":  req.RoleID,
-		},
-	}); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return id, nil
+	return db.TransactionValue(mysql.ReadCommitted(ctx), func(txCtx context.Context) (int64, error) {
+		actor, err := LockManagementProfileCtx(txCtx, original, rbac.PermAdminUserCreate)
+		if err != nil {
+			return 0, err
+		}
+		roleCode, err := AssignAdminRoleCtx(txCtx, actor, req.RoleID, true)
+		if err != nil {
+			return 0, err
+		}
+		id, err := db.Table("admin_user").InsertGetID(txCtx, db.Values{
+			"username":      req.Username,
+			"display_name":  req.DisplayName,
+			"password_hash": req.PasswordHash,
+			"phone":         req.Phone,
+			"role_id":       req.RoleID,
+			"status":        "active",
+		})
+		if err != nil {
+			return 0, err
+		}
+		if err := SyncRoleAssignmentsCtx(txCtx, uint64(id), roleCode); err != nil {
+			return 0, err
+		}
+		if err := audit.AppendCtx(txCtx, audit.Actor{
+			ID:       actor.ID,
+			Username: actor.Username,
+			ClientIP: req.ClientIP,
+		}, audit.Change{
+			Module:    "admin_user",
+			Action:    "create",
+			TargetID:  uint64(id),
+			RequestID: req.RequestID,
+			Before:    nil,
+			After: map[string]any{
+				"username": req.Username,
+				"role_id":  req.RoleID,
+			},
+		}); err != nil {
+			return 0, err
+		}
+		return id, nil
+	})
 }
 
 // AdminSnapshotEntity 是变更前加锁读取的管理员快照，同时作为审计 before_json；时间均为 UTC。
 type AdminSnapshotEntity struct {
-	ID               uint64     `json:"id"`
-	Username         string     `json:"username"`
-	DisplayName      *string    `json:"display_name"`
-	RoleID           *uint64    `json:"role_id"`
-	Phone            *string    `json:"phone"`
-	Email            *string    `json:"email"`
-	Status           string     `json:"status"`
-	MFAEnabled       bool       `json:"mfa_enabled"`
-	LastLoginAt      *time.Time `json:"last_login_at"`
-	LockedUntil      *time.Time `json:"locked_until"`
-	FailedLoginCount uint32     `json:"failed_login_count"`
-	AuthVersion      uint64     `json:"auth_version"`
-	DeletedAt        *time.Time `json:"deleted_at"`
-	DeletedBy        *uint64    `json:"deleted_by"`
+	ID               uint64     `json:"id" db:"id"`
+	Username         string     `json:"username" db:"username"`
+	DisplayName      *string    `json:"display_name" db:"display_name"`
+	RoleID           *uint64    `json:"role_id" db:"role_id"`
+	Phone            *string    `json:"phone" db:"phone"`
+	Email            *string    `json:"email" db:"email"`
+	Status           string     `json:"status" db:"status"`
+	MFAEnabled       bool       `json:"mfa_enabled" db:"mfa_enabled"`
+	LastLoginAt      *time.Time `json:"last_login_at" db:"last_login_at"`
+	LockedUntil      *time.Time `json:"locked_until" db:"locked_until"`
+	FailedLoginCount uint32     `json:"failed_login_count" db:"failed_login_count"`
+	AuthVersion      uint64     `json:"auth_version" db:"auth_version"`
+	DeletedAt        *time.Time `json:"deleted_at" db:"deleted_at"`
+	DeletedBy        *uint64    `json:"deleted_by" db:"deleted_by"`
 }
 
-// AdminUserMutation 在事务内对已锁定的目标账号执行具体变更，返回审计动作、响应体与审计 after 快照。
-type AdminUserMutation func(tx *sql.Tx, actor *AdminProfile, before *AdminSnapshotEntity) (action string, reply any, after any, err error)
+// TableName 指定 AdminSnapshotEntity 对应的数据库表名。
+func (AdminSnapshotEntity) TableName() string { return "admin_user" }
 
-// MutateAdminUser 在 READ COMMITTED 事务内依次锁定操作者（LockManagementProfile 固定锁序）与目标账号，
+// AdminUserMutationCtx 在 Laravel 事务上下文内对已锁定的目标账号执行具体变更，返回审计动作、响应体与审计 after 快照。
+type AdminUserMutationCtx func(ctx context.Context, actor *AdminProfile, before *AdminSnapshotEntity) (action string, reply any, after any, err error)
+
+// MutateAdminUserCtx 在 Laravel READ COMMITTED 事务内依次锁定操作者（LockManagementProfileCtx 固定锁序）与目标账号，
 // 执行 fn 后以 `admin_user` 模块写入审计并提交，返回 fn 给出的响应体。
 // 目标不存在返回 ErrAdminUserNotFound；fn 返回错误时整体回滚。
-func MutateAdminUser(
+func MutateAdminUserCtx(
 	ctx context.Context,
-	db *sql.DB,
 	original *AdminProfile,
 	targetID uint64,
 	perm rbac.Permission,
 	ip, reqID string,
-	fn AdminUserMutation,
+	fn AdminUserMutationCtx,
 ) (any, error) {
-	tx, err := mysql.BeginReadCommitted(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	actor, err := LockManagementProfile(ctx, tx, original, perm)
-	if err != nil {
-		return nil, err
-	}
-	before, err := lockAdminSnapshot(ctx, tx, targetID)
-	if err != nil {
-		return nil, err
-	}
-	action, reply, after, err := fn(tx, actor, before)
-	if err != nil {
-		return nil, err
-	}
-	if err := audit.Append(ctx, tx, audit.Actor{
-		ID:       actor.ID,
-		Username: actor.Username,
-		ClientIP: ip,
-	}, audit.Change{
-		Module:    "admin_user",
-		Action:    action,
-		TargetID:  targetID,
-		RequestID: reqID,
-		Before:    before,
-		After:     after,
-	}); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return reply, nil
+	return db.TransactionValue(mysql.ReadCommitted(ctx), func(txCtx context.Context) (any, error) {
+		actor, err := LockManagementProfileCtx(txCtx, original, perm)
+		if err != nil {
+			return nil, err
+		}
+		before, err := lockAdminSnapshotCtx(txCtx, targetID)
+		if err != nil {
+			return nil, err
+		}
+		action, reply, after, err := fn(txCtx, actor, before)
+		if err != nil {
+			return nil, err
+		}
+		if err := audit.AppendCtx(txCtx, audit.Actor{
+			ID:       actor.ID,
+			Username: actor.Username,
+			ClientIP: ip,
+		}, audit.Change{
+			Module:    "admin_user",
+			Action:    action,
+			TargetID:  targetID,
+			RequestID: reqID,
+			Before:    before,
+			After:     after,
+		}); err != nil {
+			return nil, err
+		}
+		return reply, nil
+	})
 }
 
-func lockAdminSnapshot(ctx context.Context, tx *sql.Tx, id uint64) (*AdminSnapshotEntity, error) {
-	var snap AdminSnapshotEntity
-	var disp, phone, email sql.NullString
-	var roleID, deletedBy sql.NullInt64
-	var lastLogin, lockedUntil, deletedAt sql.NullTime
-	err := tx.QueryRowContext(
-		ctx,
-		`SELECT id, username, display_name, role_id, phone, email, CAST(status AS CHAR) AS status, mfa_enabled,
-		 last_login_at, locked_until, failed_login_count, auth_version, deleted_at, deleted_by
-		 FROM admin_user WHERE id = ? AND deleted_at IS NULL FOR UPDATE`,
-		id,
-	).Scan(
-		&snap.ID, &snap.Username, &disp, &roleID, &phone, &email, &snap.Status, &snap.MFAEnabled,
-		&lastLogin, &lockedUntil, &snap.FailedLoginCount, &snap.AuthVersion, &deletedAt, &deletedBy,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
+func lockAdminSnapshotCtx(ctx context.Context, id uint64) (*AdminSnapshotEntity, error) {
+	snap, err := db.Table("admin_user").
+		SelectRaw(`id, username, display_name, role_id, phone, email, CAST(status AS CHAR) AS status, mfa_enabled,
+		 last_login_at, locked_until, failed_login_count, auth_version, deleted_at, deleted_by`).
+		WhereEq("id", id).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		First[AdminSnapshotEntity](ctx)
+	if db.IsNotFound(err) {
 		return nil, ErrAdminUserNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	if disp.Valid {
-		v := disp.String
-		snap.DisplayName = &v
-	}
-	if roleID.Valid {
-		v := uint64(roleID.Int64)
-		snap.RoleID = &v
-	}
-	if phone.Valid {
-		v := phone.String
-		snap.Phone = &v
-	}
-	if email.Valid {
-		v := email.String
-		snap.Email = &v
-	}
-	if lastLogin.Valid {
-		t := lastLogin.Time.UTC()
+	if snap.LastLoginAt != nil {
+		t := snap.LastLoginAt.UTC()
 		snap.LastLoginAt = &t
 	}
-	if lockedUntil.Valid {
-		t := lockedUntil.Time.UTC()
+	if snap.LockedUntil != nil {
+		t := snap.LockedUntil.UTC()
 		snap.LockedUntil = &t
 	}
-	if deletedAt.Valid {
-		t := deletedAt.Time.UTC()
+	if snap.DeletedAt != nil {
+		t := snap.DeletedAt.UTC()
 		snap.DeletedAt = &t
-	}
-	if deletedBy.Valid {
-		v := uint64(deletedBy.Int64)
-		snap.DeletedBy = &v
 	}
 	return &snap, nil
 }
 
-// AssignAdminRole 以 FOR UPDATE 锁定目标角色并返回其编码，同时校验该角色权限非空且不超出操作者权限。
+// AssignAdminRoleCtx 在 Laravel 事务上下文中以 FOR UPDATE 锁定目标角色并校验权限边界。
 // 角色无权限时：创建场景返回 ErrAdminRoleInvalid，更新场景返回 ErrAdminUserConflict；越权返回 ErrAdminGrantExceeds。
-func AssignAdminRole(ctx context.Context, tx *sql.Tx, actor *AdminProfile, roleID uint64, isCreate bool) (string, error) {
-	var roleCode string
-	err := tx.QueryRowContext(ctx, "SELECT code FROM role WHERE id = ? AND deleted_at IS NULL FOR UPDATE", roleID).Scan(&roleCode)
-	if errors.Is(err, sql.ErrNoRows) {
+func AssignAdminRoleCtx(ctx context.Context, actor *AdminProfile, roleID uint64, isCreate bool) (string, error) {
+	roleCode, err := db.Table("role").
+		WhereEq("id", roleID).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		Value[string](ctx, "code")
+	if db.IsNotFound(err) {
 		roleCode = ""
 	} else if err != nil {
 		return "", err
 	}
+	return validateAssignedRole(actor, roleCode, isCreate)
+}
 
+func validateAssignedRole(actor *AdminProfile, roleCode string, isCreate bool) (string, error) {
 	var perms []string
 	if staticRole, ok := rbac.ParseRole(roleCode); ok {
 		perms = rbac.PermissionCodes(staticRole)
@@ -349,15 +300,18 @@ func AssignAdminRole(ctx context.Context, tx *sql.Tx, actor *AdminProfile, roleI
 	return roleCode, nil
 }
 
-// ProtectLastCustomerAdmin 在目标为有效客户管理员时，以 FOR UPDATE 锁定其角色并确认仍有其他有效客户管理员；
-// 否则返回 ErrLastCustomerAdmin。目标无角色或非 active 时直接放行。
-func ProtectLastCustomerAdmin(ctx context.Context, tx *sql.Tx, target *AdminSnapshotEntity) error {
+// ProtectLastCustomerAdminCtx 在 Laravel 事务上下文中保护最后一个有效客户管理员不被降权、停用或删除；
+// 若目标为有效客户管理员且无其他有效客户管理员，返回 ErrLastCustomerAdmin；目标无角色或非 active 时直接放行。
+func ProtectLastCustomerAdminCtx(ctx context.Context, target *AdminSnapshotEntity) error {
 	if target.RoleID == nil || target.Status != "active" {
 		return nil
 	}
-	var roleCode string
-	err := tx.QueryRowContext(ctx, "SELECT code FROM role WHERE id = ? AND deleted_at IS NULL FOR UPDATE", *target.RoleID).Scan(&roleCode)
-	if errors.Is(err, sql.ErrNoRows) {
+	roleCode, err := db.Table("role").
+		WhereEq("id", *target.RoleID).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		Value[string](ctx, "code")
+	if db.IsNotFound(err) {
 		return nil
 	}
 	if err != nil {
@@ -366,20 +320,20 @@ func ProtectLastCustomerAdmin(ctx context.Context, tx *sql.Tx, target *AdminSnap
 	if roleCode != string(rbac.CustomerAdmin) {
 		return nil
 	}
-	var remaining uint64
-	err = tx.QueryRowContext(
-		ctx,
-		`SELECT id FROM admin_user WHERE role_id = ? AND deleted_at IS NULL AND status = 'active'
-		 AND id <> ? LIMIT 1 FOR UPDATE`,
-		*target.RoleID, target.ID,
-	).Scan(&remaining)
-	if errors.Is(err, sql.ErrNoRows) {
+	_, err = db.Table("admin_user").
+		WhereEq("role_id", *target.RoleID).
+		WhereNull("deleted_at").
+		WhereEq("status", "active").
+		WhereNe("id", target.ID).
+		LockForUpdate().
+		Value[uint64](ctx, "id")
+	if db.IsNotFound(err) {
 		return ErrLastCustomerAdmin
 	}
 	return err
 }
 
-// UpdateAdminUserRequest 描述账号资料更新；nil 字段保持原值（SQL COALESCE），RevokeInc 为 1 时推进 auth_version 使会话失效。
+// UpdateAdminUserRequest 描述账号资料更新；nil 字段保持原值，RevokeInc 为 1 时推进 auth_version 使会话失效。
 type UpdateAdminUserRequest struct {
 	DisplayName *string
 	Phone       *string
@@ -389,83 +343,88 @@ type UpdateAdminUserRequest struct {
 	RevokeInc   uint8
 }
 
-// UpdateAdminUser 在调用方事务内按 COALESCE 语义更新管理员资料、角色与状态。
-func UpdateAdminUser(ctx context.Context, tx *sql.Tx, id uint64, req UpdateAdminUserRequest) error {
-	_, err := tx.ExecContext(
-		ctx,
-		`UPDATE admin_user SET display_name = COALESCE(?, display_name), phone = COALESCE(?, phone),
-		 email = COALESCE(?, email), role_id = COALESCE(?, role_id), status = COALESCE(?, status),
-		 auth_version = auth_version + ? WHERE id = ?`,
-		req.DisplayName, req.Phone, req.Email, req.RoleID, req.Status, req.RevokeInc, id,
-	)
-	return err
-}
-
-// SoftDeleteAdminUser 在调用方事务内软删除管理员（记录删除人、置为 disabled 并推进 auth_version）。
-func SoftDeleteAdminUser(ctx context.Context, tx *sql.Tx, id, deletedBy uint64) error {
-	_, err := tx.ExecContext(
-		ctx,
-		`UPDATE admin_user SET deleted_at = UTC_TIMESTAMP(3), deleted_by = ?, status = 'disabled',
-		 auth_version = auth_version + 1 WHERE id = ?`,
-		deletedBy, id,
-	)
-	return err
-}
-
-// UnlockAdminUser 在调用方事务内解锁管理员并清零失败次数；authInc 为 1 时推进 auth_version。
-func UnlockAdminUser(ctx context.Context, tx *sql.Tx, id uint64, authInc uint8) error {
-	_, err := tx.ExecContext(
-		ctx,
-		`UPDATE admin_user SET status = 'active', locked_until = NULL, failed_login_count = 0,
-		 auth_version = auth_version + ? WHERE id = ?`,
-		authInc, id,
-	)
-	return err
-}
-
-// ResetAdminUserPassword 在调用方事务内写入新口令哈希、解除锁定（locked 转 active）并推进 auth_version。
-func ResetAdminUserPassword(ctx context.Context, tx *sql.Tx, id uint64, passwordHash string) error {
-	_, err := tx.ExecContext(
-		ctx,
-		`UPDATE admin_user SET password_hash = ?, locked_until = NULL, failed_login_count = 0,
-		 status = IF(status = 'locked', 'active', status), auth_version = auth_version + 1 WHERE id = ?`,
-		passwordHash, id,
-	)
-	return err
-}
-
-// WriteAdminUserMFA 在调用方事务内覆盖管理员 MFA 状态；lastStep 为 nil 时写入 NULL，
-// genInc/revInc 分别推进 mfa_secret_version 与 auth_version（取值 0 或 1）。
-func WriteAdminUserMFA(ctx context.Context, tx *sql.Tx, id uint64, secret *string, enabled bool, lastStep any, genInc, revInc uint8) error {
-	_, err := tx.ExecContext(
-		ctx,
-		`UPDATE admin_user SET mfa_secret = ?, mfa_enabled = ?, mfa_last_step = ?,
-		 mfa_secret_version = mfa_secret_version + ?, auth_version = auth_version + ? WHERE id = ?`,
-		secret, enabled, lastStep, genInc, revInc, id,
-	)
-	return err
-}
-
-// RunAdminSettingsTx 在 REPEATABLE READ 事务内锁定当前管理员账号，确认其仍为 active 且认证版本未变
-// （否则返回 ErrCredentials），再执行 fn 并提交；fn 返回错误时整体回滚。
-func RunAdminSettingsTx(ctx context.Context, db *sql.DB, profile *AdminProfile, fn func(tx *sql.Tx, account *AdminAccount) error) error {
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return err
+// UpdateAdminUserCtx 在 Laravel 事务上下文内按非 nil 字段更新管理员资料、角色与状态。
+func UpdateAdminUserCtx(ctx context.Context, id uint64, req UpdateAdminUserRequest) error {
+	values := db.Values{
+		"auth_version": db.Raw("auth_version + ?", req.RevokeInc),
 	}
-	defer func() { _ = tx.Rollback() }()
+	if req.DisplayName != nil {
+		values["display_name"] = *req.DisplayName
+	}
+	if req.Phone != nil {
+		values["phone"] = *req.Phone
+	}
+	if req.Email != nil {
+		values["email"] = *req.Email
+	}
+	if req.RoleID != nil {
+		values["role_id"] = *req.RoleID
+	}
+	if req.Status != nil {
+		values["status"] = *req.Status
+	}
+	_, err := db.Table("admin_user").WhereEq("id", id).Update(ctx, values)
+	return err
+}
 
-	account, err := LockAdminAccount(ctx, tx, profile.ID)
-	if err != nil {
-		return err
-	}
-	if account.Status != "active" || account.AuthVersion != profile.AuthVersion {
-		return ErrCredentials
-	}
-	if err := fn(tx, account); err != nil {
-		return err
-	}
-	return tx.Commit()
+// SoftDeleteAdminUserCtx 在 Laravel 事务上下文内软删除管理员（记录删除人、置为 disabled 并推进 auth_version）。
+func SoftDeleteAdminUserCtx(ctx context.Context, id, deletedBy uint64) error {
+	_, err := db.Table("admin_user").WhereEq("id", id).Update(ctx, db.Values{
+		"deleted_at":   dbtime.FormatMySQLParam(dbtime.UTCMillis(time.Now())),
+		"deleted_by":   deletedBy,
+		"status":       "disabled",
+		"auth_version": db.Raw("auth_version + 1"),
+	})
+	return err
+}
+
+// UnlockAdminUserCtx 在 Laravel 事务上下文内解锁管理员并清零失败次数；authInc 为 1 时推进 auth_version。
+func UnlockAdminUserCtx(ctx context.Context, id uint64, authInc uint8) error {
+	_, err := db.Table("admin_user").WhereEq("id", id).Update(ctx, db.Values{
+		"status":             "active",
+		"locked_until":       nil,
+		"failed_login_count": 0,
+		"auth_version":       db.Raw("auth_version + ?", authInc),
+	})
+	return err
+}
+
+// ResetAdminUserPasswordCtx 在 Laravel 事务上下文内写入新口令哈希、解除锁定并推进 auth_version。
+func ResetAdminUserPasswordCtx(ctx context.Context, id uint64, passwordHash string) error {
+	_, err := db.Table("admin_user").WhereEq("id", id).Update(ctx, db.Values{
+		"password_hash":      passwordHash,
+		"locked_until":       nil,
+		"failed_login_count": 0,
+		"status":             db.Raw("CASE WHEN status = 'locked' THEN 'active' ELSE status END"),
+		"auth_version":       db.Raw("auth_version + 1"),
+	})
+	return err
+}
+
+// WriteAdminUserMFACtx 在 Laravel 事务上下文内覆盖管理员 MFA 状态并推进版本号；lastStep 为 nil 时写入 NULL。
+func WriteAdminUserMFACtx(ctx context.Context, id uint64, secret *string, enabled bool, lastStep any, genInc, revInc uint8) error {
+	_, err := db.Table("admin_user").WhereEq("id", id).Update(ctx, db.Values{
+		"mfa_secret":         secret,
+		"mfa_enabled":        enabled,
+		"mfa_last_step":      lastStep,
+		"mfa_secret_version": db.Raw("mfa_secret_version + ?", genInc),
+		"auth_version":       db.Raw("auth_version + ?", revInc),
+	})
+	return err
+}
+
+// RunAdminSettingsTxCtx 在 Laravel REPEATABLE READ 事务内锁定当前管理员账号，校验版本后执行 fn。
+func RunAdminSettingsTxCtx(ctx context.Context, profile *AdminProfile, fn func(ctx context.Context, account *AdminAccount) error) error {
+	return db.Transaction(ctx, func(txCtx context.Context) error {
+		account, err := LockAdminAccountCtx(txCtx, profile.ID)
+		if err != nil {
+			return err
+		}
+		if account.Status != "active" || account.AuthVersion != profile.AuthVersion {
+			return ErrCredentials
+		}
+		return fn(txCtx, account)
+	})
 }
 
 // RoleUsageEntity 是数据库中未删除角色的主键与绑定的未删除管理员人数。
@@ -474,10 +433,22 @@ type RoleUsageEntity struct {
 	UserCount int64
 }
 
+type roleUsageRowEntity struct {
+	ID        uint64 `db:"id"`
+	Code      string `db:"code"`
+	UserCount int64  `db:"user_count"`
+}
+
 // LoadRoleUsage 读取全部未删除角色的主键及绑定人数，按角色编码索引。
-func LoadRoleUsage(ctx context.Context, db *sql.DB) (map[string]RoleUsageEntity, error) {
-	usage := make(map[string]RoleUsageEntity)
-	rows, err := db.QueryContext(
+func LoadRoleUsage(ctx context.Context, sqlDB *sql.DB) (map[string]RoleUsageEntity, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, err
+		}
+	}
+	rows, err := db.Select[roleUsageRowEntity](
 		ctx,
 		`SELECT r.id, r.code,
 		 (SELECT COUNT(*) FROM admin_user a WHERE a.role_id = r.id AND a.deleted_at IS NULL) AS user_count
@@ -486,19 +457,9 @@ func LoadRoleUsage(ctx context.Context, db *sql.DB) (map[string]RoleUsageEntity,
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-
-	for rows.Next() {
-		var id uint64
-		var code string
-		var cnt int64
-		if err := rows.Scan(&id, &code, &cnt); err != nil {
-			return nil, err
-		}
-		usage[code] = RoleUsageEntity{ID: id, UserCount: cnt}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	usage := make(map[string]RoleUsageEntity, len(rows))
+	for _, r := range rows {
+		usage[r.Code] = RoleUsageEntity{ID: r.ID, UserCount: r.UserCount}
 	}
 	return usage, nil
 }

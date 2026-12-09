@@ -9,8 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
+
+	"go.laravel.com/db"
 
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/platform/mysql"
@@ -34,13 +35,13 @@ type activityCoupon struct {
 	endAt      *time.Time
 }
 
-// GrantFor 在既有数据库写事务中按 triggerType 查找生效活动规则，并按规则->模板锁序幂等发券。
-func GrantFor(ctx context.Context, tx *sql.Tx, triggerType string, userID uint64, eventKey string, totalCents int64, now time.Time) error {
-	rules, err := lockRules(ctx, tx, triggerType, totalCents, now)
+// GrantForCtx 在 Laravel 事务上下文内按 triggerType 查找生效活动规则，并按规则->模板锁序幂等发券。
+func GrantForCtx(ctx context.Context, triggerType string, userID uint64, eventKey string, totalCents int64, now time.Time) error {
+	rules, err := lockRulesCtx(ctx, triggerType, totalCents, now)
 	if err != nil {
 		return err
 	}
-	coupons, err := lockCoupons(ctx, tx, rules, now)
+	coupons, err := lockCouponsCtx(ctx, rules, now)
 	if err != nil {
 		return err
 	}
@@ -50,75 +51,76 @@ func GrantFor(ctx context.Context, tx *sql.Tx, triggerType string, userID uint64
 		if ok {
 			cpPtr = &cp
 		}
-		if err := grantOne(ctx, tx, r, cpPtr, userID, eventKey, now); err != nil {
+		if err := grantOneCtx(ctx, r, cpPtr, userID, eventKey, now); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func lockRules(ctx context.Context, tx *sql.Tx, triggerType string, amountCents int64, now time.Time) ([]activityRule, error) {
-	nowParam := dbtime.FormatMySQLParam(now)
-	const matchSQL = `trigger_type = ? AND status = 'active' AND deleted_at IS NULL
-	 AND start_at <= ? AND end_at > ? AND (? <> 'threshold_redeem' OR (threshold_cents > 0 AND threshold_cents <= ?))`
+type activityRuleRowEntity struct {
+	ID            uint64    `db:"id"`
+	CouponID      uint64    `db:"coupon_id"`
+	InviterCoupon *int64    `db:"inviter_coupon_id"`
+	TotalLimit    int32     `db:"max_grants"`
+	UserLimit     int32     `db:"per_user_limit"`
+	EndAt         time.Time `db:"end_at"`
+}
 
-	var ids []uint64
-	if err := func() error {
-		rows, err := tx.QueryContext(
-			ctx,
-			"SELECT id FROM coupon_activity_rule WHERE "+matchSQL+" ORDER BY id",
-			triggerType, nowParam, nowParam, triggerType, amountCents,
-		)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var id uint64
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			ids = append(ids, id)
-		}
-		return rows.Err()
-	}(); err != nil {
+func lockRulesCtx(ctx context.Context, triggerType string, amountCents int64, now time.Time) ([]activityRule, error) {
+	nowParam := dbtime.FormatMySQLParam(now)
+	matchQuery := func(q *db.Query) *db.Query {
+		return q.WhereEq("trigger_type", triggerType).
+			WhereEq("status", "active").
+			WhereNull("deleted_at").
+			Where("start_at", "<=", nowParam).
+			Where("end_at", ">", nowParam).
+			When(triggerType == "threshold_redeem", func(q *db.Query) *db.Query {
+				return q.Where("threshold_cents", ">", 0).Where("threshold_cents", "<=", amountCents)
+			})
+	}
+	ids, err := matchQuery(db.Table("coupon_activity_rule")).
+		OrderBy("id").
+		Pluck[uint64](ctx, "id")
+	if err != nil || len(ids) == 0 {
 		return nil, err
 	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-
-	ph := make([]string, len(ids))
-	args := make([]any, 0, len(ids)+5)
-	for i, id := range ids {
-		ph[i] = "?"
-		args = append(args, id)
-	}
-	args = append(args, triggerType, nowParam, nowParam, triggerType, amountCents)
-	lRows, err := tx.QueryContext(
-		ctx,
-		"SELECT id, coupon_id, inviter_coupon_id, max_grants, per_user_limit, end_at FROM coupon_activity_rule FORCE INDEX (PRIMARY) WHERE id IN ("+
-			strings.Join(ph, ",")+") AND "+matchSQL+" ORDER BY id FOR UPDATE",
-		args...,
-	)
+	rows, err := matchQuery(db.Table("coupon_activity_rule")).
+		Select("id", "coupon_id", "inviter_coupon_id", "max_grants", "per_user_limit", "end_at").
+		WhereIn("id", ids).
+		OrderBy("id").
+		LockForUpdate().
+		Get[activityRuleRowEntity](ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = lRows.Close() }()
-
-	var out []activityRule
-	for lRows.Next() {
-		var r activityRule
-		if err := lRows.Scan(&r.id, &r.couponID, &r.inviterCoupon, &r.totalLimit, &r.userLimit, &r.endAt); err != nil {
-			return nil, err
+	out := make([]activityRule, 0, len(rows))
+	for _, row := range rows {
+		var inv sql.NullInt64
+		if row.InviterCoupon != nil {
+			inv = sql.NullInt64{Int64: *row.InviterCoupon, Valid: true}
 		}
-		r.endAt = r.endAt.UTC()
-		out = append(out, r)
+		out = append(out, activityRule{
+			id:            row.ID,
+			couponID:      row.CouponID,
+			inviterCoupon: inv,
+			totalLimit:    row.TotalLimit,
+			userLimit:     row.UserLimit,
+			endAt:         row.EndAt.UTC(),
+		})
 	}
-	return out, lRows.Err()
+	return out, nil
 }
 
-func lockCoupons(ctx context.Context, tx *sql.Tx, rules []activityRule, now time.Time) (map[uint64]activityCoupon, error) {
+type activityCouponRowEntity struct {
+	ID         uint64     `db:"id"`
+	Status     string     `db:"status"`
+	ValidHours uint32     `db:"valid_hours"`
+	StartAt    *time.Time `db:"start_at"`
+	EndAt      *time.Time `db:"end_at"`
+}
+
+func lockCouponsCtx(ctx context.Context, rules []activityRule, now time.Time) (map[uint64]activityCoupon, error) {
 	seen := make(map[uint64]struct{}, len(rules)*2)
 	var ids []uint64
 	add := func(id uint64) {
@@ -137,93 +139,83 @@ func lockCoupons(ctx context.Context, tx *sql.Tx, rules []activityRule, now time
 	if len(ids) == 0 {
 		return map[uint64]activityCoupon{}, nil
 	}
-	ph := make([]string, len(ids))
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		ph[i] = "?"
-		args[i] = id
-	}
-	rows, err := tx.QueryContext(
-		ctx,
-		"SELECT id, CAST(status AS CHAR) AS status, valid_hours, start_at, end_at FROM coupon FORCE INDEX (PRIMARY) WHERE deleted_at IS NULL AND id IN ("+
-			strings.Join(ph, ",")+") ORDER BY id FOR UPDATE",
-		args...,
-	)
+	rows, err := db.Table("coupon").
+		SelectRaw("id, CAST(status AS CHAR) AS status, valid_hours, start_at, end_at").
+		WhereNull("deleted_at").
+		WhereIn("id", ids).
+		OrderBy("id").
+		LockForUpdate().
+		Get[activityCouponRowEntity](ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-
-	out := make(map[uint64]activityCoupon, len(ids))
-	for rows.Next() {
-		var id uint64
-		var status string
-		var hours uint32
-		var startAt, endAt sql.NullTime
-		if err := rows.Scan(&id, &status, &hours, &startAt, &endAt); err != nil {
-			return nil, err
-		}
-		if status != "active" {
+	out := make(map[uint64]activityCoupon, len(rows))
+	for _, row := range rows {
+		if row.Status != "active" {
 			continue
 		}
-		if startAt.Valid && startAt.Time.UTC().After(now) {
+		if row.StartAt != nil && row.StartAt.UTC().After(now) {
 			continue
 		}
 		var endPtr *time.Time
-		if endAt.Valid {
-			t := endAt.Time.UTC()
+		if row.EndAt != nil {
+			t := row.EndAt.UTC()
 			if !t.After(now) {
 				continue
 			}
 			endPtr = &t
 		}
-		out[id] = activityCoupon{id: id, validHours: hours, endAt: endPtr}
+		out[row.ID] = activityCoupon{id: row.ID, validHours: row.ValidHours, endAt: endPtr}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
-func grantOne(ctx context.Context, tx *sql.Tx, r activityRule, coupon *activityCoupon, userID uint64, eventKey string, now time.Time) error {
+func grantOneCtx(ctx context.Context, r activityRule, coupon *activityCoupon, userID uint64, eventKey string, now time.Time) error {
 	ident := fmt.Sprintf("%d\x00%d\x00%s", r.id, userID, eventKey)
 	sum := sha256.Sum256([]byte(ident))
 	evID := hex.EncodeToString(sum[:16])
 
-	var grantedTo uint64
-	err := tx.QueryRowContext(ctx, "SELECT user_id FROM coupon_grant_request WHERE request_id = ? FOR SHARE", evID).Scan(&grantedTo)
+	grantedTo, err := db.Table("coupon_grant_request").
+		WhereEq("request_id", evID).
+		SharedLock().
+		Value[uint64](ctx, "user_id")
 	if err == nil {
 		if grantedTo == userID {
 			return nil
 		}
 		return ErrConflict
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	if !db.IsNotFound(err) {
 		return err
 	}
 	if coupon == nil {
 		return nil
 	}
 	if r.totalLimit > 0 {
-		var used int64
-		if err := tx.QueryRowContext(
-			ctx,
-			"SELECT COUNT(*) FROM coupon_grant WHERE coupon_id = ? AND grant_source = 'activity' AND deleted_at IS NULL FOR UPDATE",
-			coupon.id,
-		).Scan(&used); err != nil {
+		used, err := db.Table("coupon_grant").
+			WhereEq("coupon_id", coupon.id).
+			WhereEq("grant_source", "activity").
+			WhereNull("deleted_at").
+			LockForUpdate().
+			Count(ctx)
+		if err != nil {
 			return err
 		}
-		if used >= int64(r.totalLimit) {
+		if int64(used) >= int64(r.totalLimit) {
 			return nil
 		}
 	}
-	var userUsed int64
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT COUNT(*) FROM coupon_grant WHERE coupon_id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE",
-		coupon.id, userID,
-	).Scan(&userUsed); err != nil {
+	userUsed, err := db.Table("coupon_grant").
+		WhereEq("coupon_id", coupon.id).
+		WhereEq("user_id", userID).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		Count(ctx)
+	if err != nil {
 		return err
 	}
 	limit := max(int64(r.userLimit), 1)
-	if userUsed >= limit {
+	if int64(userUsed) >= limit {
 		return nil
 	}
 
@@ -235,25 +227,24 @@ func grantOne(ctx context.Context, tx *sql.Tx, r activityRule, coupon *activityC
 		expires = *coupon.endAt
 	}
 
-	res, err := tx.ExecContext(
-		ctx,
-		"INSERT INTO coupon_grant (coupon_id, user_id, grant_source, status, expired_at, source_event_id) VALUES (?, ?, 'activity', 'unused', ?, ?)",
-		coupon.id, userID, dbtime.FormatMySQLParam(expires), evID,
-	)
+	gid, err := db.Table("coupon_grant").InsertGetID(ctx, db.Values{
+		"coupon_id":       coupon.id,
+		"user_id":         userID,
+		"grant_source":    "activity",
+		"status":          "unused",
+		"expired_at":      dbtime.FormatMySQLParam(expires),
+		"source_event_id": evID,
+	})
 	if err != nil {
 		if mysql.IsUniqueViolation(err) {
 			return nil
 		}
 		return err
 	}
-	gid, err := res.LastInsertId()
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(
-		ctx,
-		"INSERT INTO coupon_grant_request (request_id, coupon_id, user_id, coupon_grant_id) VALUES (?, ?, ?, ?)",
-		evID, coupon.id, userID, gid,
-	)
-	return err
+	return db.Table("coupon_grant_request").Insert(ctx, db.Values{
+		"request_id":      evID,
+		"coupon_id":       coupon.id,
+		"user_id":         userID,
+		"coupon_grant_id": gid,
+	})
 }

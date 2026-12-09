@@ -13,12 +13,25 @@ import (
 	"strconv"
 	"time"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/platform/mysql"
 	"wattharbor/internal/platform/outbox"
 	"wattharbor/internal/platform/serviceclient"
 )
+
+type endReceiptEntity struct {
+	StopCommandID string `db:"stop_command_id"`
+	MeterJSON     []byte `db:"meter_json"`
+}
+
+type startReceiptCheckEntity struct {
+	CommandID string        `db:"command_id"`
+	Success   bool          `db:"success"`
+	PortID    sql.NullInt64 `db:"port_id"`
+}
 
 // ValidateEndResult 校验并截断归一化结束计量时间戳。
 func ValidateEndResult(r *EndReply) error {
@@ -46,140 +59,130 @@ func ValidateEndResult(r *EndReply) error {
 }
 
 // ApplyEndResult 在 READ COMMITTED 事务中按卡会话->订单加锁并落库结束计量、释放端口占用与写入计费任务/Outbox；精确重放返回 true。
-func ApplyEndResult(ctx context.Context, db *sql.DB, res *EndReply) (bool, error) {
+func ApplyEndResult(ctx context.Context, sqlDB *sql.DB, res *EndReply) (bool, error) {
 	if err := ValidateEndResult(res); err != nil {
 		return false, err
 	}
-	tx, err := mysql.BeginReadCommitted(ctx, db)
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	if err := lockCard(ctx, tx, res.ChargeOrderID); err != nil {
-		return false, err
-	}
-	order, err := lockOrder(ctx, tx, res.ChargeOrderID, res.OrderNo)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, ErrConflict
-	}
-	if err != nil {
-		return false, err
-	}
-	if order.deviceID != res.DeviceID || order.portNo != res.PortNo {
-		return false, ErrConflict
-	}
-
-	var prevStop string
-	var prevMeterRaw []byte
-	recErr := tx.QueryRowContext(
-		ctx,
-		"SELECT stop_command_id, meter_json FROM charge_end_receipt WHERE charge_order_id = ?",
-		res.ChargeOrderID,
-	).Scan(&prevStop, &prevMeterRaw)
-	if recErr != nil && !errors.Is(recErr, sql.ErrNoRows) {
-		return false, recErr
-	}
-	if recErr == nil {
-		curRaw, mErr := json.Marshal(res.Meter)
-		if mErr != nil || prevStop != res.StopCommandID || !equalJSONValues(prevMeterRaw, curRaw) {
-			return false, ErrConflict
-		}
-		if err := tx.Commit(); err != nil {
+	return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (bool, error) {
+		if err := lockCardCtx(ctx, res.ChargeOrderID); err != nil {
 			return false, err
 		}
-		return true, nil
-	}
+		order, err := lockOrderCtx(ctx, res.ChargeOrderID, res.OrderNo)
+		if db.IsNotFound(err) {
+			return false, ErrConflict
+		}
+		if err != nil {
+			return false, err
+		}
+		if order.deviceID != res.DeviceID || order.portNo != res.PortNo {
+			return false, ErrConflict
+		}
 
-	if order.businessStatus != "charging" || order.startedAt == nil || res.Meter.EndedAt.Before(*order.startedAt) {
-		return false, ErrConflict
-	}
+		prev, recErr := db.Table("charge_end_receipt").
+			Select("stop_command_id", "meter_json").
+			WhereEq("charge_order_id", res.ChargeOrderID).
+			First[endReceiptEntity](ctx)
+		if recErr != nil && !db.IsNotFound(recErr) {
+			return false, recErr
+		}
+		if recErr == nil {
+			curRaw, mErr := json.Marshal(res.Meter)
+			if mErr != nil || prev.StopCommandID != res.StopCommandID || !equalJSONValues(prev.MeterJSON, curRaw) {
+				return false, ErrConflict
+			}
+			return true, nil
+		}
 
-	var (
-		startCmd     string
-		startSuccess bool
-		startPortID  sql.NullInt64
-	)
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT command_id, success, port_id FROM charge_start_receipt WHERE charge_order_id = ?",
-		res.ChargeOrderID,
-	).Scan(&startCmd, &startSuccess, &startPortID); err != nil {
-		return false, ErrConflict
-	}
-	if startCmd != res.StartCommandID || !startSuccess || !startPortID.Valid || uint64(startPortID.Int64) != res.PortID {
-		return false, ErrConflict
-	}
+		if order.businessStatus != "charging" || order.startedAt == nil || res.Meter.EndedAt.Before(*order.startedAt) {
+			return false, ErrConflict
+		}
 
-	meterRaw, err := json.Marshal(res.Meter)
-	if err != nil {
-		return false, err
-	}
-	endedParam := dbtime.FormatMySQLParam(res.Meter.EndedAt)
-	if _, err := tx.ExecContext(
-		ctx,
-		"INSERT INTO charge_end_receipt (charge_order_id, stop_command_id, meter_json) VALUES (?, ?, ?)",
-		res.ChargeOrderID, res.StopCommandID, string(meterRaw),
-	); err != nil {
-		return false, err
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"UPDATE card_charge SET active_port = NULL WHERE charge_order_id = ?",
-		res.ChargeOrderID,
-	); err != nil {
-		return false, err
-	}
+		sr, err := db.Table("charge_start_receipt").
+			Select("command_id", "success", "port_id").
+			WhereEq("charge_order_id", res.ChargeOrderID).
+			First[startReceiptCheckEntity](ctx)
+		if err != nil {
+			return false, ErrConflict
+		}
+		if sr.CommandID != res.StartCommandID || !sr.Success || !sr.PortID.Valid || uint64(sr.PortID.Int64) != res.PortID {
+			return false, ErrConflict
+		}
 
-	wh := res.Meter.ChargedWh
-	kwh := fmt.Sprintf("%d.%03d0", wh/1000, wh%1000)
-	upd, err := tx.ExecContext(
-		ctx,
-		`UPDATE charge_order SET business_status = 'completed', ended_at = ?, charged_kwh = ?, charged_seconds = ?
-		 WHERE id = ? AND order_no = ? AND business_status = 'charging' AND deleted_at IS NULL`,
-		endedParam, kwh, res.Meter.ChargedSeconds, res.ChargeOrderID, res.OrderNo,
-	)
-	if err != nil {
-		return false, err
-	}
-	if aff, _ := upd.RowsAffected(); aff != 1 {
-		return false, ErrConflict
-	}
+		meterRaw, err := json.Marshal(res.Meter)
+		if err != nil {
+			return false, err
+		}
+		endedParam := dbtime.FormatMySQLParam(res.Meter.EndedAt)
+		if err := db.Table("charge_end_receipt").Insert(ctx, db.Values{
+			"charge_order_id": res.ChargeOrderID,
+			"stop_command_id": res.StopCommandID,
+			"meter_json":      string(meterRaw),
+		}); err != nil {
+			return false, err
+		}
+		if _, err := db.Table("card_charge").WhereEq("charge_order_id", res.ChargeOrderID).Update(ctx, db.Values{
+			"active_port": nil,
+		}); err != nil {
+			return false, err
+		}
 
-	rel, err := tx.ExecContext(
-		ctx,
-		"DELETE FROM active_port_charge WHERE port_id = ? AND device_id = ? AND port_no = ? AND charge_order_id = ?",
-		res.PortID, res.DeviceID, res.PortNo, res.ChargeOrderID,
-	)
-	if err != nil {
-		return false, err
-	}
-	if aff, _ := rel.RowsAffected(); aff != 1 {
-		return false, ErrConflict
-	}
+		wh := res.Meter.ChargedWh
+		kwh := fmt.Sprintf("%d.%03d0", wh/1000, wh%1000)
+		aff, err := db.Table("charge_order").
+			WhereEq("id", res.ChargeOrderID).
+			WhereEq("order_no", res.OrderNo).
+			WhereEq("business_status", "charging").
+			WhereNull("deleted_at").
+			Update(ctx, db.Values{
+				"business_status": "completed",
+				"ended_at":        endedParam,
+				"charged_kwh":     kwh,
+				"charged_seconds": res.Meter.ChargedSeconds,
+			})
+		if err != nil {
+			return false, err
+		}
+		if aff != 1 {
+			return false, ErrConflict
+		}
 
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO charge_event_log (charge_order_id, event_id, event, actor, detail, occurred_at)
-		 VALUES (?, ?, 'charge_ended', 'gateway', 'device settlement frame accepted', ?)`,
-		res.ChargeOrderID, res.StopCommandID, endedParam,
-	); err != nil {
-		return false, err
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"INSERT INTO charge_billing_job (charge_order_id) VALUES (?)",
-		res.ChargeOrderID,
-	); err != nil {
-		return false, err
-	}
-	if err := outbox.Enqueue(ctx, tx, res.StopCommandID, "charge_ended_stream", res); err != nil {
-		return false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	return false, nil
+		relAff, err := db.Table("active_port_charge").
+			WhereEq("port_id", res.PortID).
+			WhereEq("device_id", res.DeviceID).
+			WhereEq("port_no", res.PortNo).
+			WhereEq("charge_order_id", res.ChargeOrderID).
+			Delete(ctx)
+		if err != nil {
+			return false, err
+		}
+		if relAff != 1 {
+			return false, ErrConflict
+		}
+
+		if err := db.Table("charge_event_log").Insert(ctx, db.Values{
+			"charge_order_id": res.ChargeOrderID,
+			"event_id":        res.StopCommandID,
+			"event":           "charge_ended",
+			"actor":           "gateway",
+			"detail":          "device settlement frame accepted",
+			"occurred_at":     endedParam,
+		}); err != nil {
+			return false, err
+		}
+		if err := db.Table("charge_billing_job").Insert(ctx, db.Values{
+			"charge_order_id": res.ChargeOrderID,
+		}); err != nil {
+			return false, err
+		}
+		if err := outbox.EnqueueCtx(ctx, res.StopCommandID, "charge_ended_stream", res); err != nil {
+			return false, err
+		}
+		return false, nil
+	})
 }
 
 type endEventPage struct {
@@ -217,7 +220,7 @@ type releasePortReply struct {
 }
 
 // SynchronizeEndEvents 从 Gateway 拉取待同步结束事件、收集完整心跳分段、冻结投递并写入 Central 后释放端口占用。
-func SynchronizeEndEvents(ctx context.Context, db *sql.DB, gw *serviceclient.Client) error {
+func SynchronizeEndEvents(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client) error {
 	page, err := serviceclient.DoJSON[endEventPage](
 		ctx, gw, http.MethodGet,
 		[]string{"api", "v1", "internal", "end-events"},
@@ -233,7 +236,7 @@ func SynchronizeEndEvents(ctx context.Context, db *sql.DB, gw *serviceclient.Cli
 	var processed []uint64
 	failed := 0
 	for _, row := range page.Items {
-		rel, category, appErr := applyEndEventDelivery(ctx, db, gw, row)
+		rel, category, appErr := applyEndEventDelivery(ctx, sqlDB, gw, row)
 		if appErr == nil {
 			if !rel.EventProcessed {
 				processed = append(processed, row.ID)
@@ -259,7 +262,7 @@ func SynchronizeEndEvents(ctx context.Context, db *sql.DB, gw *serviceclient.Cli
 	return nil
 }
 
-func applyEndEventDelivery(ctx context.Context, db *sql.DB, gw *serviceclient.Client, row queuedEndEvent) (*releasePortReply, string, error) {
+func applyEndEventDelivery(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, row queuedEndEvent) (*releasePortReply, string, error) {
 	var endEv Event
 	if err := json.Unmarshal([]byte(row.Payload), &endEv); err != nil {
 		return nil, "invalid", err
@@ -322,7 +325,7 @@ func applyEndEventDelivery(ctx context.Context, db *sql.DB, gw *serviceclient.Cl
 	if err := ValidateEndResult(frozenRes); err != nil {
 		return nil, "retry", err
 	}
-	if _, err := ApplyEndResult(ctx, db, frozenRes); err != nil {
+	if _, err := ApplyEndResult(ctx, sqlDB, frozenRes); err != nil {
 		return nil, "retry", fmt.Errorf("Central 保存结束回执失败: %w", err)
 	}
 	rel, err := serviceclient.DoJSON[releasePortReply](

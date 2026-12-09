@@ -23,65 +23,74 @@ func RegisterRoutes(route *routing.Router, svcs ...*Service) {
 	}
 	svc := svcs[0]
 
-	// 用户登录、刷新、注销与档案资料。
-	u.Post("/auth/login", svc.handleAuthLogin).Limits(web.Limits{Body: 16 << 10})
-	u.Post("/auth/refresh", svc.handleAuthRefresh)
-	u.Post("/auth/logout", svc.handleAuthLogout)
-	u.Get("/profile", svc.handleProfileGet)
-	u.Post("/profile/nickname", svc.handleProfileNickname).Limits(web.Limits{Body: 4 << 10})
-	u.Post("/phone/bind", svc.handlePhoneBind).Limits(web.Limits{Body: 16 << 10})
-	u.Post("/phone/unbind", svc.handlePhoneUnbind)
+	// 统一为业务路由设置 16 KiB 默认请求体上限；特殊接口按实际载荷单独覆盖。
+	api := u.Limits(web.Limits{Body: 16 << 10})
+	// /profile 与 /charge/stop 保留历史英文认证错误提示，其余登录态接口统一使用中文认证提示。
+	authEn := api.Middleware(UserAuthMiddleware{Service: svc, EnglishErrors: true})
+	auth := api.Middleware(UserAuthMiddleware{Service: svc})
 
-	// 公开站点附近查询与详情、充电停机、进行中/历史订单及曲线快照。
-	u.Get("/station/nearby", svc.handleStationsNearby)
-	u.Get("/station/{id}", svc.handleStationDetail)
-	u.Post("/charge/stop", svc.handleChargeStop).Limits(web.Limits{Body: 16 << 10})
-	u.Get("/charge/ongoing", svc.handleChargeOngoing)
-	u.Get("/charge/ongoing/curve", svc.handleChargeOngoingCurve)
-	u.Get("/charge/ongoing/snapshot", svc.handleChargeOngoingSnapshot)
-	u.Get("/charge/history", svc.handleChargeHistory)
-	u.Get("/charge/{order_no}/curve", svc.handleChargeHistoricalCurve)
-	u.Get("/charge/{order_no}", svc.handleChargeDetail)
+	// 公开认证、站点与扫码报价接口（无需登录）。
+	api.Post("/auth/login", svc.handleAuthLogin)
+	api.Post("/auth/refresh", svc.handleAuthRefresh)
+	api.Post("/auth/logout", svc.handleAuthLogout)
+	api.Get("/station/nearby", svc.handleStationsNearby)
+	api.Get("/station/{id}", svc.handleStationDetail)
+	api.Get("/announcement/list", svc.handleAnnouncementsList)
+	api.Post("/scan/resolve", svc.handleScanResolve).Limits(web.Limits{Body: 8 << 10})
+	api.Post("/scan/port", svc.handleScanPort).Limits(web.Limits{Body: 8 << 10})
+	api.Post("/scan/offers", svc.handleScanOffers).Limits(web.Limits{Body: 8 << 10})
+
+	// 保留英文认证错误契约的用户档案与停机接口（/charge/stop 先于参数路由注册）。
+	authEn.Get("/profile", svc.handleProfileGet)
+	authEn.Post("/charge/stop", svc.handleChargeStop)
+
+	// 需登录用户接口（统一挂载 UserAuthMiddleware）。
+	auth.Post("/profile/nickname", svc.handleProfileNickname).Limits(web.Limits{Body: 4 << 10})
+	auth.Post("/phone/bind", svc.handlePhoneBind)
+	auth.Post("/phone/unbind", svc.handlePhoneUnbind)
+
+	// 进行中/历史订单及曲线快照。
+	auth.Get("/charge/ongoing", svc.handleChargeOngoing)
+	auth.Get("/charge/ongoing/curve", svc.handleChargeOngoingCurve)
+	auth.Get("/charge/ongoing/snapshot", svc.handleChargeOngoingSnapshot)
+	auth.Get("/charge/history", svc.handleChargeHistory)
+	auth.Get("/charge/{order_no}/curve", svc.handleChargeHistoricalCurve)
+	auth.Get("/charge/{order_no}", svc.handleChargeDetail)
 
 	// 在线卡与优惠券。
-	u.Get("/cards", svc.handleCardsList)
-	u.Post("/cards/{card_no}/status", svc.handleCardStatus).Limits(web.Limits{Body: 4 << 10})
-	u.Get("/coupons", svc.handleCouponsAvailable)
-	u.Get("/coupon/my", svc.handleCouponsOwned)
+	auth.Get("/cards", svc.handleCardsList)
+	auth.Post("/cards/{card_no}/status", svc.handleCardStatus).Limits(web.Limits{Body: 4 << 10})
+	auth.Get("/coupons", svc.handleCouponsAvailable)
+	auth.Get("/coupon/my", svc.handleCouponsOwned)
 
-	// 公告、设备报修与订单评价。
-	u.Get("/announcement/list", svc.handleAnnouncementsList)
-	u.Post("/device/report-fault", svc.handleFaultReport).Limits(web.Limits{Body: 64 << 10})
-	u.Get("/device/fault-reports", svc.handleFaultsList)
-	u.Get("/device/fault-reports/{id}/history", svc.handleFaultHistory)
-	u.Post("/charge/{order_id}/feedback", svc.handleFeedbackSubmit).Limits(web.Limits{Body: 32 << 10})
-
-	// 匿名扫码与充电方案报价。
-	u.Post("/scan/resolve", svc.handleScanResolve).Limits(web.Limits{Body: 8 << 10})
-	u.Post("/scan/port", svc.handleScanPort).Limits(web.Limits{Body: 8 << 10})
-	u.Post("/scan/offers", svc.handleScanOffers).Limits(web.Limits{Body: 8 << 10})
+	// 设备报修与订单评价。
+	auth.Post("/device/report-fault", svc.handleFaultReport).Limits(web.Limits{Body: 64 << 10})
+	auth.Get("/device/fault-reports", svc.handleFaultsList)
+	auth.Get("/device/fault-reports/{id}/history", svc.handleFaultHistory)
+	auth.Post("/charge/{order_id}/feedback", svc.handleFeedbackSubmit).Limits(web.Limits{Body: 32 << 10})
 
 	// 扫码预支付下单、充值与钱包账单发票。
-	u.Post("/wallet/recharge", svc.handleWalletRechargeCreate).Limits(web.Limits{Body: 16 << 10})
-	u.Post("/scan/start", svc.handleScanStart).Limits(web.Limits{Body: 16 << 10})
-	u.Post("/scan/coupon-quote", svc.handleScanCouponQuote).Limits(web.Limits{Body: 16 << 10})
+	auth.Post("/wallet/recharge", svc.handleWalletRechargeCreate)
+	auth.Post("/scan/start", svc.handleScanStart)
+	auth.Post("/scan/coupon-quote", svc.handleScanCouponQuote)
 
 	if svc.paymentProvider != nil && svc.paymentProvider.IsWechatDirect() {
+		// 微信支付回调为外部未鉴权通知，保留独立 1 MiB 请求体上限。
 		route.Post("/api/v1/public/payments/wechat/callback", svc.handleWechatCallback).Limits(web.Limits{Body: 1 << 20})
 	} else if svc.paymentProvider != nil && svc.paymentProvider.IsSimulation() {
-		u.Post("/development/payments/confirm", svc.handleDevelopmentPaymentConfirm).Limits(web.Limits{Body: 16 << 10})
+		auth.Post("/development/payments/confirm", svc.handleDevelopmentPaymentConfirm)
 	}
 
-	u.Get("/wallet/balance", svc.handleWalletBalance)
-	u.Get("/wallet/txns", svc.handleWalletTransactions)
-	u.Get("/wallet/recharges", svc.handleWalletRecharges)
-	u.Get("/wallet/refunds", svc.handleWalletRefunds)
-	u.Post("/wallet/refund", svc.handleWalletRefundApply).Limits(web.Limits{Body: 16 << 10})
+	auth.Get("/wallet/balance", svc.handleWalletBalance)
+	auth.Get("/wallet/txns", svc.handleWalletTransactions)
+	auth.Get("/wallet/recharges", svc.handleWalletRecharges)
+	auth.Get("/wallet/refunds", svc.handleWalletRefunds)
+	auth.Post("/wallet/refund", svc.handleWalletRefundApply)
 
-	u.Get("/bills", svc.handleBillsList)
-	u.Get("/bills/{id}", svc.handleBillDetail)
-	u.Post("/bills/{id}/read", svc.handleBillMarkRead)
+	auth.Get("/bills", svc.handleBillsList)
+	auth.Get("/bills/{id}", svc.handleBillDetail)
+	auth.Post("/bills/{id}/read", svc.handleBillMarkRead)
 
-	u.Get("/invoice/my", svc.handleInvoicesList)
-	u.Post("/invoice/apply", svc.handleInvoiceApply).Limits(web.Limits{Body: 16 << 10})
+	auth.Get("/invoice/my", svc.handleInvoicesList)
+	auth.Post("/invoice/apply", svc.handleInvoiceApply)
 }

@@ -5,17 +5,21 @@ import (
 	"database/sql"
 	"time"
 
+	"go.laravel.com/db"
+
+	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/mysql"
 )
 
 // UserAvailableCouponReply 是用户可用优惠券视图；金额单位为分，ExpiresAt 为 UTC。
 type UserAvailableCouponReply struct {
-	CouponID       uint64    `json:"coupon_id"`
-	Name           string    `json:"name"`
-	GrantID        uint64    `json:"grant_id"`
-	DiscountType   string    `json:"discount_type"`
-	MinChargeCents int64     `json:"min_charge_cents"`
-	ExpiresAt      time.Time `json:"expires_at"`
+	CouponID       uint64    `json:"coupon_id" db:"coupon_id"`
+	Name           string    `json:"name" db:"name"`
+	GrantID        uint64    `json:"grant_id" db:"grant_id"`
+	DiscountType   string    `json:"discount_type" db:"discount_type"`
+	MinChargeCents int64     `json:"min_charge_cents" db:"min_charge_cents"`
+	ExpiresAt      time.Time `json:"expires_at" db:"expires_at"`
 }
 
 // UserOwnedCouponReply 是用户名下优惠券视图；Status 为按 now 推导的有效状态，
@@ -37,109 +41,136 @@ type UserOwnedCouponsRequest struct {
 	Now        time.Time
 }
 
-const activeCouponsFrom = ` FROM coupon_grant g
- JOIN coupon c ON c.id = g.coupon_id AND c.deleted_at IS NULL AND c.status = 'active'
- WHERE g.deleted_at IS NULL AND g.user_id = ?`
+func userActiveCouponsQuery(userID uint64) *db.Query {
+	return db.Table("coupon_grant as g").
+		JoinOn("coupon as c", func(q *db.Query) *db.Query {
+			return q.WhereColumn("c.id", "=", "g.coupon_id").
+				WhereNull("c.deleted_at").
+				WhereEq("c.status", "active")
+		}).
+		WhereNull("g.deleted_at").
+		WhereEq("g.user_id", userID)
+}
 
 // ListUserAvailableCoupons 读取用户当前未使用且未过期的有效优惠券，按过期时间升序。
-func ListUserAvailableCoupons(ctx context.Context, db *sql.DB, userID uint64) ([]UserAvailableCouponReply, error) {
-	rows, err := db.QueryContext(
-		ctx,
-		`SELECT g.coupon_id, c.name, g.id AS grant_id, CAST(c.discount_type AS CHAR) AS discount_type,
-		 c.min_charge_cents, g.expired_at`+activeCouponsFrom+`
-		 AND g.status = 'unused' AND g.expired_at > UTC_TIMESTAMP(3)
-		 ORDER BY g.expired_at, g.id`,
-		userID,
-	)
+func ListUserAvailableCoupons(ctx context.Context, sqlDB *sql.DB, userID uint64) ([]UserAvailableCouponReply, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, err
+		}
+	}
+	nowParam := dbtime.FormatMySQLParam(dbtime.UTCMillis(time.Now()))
+	items, err := userActiveCouponsQuery(userID).
+		SelectRaw(`g.coupon_id, c.name, g.id AS grant_id, CAST(c.discount_type AS CHAR) AS discount_type,
+		 c.min_charge_cents, g.expired_at AS expires_at`).
+		WhereEq("g.status", "unused").
+		Where("g.expired_at", ">", nowParam).
+		OrderBy("g.expired_at").
+		OrderBy("g.id").
+		Get[UserAvailableCouponReply](ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]UserAvailableCouponReply, 0)
-	for rows.Next() {
-		var c UserAvailableCouponReply
-		if err := rows.Scan(&c.CouponID, &c.Name, &c.GrantID, &c.DiscountType, &c.MinChargeCents, &c.ExpiresAt); err != nil {
-			return nil, err
-		}
-		c.ExpiresAt = c.ExpiresAt.UTC()
-		items = append(items, c)
+	if items == nil {
+		items = make([]UserAvailableCouponReply, 0)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	for i := range items {
+		items[i].ExpiresAt = items[i].ExpiresAt.UTC()
 	}
 	return items, nil
 }
 
-func userOwnedCouponsWhere(req UserOwnedCouponsRequest) (string, []any) {
-	where := activeCouponsFrom
-	args := []any{req.UserID}
-	if req.Status != "" {
-		where += " AND (CASE WHEN g.status IN ('unused', 'reserved') AND g.expired_at <= ? THEN 'expired' WHEN g.status = 'reserved' THEN 'unused' ELSE CAST(g.status AS CHAR) END) = ?"
-		args = append(args, req.Now, req.Status)
-	}
-	if req.OnlyUsable {
-		where += " AND g.status = 'unused' AND g.expired_at > ?"
-		args = append(args, req.Now)
-	}
-	return where, args
+func userOwnedCouponsQuery(req UserOwnedCouponsRequest) *db.Query {
+	nowParam := dbtime.FormatMySQLParam(req.Now)
+	return userActiveCouponsQuery(req.UserID).
+		When(req.Status != "", func(q *db.Query) *db.Query {
+			return q.WhereRaw(
+				"(CASE WHEN g.status IN ('unused', 'reserved') AND g.expired_at <= ? THEN 'expired' WHEN g.status = 'reserved' THEN 'unused' ELSE CAST(g.status AS CHAR) END) = ?",
+				nowParam, req.Status,
+			)
+		}).
+		When(req.OnlyUsable, func(q *db.Query) *db.Query {
+			return q.WhereEq("g.status", "unused").Where("g.expired_at", ">", nowParam)
+		})
 }
 
 // CountUserOwnedCoupons 按筛选条件统计用户名下优惠券数量。
-func CountUserOwnedCoupons(ctx context.Context, db *sql.DB, req UserOwnedCouponsRequest) (int64, error) {
-	where, args := userOwnedCouponsWhere(req)
-	var total int64
-	err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+where, args...).Scan(&total)
-	return total, err
+func CountUserOwnedCoupons(ctx context.Context, sqlDB *sql.DB, req UserOwnedCouponsRequest) (int64, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return 0, err
+		}
+	}
+	totalInt, err := userOwnedCouponsQuery(req).Count(ctx)
+	return int64(totalInt), err
+}
+
+type userOwnedCouponRowEntity struct {
+	CouponID           uint64    `db:"coupon_id"`
+	Name               string    `db:"name"`
+	GrantID            uint64    `db:"grant_id"`
+	DiscountType       string    `db:"discount_type"`
+	MinChargeCents     int64     `db:"min_charge_cents"`
+	ExpiresAt          time.Time `db:"expires_at"`
+	StoredStatus       string    `db:"stored_status"`
+	DiscountValueCents *int64    `db:"discount_value_cents"`
+	DiscountBP         *int64    `db:"discount_bp"`
 }
 
 // ListUserOwnedCoupons 按筛选条件分页读取用户名下优惠券；预留或未使用且已过期的券以 expired 返回。
-func ListUserOwnedCoupons(ctx context.Context, db *sql.DB, req UserOwnedCouponsRequest, page paging.Page) ([]UserOwnedCouponReply, error) {
-	where, args := userOwnedCouponsWhere(req)
-	rows, err := db.QueryContext(
-		ctx,
-		`SELECT g.coupon_id, c.name, g.id AS grant_id, CAST(c.discount_type AS CHAR) AS discount_type,
-		 c.min_charge_cents, g.expired_at, CAST(g.status AS CHAR) AS stored_status,
-		 c.discount_value_cents, CAST(c.discount_percent * 100 AS SIGNED) AS discount_bp`+
-			where+" ORDER BY g.status, g.expired_at, g.id LIMIT ? OFFSET ?",
-		append(args, page.Size, page.Offset())...,
-	)
+func ListUserOwnedCoupons(ctx context.Context, sqlDB *sql.DB, req UserOwnedCouponsRequest, page paging.Page) ([]UserOwnedCouponReply, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, err
+		}
+	}
+	rows, err := userOwnedCouponsQuery(req).
+		SelectRaw(`g.coupon_id, c.name, g.id AS grant_id, CAST(c.discount_type AS CHAR) AS discount_type,
+		 c.min_charge_cents, g.expired_at AS expires_at, CAST(g.status AS CHAR) AS stored_status,
+		 c.discount_value_cents, CAST(c.discount_percent * 100 AS SIGNED) AS discount_bp`).
+		OrderBy("g.status").
+		OrderBy("g.expired_at").
+		OrderBy("g.id").
+		Limit(int(page.Size)).
+		Offset(int(page.Offset())).
+		Get[userOwnedCouponRowEntity](ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
 
-	items := make([]UserOwnedCouponReply, 0)
-	for rows.Next() {
-		var c UserOwnedCouponReply
-		var storedStatus string
-		var valCents, bp sql.NullInt64
-		if err := rows.Scan(
-			&c.CouponID, &c.Name, &c.GrantID, &c.DiscountType,
-			&c.MinChargeCents, &c.ExpiresAt, &storedStatus, &valCents, &bp,
-		); err != nil {
-			return nil, err
-		}
-		c.ExpiresAt = c.ExpiresAt.UTC()
-		c.ExpiredAt = c.ExpiresAt
-		effectiveStatus := storedStatus
-		if (effectiveStatus == "unused" || effectiveStatus == "reserved") && !c.ExpiresAt.After(req.Now) {
+	items := make([]UserOwnedCouponReply, 0, len(rows))
+	for _, row := range rows {
+		exp := row.ExpiresAt.UTC()
+		effectiveStatus := row.StoredStatus
+		if (effectiveStatus == "unused" || effectiveStatus == "reserved") && !exp.After(req.Now) {
 			effectiveStatus = "expired"
 		}
-		c.Status = effectiveStatus
-		c.Usable = effectiveStatus == "unused"
-		if valCents.Valid {
-			v := valCents.Int64
-			c.DiscountValueCents = &v
+		var pct *float64
+		if row.DiscountBP != nil {
+			v := float64(*row.DiscountBP) / 100.0
+			pct = &v
 		}
-		if bp.Valid {
-			v := float64(bp.Int64) / 100.0
-			c.DiscountPercent = &v
-		}
-		items = append(items, c)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+		items = append(items, UserOwnedCouponReply{
+			UserAvailableCouponReply: UserAvailableCouponReply{
+				CouponID:       row.CouponID,
+				Name:           row.Name,
+				GrantID:        row.GrantID,
+				DiscountType:   row.DiscountType,
+				MinChargeCents: row.MinChargeCents,
+				ExpiresAt:      exp,
+			},
+			DiscountValueCents: row.DiscountValueCents,
+			DiscountPercent:    pct,
+			Status:             effectiveStatus,
+			ExpiredAt:          exp,
+			Usable:             effectiveStatus == "unused",
+		})
 	}
 	return items, nil
 }

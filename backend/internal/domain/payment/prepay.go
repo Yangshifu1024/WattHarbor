@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/integration/paychannel"
+	"wattharbor/internal/platform/mysql"
 )
 
 var (
@@ -17,11 +20,15 @@ var (
 )
 
 // PreparePrepay 在支付事务提交后请求支付渠道并按 payment_order_id 幂等冻结首次预付参数。
-func PreparePrepay(ctx context.Context, db *sql.DB, provider *paychannel.Provider, paymentID uint64, req paychannel.PrepayRequest) (paychannel.PrepayReply, error) {
+func PreparePrepay(ctx context.Context, sqlDB *sql.DB, provider *paychannel.Provider, paymentID uint64, req paychannel.PrepayRequest) (paychannel.PrepayReply, error) {
 	if provider == nil {
 		return paychannel.PrepayReply{}, ErrPrepayDisabled
 	}
-	if saved, ok, err := readSavedPrepay(ctx, db, paymentID); err != nil {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return paychannel.PrepayReply{}, err
+	}
+	if saved, ok, err := readSavedPrepayCtx(ctx, paymentID); err != nil {
 		return paychannel.PrepayReply{}, err
 	} else if ok {
 		if err := validatePrepayParams(saved, provider); err != nil {
@@ -32,7 +39,7 @@ func PreparePrepay(ctx context.Context, db *sql.DB, provider *paychannel.Provide
 
 	generated, chErr := provider.Prepay(ctx, req)
 	if chErr != nil {
-		if saved, ok, err := readSavedPrepay(ctx, db, paymentID); err == nil && ok {
+		if saved, ok, err := readSavedPrepayCtx(ctx, paymentID); err == nil && ok {
 			if err := validatePrepayParams(saved, provider); err != nil {
 				return paychannel.PrepayReply{}, err
 			}
@@ -47,7 +54,7 @@ func PreparePrepay(ctx context.Context, db *sql.DB, provider *paychannel.Provide
 	if err != nil {
 		return paychannel.PrepayReply{}, err
 	}
-	if _, err := db.ExecContext(
+	if _, err := db.Exec(
 		ctx,
 		"INSERT INTO charge_prepay (payment_order_id, params_json, prepay_id) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE payment_order_id = payment_order_id",
 		paymentID, string(rawParams), generated.PrepayID,
@@ -55,7 +62,7 @@ func PreparePrepay(ctx context.Context, db *sql.DB, provider *paychannel.Provide
 		return paychannel.PrepayReply{}, err
 	}
 
-	saved, ok, err := readSavedPrepay(ctx, db, paymentID)
+	saved, ok, err := readSavedPrepayCtx(ctx, paymentID)
 	if err != nil {
 		return paychannel.PrepayReply{}, err
 	}
@@ -68,10 +75,11 @@ func PreparePrepay(ctx context.Context, db *sql.DB, provider *paychannel.Provide
 	return saved, nil
 }
 
-func readSavedPrepay(ctx context.Context, db *sql.DB, paymentID uint64) (paychannel.PrepayReply, bool, error) {
-	var raw string
-	err := db.QueryRowContext(ctx, "SELECT params_json FROM charge_prepay WHERE payment_order_id = ?", paymentID).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
+func readSavedPrepayCtx(ctx context.Context, paymentID uint64) (paychannel.PrepayReply, bool, error) {
+	raw, err := db.Table("charge_prepay").
+		WhereEq("payment_order_id", paymentID).
+		Value[string](ctx, "params_json")
+	if db.IsNotFound(err) {
 		return paychannel.PrepayReply{}, false, nil
 	}
 	if err != nil {

@@ -9,19 +9,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
+
+	"go.laravel.com/db"
 
 	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/domain/identity/scope"
+	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/platform/mysql"
 )
 
 // 本文件承载管理端资费方案（模板、发布、继承）的表访问与事务用例；纯计算规则仍在包内其他文件。
-
-const activeRuleSQL = `status = 'active' AND deleted_at IS NULL
- AND (effective_from IS NULL OR effective_from <= UTC_TIMESTAMP(3))
- AND (effective_to IS NULL OR effective_to > UTC_TIMESTAMP(3))`
 
 // ErrAdminDataUnavailable 表示数据暂不可读或快照无法解析，接口层映射为 503/5003。
 var ErrAdminDataUnavailable = errors.New("pricing: 资费数据暂时无法读取或保存")
@@ -103,63 +103,104 @@ type AdminInheritanceRequest struct {
 	ExpectedVersion uint32 `json:"expected_version"`
 }
 
+type pricingTemplateListEntity struct {
+	ID       uint64 `db:"id"`
+	Version  uint32 `db:"version"`
+	Status   string `db:"status"`
+	SpecJSON string `db:"spec_json"`
+}
+
+// TableName 指定 pricingTemplateListEntity 对应的数据库表名。
+func (pricingTemplateListEntity) TableName() string { return "pricing_template" }
+
+type pricingTemplateLockedEntity struct {
+	Name        string `db:"name"`
+	Remark      string `db:"remark"`
+	SpecJSON    string `db:"spec_json"`
+	DisplayJSON string `db:"display_json"`
+	Status      string `db:"status"`
+	Version     uint32 `db:"version"`
+}
+
+// TableName 指定 pricingTemplateLockedEntity 对应的数据库表名。
+func (pricingTemplateLockedEntity) TableName() string { return "pricing_template" }
+
+type pricingPublicationEntity struct {
+	ActorID     uint64 `db:"actor_id"`
+	PayloadHash string `db:"payload_hash"`
+	RuleID      uint64 `db:"rule_id"`
+	Version     uint32 `db:"version"`
+}
+
+// TableName 指定 pricingPublicationEntity 对应的数据库表名。
+func (pricingPublicationEntity) TableName() string { return "pricing_publication" }
+
+type pricingTemplateSpecEntity struct {
+	Version  uint32 `db:"version"`
+	SpecJSON string `db:"spec_json"`
+}
+
+// TableName 指定 pricingTemplateSpecEntity 对应的数据库表名。
+func (pricingTemplateSpecEntity) TableName() string { return "pricing_template" }
+
+type devAdapterEntity struct {
+	ID      string `db:"device_id"`
+	Adapter string `db:"protocol_adapter"`
+}
+
+// TableName 指定 devAdapterEntity 对应的数据库表名。
+func (devAdapterEntity) TableName() string { return "device_meta" }
+
 // ListAdminTemplates 按 ID 倒序返回未删除的资费模板；spec_json 无法解析或缺少 scheme 的行被跳过。
-func ListAdminTemplates(ctx context.Context, db *sql.DB) ([]AdminTemplateReply, error) {
-	rows, err := db.QueryContext(
-		ctx,
-		"SELECT id, version, CAST(status AS CHAR) AS status, spec_json FROM pricing_template WHERE deleted_at IS NULL ORDER BY id DESC",
-	)
+func ListAdminTemplates(ctx context.Context, sqlDB *sql.DB) ([]AdminTemplateReply, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, err
+		}
+	}
+	rows, err := db.Table("pricing_template").
+		SelectRaw("id, version, CAST(status AS CHAR) AS status, spec_json").
+		WhereNull("deleted_at").
+		OrderByDesc("id").
+		Get[pricingTemplateListEntity](ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
 
-	items := make([]AdminTemplateReply, 0)
-	for rows.Next() {
-		var id uint64
-		var ver uint32
-		var status, specRaw string
-		if err := rows.Scan(&id, &ver, &status, &specRaw); err != nil {
-			return nil, err
-		}
+	items := make([]AdminTemplateReply, 0, len(rows))
+	for _, row := range rows {
 		var env struct {
 			Scheme *Scheme `json:"scheme"`
 		}
-		if json.Unmarshal([]byte(specRaw), &env) != nil || env.Scheme == nil {
+		if json.Unmarshal([]byte(row.SpecJSON), &env) != nil || env.Scheme == nil {
 			continue
 		}
 		items = append(items, AdminTemplateReply{
-			ID:      id,
-			Version: ver,
-			Status:  status,
+			ID:      row.ID,
+			Version: row.Version,
+			Status:  row.Status,
 			Scheme:  *env.Scheme,
 		})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	return items, nil
 }
 
-// adminTemplateTx 为模板写事务的公共前置结果。
-type adminTemplateTx struct {
-	tx      *sql.Tx
+// adminTemplateTxEntity 为模板写事务的公共前置结果。
+type adminTemplateTxEntity struct {
 	actor   audit.Actor
 	before  any
 	nextVer uint32
 }
 
-// beginAdminTemplateTx 以 READ COMMITTED 开启事务，先锁操作者资料，再按需 `FOR UPDATE` 锁定目标模板并核对版本。
-// targetID 为 0 表示新建，此时变更前快照为空模板、下一版本为 1。调用方负责回滚。
-func beginAdminTemplateTx(ctx context.Context, db *sql.DB, op AdminOperatorRequest, targetID uint64, expected uint32) (*adminTemplateTx, error) {
-	tx, err := mysql.BeginReadCommitted(ctx, db)
+// beginAdminTemplateTxCtx 在 Laravel 事务上下文内先锁操作者资料，再按需 `FOR UPDATE` 锁定目标模板并核对版本。
+// targetID 为 0 表示新建，此时变更前快照为空模板、下一版本为 1。
+func beginAdminTemplateTxCtx(ctx context.Context, op AdminOperatorRequest, targetID uint64, expected uint32) (*adminTemplateTxEntity, error) {
+	out := &adminTemplateTxEntity{nextVer: 1}
+	current, err := identity.LockManagementProfileCtx(ctx, op.Profile, op.Perm)
 	if err != nil {
-		return nil, err
-	}
-	out := &adminTemplateTx{tx: tx, nextVer: 1}
-	current, err := identity.LockManagementProfile(ctx, tx, op.Profile, op.Perm)
-	if err != nil {
-		return out, &AdminProfileLockError{Err: err}
+		return nil, &AdminProfileLockError{Err: err}
 	}
 	out.actor = audit.Actor{
 		ID:       current.ID,
@@ -172,156 +213,173 @@ func beginAdminTemplateTx(ctx context.Context, db *sql.DB, op AdminOperatorReque
 		}
 		return out, nil
 	}
-	out.before, out.nextVer, err = lockTemplateForUpdate(ctx, tx, targetID, expected)
+	out.before, out.nextVer, err = lockTemplateForUpdateCtx(ctx, targetID, expected)
 	return out, err
 }
 
-func lockTemplateForUpdate(ctx context.Context, tx *sql.Tx, id uint64, expected uint32) (map[string]any, uint32, error) {
-	var name, remark, specRaw, dispRaw, status string
-	var ver uint32
-	if err := tx.QueryRowContext(
-		ctx,
-		`SELECT name, remark, CAST(spec_json AS CHAR), CAST(display_json AS CHAR),
-		 CAST(status AS CHAR), version FROM pricing_template WHERE id = ? AND deleted_at IS NULL FOR UPDATE`,
-		id,
-	).Scan(&name, &remark, &specRaw, &dispRaw, &status, &ver); err != nil {
+func lockTemplateForUpdateCtx(ctx context.Context, id uint64, expected uint32) (map[string]any, uint32, error) {
+	row, err := db.Table("pricing_template").
+		SelectRaw(`name, remark, CAST(spec_json AS CHAR) AS spec_json, CAST(display_json AS CHAR) AS display_json,
+		 CAST(status AS CHAR) AS status, version`).
+		WhereEq("id", id).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		First[pricingTemplateLockedEntity](ctx)
+	if err != nil {
 		return nil, 0, err
 	}
-	if ver != expected {
+	if row.Version != expected {
 		return nil, 0, &AdminConflictError{}
 	}
-	next := ver + 1
-	if next < ver {
+	next := row.Version + 1
+	if next < row.Version {
 		return nil, 0, &AdminConflictError{}
 	}
 	return map[string]any{
 		"ID":          id,
-		"Name":        name,
-		"Remark":      remark,
-		"SpecJSON":    base64.StdEncoding.EncodeToString([]byte(specRaw)),
-		"DisplayJSON": base64.StdEncoding.EncodeToString([]byte(dispRaw)),
-		"Status":      status,
-		"Version":     ver,
+		"Name":        row.Name,
+		"Remark":      row.Remark,
+		"SpecJSON":    base64.StdEncoding.EncodeToString([]byte(row.SpecJSON)),
+		"DisplayJSON": base64.StdEncoding.EncodeToString([]byte(row.DisplayJSON)),
+		"Status":      row.Status,
+		"Version":     row.Version,
 	}, next, nil
 }
 
 // SaveAdminTemplate 在单个事务内新建（targetID 为 0）或修改资费模板并写审计，返回模板 ID 与新版本。
 // 调用方须已规范化并校验 in.Scheme；版本不符或方案无法生成快照时返回 *AdminConflictError，
 // 目标模板不存在时返回 sql.ErrNoRows，锁定操作者失败时返回 *AdminProfileLockError。
-func SaveAdminTemplate(ctx context.Context, db *sql.DB, op AdminOperatorRequest, targetID uint64, in AdminTemplateSaveRequest) (uint64, uint32, error) {
-	st, err := beginAdminTemplateTx(ctx, db, op, targetID, in.ExpectedVersion)
-	if st != nil {
-		defer func() { _ = st.tx.Rollback() }()
-	}
-	if err != nil {
-		return 0, 0, err
-	}
-	tx := st.tx
-	spec, err := FirstPackageSpec(&in.Scheme)
-	if err != nil {
-		return 0, 0, &AdminConflictError{}
-	}
-	dispRaw, err := json.Marshal(in.Scheme.Display)
-	if err != nil {
-		return 0, 0, err
-	}
-	if targetID == 0 {
-		res, err := tx.ExecContext(
-			ctx,
-			"INSERT INTO pricing_template (name, remark, spec_json, display_json, version) VALUES (?, ?, ?, ?, ?)",
-			in.Scheme.Name, in.Scheme.Remark, spec, string(dispRaw), st.nextVer,
-		)
+func SaveAdminTemplate(ctx context.Context, sqlDB *sql.DB, op AdminOperatorRequest, targetID uint64, in AdminTemplateSaveRequest) (uint64, uint32, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
 		if err != nil {
 			return 0, 0, err
 		}
-		lastID, err := res.LastInsertId()
+	}
+	type saveReplyEntity struct {
+		id  uint64
+		ver uint32
+	}
+	saved, err := db.TransactionValue(mysql.ReadCommitted(ctx), func(txCtx context.Context) (saveReplyEntity, error) {
+		st, err := beginAdminTemplateTxCtx(txCtx, op, targetID, in.ExpectedVersion)
 		if err != nil {
-			return 0, 0, err
+			return saveReplyEntity{}, err
 		}
-		targetID = uint64(lastID)
-	} else {
-		if _, err := tx.ExecContext(
-			ctx,
-			"UPDATE pricing_template SET name = ?, remark = ?, spec_json = ?, display_json = ?, version = ? WHERE id = ?",
-			in.Scheme.Name, in.Scheme.Remark, spec, string(dispRaw), st.nextVer, targetID,
-		); err != nil {
-			return 0, 0, err
+		spec, err := FirstPackageSpec(&in.Scheme)
+		if err != nil {
+			return saveReplyEntity{}, &AdminConflictError{}
 		}
-	}
-	if err := audit.Append(ctx, tx, st.actor, audit.Change{
-		Module:    "pricing_template",
-		Action:    "charging_scheme.save",
-		TargetID:  targetID,
-		RequestID: op.RequestID,
-		Before:    st.before,
-		After:     in.Scheme,
-	}); err != nil {
+		dispRaw, err := json.Marshal(in.Scheme.Display)
+		if err != nil {
+			return saveReplyEntity{}, err
+		}
+		id := targetID
+		if id == 0 {
+			lastID, err := db.Table("pricing_template").InsertGetID(txCtx, db.Values{
+				"name":         in.Scheme.Name,
+				"remark":       in.Scheme.Remark,
+				"spec_json":    spec,
+				"display_json": string(dispRaw),
+				"version":      st.nextVer,
+			})
+			if err != nil {
+				return saveReplyEntity{}, err
+			}
+			id = uint64(lastID)
+		} else {
+			if _, err := db.Table("pricing_template").WhereEq("id", id).Update(txCtx, db.Values{
+				"name":         in.Scheme.Name,
+				"remark":       in.Scheme.Remark,
+				"spec_json":    spec,
+				"display_json": string(dispRaw),
+				"version":      st.nextVer,
+			}); err != nil {
+				return saveReplyEntity{}, err
+			}
+		}
+		if err := audit.AppendCtx(txCtx, st.actor, audit.Change{
+			Module:    "pricing_template",
+			Action:    "charging_scheme.save",
+			TargetID:  id,
+			RequestID: op.RequestID,
+			Before:    st.before,
+			After:     in.Scheme,
+		}); err != nil {
+			return saveReplyEntity{}, err
+		}
+		return saveReplyEntity{id: id, ver: st.nextVer}, nil
+	})
+	if err != nil {
 		return 0, 0, err
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, 0, err
-	}
-	return targetID, st.nextVer, nil
+	return saved.id, saved.ver, nil
 }
 
 // ChangeAdminTemplateStatus 在单个事务内修改模板状态并写审计；remove 为 true 时置为 disabled 并软删除。
 // 错误语义同 SaveAdminTemplate。
-func ChangeAdminTemplateStatus(ctx context.Context, db *sql.DB, op AdminOperatorRequest, targetID uint64, in AdminTemplateStatusRequest, remove bool) error {
-	st, err := beginAdminTemplateTx(ctx, db, op, targetID, in.ExpectedVersion)
-	if st != nil {
-		defer func() { _ = st.tx.Rollback() }()
+func ChangeAdminTemplateStatus(ctx context.Context, sqlDB *sql.DB, op AdminOperatorRequest, targetID uint64, in AdminTemplateStatusRequest, remove bool) error {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return err
-	}
-	tx := st.tx
-	nextStatus := in.Status
-	if remove {
-		nextStatus = "disabled"
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"UPDATE pricing_template SET status = ?, version = ?, deleted_at = IF(?, UTC_TIMESTAMP(3), deleted_at) WHERE id = ?",
-		nextStatus, st.nextVer, remove, targetID,
-	); err != nil {
-		return err
-	}
-	if err := audit.Append(ctx, tx, st.actor, audit.Change{
-		Module:    "pricing_template",
-		Action:    "charging_scheme.status",
-		TargetID:  targetID,
-		RequestID: op.RequestID,
-		Before:    st.before,
-		After:     in,
-	}); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return db.Transaction(mysql.ReadCommitted(ctx), func(txCtx context.Context) error {
+		st, err := beginAdminTemplateTxCtx(txCtx, op, targetID, in.ExpectedVersion)
+		if err != nil {
+			return err
+		}
+		nextStatus := in.Status
+		values := db.Values{
+			"status":  nextStatus,
+			"version": st.nextVer,
+		}
+		if remove {
+			values["status"] = "disabled"
+			values["deleted_at"] = dbtime.FormatMySQLParam(dbtime.UTCMillis(time.Now()))
+		}
+		if _, err := db.Table("pricing_template").WhereEq("id", targetID).Update(txCtx, values); err != nil {
+			return err
+		}
+		return audit.AppendCtx(txCtx, st.actor, audit.Change{
+			Module:    "pricing_template",
+			Action:    "charging_scheme.status",
+			TargetID:  targetID,
+			RequestID: op.RequestID,
+			Before:    st.before,
+			After:     in,
+		})
+	})
 }
 
-// lockAdminStationTarget 按固定锁序校验发布目标：锁操作者资料 → 非锁定读范围并校验 →
-// `FOR UPDATE` 锁站点 → `FOR SHARE` 锁范围并复核，防止并发授权漂移。返回锁定后的操作者资料。
-func lockAdminStationTarget(ctx context.Context, tx *sql.Tx, op AdminOperatorRequest, stationID uint64, deviceID string) (*identity.AdminProfile, error) {
-	current, err := identity.LockManagementProfile(ctx, tx, op.Profile, op.Perm)
+// lockAdminStationTargetCtx 在 Laravel 事务上下文内按固定锁序校验发布目标：
+// 锁操作者资料 → 非锁定读范围并校验 → `FOR UPDATE` 锁站点 → `FOR SHARE` 锁范围并复核。
+func lockAdminStationTargetCtx(ctx context.Context, op AdminOperatorRequest, stationID uint64, deviceID string) (*identity.AdminProfile, error) {
+	current, err := identity.LockManagementProfileCtx(ctx, op.Profile, op.Perm)
 	if err != nil {
 		return nil, &AdminProfileLockError{Err: err}
 	}
-	dsRead, err := scope.Read(ctx, tx, current.ID)
+	dsRead, err := scope.ReadCtx(ctx, current.ID)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := RequireAdminTarget(ctx, tx, dsRead, stationID, deviceID); err != nil {
+	if _, err := RequireAdminTargetCtx(ctx, dsRead, stationID, deviceID); err != nil {
 		return nil, err
 	}
-	var lockedStation uint64
-	if err := tx.QueryRowContext(ctx, "SELECT id FROM station WHERE id = ? AND deleted_at IS NULL FOR UPDATE", stationID).Scan(&lockedStation); err != nil {
+	if _, err := db.Table("station").
+		WhereEq("id", stationID).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		Value[uint64](ctx, "id"); err != nil {
 		return nil, err
 	}
-	dsLocked, err := scope.Lock(ctx, tx, current.ID)
+	dsLocked, err := scope.LockCtx(ctx, current.ID)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := RequireAdminTarget(ctx, tx, dsLocked, stationID, deviceID); err != nil {
+	if _, err := RequireAdminTargetCtx(ctx, dsLocked, stationID, deviceID); err != nil {
 		return nil, err
 	}
 	return current, nil
@@ -333,200 +391,215 @@ func lockAdminStationTarget(ctx context.Context, tx *sql.Tx, op AdminOperatorReq
 // 写入 pricing_rule、pricing_publication 与审计。调用方须已校验请求格式。
 // 冲突返回 *AdminConflictError，范围越权返回 *AdminForbiddenError，记录缺失返回 sql.ErrNoRows，
 // 快照不可用返回 ErrAdminDataUnavailable，锁定操作者失败返回 *AdminProfileLockError。
-func PublishAdminRule(ctx context.Context, db *sql.DB, op AdminOperatorRequest, in AdminPublicationRequest) (AdminPublicationReply, error) {
-	tx, err := mysql.BeginReadCommitted(ctx, db)
-	if err != nil {
-		return AdminPublicationReply{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	current, err := lockAdminStationTarget(ctx, tx, op, in.StationID, in.DeviceID)
-	if err != nil {
-		return AdminPublicationReply{}, err
-	}
-
-	canonical, err := GoJSON(in)
-	if err != nil {
-		return AdminPublicationReply{}, ErrAdminDataUnavailable
-	}
-	sum := sha256.Sum256([]byte(canonical))
-	hashHex := hex.EncodeToString(sum[:])
-
-	var priorActor, priorRule uint64
-	var priorHash string
-	var priorVer uint32
-	err = tx.QueryRowContext(
-		ctx,
-		"SELECT actor_id, payload_hash, rule_id, version FROM pricing_publication WHERE request_id = ?",
-		in.RequestID,
-	).Scan(&priorActor, &priorHash, &priorRule, &priorVer)
-	if err == nil {
-		if priorActor != current.ID || priorHash != hashHex {
-			return AdminPublicationReply{}, &AdminConflictError{}
-		}
-		if err := tx.Commit(); err != nil {
+func PublishAdminRule(ctx context.Context, sqlDB *sql.DB, op AdminOperatorRequest, in AdminPublicationRequest) (AdminPublicationReply, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
 			return AdminPublicationReply{}, err
 		}
-		return AdminPublicationReply{ID: priorRule, Version: priorVer, Replayed: true}, nil
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return AdminPublicationReply{}, err
-	}
-
-	var scheme Scheme
-	if in.Scheme != nil {
-		scheme = *in.Scheme
-	} else {
-		var tplVer uint32
-		var specRaw string
-		if err := tx.QueryRowContext(
-			ctx,
-			"SELECT version, spec_json FROM pricing_template WHERE id = ? AND status = 'active' AND deleted_at IS NULL FOR SHARE",
-			in.TemplateID,
-		).Scan(&tplVer, &specRaw); err != nil {
+	return db.TransactionValue(mysql.ReadCommitted(ctx), func(txCtx context.Context) (AdminPublicationReply, error) {
+		current, err := lockAdminStationTargetCtx(txCtx, op, in.StationID, in.DeviceID)
+		if err != nil {
 			return AdminPublicationReply{}, err
 		}
-		if tplVer != in.TemplateVersion {
-			return AdminPublicationReply{}, &AdminConflictError{}
-		}
-		var env struct {
-			Scheme *Scheme `json:"scheme"`
-		}
-		if json.Unmarshal([]byte(specRaw), &env) != nil || env.Scheme == nil {
+
+		canonical, err := GoJSON(in)
+		if err != nil {
 			return AdminPublicationReply{}, ErrAdminDataUnavailable
 		}
-		scheme = *env.Scheme
-	}
-	scheme.Normalize()
-	if err := scheme.ValidateInput(); err != nil {
-		return AdminPublicationReply{}, &AdminConflictError{Suffix: ": " + err.Error()}
-	}
-	if err := checkStationRuleAdapters(ctx, tx, in.StationID, in.DeviceID); err != nil {
-		return AdminPublicationReply{}, err
-	}
-	ver, err := LatestRuleVersion(ctx, tx, in.StationID, in.DeviceID)
-	if err != nil {
-		return AdminPublicationReply{}, err
-	}
-	if ver != in.ExpectedVersion {
-		return AdminPublicationReply{}, &AdminConflictError{}
-	}
-	nextVer := ver + 1
-	if nextVer < ver {
-		return AdminPublicationReply{}, &AdminConflictError{}
-	}
-	snapshot, err := FirstPackageSpec(&scheme)
-	if err != nil {
-		return AdminPublicationReply{}, ErrAdminDataUnavailable
-	}
-	if err := disableActivePricingRules(ctx, tx, in.StationID, in.DeviceID); err != nil {
-		return AdminPublicationReply{}, err
-	}
+		sum := sha256.Sum256([]byte(canonical))
+		hashHex := hex.EncodeToString(sum[:])
 
-	res, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO pricing_rule (name, station_id, device_id, template_id, spec_json, channel, version, status)
-		 VALUES (?, ?, NULLIF(?, ''), NULLIF(?, 0), ?, 'default', ?, 'active')`,
-		scheme.Name, in.StationID, in.DeviceID, in.TemplateID, snapshot, nextVer,
-	)
-	if err != nil {
-		return AdminPublicationReply{}, err
-	}
-	ruleID, err := res.LastInsertId()
-	if err != nil {
-		return AdminPublicationReply{}, err
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"INSERT INTO pricing_publication (request_id, actor_id, payload_hash, rule_id, version) VALUES (?, ?, ?, ?, ?)",
-		in.RequestID, current.ID, hashHex, ruleID, nextVer,
-	); err != nil {
-		if mysql.IsUniqueViolation(err) {
+		prior, err := db.Table("pricing_publication").
+			Select("actor_id", "payload_hash", "rule_id", "version").
+			WhereEq("request_id", in.RequestID).
+			First[pricingPublicationEntity](txCtx)
+		if err == nil {
+			if prior.ActorID != current.ID || prior.PayloadHash != hashHex {
+				return AdminPublicationReply{}, &AdminConflictError{}
+			}
+			return AdminPublicationReply{ID: prior.RuleID, Version: prior.Version, Replayed: true}, nil
+		}
+		if !db.IsNotFound(err) {
+			return AdminPublicationReply{}, err
+		}
+
+		var scheme Scheme
+		if in.Scheme != nil {
+			scheme = *in.Scheme
+		} else {
+			tpl, err := db.Table("pricing_template").
+				Select("version", "spec_json").
+				WhereEq("id", in.TemplateID).
+				WhereEq("status", "active").
+				WhereNull("deleted_at").
+				SharedLock().
+				First[pricingTemplateSpecEntity](txCtx)
+			if err != nil {
+				return AdminPublicationReply{}, err
+			}
+			if tpl.Version != in.TemplateVersion {
+				return AdminPublicationReply{}, &AdminConflictError{}
+			}
+			var env struct {
+				Scheme *Scheme `json:"scheme"`
+			}
+			if json.Unmarshal([]byte(tpl.SpecJSON), &env) != nil || env.Scheme == nil {
+				return AdminPublicationReply{}, ErrAdminDataUnavailable
+			}
+			scheme = *env.Scheme
+		}
+		scheme.Normalize()
+		if err := scheme.ValidateInput(); err != nil {
+			return AdminPublicationReply{}, &AdminConflictError{Suffix: ": " + err.Error()}
+		}
+		if err := checkStationRuleAdaptersCtx(txCtx, in.StationID, in.DeviceID); err != nil {
+			return AdminPublicationReply{}, err
+		}
+		ver, err := LatestRuleVersionCtx(txCtx, in.StationID, in.DeviceID)
+		if err != nil {
+			return AdminPublicationReply{}, err
+		}
+		if ver != in.ExpectedVersion {
 			return AdminPublicationReply{}, &AdminConflictError{}
 		}
-		return AdminPublicationReply{}, err
-	}
-	if err := audit.Append(ctx, tx, audit.Actor{
-		ID:       current.ID,
-		Username: current.Username,
-		ClientIP: op.ClientIP,
-	}, audit.Change{
-		Module:    "pricing_rule",
-		Action:    "charging_scheme.apply",
-		TargetID:  uint64(ruleID),
-		RequestID: op.RequestID,
-		Before:    nil,
-		After: map[string]any{
+		nextVer := ver + 1
+		if nextVer < ver {
+			return AdminPublicationReply{}, &AdminConflictError{}
+		}
+		snapshot, err := FirstPackageSpec(&scheme)
+		if err != nil {
+			return AdminPublicationReply{}, ErrAdminDataUnavailable
+		}
+		if err := disableActivePricingRulesCtx(txCtx, in.StationID, in.DeviceID); err != nil {
+			return AdminPublicationReply{}, err
+		}
+
+		var devVal, tplVal any
+		if in.DeviceID != "" {
+			devVal = in.DeviceID
+		}
+		if in.TemplateID != 0 {
+			tplVal = in.TemplateID
+		}
+		ruleID, err := db.Table("pricing_rule").InsertGetID(txCtx, db.Values{
 			"name":        scheme.Name,
 			"station_id":  in.StationID,
-			"device_id":   in.DeviceID,
-			"template_id": in.TemplateID,
+			"device_id":   devVal,
+			"template_id": tplVal,
 			"spec_json":   snapshot,
 			"channel":     "default",
 			"version":     nextVer,
 			"status":      "active",
-		},
-	}); err != nil {
-		return AdminPublicationReply{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return AdminPublicationReply{}, err
-	}
-	return AdminPublicationReply{ID: uint64(ruleID), Version: nextVer, Replayed: false}, nil
+		})
+		if err != nil {
+			return AdminPublicationReply{}, err
+		}
+		if err := db.Table("pricing_publication").Insert(txCtx, db.Values{
+			"request_id":   in.RequestID,
+			"actor_id":     current.ID,
+			"payload_hash": hashHex,
+			"rule_id":      ruleID,
+			"version":      nextVer,
+		}); err != nil {
+			if mysql.IsUniqueViolation(err) {
+				return AdminPublicationReply{}, &AdminConflictError{}
+			}
+			return AdminPublicationReply{}, err
+		}
+		if err := audit.AppendCtx(txCtx, audit.Actor{
+			ID:       current.ID,
+			Username: current.Username,
+			ClientIP: op.ClientIP,
+		}, audit.Change{
+			Module:    "pricing_rule",
+			Action:    "charging_scheme.apply",
+			TargetID:  uint64(ruleID),
+			RequestID: op.RequestID,
+			Before:    nil,
+			After: map[string]any{
+				"name":        scheme.Name,
+				"station_id":  in.StationID,
+				"device_id":   in.DeviceID,
+				"template_id": in.TemplateID,
+				"spec_json":   snapshot,
+				"channel":     "default",
+				"version":     nextVer,
+				"status":      "active",
+			},
+		}); err != nil {
+			return AdminPublicationReply{}, err
+		}
+		return AdminPublicationReply{ID: uint64(ruleID), Version: nextVer, Replayed: false}, nil
+	})
 }
 
 // InheritAdminStationRule 在 READ COMMITTED 事务内停用设备的专属生效规则，使其继承整站默认方案并写审计。
 // 锁序同 PublishAdminRule；整站默认规则缺失或无效时返回 ErrAdminDataUnavailable，其余错误语义同 PublishAdminRule。
-func InheritAdminStationRule(ctx context.Context, db *sql.DB, op AdminOperatorRequest, stationID uint64, in AdminInheritanceRequest) error {
-	tx, err := mysql.BeginReadCommitted(ctx, db)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	current, err := lockAdminStationTarget(ctx, tx, op, stationID, in.DeviceID)
-	if err != nil {
-		return err
-	}
-	if _, err := LoadActiveRule(ctx, tx, stationID, ""); err != nil {
-		if errors.Is(err, ErrActiveRuleMissing) || errors.Is(err, ErrActiveRuleInvalid) {
-			return ErrAdminDataUnavailable
+func InheritAdminStationRule(ctx context.Context, sqlDB *sql.DB, op AdminOperatorRequest, stationID uint64, in AdminInheritanceRequest) error {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return err
 		}
-		return err
 	}
-	if err := checkStationRuleAdapters(ctx, tx, stationID, in.DeviceID); err != nil {
-		return err
-	}
-	ver, err := LatestRuleVersion(ctx, tx, stationID, in.DeviceID)
-	if err != nil {
-		return err
-	}
-	if ver != in.ExpectedVersion {
-		return &AdminConflictError{}
-	}
-	if err := disableActivePricingRules(ctx, tx, stationID, in.DeviceID); err != nil {
-		return err
-	}
-	if err := audit.Append(ctx, tx, audit.Actor{
-		ID:       current.ID,
-		Username: current.Username,
-		ClientIP: op.ClientIP,
-	}, audit.Change{
-		Module:    "station",
-		Action:    "charging_scheme.inherit",
-		TargetID:  stationID,
-		RequestID: op.RequestID,
-		Before:    nil,
-		After:     in,
-	}); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return db.Transaction(mysql.ReadCommitted(ctx), func(txCtx context.Context) error {
+		current, err := lockAdminStationTargetCtx(txCtx, op, stationID, in.DeviceID)
+		if err != nil {
+			return err
+		}
+		if _, err := LoadActiveRuleCtx(txCtx, stationID, ""); err != nil {
+			if errors.Is(err, ErrActiveRuleMissing) || errors.Is(err, ErrActiveRuleInvalid) {
+				return ErrAdminDataUnavailable
+			}
+			return err
+		}
+		if err := checkStationRuleAdaptersCtx(txCtx, stationID, in.DeviceID); err != nil {
+			return err
+		}
+		ver, err := LatestRuleVersionCtx(txCtx, stationID, in.DeviceID)
+		if err != nil {
+			return err
+		}
+		if ver != in.ExpectedVersion {
+			return &AdminConflictError{}
+		}
+		if err := disableActivePricingRulesCtx(txCtx, stationID, in.DeviceID); err != nil {
+			return err
+		}
+		return audit.AppendCtx(txCtx, audit.Actor{
+			ID:       current.ID,
+			Username: current.Username,
+			ClientIP: op.ClientIP,
+		}, audit.Change{
+			Module:    "station",
+			Action:    "charging_scheme.inherit",
+			TargetID:  stationID,
+			RequestID: op.RequestID,
+			Before:    nil,
+			After:     in,
+		})
+	})
 }
 
 // RequireAdminTarget 校验站点/设备是否在管理员数据范围内，返回设备的协议适配器（整站或设备档案缺失时为空串）。
 // 厂商范围受限时不允许整站操作，且设备档案缺失返回 sql.ErrNoRows；越权返回 *AdminForbiddenError。
-func RequireAdminTarget(ctx context.Context, q SQLQueryable, ds scope.DataScope, stationID uint64, deviceID string) (string, error) {
+func RequireAdminTarget(ctx context.Context, sqlDB *sql.DB, ds scope.DataScope, stationID uint64, deviceID string) (string, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return "", err
+		}
+	}
+	return RequireAdminTargetCtx(ctx, ds, stationID, deviceID)
+}
+
+// RequireAdminTargetCtx 在上下文携带的 Laravel DB/事务中校验站点与设备的数据范围归属并返回协议适配器。
+func RequireAdminTargetCtx(ctx context.Context, ds scope.DataScope, stationID uint64, deviceID string) (string, error) {
 	if !ds.AllowsStation(stationID) {
 		return "", &AdminForbiddenError{Message: "该站点不在您的数据范围内"}
 	}
@@ -536,14 +609,16 @@ func RequireAdminTarget(ctx context.Context, q SQLQueryable, ds scope.DataScope,
 		}
 		return "", &AdminForbiddenError{Message: "厂商数据范围受限，不能修改整站默认配置"}
 	}
-	var vendorID sql.NullInt64
-	var adapter string
-	err := q.QueryRowContext(
-		ctx,
-		"SELECT vendor_id, protocol_adapter FROM device_meta WHERE station_id = ? AND live_device_id = ?",
-		stationID, deviceID,
-	).Scan(&vendorID, &adapter)
-	if errors.Is(err, sql.ErrNoRows) {
+	type deviceScopeRowEntity struct {
+		VendorID        *int64 `db:"vendor_id"`
+		ProtocolAdapter string `db:"protocol_adapter"`
+	}
+	row, err := db.Table("device_meta").
+		Select("vendor_id", "protocol_adapter").
+		WhereEq("station_id", stationID).
+		WhereEq("live_device_id", deviceID).
+		First[deviceScopeRowEntity](ctx)
+	if db.IsNotFound(err) {
 		if len(ds.VendorIDs()) > 0 {
 			return "", sql.ErrNoRows
 		}
@@ -553,99 +628,94 @@ func RequireAdminTarget(ctx context.Context, q SQLQueryable, ds scope.DataScope,
 		return "", err
 	}
 	if len(ds.VendorIDs()) > 0 {
-		if !vendorID.Valid || !ds.AllowsVendor(uint64(vendorID.Int64)) {
+		if row.VendorID == nil || !ds.AllowsVendor(uint64(*row.VendorID)) {
 			return "", &AdminForbiddenError{Message: "该设备厂商不在您的数据范围内"}
 		}
 	}
-	return adapter, nil
+	return row.ProtocolAdapter, nil
 }
 
 // LatestRuleVersion 返回站点默认（deviceID 为空）或设备专属规则的最大版本号，含已停用规则；无记录时为 0。
-func LatestRuleVersion(ctx context.Context, q SQLQueryable, stationID uint64, deviceID string) (uint32, error) {
-	var ver uint32
-	err := q.QueryRowContext(
-		ctx,
-		"SELECT version FROM pricing_rule WHERE station_id = ? AND device_id <=> NULLIF(?, '') ORDER BY version DESC, id DESC LIMIT 1",
-		stationID, deviceID,
-	).Scan(&ver)
-	if errors.Is(err, sql.ErrNoRows) {
+func LatestRuleVersion(ctx context.Context, sqlDB *sql.DB, stationID uint64, deviceID string) (uint32, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return 0, err
+		}
+	}
+	return LatestRuleVersionCtx(ctx, stationID, deviceID)
+}
+
+// LatestRuleVersionCtx 在上下文携带的 Laravel DB/事务中返回目标站点或设备的最大规则版本号。
+func LatestRuleVersionCtx(ctx context.Context, stationID uint64, deviceID string) (uint32, error) {
+	q := db.Table("pricing_rule").WhereEq("station_id", stationID)
+	if deviceID == "" {
+		q = q.WhereNull("device_id")
+	} else {
+		q = q.WhereEq("device_id", deviceID)
+	}
+	ver, err := q.OrderByDesc("version").OrderByDesc("id").Value[uint32](ctx, "version")
+	if db.IsNotFound(err) {
 		return 0, nil
 	}
 	return ver, err
 }
 
-// disableActivePricingRules 按 ID 升序逐行停用目标的生效规则，保持稳定锁序。
-func disableActivePricingRules(ctx context.Context, tx *sql.Tx, stationID uint64, deviceID string) error {
-	var ids []uint64
-	if err := func() error {
-		rows, err := tx.QueryContext(
-			ctx,
-			"SELECT id FROM pricing_rule WHERE station_id = ? AND device_id <=> NULLIF(?, '') AND status = 'active' ORDER BY id",
-			stationID, deviceID,
-		)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var id uint64
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			ids = append(ids, id)
-		}
-		return rows.Err()
-	}(); err != nil {
+// disableActivePricingRulesCtx 按 ID 升序逐行停用目标的生效规则，保持稳定锁序。
+func disableActivePricingRulesCtx(ctx context.Context, stationID uint64, deviceID string) error {
+	q := db.Table("pricing_rule").
+		WhereEq("station_id", stationID).
+		WhereEq("status", "active")
+	if deviceID == "" {
+		q = q.WhereNull("device_id")
+	} else {
+		q = q.WhereEq("device_id", deviceID)
+	}
+	ids, err := q.OrderBy("id").Pluck[uint64](ctx, "id")
+	if err != nil {
 		return err
 	}
 	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx, "UPDATE pricing_rule SET status = 'disabled' WHERE id = ? AND status = 'active'", id); err != nil {
+		if _, err := db.Table("pricing_rule").
+			WhereEq("id", id).
+			WhereEq("status", "active").
+			Update(ctx, db.Values{"status": "disabled"}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// checkStationRuleAdapters 以 `FOR SHARE` 锁定受影响设备档案并核对其协议支持资费下发：
+// checkStationRuleAdaptersCtx 以 `FOR SHARE` 锁定受影响设备档案并核对其协议支持资费下发：
 // 整站发布覆盖未被设备专属生效规则覆盖的设备，设备发布只校验该设备（缺失即冲突）。
-func checkStationRuleAdapters(ctx context.Context, tx *sql.Tx, stationID uint64, deviceID string) error {
-	query := "SELECT d.device_id, d.protocol_adapter FROM device_meta d WHERE d.deleted_at IS NULL AND d.station_id = ?"
-	args := []any{stationID}
+func checkStationRuleAdaptersCtx(ctx context.Context, stationID uint64, deviceID string) error {
+	nowParam := dbtime.FormatMySQLParam(dbtime.UTCMillis(time.Now()))
+	q := db.Table("device_meta as d").
+		Select("d.device_id", "d.protocol_adapter").
+		WhereNull("d.deleted_at").
+		WhereEq("d.station_id", stationID)
 	if deviceID == "" {
-		query += " AND d.device_id NOT IN (SELECT device_id FROM pricing_rule WHERE station_id = ? AND device_id IS NOT NULL AND " + activeRuleSQL + ")"
-		args = append(args, stationID)
+		q = q.WhereRaw(
+			`d.device_id NOT IN (SELECT device_id FROM pricing_rule WHERE station_id = ? AND device_id IS NOT NULL
+			 AND status = 'active' AND deleted_at IS NULL
+			 AND (effective_from IS NULL OR effective_from <= ?)
+			 AND (effective_to IS NULL OR effective_to > ?))`,
+			stationID, nowParam, nowParam,
+		)
 	} else {
-		query += " AND d.live_device_id = ?"
-		args = append(args, deviceID)
+		q = q.WhereEq("d.live_device_id", deviceID)
 	}
-	query += " ORDER BY d.id FOR SHARE OF d"
-	rows, err := tx.QueryContext(ctx, query, args...)
+	list, err := q.OrderBy("d.id").SharedLock().Get[devAdapterEntity](ctx)
 	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
-
-	type devAdapterEntity struct {
-		id      string
-		adapter string
-	}
-	var list []devAdapterEntity
-	for rows.Next() {
-		var item devAdapterEntity
-		if err := rows.Scan(&item.id, &item.adapter); err != nil {
-			return err
-		}
-		list = append(list, item)
-	}
-	if err := rows.Err(); err != nil {
 		return err
 	}
 	if deviceID != "" && len(list) == 0 {
 		return &AdminConflictError{Suffix: ": record not found"}
 	}
 	for _, item := range list {
-		if _, err := ProtocolCapabilitiesForAdapter(item.adapter); err != nil {
-			return &AdminConflictError{Suffix: fmt.Sprintf(": 设备%s：%s", item.id, err.Error())}
+		if _, err := ProtocolCapabilitiesForAdapter(item.Adapter); err != nil {
+			return &AdminConflictError{Suffix: fmt.Sprintf(": 设备%s：%s", item.ID, err.Error())}
 		}
 	}
 	return nil

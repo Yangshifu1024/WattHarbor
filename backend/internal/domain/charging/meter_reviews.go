@@ -12,11 +12,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"go.laravel.com/db"
 
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/mysql"
 )
 
 // ErrFirstReviewerInvalid 表示首次提交计量提案的人员或权限已失效，须拒绝重提。
@@ -54,12 +56,12 @@ func (d Decision) Valid() bool {
 
 // ManualAmount 描述人工直定最终结算电费/服务费的请求体。
 type ManualAmount struct {
-	ChargeOrderID uint64 `json:"charge_order_id"`
-	RequestID     string `json:"request_id"`
-	ActorID       uint64 `json:"actor_id"`
-	ElectricCents int64  `json:"electric_cents"`
-	ServiceCents  int64  `json:"service_cents"`
-	Reason        string `json:"reason"`
+	ChargeOrderID uint64 `db:"charge_order_id" json:"charge_order_id"`
+	RequestID     string `db:"request_id" json:"request_id"`
+	ActorID       uint64 `db:"actor_id" json:"actor_id"`
+	ElectricCents int64  `db:"electric_cents" json:"electric_cents"`
+	ServiceCents  int64  `db:"service_cents" json:"service_cents"`
+	Reason        string `db:"reason" json:"reason"`
 }
 
 // Valid 校验人工直定金额的非负上下限、UUID 及依据原因。
@@ -104,128 +106,135 @@ type MeterReviewJob struct {
 	Reviews       []Review        `json:"reviews"`
 }
 
+type manualFeeReviewEntity struct {
+	ChargeOrderID uint64         `db:"charge_order_id"`
+	OrderNo       string         `db:"order_no"`
+	Reason        string         `db:"reason"`
+	Status        string         `db:"status"`
+	SourceJSON    sql.NullString `db:"source_json"`
+	CreatedAt     time.Time      `db:"created_at"`
+}
+
+type reviewRowEntity struct {
+	ID               uint64         `db:"id"`
+	RequestID        string         `db:"request_id"`
+	ChargeOrderID    uint64         `db:"charge_order_id"`
+	OriginalJSON     []byte         `db:"original_json"`
+	CorrectedJSON    []byte         `db:"corrected_json"`
+	Reason           string         `db:"reason"`
+	Status           string         `db:"status"`
+	FirstReviewerID  uint64         `db:"first_reviewer_id"`
+	SecondReviewerID sql.NullInt64  `db:"second_reviewer_id"`
+	RejectReason     sql.NullString `db:"reject_reason"`
+	CreatedAt        time.Time      `db:"created_at"`
+	ReviewedAt       sql.NullTime   `db:"reviewed_at"`
+}
+
+func (row reviewRowEntity) toReview() Review {
+	r := Review{
+		ID:              row.ID,
+		RequestID:       row.RequestID,
+		ChargeOrderID:   row.ChargeOrderID,
+		Original:        json.RawMessage(row.OriginalJSON),
+		Corrected:       json.RawMessage(row.CorrectedJSON),
+		Reason:          row.Reason,
+		Status:          row.Status,
+		FirstReviewerID: row.FirstReviewerID,
+		CreatedAt:       row.CreatedAt.UTC(),
+	}
+	if row.SecondReviewerID.Valid {
+		v := uint64(row.SecondReviewerID.Int64)
+		r.SecondReviewerID = &v
+	}
+	if row.RejectReason.Valid {
+		v := row.RejectReason.String
+		r.RejectReason = &v
+	}
+	if row.ReviewedAt.Valid {
+		t := row.ReviewedAt.Time.UTC()
+		r.ReviewedAt = &t
+	}
+	return r
+}
+
 const selectReviewCols = `SELECT id, request_id, charge_order_id, original_json, corrected_json, reason,
 	CAST(status AS CHAR) AS status, first_reviewer_id, second_reviewer_id, reject_reason, created_at, reviewed_at
 	FROM charge_meter_review`
 
-func scanReview(scanner interface{ Scan(...any) error }) (Review, error) {
-	var r Review
-	var origRaw, corrRaw []byte
-	var sec sql.NullInt64
-	var rej sql.NullString
-	var revAt sql.NullTime
-	if err := scanner.Scan(
-		&r.ID, &r.RequestID, &r.ChargeOrderID, &origRaw, &corrRaw, &r.Reason,
-		&r.Status, &r.FirstReviewerID, &sec, &rej, &r.CreatedAt, &revAt,
-	); err != nil {
-		return Review{}, err
-	}
-	r.Original = json.RawMessage(origRaw)
-	r.Corrected = json.RawMessage(corrRaw)
-	r.CreatedAt = r.CreatedAt.UTC()
-	if sec.Valid {
-		v := uint64(sec.Int64)
-		r.SecondReviewerID = &v
-	}
-	if rej.Valid {
-		v := rej.String
-		r.RejectReason = &v
-	}
-	if revAt.Valid {
-		t := revAt.Time.UTC()
-		r.ReviewedAt = &t
-	}
-	return r, nil
-}
-
 // ListMeterReviews 分页查询人工计量核实任务清单及各自审核历史。
-func ListMeterReviews(ctx context.Context, db *sql.DB, page paging.Page, status, keyword string) ([]MeterReviewJob, int64, error) {
-	where := " WHERE 1=1"
-	var args []any
-	if status != "" {
-		where += " AND status = ?"
-		args = append(args, status)
-	}
-	if keyword != "" {
-		where += " AND order_no LIKE ? ESCAPE '!'"
-		args = append(args, paging.LikePattern(keyword))
-	}
-
-	var total int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM manual_fee_review"+where, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-
-	queryArgs := append(append([]any{}, args...), page.Size, page.Offset())
-	rows, err := db.QueryContext(
-		ctx,
-		`SELECT charge_order_id, order_no, reason, CAST(status AS CHAR) AS status, source_json, created_at
-		 FROM manual_fee_review`+where+` ORDER BY id DESC LIMIT ? OFFSET ?`,
-		queryArgs...,
-	)
+func ListMeterReviews(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, keyword string) ([]MeterReviewJob, int64, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer func() { _ = rows.Close() }()
+	q := db.Table("manual_fee_review")
+	if status != "" {
+		q = q.WhereEq("status", status)
+	}
+	if keyword != "" {
+		q = q.WhereRaw("order_no LIKE ? ESCAPE '!'", paging.LikePattern(keyword))
+	}
 
-	items := make([]MeterReviewJob, 0)
-	orderIDs := make([]uint64, 0)
-	for rows.Next() {
-		var j MeterReviewJob
-		var srcRaw sql.NullString
-		if err := rows.Scan(&j.ChargeOrderID, &j.OrderNo, &j.Reason, &j.Status, &srcRaw, &j.CreatedAt); err != nil {
-			return nil, 0, err
+	total, err := q.Count(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	rows, err := q.
+		Select("charge_order_id", "order_no", "reason").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		Select("source_json", "created_at").
+		OrderByDesc("id").
+		Limit(int(page.Size)).
+		Offset(int(page.Offset())).
+		Get[manualFeeReviewEntity](ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	items := make([]MeterReviewJob, 0, len(rows))
+	orderIDs := make([]uint64, 0, len(rows))
+	for _, r := range rows {
+		j := MeterReviewJob{
+			ChargeOrderID: r.ChargeOrderID,
+			OrderNo:       r.OrderNo,
+			Reason:        r.Reason,
+			Status:        r.Status,
+			CreatedAt:     r.CreatedAt.UTC(),
+			Reviews:       make([]Review, 0),
 		}
-		j.CreatedAt = j.CreatedAt.UTC()
-		j.Reviews = make([]Review, 0)
-		if srcRaw.Valid {
-			j.Source = normalizeSourceUserID([]byte(srcRaw.String))
+		if r.SourceJSON.Valid {
+			j.Source = normalizeSourceUserID([]byte(r.SourceJSON.String))
 		} else {
 			j.Source = json.RawMessage("null")
 		}
 		items = append(items, j)
 		orderIDs = append(orderIDs, j.ChargeOrderID)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
 	if len(orderIDs) == 0 {
-		return items, total, nil
+		return items, int64(total), nil
 	}
 
-	placeholders := strings.Repeat("?,", len(orderIDs))
-	placeholders = placeholders[:len(placeholders)-1]
-	rArgs := make([]any, len(orderIDs))
-	for i, id := range orderIDs {
-		rArgs[i] = id
-	}
-	rRows, err := db.QueryContext(
+	rRows, err := db.Select[reviewRowEntity](
 		ctx,
-		fmt.Sprintf("%s WHERE charge_order_id IN (%s) ORDER BY id DESC", selectReviewCols, placeholders),
-		rArgs...,
+		fmt.Sprintf("%s WHERE charge_order_id IN (?) ORDER BY id DESC", selectReviewCols),
+		db.In(orderIDs),
 	)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer func() { _ = rRows.Close() }()
 
 	byOrder := make(map[uint64][]Review)
-	for rRows.Next() {
-		rv, err := scanReview(rRows)
-		if err != nil {
-			return nil, 0, err
-		}
+	for _, rr := range rRows {
+		rv := rr.toReview()
 		byOrder[rv.ChargeOrderID] = append(byOrder[rv.ChargeOrderID], rv)
-	}
-	if err := rRows.Err(); err != nil {
-		return nil, 0, err
 	}
 	for i := range items {
 		if revs, ok := byOrder[items[i].ChargeOrderID]; ok {
 			items[i].Reviews = revs
 		}
 	}
-	return items, total, nil
+	return items, int64(total), nil
 }
 
 func normalizeSourceUserID(raw []byte) json.RawMessage {
@@ -242,39 +251,63 @@ func normalizeSourceUserID(raw []byte) json.RawMessage {
 	return json.RawMessage(raw)
 }
 
-func lockBillingJobStatus(ctx context.Context, tx *sql.Tx, orderID uint64) (string, error) {
-	var status string
-	err := tx.QueryRowContext(
-		ctx,
-		"SELECT CAST(status AS CHAR) FROM charge_billing_job WHERE charge_order_id = ? FOR UPDATE",
-		orderID,
-	).Scan(&status)
-	return status, err
+func lockBillingJobStatusCtx(ctx context.Context, orderID uint64) (string, error) {
+	return db.Table("charge_billing_job").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("charge_order_id", orderID).
+		LockForUpdate().
+		Value[string](ctx, "status")
 }
 
-// ProposeMeterReview 创建人工计量修正提案；同一 request_id 与输入幂等返回 created=false。
-func ProposeMeterReview(ctx context.Context, tx *sql.Tx, orderID, actorID uint64, input Proposal) (Review, bool, error) {
-	jobStatus, err := lockBillingJobStatus(ctx, tx, orderID)
+func matchExistingProposal(prev Review, orderID, actorID uint64, input Proposal) error {
+	var corr struct {
+		Meter pricing.Meter `json:"meter"`
+	}
+	if json.Unmarshal(prev.Corrected, &corr) != nil {
+		return ErrConflict
+	}
+	inSegRaw, _ := json.Marshal(input.ProposedSegments)
+	prevSegRaw, _ := json.Marshal(corr.Meter.Segments)
+	if prev.ChargeOrderID != orderID || prev.FirstReviewerID != actorID || prev.Reason != input.Reason || !equalJSONValues(inSegRaw, prevSegRaw) {
+		return ErrConflict
+	}
+	return nil
+}
+
+func encodeProposalSources(src *Source, segments []pricing.MeterSegment) (string, string, error) {
+	origRaw, err := json.Marshal(src)
+	if err != nil {
+		return "", "", err
+	}
+	src.Meter.Segments = segments
+	if err := src.ValidateReview(); err != nil {
+		return "", "", err
+	}
+	corrRaw, err := json.Marshal(src)
+	if err != nil {
+		return "", "", err
+	}
+	return string(origRaw), string(corrRaw), nil
+}
+
+// ProposeMeterReviewCtx 在 ctx 事务中创建人工计量修正提案；同一 request_id 与输入幂等返回 created=false。
+func ProposeMeterReviewCtx(ctx context.Context, orderID, actorID uint64, input Proposal) (Review, bool, error) {
+	jobStatus, err := lockBillingJobStatusCtx(ctx, orderID)
 	if err != nil {
 		return Review{}, false, err
 	}
-	var prev Review
-	var prevErr error
-	prev, prevErr = scanReview(tx.QueryRowContext(ctx, selectReviewCols+" WHERE request_id = ? FOR UPDATE", input.RequestID))
-	if prevErr != nil && !errors.Is(prevErr, sql.ErrNoRows) {
+	prevRow, prevErr := db.SelectOne[reviewRowEntity](
+		ctx,
+		selectReviewCols+" WHERE request_id = ? LIMIT 1 FOR UPDATE",
+		input.RequestID,
+	)
+	if prevErr != nil && !db.IsNotFound(prevErr) {
 		return Review{}, false, prevErr
 	}
 	if prevErr == nil {
-		var corr struct {
-			Meter pricing.Meter `json:"meter"`
-		}
-		if json.Unmarshal(prev.Corrected, &corr) != nil {
-			return Review{}, false, ErrConflict
-		}
-		inSegRaw, _ := json.Marshal(input.ProposedSegments)
-		prevSegRaw, _ := json.Marshal(corr.Meter.Segments)
-		if prev.ChargeOrderID != orderID || prev.FirstReviewerID != actorID || prev.Reason != input.Reason || !equalJSONValues(inSegRaw, prevSegRaw) {
-			return Review{}, false, ErrConflict
+		prev := prevRow.toReview()
+		if err := matchExistingProposal(prev, orderID, actorID, input); err != nil {
+			return Review{}, false, err
 		}
 		return prev, false, nil
 	}
@@ -282,69 +315,95 @@ func ProposeMeterReview(ctx context.Context, tx *sql.Tx, orderID, actorID uint64
 		return Review{}, false, ErrConflict
 	}
 
-	var activeID uint64
-	actErr := tx.QueryRowContext(
-		ctx,
-		`SELECT id FROM charge_meter_review WHERE charge_order_id = ?
-		 AND status IN ('awaiting_second', 'approved') LIMIT 1 FOR UPDATE`,
-		orderID,
-	).Scan(&activeID)
-	if actErr != nil && !errors.Is(actErr, sql.ErrNoRows) {
+	_, actErr := db.Table("charge_meter_review").
+		WhereEq("charge_order_id", orderID).
+		WhereIn("status", []string{"awaiting_second", "approved"}).
+		LockForUpdate().
+		Value[uint64](ctx, "id")
+	if actErr != nil && !db.IsNotFound(actErr) {
 		return Review{}, false, actErr
 	}
 	if actErr == nil {
 		return Review{}, false, ErrConflict
 	}
 
-	src, err := ReadOriginalSource(ctx, tx, orderID)
+	src, err := ReadOriginalSourceCtx(ctx, orderID)
 	if err != nil {
 		return Review{}, false, err
 	}
-	origRaw, err := json.Marshal(src)
+	origStr, corrStr, err := encodeProposalSources(src, input.ProposedSegments)
 	if err != nil {
 		return Review{}, false, err
 	}
-	src.Meter.Segments = input.ProposedSegments
-	if err := src.ValidateReview(); err != nil {
-		return Review{}, false, err
-	}
-	corrRaw, err := json.Marshal(src)
+	newID, err := db.Table("charge_meter_review").InsertGetID(ctx, db.Values{
+		"request_id":        input.RequestID,
+		"charge_order_id":   orderID,
+		"original_json":     origStr,
+		"corrected_json":    corrStr,
+		"reason":            input.Reason,
+		"status":            "awaiting_second",
+		"first_reviewer_id": actorID,
+	})
 	if err != nil {
 		return Review{}, false, err
 	}
-	res, err := tx.ExecContext(
+	rvRow, err := db.SelectOne[reviewRowEntity](
 		ctx,
-		`INSERT INTO charge_meter_review (request_id, charge_order_id, original_json, corrected_json, reason, status, first_reviewer_id)
-		 VALUES (?, ?, ?, ?, ?, 'awaiting_second', ?)`,
-		input.RequestID, orderID, string(origRaw), string(corrRaw), input.Reason, actorID,
+		selectReviewCols+" WHERE id = ? AND charge_order_id = ? LIMIT 1 FOR UPDATE",
+		uint64(newID), orderID,
 	)
 	if err != nil {
 		return Review{}, false, err
 	}
-	newID, err := res.LastInsertId()
-	if err != nil {
-		return Review{}, false, err
-	}
-	rv, err := scanReview(tx.QueryRowContext(ctx, selectReviewCols+" WHERE id = ? AND charge_order_id = ? FOR UPDATE", uint64(newID), orderID))
-	return rv, true, err
+	return rvRow.toReview(), true, nil
 }
 
-// DecideMeterReview 完成双人计量核实终审，批准时将计费任务重新入队。
-func DecideMeterReview(ctx context.Context, tx *sql.Tx, orderID, actorID uint64, input Decision) (*Review, error) {
+func verifyApprovedReviewSource(cur *Source, rv Review) error {
+	curOrigRaw, err := json.Marshal(cur)
+	if err != nil {
+		return err
+	}
+	if !equalJSONValues(curOrigRaw, rv.Original) {
+		return ErrConflict
+	}
+	var corr struct {
+		Meter pricing.Meter `json:"meter"`
+	}
+	if json.Unmarshal(rv.Corrected, &corr) != nil {
+		return ErrConflict
+	}
+	cur.Meter.Segments = corr.Meter.Segments
+	curCorrRaw, err := json.Marshal(cur)
+	if err != nil {
+		return err
+	}
+	if !equalJSONValues(curCorrRaw, rv.Corrected) {
+		return ErrConflict
+	}
+	return cur.ValidateReview()
+}
+
+// DecideMeterReviewCtx 在 ctx 事务中完成双人计量核实终审，批准时将计费任务重新入队。
+func DecideMeterReviewCtx(ctx context.Context, orderID, actorID uint64, input Decision) (*Review, error) {
 	if input.Approve == nil {
 		return nil, ErrConflict
 	}
 	approve := *input.Approve
-	jobStatus, err := lockBillingJobStatus(ctx, tx, orderID)
+	jobStatus, err := lockBillingJobStatusCtx(ctx, orderID)
 	if err != nil {
 		return nil, err
 	}
-	rv, err := scanReview(tx.QueryRowContext(ctx, selectReviewCols+" WHERE id = ? AND charge_order_id = ? FOR UPDATE", input.ReviewID, orderID))
+	rvRow, err := db.SelectOne[reviewRowEntity](
+		ctx,
+		selectReviewCols+" WHERE id = ? AND charge_order_id = ? LIMIT 1 FOR UPDATE",
+		input.ReviewID, orderID,
+	)
 	if err != nil {
 		return nil, err
 	}
+	rv := rvRow.toReview()
 	if approve {
-		ok, pErr := identity.HasFinancePermission(ctx, tx, rv.FirstReviewerID, rbac.PermBillingMeterReview)
+		ok, pErr := identity.HasFinancePermissionCtx(ctx, rv.FirstReviewerID, rbac.PermBillingMeterReview)
 		if pErr != nil {
 			return nil, pErr
 		}
@@ -366,32 +425,11 @@ func DecideMeterReview(ctx context.Context, tx *sql.Tx, orderID, actorID uint64,
 		return nil, ErrConflict
 	}
 	if approve {
-		cur, err := ReadOriginalSource(ctx, tx, orderID)
+		cur, err := ReadOriginalSourceCtx(ctx, orderID)
 		if err != nil {
 			return nil, err
 		}
-		curOrigRaw, err := json.Marshal(cur)
-		if err != nil {
-			return nil, err
-		}
-		if !equalJSONValues(curOrigRaw, rv.Original) {
-			return nil, ErrConflict
-		}
-		var corr struct {
-			Meter pricing.Meter `json:"meter"`
-		}
-		if json.Unmarshal(rv.Corrected, &corr) != nil {
-			return nil, ErrConflict
-		}
-		cur.Meter.Segments = corr.Meter.Segments
-		curCorrRaw, err := json.Marshal(cur)
-		if err != nil {
-			return nil, err
-		}
-		if !equalJSONValues(curCorrRaw, rv.Corrected) {
-			return nil, ErrConflict
-		}
-		if err := cur.ValidateReview(); err != nil {
+		if err := verifyApprovedReviewSource(cur, rv); err != nil {
 			return nil, err
 		}
 	}
@@ -400,58 +438,45 @@ func DecideMeterReview(ctx context.Context, tx *sql.Tx, orderID, actorID uint64,
 	if !approve {
 		rejArg = input.Reason
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`UPDATE charge_meter_review SET status = ?, second_reviewer_id = ?, reviewed_at = UTC_TIMESTAMP(3), reject_reason = ?
-		 WHERE id = ?`,
-		target, actorID, rejArg, rv.ID,
-	); err != nil {
+	if _, err := db.Table("charge_meter_review").WhereEq("id", rv.ID).Update(ctx, db.Values{
+		"status":             target,
+		"second_reviewer_id": actorID,
+		"reviewed_at":        db.Raw("UTC_TIMESTAMP(3)"),
+		"reject_reason":      rejArg,
+	}); err != nil {
 		return nil, err
 	}
 	if approve {
-		if _, err := tx.ExecContext(
-			ctx,
-			`UPDATE charge_billing_job SET status = 'pending', generation = generation + 1,
-			 next_attempt_at = UTC_TIMESTAMP(3), last_error = NULL WHERE charge_order_id = ?`,
-			orderID,
-		); err != nil {
+		if _, err := db.Table("charge_billing_job").WhereEq("charge_order_id", orderID).Update(ctx, db.Values{
+			"status":          "pending",
+			"generation":      db.Raw("generation + 1"),
+			"next_attempt_at": db.Raw("UTC_TIMESTAMP(3)"),
+			"last_error":      nil,
+		}); err != nil {
 			return nil, err
 		}
 	}
 	return &rv, nil
 }
 
-// ResolveManualAmount 由财务人工指定最终结算电费/服务费并重新触发计费投递。
-func ResolveManualAmount(ctx context.Context, tx *sql.Tx, input ManualAmount) (bool, error) {
+// ResolveManualAmountCtx 在 ctx 事务中由财务人工指定最终结算电费/服务费并重新触发计费投递。
+func ResolveManualAmountCtx(ctx context.Context, input ManualAmount) (bool, error) {
 	if !input.Valid() {
 		return false, ErrConflict
 	}
 	id := input.ChargeOrderID
-	jobStatus, err := lockBillingJobStatus(ctx, tx, id)
+	jobStatus, err := lockBillingJobStatusCtx(ctx, id)
 	if err != nil {
 		return false, err
 	}
-	var priors []ManualAmount
-	if err := func() error {
-		rows, err := tx.QueryContext(
-			ctx,
-			`SELECT charge_order_id, request_id, actor_id, electric_cents, service_cents, reason
-			 FROM charge_manual_settlement WHERE charge_order_id = ? OR request_id = ? FOR UPDATE`,
-			id, input.RequestID,
-		)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var p ManualAmount
-			if scanErr := rows.Scan(&p.ChargeOrderID, &p.RequestID, &p.ActorID, &p.ElectricCents, &p.ServiceCents, &p.Reason); scanErr != nil {
-				return scanErr
-			}
-			priors = append(priors, p)
-		}
-		return rows.Err()
-	}(); err != nil {
+	priors, err := db.Table("charge_manual_settlement").
+		Select("charge_order_id", "request_id", "actor_id", "electric_cents", "service_cents", "reason").
+		WhereGroup(func(g *db.Query) *db.Query {
+			return g.WhereEq("charge_order_id", id).OrWhere("request_id", "=", input.RequestID)
+		}).
+		LockForUpdate().
+		Get[ManualAmount](ctx)
+	if err != nil {
 		return false, err
 	}
 
@@ -467,7 +492,7 @@ func ResolveManualAmount(ctx context.Context, tx *sql.Tx, input ManualAmount) (b
 	if jobStatus != "manual_review" {
 		return false, ErrConflict
 	}
-	orig, err := ReadOriginalSource(ctx, tx, id)
+	orig, err := ReadOriginalSourceCtx(ctx, id)
 	if err != nil {
 		return false, err
 	}
@@ -478,28 +503,32 @@ func ResolveManualAmount(ctx context.Context, tx *sql.Tx, input ManualAmount) (b
 	if input.ElectricCents+input.ServiceCents > limit {
 		return false, ErrConflict
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO charge_manual_settlement (charge_order_id, request_id, actor_id, electric_cents, service_cents, reason)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		id, input.RequestID, input.ActorID, input.ElectricCents, input.ServiceCents, input.Reason,
-	); err != nil {
+	if err := db.Table("charge_manual_settlement").Insert(ctx, db.Values{
+		"charge_order_id": id,
+		"request_id":      input.RequestID,
+		"actor_id":        input.ActorID,
+		"electric_cents":  input.ElectricCents,
+		"service_cents":   input.ServiceCents,
+		"reason":          input.Reason,
+	}); err != nil {
 		return false, err
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO charge_event_log (charge_order_id, event_id, event, actor, detail, occurred_at)
-		 VALUES (?, ?, 'manual_settlement', 'admin', ?, UTC_TIMESTAMP(3))`,
-		id, input.RequestID, input.Reason,
-	); err != nil {
+	if err := db.Table("charge_event_log").Insert(ctx, db.Values{
+		"charge_order_id": id,
+		"event_id":        input.RequestID,
+		"event":           "manual_settlement",
+		"actor":           "admin",
+		"detail":          input.Reason,
+		"occurred_at":     db.Raw("UTC_TIMESTAMP(3)"),
+	}); err != nil {
 		return false, err
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`UPDATE charge_billing_job SET status = 'pending', generation = generation + 1,
-		 next_attempt_at = UTC_TIMESTAMP(3), last_error = NULL WHERE charge_order_id = ?`,
-		id,
-	); err != nil {
+	if _, err := db.Table("charge_billing_job").WhereEq("charge_order_id", id).Update(ctx, db.Values{
+		"status":          "pending",
+		"generation":      db.Raw("generation + 1"),
+		"next_attempt_at": db.Raw("UTC_TIMESTAMP(3)"),
+		"last_error":      nil,
+	}); err != nil {
 		return false, err
 	}
 	return true, nil

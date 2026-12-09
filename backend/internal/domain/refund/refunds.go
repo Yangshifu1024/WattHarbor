@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/domain/wallet"
 	"wattharbor/internal/integration/paychannel"
 	"wattharbor/internal/kit/dbtime"
@@ -27,7 +29,7 @@ var (
 	ErrUnsettled = errors.New("充电费用尚未结算")
 )
 
-type refundIdentity struct {
+type refundIdentityEntity struct {
 	number  string
 	payment uint64
 	userID  uint64
@@ -38,11 +40,24 @@ type refundIdentity struct {
 
 type refundEntity struct {
 	id       uint64
-	identity refundIdentity
+	identity refundIdentityEntity
 	policy   string
 	status   string
 	ready    bool
 	attempts uint32
+}
+
+type refundRowDBEntity struct {
+	RefundNo        string `db:"refund_no"`
+	PaymentOrderID  uint64 `db:"payment_order_id"`
+	UserID          uint64 `db:"user_id"`
+	BizType         string `db:"biz_type"`
+	BizID           uint64 `db:"biz_id"`
+	RefundCents     int64  `db:"refund_cents"`
+	ExecutionPolicy string `db:"policy"`
+	Status          string `db:"status"`
+	RetryCount      uint32 `db:"retry_count"`
+	Ready           bool   `db:"ready"`
 }
 
 type paymentEntity struct {
@@ -58,7 +73,26 @@ type paymentEntity struct {
 	refunded    int64
 }
 
-type claim struct {
+type paymentRowDBEntity struct {
+	OrderNo     string         `db:"order_no"`
+	UserID      uint64         `db:"user_id"`
+	BizID       uint64         `db:"biz_id"`
+	BizType     string         `db:"biz_type"`
+	PayMethod   string         `db:"pay_method"`
+	Transaction sql.NullString `db:"wechat_transaction_id"`
+	Status      string         `db:"status"`
+	TotalCents  int64          `db:"total_cents"`
+	PaidCents   int64          `db:"paid_cents"`
+	Refunded    int64          `db:"refunded_cents"`
+}
+
+type walletRefundPartEntity struct {
+	WalletAccountID uint64 `db:"wallet_account_id"`
+	AmountCents     int64  `db:"amount_cents"`
+	Settled         bool   `db:"settled"`
+}
+
+type claimEntity struct {
 	refund  refundEntity
 	request paychannel.RefundRequest
 }
@@ -115,8 +149,12 @@ func (w *Worker) Batch(ctx context.Context) (int, error) {
 	}
 	batchCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	batchCtx, err := mysql.EnsureContext(batchCtx, w.db)
+	if err != nil {
+		return 0, fmt.Errorf("读取待执行退款: %w", err)
+	}
 
-	ids, err := dueRefundIDs(batchCtx, w.db)
+	ids, err := dueRefundIDsCtx(batchCtx)
 	if err != nil {
 		return 0, fmt.Errorf("读取待执行退款: %w", err)
 	}
@@ -144,14 +182,14 @@ func (w *Worker) Batch(ctx context.Context) (int, error) {
 }
 
 func (w *Worker) executeOne(ctx context.Context, id uint64) (bool, error) {
-	c, ok, err := claimRefund(ctx, w.db, id, w.provider.Name())
+	c, ok, err := claimRefundCtx(ctx, id, w.provider.Name())
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			_ = markMissingReference(ctx, w.db, id)
+			_ = markMissingReferenceCtx(ctx, id)
 			return false, errors.New("退款依赖的支付单或钱包记录已不存在")
 		}
 		if errors.Is(err, ErrConflict) {
-			_ = deferConflictRefund(ctx, w.db, id)
+			_ = deferConflictRefundCtx(ctx, id)
 		}
 		return false, err
 	}
@@ -164,213 +202,238 @@ func (w *Worker) executeOne(ctx context.Context, id uint64) (bool, error) {
 
 	receipt, err := w.provider.QueryRefund(attemptCtx, c.request)
 	if err != nil {
-		_ = markUnknownOutcome(ctx, w.db, id)
+		_ = markUnknownOutcomeCtx(ctx, id)
 		return false, err
 	}
 	if receipt == nil {
-		if err := requireSettlement(attemptCtx, w.db, c.refund); err != nil {
+		if err := requireSettlementCtx(attemptCtx, c.refund); err != nil {
 			return false, err
 		}
 		created, err := w.provider.CreateRefund(attemptCtx, c.request)
 		if err != nil {
-			_ = markUnknownOutcome(ctx, w.db, id)
+			_ = markUnknownOutcomeCtx(ctx, id)
 			return false, err
 		}
 		receipt = &created
 	}
-	if err := applyReceipt(ctx, w.db, c, *receipt); err != nil {
+	if err := applyReceiptCtx(ctx, c, *receipt); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-func dueRefundIDs(ctx context.Context, db *sql.DB) ([]uint64, error) {
-	rows, err := db.QueryContext(
-		ctx,
-		`SELECT id FROM refund_record WHERE execution_policy = 'automatic' AND biz_type IN ('charge', 'wallet_recharge')
-		 AND status IN ('pending', 'processing') AND next_attempt_at <= UTC_TIMESTAMP(3) AND deleted_at IS NULL
-		 ORDER BY next_attempt_at, id LIMIT 20`,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	var ids []uint64
-	for rows.Next() {
-		var id uint64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+func dueRefundIDsCtx(ctx context.Context) ([]uint64, error) {
+	return db.Table("refund_record").
+		WhereEq("execution_policy", "automatic").
+		WhereIn("biz_type", []string{"charge", "wallet_recharge"}).
+		WhereIn("status", []string{"pending", "processing"}).
+		WhereRaw("next_attempt_at <= UTC_TIMESTAMP(3)").
+		WhereNull("deleted_at").
+		OrderBy("next_attempt_at").
+		OrderBy("id").
+		Limit(20).
+		Pluck[uint64](ctx, "id")
 }
 
-func deferConflictRefund(ctx context.Context, db *sql.DB, id uint64) error {
-	_, err := db.ExecContext(
-		ctx,
-		`UPDATE refund_record SET next_attempt_at = UTC_TIMESTAMP(3) + INTERVAL 1 MINUTE,
-		 failure_reason = '退款领取条件冲突，等待重新核对'
-		 WHERE id = ? AND execution_policy = 'automatic' AND status IN ('pending', 'processing')
-		 AND deleted_at IS NULL AND next_attempt_at <= UTC_TIMESTAMP(3)`,
-		id,
-	)
+func deferConflictRefundCtx(ctx context.Context, id uint64) error {
+	_, err := db.Table("refund_record").
+		WhereEq("id", id).
+		WhereEq("execution_policy", "automatic").
+		WhereIn("status", []string{"pending", "processing"}).
+		WhereNull("deleted_at").
+		WhereRaw("next_attempt_at <= UTC_TIMESTAMP(3)").
+		Update(ctx, db.Values{
+			"next_attempt_at": db.Raw("UTC_TIMESTAMP(3) + INTERVAL 1 MINUTE"),
+			"failure_reason":  "退款领取条件冲突，等待重新核对",
+		})
 	return err
 }
 
-func markMissingReference(ctx context.Context, db *sql.DB, id uint64) error {
-	_, err := db.ExecContext(
-		ctx,
-		"UPDATE refund_record SET status = 'failed', failure_reason = '退款依赖的支付单或钱包记录已不存在' WHERE id = ? AND status IN ('pending', 'processing') AND deleted_at IS NULL",
-		id,
-	)
+func markMissingReferenceCtx(ctx context.Context, id uint64) error {
+	_, err := db.Table("refund_record").
+		WhereEq("id", id).
+		WhereIn("status", []string{"pending", "processing"}).
+		WhereNull("deleted_at").
+		Update(ctx, db.Values{
+			"status":         "failed",
+			"failure_reason": "退款依赖的支付单或钱包记录已不存在",
+		})
 	return err
 }
 
-func markUnknownOutcome(ctx context.Context, db *sql.DB, id uint64) error {
-	_, err := db.ExecContext(
-		ctx,
-		"UPDATE refund_record SET failure_reason = 'provider result unknown; query scheduled' WHERE id = ? AND status = 'processing'",
-		id,
-	)
+func markUnknownOutcomeCtx(ctx context.Context, id uint64) error {
+	_, err := db.Table("refund_record").
+		WhereEq("id", id).
+		WhereEq("status", "processing").
+		Update(ctx, db.Values{
+			"failure_reason": "provider result unknown; query scheduled",
+		})
 	return err
 }
 
-func loadRefundRow(ctx context.Context, tx *sql.Tx, id uint64, lock bool) (refundEntity, error) {
-	q := `SELECT refund_no, payment_order_id, user_id, CAST(biz_type AS CHAR) AS biz_type, biz_id, refund_cents,
-		 CAST(execution_policy AS CHAR) AS policy, CAST(status AS CHAR) AS status, retry_count,
-		 next_attempt_at <= UTC_TIMESTAMP(3) AS ready FROM refund_record WHERE id = ?`
+func loadRefundRowCtx(ctx context.Context, id uint64, lock bool) (refundEntity, error) {
+	q := db.Table("refund_record").
+		Select("refund_no", "payment_order_id", "user_id").
+		SelectRaw("CAST(biz_type AS CHAR) AS biz_type").
+		Select("biz_id", "refund_cents").
+		SelectRaw("CAST(execution_policy AS CHAR) AS policy, CAST(status AS CHAR) AS status").
+		Select("retry_count").
+		SelectRaw("next_attempt_at <= UTC_TIMESTAMP(3) AS ready").
+		WhereEq("id", id)
 	if lock {
-		q += " LIMIT 1 FOR UPDATE"
+		q = q.LockForUpdate()
 	} else {
-		q += " AND deleted_at IS NULL LIMIT 1"
+		q = q.WhereNull("deleted_at")
 	}
-	var r refundEntity
-	r.id = id
-	err := tx.QueryRowContext(ctx, q, id).Scan(
-		&r.identity.number, &r.identity.payment, &r.identity.userID,
-		&r.identity.bizType, &r.identity.bizID, &r.identity.cents,
-		&r.policy, &r.status, &r.attempts, &r.ready,
-	)
-	return r, err
+	row, err := q.First[refundRowDBEntity](ctx)
+	if err != nil {
+		return refundEntity{}, err
+	}
+	return refundEntity{
+		id: id,
+		identity: refundIdentityEntity{
+			number:  row.RefundNo,
+			payment: row.PaymentOrderID,
+			userID:  row.UserID,
+			bizType: row.BizType,
+			bizID:   row.BizID,
+			cents:   row.RefundCents,
+		},
+		policy:   row.ExecutionPolicy,
+		status:   row.Status,
+		ready:    row.Ready,
+		attempts: row.RetryCount,
+	}, nil
 }
 
-func loadPaymentRow(ctx context.Context, tx *sql.Tx, id uint64, includeDeleted bool) (paymentEntity, error) {
-	q := `SELECT order_no, user_id, biz_id, CAST(biz_type AS CHAR) AS biz_type, CAST(pay_method AS CHAR) AS pay_method,
-		 wechat_transaction_id, CAST(status AS CHAR) AS status, total_cents, paid_cents, refunded_cents
-		 FROM payment_order WHERE id = ?`
+func loadPaymentRowCtx(ctx context.Context, id uint64, includeDeleted bool) (paymentEntity, error) {
+	q := db.Table("payment_order").
+		Select("order_no", "user_id", "biz_id").
+		SelectRaw("CAST(biz_type AS CHAR) AS biz_type, CAST(pay_method AS CHAR) AS pay_method").
+		Select("wechat_transaction_id").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		Select("total_cents", "paid_cents", "refunded_cents").
+		WhereEq("id", id)
 	if !includeDeleted {
-		q += " AND deleted_at IS NULL"
+		q = q.WhereNull("deleted_at")
 	}
-	q += " LIMIT 1 FOR UPDATE"
-	var p paymentEntity
-	err := tx.QueryRowContext(ctx, q, id).Scan(
-		&p.number, &p.userID, &p.bizID, &p.kind, &p.method,
-		&p.transaction, &p.status, &p.total, &p.paid, &p.refunded,
-	)
-	return p, err
+	row, err := q.LockForUpdate().First[paymentRowDBEntity](ctx)
+	if err != nil {
+		return paymentEntity{}, err
+	}
+	return paymentEntity{
+		number:      row.OrderNo,
+		userID:      row.UserID,
+		bizID:       row.BizID,
+		kind:        row.BizType,
+		method:      row.PayMethod,
+		transaction: row.Transaction,
+		status:      row.Status,
+		total:       row.TotalCents,
+		paid:        row.PaidCents,
+		refunded:    row.Refunded,
+	}, nil
 }
 
-func lockRefundWallet(ctx context.Context, tx *sql.Tx, ref refundEntity) (*wallet.LockedWallet, error) {
+func lockRefundWalletCtx(ctx context.Context, ref refundEntity) (*wallet.LockedWallet, error) {
 	if ref.identity.bizType != "wallet_recharge" {
 		return nil, nil
 	}
-	var wID uint64
-	var cents int64
-	if err := tx.QueryRowContext(ctx, "SELECT wallet_account_id, amount_cents FROM wallet_refund_part WHERE refund_record_id = ?", ref.id).Scan(&wID, &cents); err != nil {
-		return nil, err
-	}
-	w, err := wallet.Lock(ctx, tx, ref.identity.userID)
+	part, err := db.Table("wallet_refund_part").
+		Select("wallet_account_id", "amount_cents").
+		WhereEq("refund_record_id", ref.id).
+		First[walletRefundPartEntity](ctx)
 	if err != nil {
 		return nil, err
 	}
-	if cents != ref.identity.cents || wID != w.ID {
+	w, err := wallet.LockCtx(ctx, ref.identity.userID)
+	if err != nil {
+		return nil, err
+	}
+	if part.AmountCents != ref.identity.cents || part.WalletAccountID != w.ID {
 		return nil, ErrConflict
 	}
 	return w, nil
 }
 
-func claimRefund(ctx context.Context, db *sql.DB, id uint64, providerName string) (claim, bool, error) {
-	tx, err := mysql.BeginReadCommitted(ctx, db)
-	if err != nil {
-		return claim{}, false, err
+func claimRefundCtx(ctx context.Context, id uint64, providerName string) (claimEntity, bool, error) {
+	type claimResEntity struct {
+		c  claimEntity
+		ok bool
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	initial, err := loadRefundRow(ctx, tx, id, false)
-	if err != nil {
-		return claim{}, false, err
-	}
-	if _, err := lockRefundWallet(ctx, tx, initial); err != nil {
-		return claim{}, false, err
-	}
-	pay, err := loadPaymentRow(ctx, tx, initial.identity.payment, false)
-	if err != nil {
-		return claim{}, false, err
-	}
-	ref, err := loadRefundRow(ctx, tx, id, true)
-	if err != nil {
-		return claim{}, false, err
-	}
-	if ref.status == "success" || !ref.ready {
-		return claim{}, false, nil
-	}
-	if initial.identity != ref.identity ||
-		ref.policy != "automatic" ||
-		(ref.status != "pending" && ref.status != "processing") ||
-		(ref.identity.bizType != "charge" && ref.identity.bizType != "wallet_recharge") ||
-		(pay.status != "paid" && pay.status != "partial_refunded") ||
-		!validPaymentForRefund(pay, ref.identity) {
-		return claim{}, false, ErrConflict
-	}
-	if !pay.transaction.Valid || pay.transaction.String == "" ||
-		strings.HasPrefix(pay.transaction.String, "SIM") != (providerName == "simulation") {
-		return claim{}, false, ErrConflict
-	}
-	if ref.identity.bizType == "charge" {
-		var savedProvider sql.NullString
-		if err := tx.QueryRowContext(
-			ctx,
-			"SELECT JSON_UNQUOTE(JSON_EXTRACT(params_json, '$.provider')) FROM charge_prepay WHERE payment_order_id = ?",
-			ref.identity.payment,
-		).Scan(&savedProvider); err != nil {
-			return claim{}, false, err
+	res, err := db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (claimResEntity, error) {
+		initial, err := loadRefundRowCtx(ctx, id, false)
+		if err != nil {
+			return claimResEntity{}, err
 		}
-		if !savedProvider.Valid || savedProvider.String != providerName {
-			return claim{}, false, ErrConflict
+		if _, err := lockRefundWalletCtx(ctx, initial); err != nil {
+			return claimResEntity{}, err
 		}
-	}
-	reserved, err := sumReservedRefunds(ctx, tx, ref.identity.payment, &id)
-	if err != nil {
-		return claim{}, false, err
-	}
-	if reserved > pay.paid-pay.refunded-ref.identity.cents {
-		return claim{}, false, ErrConflict
-	}
-	req := paychannel.RefundRequest{
-		RefundNo:        ref.identity.number,
-		MerchantOrderNo: pay.number,
-		TransactionID:   pay.transaction.String,
-		TotalCents:      pay.total,
-		RefundCents:     ref.identity.cents,
-	}
-	shift := min(ref.attempts, 7)
-	backoff := uint32(30) << shift
-	if _, err := tx.ExecContext(
-		ctx,
-		"UPDATE refund_record SET status = 'processing', retry_count = retry_count + 1, next_attempt_at = UTC_TIMESTAMP(3) + INTERVAL ? SECOND WHERE id = ?",
-		backoff, id,
-	); err != nil {
-		return claim{}, false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return claim{}, false, err
-	}
-	return claim{refund: ref, request: req}, true, nil
+		pay, err := loadPaymentRowCtx(ctx, initial.identity.payment, false)
+		if err != nil {
+			return claimResEntity{}, err
+		}
+		ref, err := loadRefundRowCtx(ctx, id, true)
+		if err != nil {
+			return claimResEntity{}, err
+		}
+		if ref.status == "success" || !ref.ready {
+			return claimResEntity{}, nil
+		}
+		if initial.identity != ref.identity ||
+			ref.policy != "automatic" ||
+			(ref.status != "pending" && ref.status != "processing") ||
+			(ref.identity.bizType != "charge" && ref.identity.bizType != "wallet_recharge") ||
+			(pay.status != "paid" && pay.status != "partial_refunded") ||
+			!validPaymentForRefund(pay, ref.identity) {
+			return claimResEntity{}, ErrConflict
+		}
+		if !pay.transaction.Valid || pay.transaction.String == "" ||
+			strings.HasPrefix(pay.transaction.String, "SIM") != (providerName == "simulation") {
+			return claimResEntity{}, ErrConflict
+		}
+		if ref.identity.bizType == "charge" {
+			savedProvider, err := db.SelectOne[sql.NullString](
+				ctx,
+				"SELECT JSON_UNQUOTE(JSON_EXTRACT(params_json, '$.provider')) FROM charge_prepay WHERE payment_order_id = ? LIMIT 1",
+				ref.identity.payment,
+			)
+			if err != nil {
+				return claimResEntity{}, err
+			}
+			if !savedProvider.Valid || savedProvider.String != providerName {
+				return claimResEntity{}, ErrConflict
+			}
+		}
+		reserved, err := sumReservedRefundsCtx(ctx, ref.identity.payment, &id)
+		if err != nil {
+			return claimResEntity{}, err
+		}
+		if reserved > pay.paid-pay.refunded-ref.identity.cents {
+			return claimResEntity{}, ErrConflict
+		}
+		req := paychannel.RefundRequest{
+			RefundNo:        ref.identity.number,
+			MerchantOrderNo: pay.number,
+			TransactionID:   pay.transaction.String,
+			TotalCents:      pay.total,
+			RefundCents:     ref.identity.cents,
+		}
+		shift := min(ref.attempts, 7)
+		backoff := uint32(30) << shift
+		if _, err := db.Table("refund_record").WhereEq("id", id).Update(ctx, db.Values{
+			"status":          "processing",
+			"retry_count":     db.Raw("retry_count + 1"),
+			"next_attempt_at": db.Raw("UTC_TIMESTAMP(3) + INTERVAL ? SECOND", backoff),
+		}); err != nil {
+			return claimResEntity{}, err
+		}
+		return claimResEntity{c: claimEntity{refund: ref, request: req}, ok: true}, nil
+	})
+	return res.c, res.ok, err
 }
 
-func validPaymentForRefund(pay paymentEntity, ref refundIdentity) bool {
+func validPaymentForRefund(pay paymentEntity, ref refundIdentityEntity) bool {
 	return pay.userID == ref.userID &&
 		pay.bizID == ref.bizID &&
 		pay.kind == ref.bizType &&
@@ -383,26 +446,9 @@ func validPaymentForRefund(pay paymentEntity, ref refundIdentity) bool {
 		ref.cents <= pay.paid-pay.refunded
 }
 
-func sumReservedRefunds(ctx context.Context, tx *sql.Tx, paymentID uint64, excluding *uint64) (int64, error) {
-	q := "SELECT refund_cents FROM refund_record WHERE status IN ('pending', 'processing') AND deleted_at IS NULL AND payment_order_id = ?"
-	args := []any{paymentID}
-	if excluding != nil {
-		q += " AND id <> ?"
-		args = append(args, *excluding)
-	}
-	q += " FOR UPDATE"
-	rows, err := tx.QueryContext(ctx, q, args...)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = rows.Close() }()
-
+func sumAmountsChecked(amounts []int64) (int64, error) {
 	var sum int64
-	for rows.Next() {
-		var c int64
-		if err := rows.Scan(&c); err != nil {
-			return 0, err
-		}
+	for _, c := range amounts {
 		if c <= 0 {
 			return 0, ErrConflict
 		}
@@ -412,14 +458,31 @@ func sumReservedRefunds(ctx context.Context, tx *sql.Tx, paymentID uint64, exclu
 		}
 		sum = next
 	}
-	return sum, rows.Err()
+	return sum, nil
 }
 
-func lockedOrderSettlement(ctx context.Context, tx *sql.Tx, orderID uint64, bizStatus string, started bool) error {
+func sumReservedRefundsCtx(ctx context.Context, paymentID uint64, excluding *uint64) (int64, error) {
+	q := db.Table("refund_record").
+		WhereIn("status", []string{"pending", "processing"}).
+		WhereNull("deleted_at").
+		WhereEq("payment_order_id", paymentID)
+	if excluding != nil {
+		q = q.WhereNe("id", *excluding)
+	}
+	amounts, err := q.LockForUpdate().Pluck[int64](ctx, "refund_cents")
+	if err != nil {
+		return 0, err
+	}
+	return sumAmountsChecked(amounts)
+}
+
+func lockedOrderSettlementCtx(ctx context.Context, orderID uint64, bizStatus string, started bool) error {
 	if started && bizStatus == "completed" {
-		var hit uint64
-		err := tx.QueryRowContext(ctx, "SELECT charge_order_id FROM charge_fee_receipt WHERE charge_order_id = ? FOR SHARE", orderID).Scan(&hit)
-		if errors.Is(err, sql.ErrNoRows) {
+		_, err := db.Table("charge_fee_receipt").
+			WhereEq("charge_order_id", orderID).
+			SharedLock().
+			Value[uint64](ctx, "charge_order_id")
+		if db.IsNotFound(err) {
 			return ErrUnsettled
 		}
 		return err
@@ -427,43 +490,41 @@ func lockedOrderSettlement(ctx context.Context, tx *sql.Tx, orderID uint64, bizS
 	return nil
 }
 
-func requireSettlement(ctx context.Context, db *sql.DB, ref refundEntity) error {
+func requireSettlementCtx(ctx context.Context, ref refundEntity) error {
 	if ref.identity.bizType != "charge" || ref.identity.bizID == 0 {
 		return nil
 	}
-	tx, err := mysql.BeginReadCommitted(ctx, db)
+	settledErr, err := db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (error, error) {
+		if _, err := loadPaymentRowCtx(ctx, ref.identity.payment, false); err != nil {
+			return nil, err
+		}
+		ord, err := db.Table("charge_order").
+			SelectRaw("CAST(business_status AS CHAR) AS business_status").
+			Select("started_at").
+			WhereEq("id", ref.identity.bizID).
+			WhereNull("deleted_at").
+			SharedLock().
+			First[chargeSettlementRowEntity](ctx)
+		if err != nil {
+			return nil, err
+		}
+		return lockedOrderSettlementCtx(ctx, ref.identity.bizID, ord.BusinessStatus, ord.StartedAt.Valid), nil
+	})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := loadPaymentRow(ctx, tx, ref.identity.payment, false); err != nil {
-		return err
-	}
-	var bizStatus string
-	var startedAt sql.NullTime
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT CAST(business_status AS CHAR), started_at FROM charge_order WHERE id = ? AND deleted_at IS NULL LIMIT 1 FOR SHARE",
-		ref.identity.bizID,
-	).Scan(&bizStatus, &startedAt); err != nil {
-		return err
-	}
-	settledErr := lockedOrderSettlement(ctx, tx, ref.identity.bizID, bizStatus, startedAt.Valid)
-	if err := tx.Commit(); err != nil {
-		return err
-	}
 	if errors.Is(settledErr, ErrUnsettled) {
-		_, _ = db.ExecContext(
-			ctx,
-			"UPDATE refund_record SET failure_reason = '充电费用尚未结算，保留原退款号等待费用回执' WHERE id = ? AND status = 'processing'",
-			ref.id,
-		)
+		_, _ = db.Table("refund_record").
+			WhereEq("id", ref.id).
+			WhereEq("status", "processing").
+			Update(ctx, db.Values{
+				"failure_reason": "充电费用尚未结算，保留原退款号等待费用回执",
+			})
 	}
 	return settledErr
 }
 
-func applyReceipt(ctx context.Context, db *sql.DB, c claim, receipt paychannel.RefundReceipt) error {
+func applyReceiptCtx(ctx context.Context, c claimEntity, receipt paychannel.RefundReceipt) error {
 	if receipt.Original != c.request || receipt.RefundID == "" || len(receipt.RefundID) > 64 {
 		return ErrConflict
 	}
@@ -471,176 +532,173 @@ func applyReceipt(ctx context.Context, db *sql.DB, c claim, receipt paychannel.R
 	case "PROCESSING":
 		return nil
 	case "ABNORMAL":
-		_, err := db.ExecContext(
-			ctx,
-			"UPDATE refund_record SET wechat_refund_id = ?, failure_reason = '渠道退款异常，需在商户平台核实；资金保持预占' WHERE id = ? AND status = 'processing'",
-			receipt.RefundID, c.refund.id,
-		)
+		_, err := db.Table("refund_record").
+			WhereEq("id", c.refund.id).
+			WhereEq("status", "processing").
+			Update(ctx, db.Values{
+				"wechat_refund_id": receipt.RefundID,
+				"failure_reason":   "渠道退款异常，需在商户平台核实；资金保持预占",
+			})
 		return err
 	case "CLOSED":
-		return closeChannelRefund(ctx, db, c.refund, receipt.RefundID)
+		return closeChannelRefundCtx(ctx, c.refund, receipt.RefundID)
 	case "SUCCESS":
 		if receipt.SuccessAt == nil {
 			return ErrConflict
 		}
-		return confirmChannelRefund(ctx, db, c, receipt.RefundID, *receipt.SuccessAt)
+		return confirmChannelRefundCtx(ctx, c, receipt.RefundID, *receipt.SuccessAt)
 	default:
 		return ErrConflict
 	}
 }
 
-func closeChannelRefund(ctx context.Context, db *sql.DB, original refundEntity, providerRefundID string) error {
-	tx, err := mysql.BeginReadCommitted(ctx, db)
-	if err != nil {
+func closeChannelRefundCtx(ctx context.Context, original refundEntity, providerRefundID string) error {
+	return db.Transaction(mysql.ReadCommitted(ctx), func(ctx context.Context) error {
+		w, err := lockRefundWalletCtx(ctx, original)
+		if err != nil {
+			return err
+		}
+		ref, err := loadRefundRowCtx(ctx, original.id, true)
+		if err != nil {
+			return err
+		}
+		if ref.identity != original.identity {
+			return ErrConflict
+		}
+		if ref.status == "failed" {
+			return nil
+		}
+		if ref.status != "processing" {
+			return ErrConflict
+		}
+		if err := finishRefundWalletCtx(ctx, ref, w, false); err != nil {
+			return err
+		}
+		_, err = db.Table("refund_record").WhereEq("id", ref.id).Update(ctx, db.Values{
+			"status":           "failed",
+			"wechat_refund_id": providerRefundID,
+			"failure_reason":   "provider refund CLOSED",
+		})
 		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	w, err := lockRefundWallet(ctx, tx, original)
-	if err != nil {
-		return err
-	}
-	ref, err := loadRefundRow(ctx, tx, original.id, true)
-	if err != nil {
-		return err
-	}
-	if ref.identity != original.identity {
-		return ErrConflict
-	}
-	if ref.status == "failed" {
-		return nil
-	}
-	if ref.status != "processing" {
-		return ErrConflict
-	}
-	if err := finishRefundWallet(ctx, tx, ref, w, false); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"UPDATE refund_record SET status = 'failed', wechat_refund_id = ?, failure_reason = 'provider refund CLOSED' WHERE id = ?",
-		providerRefundID, ref.id,
-	); err != nil {
-		return err
-	}
-	return tx.Commit()
+	})
 }
 
-func finishRefundWallet(ctx context.Context, tx *sql.Tx, ref refundEntity, w *wallet.LockedWallet, succeeded bool) error {
+func finishRefundWalletCtx(ctx context.Context, ref refundEntity, w *wallet.LockedWallet, succeeded bool) error {
 	if w == nil {
 		return nil
 	}
-	var wid uint64
-	var cents int64
-	var settled bool
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT wallet_account_id, amount_cents, settled FROM wallet_refund_part WHERE refund_record_id = ? FOR UPDATE",
-		ref.id,
-	).Scan(&wid, &cents, &settled); err != nil {
+	part, err := db.Table("wallet_refund_part").
+		Select("wallet_account_id", "amount_cents", "settled").
+		WhereEq("refund_record_id", ref.id).
+		LockForUpdate().
+		First[walletRefundPartEntity](ctx)
+	if err != nil {
 		return err
 	}
-	if settled || wid != w.ID || cents != ref.identity.cents {
+	if part.Settled || part.WalletAccountID != w.ID || part.AmountCents != ref.identity.cents {
 		return ErrConflict
 	}
 	sucNo := ""
 	if succeeded {
 		sucNo = ref.identity.number
 	}
-	if err := w.FinishChannelRefund(ctx, tx, cents, sucNo); err != nil {
+	if err := w.FinishChannelRefundCtx(ctx, part.AmountCents, sucNo); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, "UPDATE wallet_refund_part SET settled = TRUE WHERE refund_record_id = ?", ref.id)
+	_, err = db.Table("wallet_refund_part").WhereEq("refund_record_id", ref.id).Update(ctx, db.Values{
+		"settled": true,
+	})
 	return err
 }
 
-func confirmChannelRefund(ctx context.Context, db *sql.DB, c claim, providerRefundID string, at time.Time) error {
-	tx, err := mysql.BeginReadCommitted(ctx, db)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	w, err := lockRefundWallet(ctx, tx, c.refund)
-	if err != nil {
-		return err
-	}
-	pay, err := loadPaymentRow(ctx, tx, c.refund.identity.payment, true)
-	if err != nil {
-		return err
-	}
-	ref, err := loadRefundRow(ctx, tx, c.refund.id, true)
-	if err != nil {
-		return err
-	}
-	if ref.identity != c.refund.identity {
-		return ErrConflict
-	}
-
-	var savedRefundID string
-	err = tx.QueryRowContext(ctx, "SELECT wechat_refund_id FROM refund_success_receipt WHERE refund_record_id = ? FOR UPDATE", ref.id).Scan(&savedRefundID)
-	if err == nil {
-		if ref.status == "success" && savedRefundID == providerRefundID {
-			return nil
-		}
-		return ErrConflict
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-
-	if ref.status != "processing" ||
-		!validPaymentForRefund(pay, ref.identity) ||
-		pay.total != c.request.TotalCents ||
-		pay.number != c.request.MerchantOrderNo ||
-		!pay.transaction.Valid || pay.transaction.String != c.request.TransactionID {
-		return ErrConflict
-	}
-
-	if _, err := tx.ExecContext(ctx, "INSERT INTO refund_success_receipt (refund_record_id, wechat_refund_id) VALUES (?, ?)", ref.id, providerRefundID); err != nil {
-		return err
-	}
-	refunded := pay.refunded + ref.identity.cents
-	status := "partial_refunded"
-	if refunded == pay.paid {
-		status = "refunded"
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE payment_order SET refunded_cents = ?, status = ? WHERE id = ?", refunded, status, ref.identity.payment); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"UPDATE refund_record SET status = 'success', wechat_refund_id = ?, completed_at = ?, failure_reason = NULL WHERE id = ?",
-		providerRefundID, dbtime.FormatMySQLParam(at.UTC()), ref.id,
-	); err != nil {
-		return err
-	}
-	if err := finishRefundWallet(ctx, tx, ref, w, true); err != nil {
-		return err
-	}
-	// 订单业务履约状态（business_status）与支付资金状态（payment_status）严格正交：
-	// 任何自动或人工退款仅同步 payment_status，绝不改写 business_status；
-	// payment_status 不设 refunding 枚举，在途退款进度由查询层根据 refund_record 实时派生。
-	if ref.identity.bizType == "charge" {
-		if _, err := tx.ExecContext(
-			ctx,
-			"UPDATE charge_order SET payment_status = ? WHERE payment_order_id = ? AND user_id = ?",
-			status, ref.identity.payment, ref.identity.userID,
-		); err != nil {
+func confirmChannelRefundCtx(ctx context.Context, c claimEntity, providerRefundID string, at time.Time) error {
+	return db.Transaction(mysql.ReadCommitted(ctx), func(ctx context.Context) error {
+		w, err := lockRefundWalletCtx(ctx, c.refund)
+		if err != nil {
 			return err
 		}
-	}
-	sum := sha256.Sum256([]byte("refund-success:" + ref.identity.number))
-	evID := "RS" + hex.EncodeToString(sum[:16])
-	if err := outbox.Enqueue(ctx, tx, evID, "refund_succeeded_stream", map[string]any{
-		"event_id":           evID,
-		"refund_no":          ref.identity.number,
-		"payment_order_id":   ref.identity.payment,
-		"charge_order_id":    ref.identity.bizID,
-		"user_id":            ref.identity.userID,
-		"refund_cents":       ref.identity.cents,
-		"provider_refund_id": providerRefundID,
-	}); err != nil {
-		return err
-	}
-	return tx.Commit()
+		pay, err := loadPaymentRowCtx(ctx, c.refund.identity.payment, true)
+		if err != nil {
+			return err
+		}
+		ref, err := loadRefundRowCtx(ctx, c.refund.id, true)
+		if err != nil {
+			return err
+		}
+		if ref.identity != c.refund.identity {
+			return ErrConflict
+		}
+
+		savedRefundID, err := db.Table("refund_success_receipt").
+			WhereEq("refund_record_id", ref.id).
+			LockForUpdate().
+			Value[string](ctx, "wechat_refund_id")
+		if err == nil {
+			if ref.status == "success" && savedRefundID == providerRefundID {
+				return nil
+			}
+			return ErrConflict
+		} else if !db.IsNotFound(err) {
+			return err
+		}
+
+		if ref.status != "processing" ||
+			!validPaymentForRefund(pay, ref.identity) ||
+			pay.total != c.request.TotalCents ||
+			pay.number != c.request.MerchantOrderNo ||
+			!pay.transaction.Valid || pay.transaction.String != c.request.TransactionID {
+			return ErrConflict
+		}
+
+		if err := db.Table("refund_success_receipt").Insert(ctx, db.Values{
+			"refund_record_id": ref.id,
+			"wechat_refund_id": providerRefundID,
+		}); err != nil {
+			return err
+		}
+		refunded := pay.refunded + ref.identity.cents
+		status := "partial_refunded"
+		if refunded == pay.paid {
+			status = "refunded"
+		}
+		if _, err := db.Table("payment_order").WhereEq("id", ref.identity.payment).Update(ctx, db.Values{
+			"refunded_cents": refunded,
+			"status":         status,
+		}); err != nil {
+			return err
+		}
+		if _, err := db.Table("refund_record").WhereEq("id", ref.id).Update(ctx, db.Values{
+			"status":           "success",
+			"wechat_refund_id": providerRefundID,
+			"completed_at":     dbtime.FormatMySQLParam(at.UTC()),
+			"failure_reason":   nil,
+		}); err != nil {
+			return err
+		}
+		if err := finishRefundWalletCtx(ctx, ref, w, true); err != nil {
+			return err
+		}
+		// 订单业务履约状态（business_status）与支付资金状态（payment_status）严格正交：
+		// 任何自动或人工退款仅同步 payment_status，绝不改写 business_status；
+		// payment_status 不设 refunding 枚举，在途退款进度由查询层根据 refund_record 实时派生。
+		if ref.identity.bizType == "charge" {
+			if _, err := db.Table("charge_order").
+				WhereEq("payment_order_id", ref.identity.payment).
+				WhereEq("user_id", ref.identity.userID).
+				Update(ctx, db.Values{"payment_status": status}); err != nil {
+				return err
+			}
+		}
+		sum := sha256.Sum256([]byte("refund-success:" + ref.identity.number))
+		evID := "RS" + hex.EncodeToString(sum[:16])
+		return outbox.EnqueueCtx(ctx, evID, "refund_succeeded_stream", map[string]any{
+			"event_id":           evID,
+			"refund_no":          ref.identity.number,
+			"payment_order_id":   ref.identity.payment,
+			"charge_order_id":    ref.identity.bizID,
+			"user_id":            ref.identity.userID,
+			"refund_cents":       ref.identity.cents,
+			"provider_refund_id": providerRefundID,
+		})
+	})
 }

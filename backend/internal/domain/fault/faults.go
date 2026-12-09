@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/domain/identity/scope"
@@ -101,247 +103,272 @@ func (s Submission) Validate() error {
 }
 
 // SaveUserReport 在同一事务中持久化报修记录及首条用户可见事件（允许尚未纳管设备）。
-func SaveUserReport(ctx context.Context, db *sql.DB, userID uint64, sub Submission) (uint64, error) {
-	tx, err := mysql.BeginReadCommitted(ctx, db)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var imgJSON any
-	if sub.Images != nil {
-		b, err := json.Marshal(sub.Images)
+func SaveUserReport(ctx context.Context, sqlDB *sql.DB, userID uint64, sub Submission) (uint64, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
 		if err != nil {
 			return 0, err
 		}
-		imgJSON = string(b)
 	}
-	res, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO device_fault_report (device_id, user_id, report_source, fault_type, description, images_json, status)
-		 VALUES (?, ?, 'user', ?, ?, ?, 'open')`,
-		sub.DeviceID, userID, sub.FaultType, sub.Description, imgJSON,
-	)
-	if err != nil {
-		return 0, err
-	}
-	reportID, err := res.LastInsertId()
-	if err != nil {
-		return 0, err
-	}
-	note := "用户提交报修"
-	if err := insertEvent(ctx, tx, uint64(reportID), userID, "reported", "", "open", &userID, &note, true); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return uint64(reportID), nil
+	return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (uint64, error) {
+		var imgJSON any
+		if sub.Images != nil {
+			b, err := json.Marshal(sub.Images)
+			if err != nil {
+				return 0, err
+			}
+			imgJSON = string(b)
+		}
+		reportID, err := db.Table("device_fault_report").InsertGetID(ctx, db.Values{
+			"device_id":     sub.DeviceID,
+			"user_id":       userID,
+			"report_source": "user",
+			"fault_type":    sub.FaultType,
+			"description":   sub.Description,
+			"images_json":   imgJSON,
+			"status":        "open",
+		})
+		if err != nil {
+			return 0, err
+		}
+		note := "用户提交报修"
+		if err := insertEventCtx(ctx, uint64(reportID), userID, "reported", "", "open", &userID, &note, true); err != nil {
+			return 0, err
+		}
+		return uint64(reportID), nil
+	})
 }
 
-func insertEvent(ctx context.Context, tx *sql.Tx, reportID, actorID uint64, kind, prevStatus, nextStatus string, assignedTo *uint64, note *string, visible bool) error {
-	_, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO device_fault_report_event
-		 (report_id, actor_id, event_type, from_status, to_status, assigned_to, note, user_visible)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		reportID, actorID, kind, prevStatus, nextStatus, assignedTo, note, visible,
-	)
-	return err
+func insertEventCtx(ctx context.Context, reportID, actorID uint64, kind, prevStatus, nextStatus string, assignedTo *uint64, note *string, visible bool) error {
+	return db.Table("device_fault_report_event").Insert(ctx, db.Values{
+		"report_id":    reportID,
+		"actor_id":     actorID,
+		"event_type":   kind,
+		"from_status":  prevStatus,
+		"to_status":    nextStatus,
+		"assigned_to":  assignedTo,
+		"note":         note,
+		"user_visible": visible,
+	})
 }
 
 // ListUser 分页读取当前用户提交的报修列表。
-func ListUser(ctx context.Context, db *sql.DB, userID uint64, page paging.Page) ([]Report, int64, error) {
-	var total int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM device_fault_report WHERE user_id = ? AND deleted_at IS NULL", userID).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	rows, err := db.QueryContext(
-		ctx,
-		`SELECT id, device_id, CAST(fault_type AS CHAR) AS fault_type, description,
-		 CAST(status AS CHAR) AS status, resolved_at, created_at FROM device_fault_report
-		 WHERE user_id = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT ? OFFSET ?`,
-		userID, page.Size, page.Offset(),
-	)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]Report, 0)
-	for rows.Next() {
-		r, err := scanReport(rows)
+func ListUser(ctx context.Context, sqlDB *sql.DB, userID uint64, page paging.Page) ([]Report, int64, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
 		if err != nil {
 			return nil, 0, err
 		}
-		items = append(items, r)
 	}
-	return items, total, rows.Err()
+	q := db.Table("device_fault_report").
+		WhereEq("user_id", userID).
+		WhereNull("deleted_at")
+	total, err := q.Count(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows, err := q.Select("id", "device_id", "description", "resolved_at", "created_at").
+		SelectRaw("CAST(fault_type AS CHAR) AS fault_type").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		OrderByDesc("id").
+		Limit(int(page.Size)).
+		Offset(int(page.Offset())).
+		Get[userFaultReportEntity](ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	items := make([]Report, 0, len(rows))
+	for _, r := range rows {
+		it := Report{
+			ID:          strconv.FormatUint(r.ID, 10),
+			DeviceID:    r.DeviceID,
+			FaultType:   r.FaultType,
+			Description: r.Description,
+			Status:      r.Status,
+			CreatedAt:   r.CreatedAt.UTC(),
+		}
+		if r.ResolvedAt != nil {
+			t := r.ResolvedAt.UTC()
+			it.ResolvedAt = &t
+		}
+		items = append(items, it)
+	}
+	return items, int64(total), nil
 }
 
 // HistoryUser 读取当前用户指定报修单的用户可见处理进度。
-func HistoryUser(ctx context.Context, db *sql.DB, userID, reportID uint64) ([]Progress, error) {
-	var hit uint64
-	if err := db.QueryRowContext(ctx, "SELECT id FROM device_fault_report WHERE id = ? AND user_id = ? AND deleted_at IS NULL", reportID, userID).Scan(&hit); err != nil {
-		return nil, err
-	}
-	rows, err := db.QueryContext(
-		ctx,
-		`SELECT CAST(e.event_type AS CHAR) AS event_type, e.from_status, e.to_status, e.note, e.created_at
-		 FROM device_fault_report_event e JOIN device_fault_report r ON r.id = e.report_id
-		 WHERE r.id = ? AND r.user_id = ? AND r.deleted_at IS NULL AND e.user_visible = TRUE ORDER BY e.id ASC`,
-		reportID, userID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]Progress, 0)
-	for rows.Next() {
-		p, err := scanProgress(rows)
+func HistoryUser(ctx context.Context, sqlDB *sql.DB, userID, reportID uint64) ([]Progress, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
 		if err != nil {
 			return nil, err
 		}
-		items = append(items, p)
 	}
-	return items, rows.Err()
+	if _, err := db.Table("device_fault_report").
+		Select("id").
+		WhereEq("id", reportID).
+		WhereEq("user_id", userID).
+		WhereNull("deleted_at").
+		First[uint64](ctx); err != nil {
+		return nil, err
+	}
+	rows, err := db.Table("device_fault_report_event as e").
+		Join("device_fault_report as r", "r.id", "=", "e.report_id").
+		Select("e.from_status", "e.to_status", "e.note", "e.created_at").
+		SelectRaw("CAST(e.event_type AS CHAR) AS event_type").
+		WhereEq("r.id", reportID).
+		WhereEq("r.user_id", userID).
+		WhereNull("r.deleted_at").
+		WhereEq("e.user_visible", true).
+		OrderBy("e.id").
+		Get[faultProgressEntity](ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]Progress, 0, len(rows))
+	for _, p := range rows {
+		items = append(items, Progress{
+			EventType:  p.EventType,
+			FromStatus: p.FromStatus,
+			ToStatus:   p.ToStatus,
+			Note:       p.Note,
+			CreatedAt:  p.CreatedAt.UTC(),
+		})
+	}
+	return items, nil
 }
 
 // ListAdmin 按操作者数据范围与状态筛选分页读取后台报修列表。
-func ListAdmin(ctx context.Context, db *sql.DB, actorID uint64, page paging.Page, status string) ([]AdminReport, int64, error) {
-	sc, err := scope.Read(ctx, db, actorID)
-	if err != nil {
-		return nil, 0, err
-	}
-	fromWhere, args := adminFromWhere(sc, status)
-
-	var total int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+fromWhere, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	query := `SELECT f.id, f.device_id, f.user_id, CAST(f.report_source AS CHAR) AS report_source,
-		 CAST(f.fault_type AS CHAR) AS fault_type, f.description, f.images_json, CAST(f.status AS CHAR) AS status,
-		 f.assigned_to, f.resolved_at, f.created_at, f.updated_at, f.deleted_at` +
-		fromWhere + " ORDER BY f.id DESC LIMIT ? OFFSET ?"
-	qArgs := append(slices.Clone(args), page.Size, page.Offset())
-	rows, err := db.QueryContext(ctx, query, qArgs...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]AdminReport, 0)
-	for rows.Next() {
-		var r AdminReport
-		var id uint64
-		var desc sql.NullString
-		var resolvedAt, deletedAt sql.NullTime
-		var createdAt, updatedAt time.Time
-		var uID, assignID sql.NullInt64
-		var imgs sql.NullString
-		if err := rows.Scan(
-			&id, &r.DeviceID, &uID, &r.ReportSource, &r.FaultType, &desc, &imgs, &r.Status,
-			&assignID, &resolvedAt, &createdAt, &updatedAt, &deletedAt,
-		); err != nil {
+func ListAdmin(ctx context.Context, sqlDB *sql.DB, actorID uint64, page paging.Page, status string) ([]AdminReport, int64, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
 			return nil, 0, err
 		}
-		r.ID = strconv.FormatUint(id, 10)
-		if desc.Valid {
-			v := desc.String
-			r.Description = &v
+	}
+	sc, err := scope.ReadCtx(ctx, actorID)
+	if err != nil {
+		return nil, 0, err
+	}
+	q := adminFaultQuery(sc, status)
+	total, err := q.Count(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows, err := q.Select("f.id", "f.device_id", "f.user_id", "f.description", "f.images_json", "f.assigned_to", "f.resolved_at", "f.created_at", "f.updated_at", "f.deleted_at").
+		SelectRaw("CAST(f.report_source AS CHAR) AS report_source").
+		SelectRaw("CAST(f.fault_type AS CHAR) AS fault_type").
+		SelectRaw("CAST(f.status AS CHAR) AS status").
+		OrderByDesc("f.id").
+		Limit(int(page.Size)).
+		Offset(int(page.Offset())).
+		Get[adminFaultReportEntity](ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	items := make([]AdminReport, 0, len(rows))
+	for _, row := range rows {
+		r := AdminReport{
+			Report: Report{
+				ID:          strconv.FormatUint(row.ID, 10),
+				DeviceID:    row.DeviceID,
+				FaultType:   row.FaultType,
+				Description: row.Description,
+				Status:      row.Status,
+				CreatedAt:   row.CreatedAt.UTC(),
+			},
+			ReportSource: row.ReportSource,
+			UpdatedAt:    row.UpdatedAt.UTC(),
 		}
-		if resolvedAt.Valid {
-			t := resolvedAt.Time.UTC()
+		if row.ResolvedAt != nil {
+			t := row.ResolvedAt.UTC()
 			r.ResolvedAt = &t
 		}
-		r.CreatedAt = createdAt.UTC()
-		r.UpdatedAt = updatedAt.UTC()
-		if deletedAt.Valid {
-			t := deletedAt.Time.UTC()
+		if row.DeletedAt != nil {
+			t := row.DeletedAt.UTC()
 			r.DeletedAt = &t
 		}
-		if uID.Valid {
-			s := strconv.FormatInt(uID.Int64, 10)
+		if row.UserID != nil {
+			s := strconv.FormatInt(*row.UserID, 10)
 			r.UserID = &s
 		}
-		if assignID.Valid {
-			s := strconv.FormatInt(assignID.Int64, 10)
+		if row.AssignedTo != nil {
+			s := strconv.FormatInt(*row.AssignedTo, 10)
 			r.AssignedTo = &s
 		}
-		if imgs.Valid && strings.TrimSpace(imgs.String) != "" && strings.TrimSpace(imgs.String) != "null" {
-			r.Images = json.RawMessage(imgs.String)
+		if row.ImagesJSON != nil && strings.TrimSpace(*row.ImagesJSON) != "" && strings.TrimSpace(*row.ImagesJSON) != "null" {
+			r.Images = json.RawMessage(*row.ImagesJSON)
 		} else {
 			r.Images = json.RawMessage("[]")
 		}
 		items = append(items, r)
 	}
-	return items, total, rows.Err()
+	return items, int64(total), nil
 }
 
 // HistoryAdmin 读取指定报修单的管理端全量处理流水。
-func HistoryAdmin(ctx context.Context, db *sql.DB, actorID, reportID uint64, page paging.Page) ([]AdminEvent, int64, error) {
-	sc, err := scope.Read(ctx, db, actorID)
-	if err != nil {
-		return nil, 0, err
-	}
-	fromWhere, args := adminFromWhere(sc, "")
-	var hit uint64
-	if err := db.QueryRowContext(ctx, "SELECT f.id"+fromWhere+" AND f.id = ?", append(args, reportID)...).Scan(&hit); err != nil {
-		return nil, 0, err
-	}
-
-	var total int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM device_fault_report_event WHERE report_id = ?", reportID).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	rows, err := db.QueryContext(
-		ctx,
-		`SELECT id AS event_id, actor_id, assigned_to, CAST(event_type AS CHAR) AS event_type,
-		 from_status, to_status, note, created_at, user_visible
-		 FROM device_fault_report_event WHERE report_id = ? ORDER BY id DESC LIMIT ? OFFSET ?`,
-		reportID, page.Size, page.Offset(),
-	)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]AdminEvent, 0)
-	for rows.Next() {
-		var e AdminEvent
-		var evID uint64
-		var actID, assignID sql.NullInt64
-		var fromSt, toSt, note sql.NullString
-		var created time.Time
-		if err := rows.Scan(&evID, &actID, &assignID, &e.EventType, &fromSt, &toSt, &note, &created, &e.UserVisible); err != nil {
+func HistoryAdmin(ctx context.Context, sqlDB *sql.DB, actorID, reportID uint64, page paging.Page) ([]AdminEvent, int64, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
 			return nil, 0, err
 		}
-		e.EventID = strconv.FormatUint(evID, 10)
-		if actID.Valid {
-			s := strconv.FormatInt(actID.Int64, 10)
+	}
+	sc, err := scope.ReadCtx(ctx, actorID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if _, err := adminFaultQuery(sc, "").Select("f.id").WhereEq("f.id", reportID).First[uint64](ctx); err != nil {
+		return nil, 0, err
+	}
+
+	evQ := db.Table("device_fault_report_event").WhereEq("report_id", reportID)
+	total, err := evQ.Count(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows, err := evQ.Select("id AS event_id", "actor_id", "assigned_to", "from_status", "to_status", "note", "created_at", "user_visible").
+		SelectRaw("CAST(event_type AS CHAR) AS event_type").
+		OrderByDesc("id").
+		Limit(int(page.Size)).
+		Offset(int(page.Offset())).
+		Get[adminFaultEventEntity](ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	items := make([]AdminEvent, 0, len(rows))
+	for _, row := range rows {
+		e := AdminEvent{
+			Progress: Progress{
+				EventType:  row.EventType,
+				FromStatus: row.FromStatus,
+				ToStatus:   row.ToStatus,
+				Note:       row.Note,
+				CreatedAt:  row.CreatedAt.UTC(),
+			},
+			EventID:     strconv.FormatUint(row.EventID, 10),
+			UserVisible: row.UserVisible,
+		}
+		if row.ActorID != nil {
+			s := strconv.FormatInt(*row.ActorID, 10)
 			e.ActorID = &s
 		}
-		if assignID.Valid {
-			s := strconv.FormatInt(assignID.Int64, 10)
+		if row.AssignedTo != nil {
+			s := strconv.FormatInt(*row.AssignedTo, 10)
 			e.AssignedTo = &s
 		}
-		if fromSt.Valid {
-			v := fromSt.String
-			e.FromStatus = &v
-		}
-		if toSt.Valid {
-			v := toSt.String
-			e.ToStatus = &v
-		}
-		if note.Valid {
-			v := note.String
-			e.Note = &v
-		}
-		e.CreatedAt = created.UTC()
 		items = append(items, e)
 	}
-	return items, total, rows.Err()
+	return items, int64(total), nil
 }
 
 // DispatchRequest 描述后台指派或改派报修工单参数。
@@ -357,159 +384,224 @@ type ResolutionRequest struct {
 }
 
 // DispatchApply 校验被指派人与设备数据范围后，推进或幂等保留工单为 `dispatched` 并审计。
-func DispatchApply(ctx context.Context, db *sql.DB, actor audit.Actor, reportID uint64, reqID string, in DispatchRequest) error {
+func DispatchApply(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, reportID uint64, reqID string, in DispatchRequest) error {
 	if in.AssignedTo == 0 || (in.Note != nil && utf8.RuneCountInString(*in.Note) > MaxNoteRunes) {
 		return InputErr("请指定有效人员，备注最多 2000 字")
 	}
-	tx, err := mysql.BeginReadCommitted(ctx, db)
-	if err != nil {
-		return err
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return err
+		}
 	}
-	defer func() { _ = tx.Rollback() }()
+	return db.Transaction(mysql.ReadCommitted(ctx), func(ctx context.Context) error {
+		row, err := lockReportInScopeCtx(ctx, actor.ID, reportID)
+		if err != nil {
+			return err
+		}
+		eligible, err := assigneeHasFaultResolveCtx(ctx, in.AssignedTo)
+		if err != nil {
+			return err
+		}
+		if !eligible {
+			return InputErr("指派账号不存在、未启用或无故障处理权限")
+		}
+		assigneeScope, err := scope.ReadCtx(ctx, in.AssignedTo)
+		if err != nil {
+			return err
+		}
+		can, err := scopeCanAccessDeviceCtx(ctx, assigneeScope, row.DeviceID)
+		if err != nil {
+			return err
+		}
+		if !can {
+			return InputErr("指派账号不在该设备数据范围内")
+		}
+		if row.Status != "open" && row.Status != "dispatched" {
+			return ErrConflict
+		}
+		if row.AssignedTo != nil && *row.AssignedTo == in.AssignedTo {
+			return nil
+		}
 
-	row, err := lockReportInScope(ctx, tx, actor.ID, reportID)
-	if err != nil {
-		return err
-	}
-	eligible, err := assigneeHasFaultResolve(ctx, tx, in.AssignedTo)
-	if err != nil {
-		return err
-	}
-	if !eligible {
-		return InputErr("指派账号不存在、未启用或无故障处理权限")
-	}
-	assigneeScope, err := scope.Read(ctx, tx, in.AssignedTo)
-	if err != nil {
-		return err
-	}
-	can, err := scopeCanAccessDevice(ctx, tx, assigneeScope, row.DeviceID)
-	if err != nil {
-		return err
-	}
-	if !can {
-		return InputErr("指派账号不在该设备数据范围内")
-	}
-	if row.Status != "open" && row.Status != "dispatched" {
-		return ErrConflict
-	}
-	if row.AssignedTo != nil && *row.AssignedTo == in.AssignedTo {
-		return tx.Commit()
-	}
-
-	kind := "dispatched"
-	if row.AssignedTo != nil {
-		kind = "reassigned"
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE device_fault_report SET status = 'dispatched', assigned_to = ? WHERE id = ?", in.AssignedTo, reportID); err != nil {
-		return err
-	}
-	if err := insertEvent(ctx, tx, reportID, actor.ID, kind, row.Status, "dispatched", &in.AssignedTo, in.Note, true); err != nil {
-		return err
-	}
-	if err := audit.Append(ctx, tx, actor, audit.Change{
-		Module:    "device_fault_report",
-		Action:    kind,
-		TargetID:  reportID,
-		RequestID: reqID,
-		Before:    row,
-		After:     in,
-	}); err != nil {
-		return err
-	}
-	return tx.Commit()
+		kind := "dispatched"
+		if row.AssignedTo != nil {
+			kind = "reassigned"
+		}
+		if _, err := db.Table("device_fault_report").
+			WhereEq("id", reportID).
+			Update(ctx, db.Values{
+				"status":      "dispatched",
+				"assigned_to": in.AssignedTo,
+			}); err != nil {
+			return err
+		}
+		if err := insertEventCtx(ctx, reportID, actor.ID, kind, row.Status, "dispatched", &in.AssignedTo, in.Note, true); err != nil {
+			return err
+		}
+		return audit.AppendCtx(ctx, actor, audit.Change{
+			Module:    "device_fault_report",
+			Action:    kind,
+			TargetID:  reportID,
+			RequestID: reqID,
+			Before:    row,
+			After:     in,
+		})
+	})
 }
 
 // ResolveApply 仅允许当前指派人按 `dispatched -> fixed -> closed` 顺序办结工单并审计。
-func ResolveApply(ctx context.Context, db *sql.DB, actor audit.Actor, reportID uint64, reqID string, in ResolutionRequest) error {
+func ResolveApply(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, reportID uint64, reqID string, in ResolutionRequest) error {
 	if (in.Status != "fixed" && in.Status != "closed") ||
 		(in.Note != nil && utf8.RuneCountInString(*in.Note) > MaxNoteRunes) ||
 		(in.Status == "fixed" && (in.Note == nil || strings.TrimSpace(*in.Note) == "")) {
 		return InputErr("状态无效或缺少修复说明")
 	}
-	tx, err := mysql.BeginReadCommitted(ctx, db)
-	if err != nil {
-		return err
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return err
+		}
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	row, err := lockReportInScope(ctx, tx, actor.ID, reportID)
-	if err != nil {
-		return err
-	}
-	if row.AssignedTo == nil || *row.AssignedTo != actor.ID {
-		return ErrConflict
-	}
-	if row.Status == in.Status {
-		return tx.Commit()
-	}
-	validTransition := (row.Status == "dispatched" && in.Status == "fixed") || (row.Status == "fixed" && in.Status == "closed")
-	if !validTransition {
-		return ErrConflict
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE device_fault_report SET status = ?, resolved_at = UTC_TIMESTAMP(3) WHERE id = ?", in.Status, reportID); err != nil {
-		return err
-	}
-	if err := insertEvent(ctx, tx, reportID, actor.ID, in.Status, row.Status, in.Status, &actor.ID, in.Note, true); err != nil {
-		return err
-	}
-	if err := audit.Append(ctx, tx, actor, audit.Change{
-		Module:    "device_fault_report",
-		Action:    in.Status,
-		TargetID:  reportID,
-		RequestID: reqID,
-		Before:    row,
-		After:     in,
-	}); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return db.Transaction(mysql.ReadCommitted(ctx), func(ctx context.Context) error {
+		row, err := lockReportInScopeCtx(ctx, actor.ID, reportID)
+		if err != nil {
+			return err
+		}
+		if row.AssignedTo == nil || *row.AssignedTo != actor.ID {
+			return ErrConflict
+		}
+		if row.Status == in.Status {
+			return nil
+		}
+		validTransition := (row.Status == "dispatched" && in.Status == "fixed") || (row.Status == "fixed" && in.Status == "closed")
+		if !validTransition {
+			return ErrConflict
+		}
+		if _, err := db.Table("device_fault_report").
+			WhereEq("id", reportID).
+			Update(ctx, db.Values{
+				"status":      in.Status,
+				"resolved_at": db.Raw("UTC_TIMESTAMP(3)"),
+			}); err != nil {
+			return err
+		}
+		if err := insertEventCtx(ctx, reportID, actor.ID, in.Status, row.Status, in.Status, &actor.ID, in.Note, true); err != nil {
+			return err
+		}
+		return audit.AppendCtx(ctx, actor, audit.Change{
+			Module:    "device_fault_report",
+			Action:    in.Status,
+			TargetID:  reportID,
+			RequestID: reqID,
+			Before:    row,
+			After:     in,
+		})
+	})
 }
 
-type lockedFaultReport struct {
-	ID         uint64  `json:"ID"`
-	DeviceID   string  `json:"DeviceID"`
-	Status     string  `json:"Status"`
-	AssignedTo *uint64 `json:"AssignedTo"`
+type userFaultReportEntity struct {
+	ID          uint64     `db:"id"`
+	DeviceID    string     `db:"device_id"`
+	FaultType   string     `db:"fault_type"`
+	Description *string    `db:"description"`
+	Status      string     `db:"status"`
+	ResolvedAt  *time.Time `db:"resolved_at"`
+	CreatedAt   time.Time  `db:"created_at"`
 }
 
-func lockReportInScope(ctx context.Context, tx *sql.Tx, actorID, reportID uint64) (lockedFaultReport, error) {
-	sc, err := scope.Read(ctx, tx, actorID)
+func (userFaultReportEntity) TableName() string { return "device_fault_report" }
+
+type faultProgressEntity struct {
+	EventType  string    `db:"event_type"`
+	FromStatus *string   `db:"from_status"`
+	ToStatus   *string   `db:"to_status"`
+	Note       *string   `db:"note"`
+	CreatedAt  time.Time `db:"created_at"`
+}
+
+func (faultProgressEntity) TableName() string { return "device_fault_report_event" }
+
+type adminFaultReportEntity struct {
+	ID           uint64     `db:"id"`
+	DeviceID     string     `db:"device_id"`
+	UserID       *int64     `db:"user_id"`
+	ReportSource string     `db:"report_source"`
+	FaultType    string     `db:"fault_type"`
+	Description  *string    `db:"description"`
+	ImagesJSON   *string    `db:"images_json"`
+	Status       string     `db:"status"`
+	AssignedTo   *int64     `db:"assigned_to"`
+	ResolvedAt   *time.Time `db:"resolved_at"`
+	CreatedAt    time.Time  `db:"created_at"`
+	UpdatedAt    time.Time  `db:"updated_at"`
+	DeletedAt    *time.Time `db:"deleted_at"`
+}
+
+func (adminFaultReportEntity) TableName() string { return "device_fault_report" }
+
+type adminFaultEventEntity struct {
+	EventID     uint64    `db:"event_id"`
+	ActorID     *int64    `db:"actor_id"`
+	AssignedTo  *int64    `db:"assigned_to"`
+	EventType   string    `db:"event_type"`
+	FromStatus  *string   `db:"from_status"`
+	ToStatus    *string   `db:"to_status"`
+	Note        *string   `db:"note"`
+	CreatedAt   time.Time `db:"created_at"`
+	UserVisible bool      `db:"user_visible"`
+}
+
+func (adminFaultEventEntity) TableName() string { return "device_fault_report_event" }
+
+type lockedFaultReportEntity struct {
+	ID         uint64  `json:"ID" db:"id"`
+	DeviceID   string  `json:"DeviceID" db:"device_id"`
+	Status     string  `json:"Status" db:"status"`
+	AssignedTo *uint64 `json:"AssignedTo" db:"assigned_to"`
+}
+
+func (lockedFaultReportEntity) TableName() string { return "device_fault_report" }
+
+func lockReportInScopeCtx(ctx context.Context, actorID, reportID uint64) (lockedFaultReportEntity, error) {
+	sc, err := scope.ReadCtx(ctx, actorID)
 	if err != nil {
-		return lockedFaultReport{}, err
+		return lockedFaultReportEntity{}, err
 	}
-	var row lockedFaultReport
-	var assigned sql.NullInt64
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT device_id, CAST(status AS CHAR), assigned_to FROM device_fault_report WHERE id = ? AND deleted_at IS NULL FOR UPDATE",
-		reportID,
-	).Scan(&row.DeviceID, &row.Status, &assigned); err != nil {
-		return lockedFaultReport{}, err
-	}
-	row.ID = reportID
-	if assigned.Valid {
-		v := uint64(assigned.Int64)
-		row.AssignedTo = &v
-	}
-	can, err := scopeCanAccessDevice(ctx, tx, sc, row.DeviceID)
+	row, err := db.Table("device_fault_report").
+		Select("id", "device_id", "assigned_to").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("id", reportID).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		First[lockedFaultReportEntity](ctx)
 	if err != nil {
-		return lockedFaultReport{}, err
+		return lockedFaultReportEntity{}, err
+	}
+	can, err := scopeCanAccessDeviceCtx(ctx, sc, row.DeviceID)
+	if err != nil {
+		return lockedFaultReportEntity{}, err
 	}
 	if !can {
-		return lockedFaultReport{}, sql.ErrNoRows
+		return lockedFaultReportEntity{}, sql.ErrNoRows
 	}
 	return row, nil
 }
 
-func assigneeHasFaultResolve(ctx context.Context, tx *sql.Tx, assigneeID uint64) (bool, error) {
-	var roleCode string
-	err := tx.QueryRowContext(
-		ctx,
-		`SELECT r.code FROM admin_user a JOIN role r ON r.id = a.role_id AND r.deleted_at IS NULL
-		 WHERE a.id = ? AND a.deleted_at IS NULL AND a.status = 'active' LIMIT 1`,
-		assigneeID,
-	).Scan(&roleCode)
-	if errors.Is(err, sql.ErrNoRows) {
+func assigneeHasFaultResolveCtx(ctx context.Context, assigneeID uint64) (bool, error) {
+	roleCode, err := db.Table("admin_user as a").
+		JoinOn("role as r", func(j *db.Query) *db.Query {
+			return j.WhereColumn("r.id", "=", "a.role_id").WhereNull("r.deleted_at")
+		}).
+		Select("r.code").
+		WhereEq("a.id", assigneeID).
+		WhereNull("a.deleted_at").
+		WhereEq("a.status", "active").
+		Limit(1).
+		First[string](ctx)
+	if db.IsNotFound(err) {
 		return false, nil
 	}
 	if err != nil {
@@ -521,89 +613,37 @@ func assigneeHasFaultResolve(ctx context.Context, tx *sql.Tx, assigneeID uint64)
 	return false, nil
 }
 
-func scopeCanAccessDevice(ctx context.Context, tx *sql.Tx, sc scope.DataScope, deviceID string) (bool, error) {
+func scopeCanAccessDeviceCtx(ctx context.Context, sc scope.DataScope, deviceID string) (bool, error) {
 	if sc.Unrestricted {
 		return true, nil
 	}
-	q := "SELECT EXISTS (SELECT 1 FROM device_meta d WHERE d.deleted_at IS NULL AND d.device_id = ?"
-	args := []any{deviceID}
+	q := db.Table("device_meta as d").
+		WhereNull("d.deleted_at").
+		WhereEq("d.device_id", deviceID)
 	if frag, fArgs := sc.RestrictStations("d.station_id"); frag != "" {
-		q += frag
-		args = append(args, fArgs...)
+		q = q.WhereRaw(strings.TrimPrefix(frag, " AND "), fArgs...)
 	}
 	if frag, fArgs := sc.RestrictVendors("d.vendor_id"); frag != "" {
-		q += frag
-		args = append(args, fArgs...)
+		q = q.WhereRaw(strings.TrimPrefix(frag, " AND "), fArgs...)
 	}
-	q += ")"
-	var ok bool
-	err := tx.QueryRowContext(ctx, q, args...).Scan(&ok)
-	return ok, err
+	return q.Exists(ctx)
 }
 
-func adminFromWhere(sc scope.DataScope, status string) (string, []any) {
-	q := " FROM device_fault_report f"
-	var args []any
+func adminFaultQuery(sc scope.DataScope, status string) *db.Query {
+	q := db.Table("device_fault_report as f").WhereNull("f.deleted_at")
 	if !sc.Unrestricted {
-		q += " JOIN device_meta d ON d.device_id = f.device_id AND d.deleted_at IS NULL"
+		q = q.JoinOn("device_meta as d", func(j *db.Query) *db.Query {
+			return j.WhereColumn("d.device_id", "=", "f.device_id").WhereNull("d.deleted_at")
+		})
 	}
-	q += " WHERE f.deleted_at IS NULL"
 	if frag, fArgs := sc.RestrictStations("d.station_id"); frag != "" {
-		q += frag
-		args = append(args, fArgs...)
+		q = q.WhereRaw(strings.TrimPrefix(frag, " AND "), fArgs...)
 	}
 	if frag, fArgs := sc.RestrictVendors("d.vendor_id"); frag != "" {
-		q += frag
-		args = append(args, fArgs...)
+		q = q.WhereRaw(strings.TrimPrefix(frag, " AND "), fArgs...)
 	}
 	if status != "" {
-		q += " AND f.status = ?"
-		args = append(args, status)
+		q = q.WhereEq("f.status", status)
 	}
-	return q, args
-}
-
-func scanReport(rows *sql.Rows) (Report, error) {
-	var r Report
-	var id uint64
-	var desc sql.NullString
-	var resolved sql.NullTime
-	var created time.Time
-	if err := rows.Scan(&id, &r.DeviceID, &r.FaultType, &desc, &r.Status, &resolved, &created); err != nil {
-		return Report{}, err
-	}
-	r.ID = strconv.FormatUint(id, 10)
-	if desc.Valid {
-		v := desc.String
-		r.Description = &v
-	}
-	if resolved.Valid {
-		t := resolved.Time.UTC()
-		r.ResolvedAt = &t
-	}
-	r.CreatedAt = created.UTC()
-	return r, nil
-}
-
-func scanProgress(rows *sql.Rows) (Progress, error) {
-	var p Progress
-	var fromSt, toSt, note sql.NullString
-	var created time.Time
-	if err := rows.Scan(&p.EventType, &fromSt, &toSt, &note, &created); err != nil {
-		return Progress{}, err
-	}
-	if fromSt.Valid {
-		v := fromSt.String
-		p.FromStatus = &v
-	}
-	if toSt.Valid {
-		v := toSt.String
-		p.ToStatus = &v
-	}
-	if note.Valid {
-		v := note.String
-		p.Note = &v
-	}
-	p.CreatedAt = created.UTC()
-	return p, nil
+	return q
 }

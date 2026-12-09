@@ -190,7 +190,7 @@ const (
 	CustomerFinance Role = "customer_finance"
 )
 
-// Permissions 实现 grant.Role 接口，返回该内置角色持有的权限列表（对齐 0001_init.sql 种子）。
+// Permissions 实现 grant.Role 接口，返回该内置角色持有的权限列表（对齐 migrations/0010_bootstrap_seeds.go 种子）。
 func (r Role) Permissions() []grant.Permission {
 	switch r {
 	case CustomerAdmin:

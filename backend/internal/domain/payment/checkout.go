@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.laravel.com/db"
 
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/integration/paychannel"
@@ -55,7 +56,7 @@ type QuoteReply struct {
 	Items           []QuotedCoupon `json:"items"`
 }
 
-type checkoutIntent struct {
+type checkoutIntentEntity struct {
 	id        string
 	merchant  string
 	paymentID uint64
@@ -69,10 +70,28 @@ type checkoutIntent struct {
 	expiresAt time.Time
 }
 
+type replayIntentRowEntity struct {
+	IntentID        string        `db:"intent_id"`
+	MerchantOrderNo string        `db:"merchant_order_no"`
+	PaymentOrderID  uint64        `db:"payment_order_id"`
+	OpenID          []byte        `db:"openid"`
+	PortCode        string        `db:"port_code"`
+	DeviceID        string        `db:"device_id"`
+	StationID       uint64        `db:"station_id"`
+	PricingSnapshot string        `db:"pricing_snapshot"`
+	DiscountCents   int64         `db:"discount_cents"`
+	ExpiresAt       time.Time     `db:"expires_at"`
+	Status          string        `db:"status"`
+	TotalCents      int64         `db:"total_cents"`
+	CouponGrantID   sql.NullInt64 `db:"coupon_grant_id"`
+	OfferID         sql.NullInt64 `db:"offer_id"`
+	PayableCents    int64         `db:"payable_cents"`
+}
+
 // StartCheckout 执行扫码支付预占、优惠券锁定及渠道预支付（同 client_request_id 幂等重放）。
 func StartCheckout(
 	ctx context.Context,
-	db *sql.DB,
+	sqlDB *sql.DB,
 	gw *serviceclient.Client,
 	provider *paychannel.Provider,
 	userID uint64,
@@ -81,18 +100,22 @@ func StartCheckout(
 	if provider == nil {
 		return StartReply{}, ErrPrepayDisabled
 	}
-	intent, found, err := replayCheckoutIntent(ctx, db, userID, in)
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return StartReply{}, err
+	}
+	intent, found, err := replayCheckoutIntentCtx(ctx, userID, in)
 	if err != nil {
 		return StartReply{}, err
 	}
 	if !found {
-		quote, err := pricing.CheckoutScanOffer(ctx, db, gw, in.PortID, in.OfferID, time.Now().UTC())
+		quote, err := pricing.CheckoutScanOffer(ctx, sqlDB, gw, in.PortID, in.OfferID, time.Now().UTC())
 		if err != nil {
 			return StartReply{}, err
 		}
-		intent, err = reserveCheckoutIntent(ctx, db, userID, in, quote)
+		intent, err = reserveCheckoutIntentCtx(ctx, userID, in, quote)
 		if errors.Is(err, ErrConflict) {
-			intent, found, err = replayCheckoutIntent(ctx, db, userID, in)
+			intent, found, err = replayCheckoutIntentCtx(ctx, userID, in)
 			if err != nil {
 				return StartReply{}, err
 			}
@@ -111,7 +134,7 @@ func StartCheckout(
 	if !ok {
 		return StartReply{}, ErrConflict
 	}
-	params, err := PreparePrepay(ctx, db, provider, intent.paymentID, paychannel.PrepayRequest{
+	params, err := PreparePrepay(ctx, sqlDB, provider, intent.paymentID, paychannel.PrepayRequest{
 		OrderNo:   intent.merchant,
 		OpenID:    openidStr,
 		Cents:     payable,
@@ -140,29 +163,26 @@ func StartCheckout(
 // QuoteCheckout 计算当前端口选中套餐下的可用优惠券与实付金额预览。
 func QuoteCheckout(
 	ctx context.Context,
-	db *sql.DB,
+	sqlDB *sql.DB,
 	gw *serviceclient.Client,
 	userID uint64,
 	in CheckoutRequest,
 ) (QuoteReply, error) {
-	quote, err := pricing.CheckoutScanOffer(ctx, db, gw, in.PortID, in.OfferID, time.Now().UTC())
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return QuoteReply{}, err
 	}
-	tx, err := mysql.BeginReadCommitted(ctx, db)
+	quote, err := pricing.CheckoutScanOffer(ctx, sqlDB, gw, in.PortID, in.OfferID, time.Now().UTC())
 	if err != nil {
 		return QuoteReply{}, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	if err := ReleaseExpired(ctx, tx, userID, ""); err != nil {
-		return QuoteReply{}, err
-	}
-	items, err := ListForCheckout(ctx, tx, userID, quote.Estimate.TotalCents)
+	items, err := db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) ([]QuotedCoupon, error) {
+		if err := ReleaseExpiredCtx(ctx, userID, ""); err != nil {
+			return nil, err
+		}
+		return ListForCheckoutCtx(ctx, userID, quote.Estimate.TotalCents)
+	})
 	if err != nil {
-		return QuoteReply{}, err
-	}
-	if err := tx.Commit(); err != nil {
 		return QuoteReply{}, err
 	}
 
@@ -208,60 +228,44 @@ func QuoteCheckout(
 	}, nil
 }
 
-// OccupiedPort 判断指定物理端口当前是否存在未过期的待支付意图或进行中订单占用。
-func OccupiedPort(ctx context.Context, tx *sql.Tx, portID string) (bool, error) {
-	var occupied bool
-	err := tx.QueryRowContext(
-		ctx,
-		`SELECT EXISTS (SELECT 1 FROM charge_payment_intent i LEFT JOIN charge_order c ON c.id = i.charge_order_id
-		 WHERE i.port_code = ? AND ((i.status = 'initiated' AND i.expires_at > UTC_TIMESTAMP(3))
-		   OR (i.status = 'paid' AND c.business_status IN ('pending_start', 'charging'))))`,
-		portID,
-	).Scan(&occupied)
-	return occupied, err
+const occupiedPortSQL = `SELECT EXISTS (SELECT 1 FROM charge_payment_intent i LEFT JOIN charge_order c ON c.id = i.charge_order_id
+ WHERE i.port_code = ? AND ((i.status = 'initiated' AND i.expires_at > UTC_TIMESTAMP(3))
+   OR (i.status = 'paid' AND c.business_status IN ('pending_start', 'charging'))))`
+
+// OccupiedPortCtx 在 ctx 事务内判断指定物理端口当前是否存在未过期的待支付意图或进行中订单占用。
+func OccupiedPortCtx(ctx context.Context, portID string) (bool, error) {
+	return db.SelectOne[bool](ctx, occupiedPortSQL, portID)
 }
 
-func replayCheckoutIntent(ctx context.Context, db *sql.DB, userID uint64, in CheckoutRequest) (checkoutIntent, bool, error) {
-	var (
-		intentID, merchantNo, portCode, devID, snapRaw, st string
-		payID, stationID                                   uint64
-		openid                                             []byte
-		totalCents, discount, payable                      int64
-		couponGrant, offerID                               sql.NullInt64
-		expiresAt                                          time.Time
-	)
-	err := db.QueryRowContext(
+func replayCheckoutIntentCtx(ctx context.Context, userID uint64, in CheckoutRequest) (checkoutIntentEntity, bool, error) {
+	row, err := db.SelectOne[replayIntentRowEntity](
 		ctx,
 		`SELECT i.intent_id, i.merchant_order_no, i.payment_order_id, i.openid, i.port_code, i.device_id,
 		 i.station_id, i.pricing_snapshot, i.discount_cents, i.expires_at, CAST(i.status AS CHAR) AS status,
 		 i.total_cents, i.coupon_grant_id, i.offer_id, p.total_cents AS payable_cents
 		 FROM charge_payment_intent i JOIN payment_order p ON p.id = i.payment_order_id AND p.deleted_at IS NULL
-		 WHERE i.user_id = ? AND i.client_request_id = ?`,
+		 WHERE i.user_id = ? AND i.client_request_id = ? LIMIT 1`,
 		userID, in.ClientRequestID,
-	).Scan(
-		&intentID, &merchantNo, &payID, &openid, &portCode, &devID,
-		&stationID, &snapRaw, &discount, &expiresAt, &st,
-		&totalCents, &couponGrant, &offerID, &payable,
 	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return checkoutIntent{}, false, nil
+	if db.IsNotFound(err) {
+		return checkoutIntentEntity{}, false, nil
 	}
 	if err != nil {
-		return checkoutIntent{}, false, err
+		return checkoutIntentEntity{}, false, err
 	}
 	var cID uint64
-	if couponGrant.Valid && couponGrant.Int64 > 0 {
-		cID = uint64(couponGrant.Int64)
+	if row.CouponGrantID.Valid && row.CouponGrantID.Int64 > 0 {
+		cID = uint64(row.CouponGrantID.Int64)
 	}
-	expiresAt = expiresAt.UTC()
-	expPay, ok := PayableCents(totalCents, discount)
-	if portCode != in.PortID ||
+	expiresAt := row.ExpiresAt.UTC()
+	expPay, ok := PayableCents(row.TotalCents, row.DiscountCents)
+	if row.PortCode != in.PortID ||
 		cID != in.CouponGrantID ||
-		!offerID.Valid || uint64(offerID.Int64) != in.OfferID ||
-		st != "initiated" ||
+		!row.OfferID.Valid || uint64(row.OfferID.Int64) != in.OfferID ||
+		row.Status != "initiated" ||
 		!expiresAt.After(time.Now().UTC()) ||
-		!ok || expPay != payable {
-		return checkoutIntent{}, false, ErrConflict
+		!ok || expPay != row.PayableCents {
+		return checkoutIntentEntity{}, false, ErrConflict
 	}
 
 	var snap struct {
@@ -270,136 +274,146 @@ func replayCheckoutIntent(ctx context.Context, db *sql.DB, userID uint64, in Che
 			ID uint64 `json:"id"`
 		} `json:"offer"`
 	}
-	if err := json.Unmarshal([]byte(snapRaw), &snap); err != nil ||
-		snap.Estimate.TotalCents != totalCents ||
+	if err := json.Unmarshal([]byte(row.PricingSnapshot), &snap); err != nil ||
+		snap.Estimate.TotalCents != row.TotalCents ||
 		snap.Offer.ID != in.OfferID {
-		return checkoutIntent{}, false, ErrConflict
+		return checkoutIntentEntity{}, false, ErrConflict
 	}
-	return checkoutIntent{
-		id:        intentID,
-		merchant:  merchantNo,
-		paymentID: payID,
-		openid:    openid,
-		portID:    portCode,
-		deviceID:  devID,
-		stationID: stationID,
+	return checkoutIntentEntity{
+		id:        row.IntentID,
+		merchant:  row.MerchantOrderNo,
+		paymentID: row.PaymentOrderID,
+		openid:    row.OpenID,
+		portID:    row.PortCode,
+		deviceID:  row.DeviceID,
+		stationID: row.StationID,
 		estimate:  snap.Estimate,
-		discount:  discount,
+		discount:  row.DiscountCents,
 		couponID:  cID,
 		expiresAt: expiresAt,
 	}, true, nil
 }
 
-func reserveCheckoutIntent(ctx context.Context, db *sql.DB, userID uint64, in CheckoutRequest, quote *pricing.CheckoutQuote) (checkoutIntent, error) {
-	tx, err := mysql.BeginReadCommitted(ctx, db)
-	if err != nil {
-		return checkoutIntent{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	expiresAt := dbtime.UTCMillis(time.Now().UTC().Add(5 * time.Minute))
-	intentID := uuid.NewString()
-	if err := ReleaseExpired(ctx, tx, userID, quote.Port.PortID); err != nil {
-		return checkoutIntent{}, err
-	}
-	var discount int64
-	if in.CouponGrantID != 0 {
-		discount, err = PrepareHold(ctx, tx, userID, in.CouponGrantID, quote.Estimate.TotalCents)
-		if err != nil {
-			return checkoutIntent{}, err
+func reserveCheckoutIntentCtx(ctx context.Context, userID uint64, in CheckoutRequest, quote *pricing.CheckoutQuote) (checkoutIntentEntity, error) {
+	return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (checkoutIntentEntity, error) {
+		expiresAt := dbtime.UTCMillis(time.Now().UTC().Add(5 * time.Minute))
+		intentID := uuid.NewString()
+		if err := ReleaseExpiredCtx(ctx, userID, quote.Port.PortID); err != nil {
+			return checkoutIntentEntity{}, err
 		}
-	}
-	payable, ok := PayableCents(quote.Estimate.TotalCents, discount)
-	if !ok {
-		return checkoutIntent{}, ErrConflict
-	}
-
-	var openid []byte
-	err = tx.QueryRowContext(ctx, "SELECT openid FROM `user` WHERE id = ? AND status = 'active' AND deleted_at IS NULL", userID).Scan(&openid)
-	if err != nil {
-		return checkoutIntent{}, err
-	}
-	if len(openid) == 0 {
-		return checkoutIntent{}, ErrConflict
-	}
-
-	seq, err := idgen.Next(ctx, tx)
-	if err != nil {
-		return checkoutIntent{}, err
-	}
-	merchantNo := "P" + formatUint64(seq)
-
-	occupied, err := OccupiedPort(ctx, tx, quote.Port.PortID)
-	if err != nil {
-		return checkoutIntent{}, err
-	}
-	if occupied {
-		return checkoutIntent{}, ErrConflict
-	}
-
-	expParam := dbtime.FormatMySQLParam(expiresAt)
-	payRes, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO payment_order (order_no, biz_type, biz_id, user_id, pay_method, total_cents, status, expired_at)
-		 VALUES (?, 'charge', 0, ?, 'wechat', ?, 'initiated', ?)`,
-		merchantNo, userID, payable, expParam,
-	)
-	if err != nil {
-		return checkoutIntent{}, err
-	}
-	payID64, err := payRes.LastInsertId()
-	if err != nil {
-		return checkoutIntent{}, err
-	}
-	payID := uint64(payID64)
-
-	var couponParam any
-	if in.CouponGrantID > 0 {
-		couponParam = in.CouponGrantID
-	}
-	_, err = tx.ExecContext(
-		ctx,
-		`INSERT INTO charge_payment_intent (intent_id, client_request_id, merchant_order_no, payment_order_id,
-		 user_id, openid, device_id, port_no, port_code, station_id, pricing_rule_id, pricing_rule_version,
-		 pricing_snapshot, estimated_kwh, estimated_minutes, electric_cents, service_cents, total_cents,
-		 discount_cents, coupon_grant_id, charge_mode, charge_quantity, status, expires_at, offer_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.000, ?, ?, ?, ?, ?, ?, ?, ?, 'initiated', ?, ?)`,
-		intentID, in.ClientRequestID, merchantNo, payID,
-		userID, openid, quote.Port.DeviceID, quote.Port.PortNo, quote.Port.PortID, quote.Station,
-		quote.RuleID, quote.Version, string(quote.Snapshot), quote.Estimate.EstimatedMinutes,
-		quote.Estimate.ElectricCents, quote.Estimate.ServiceCents, quote.Estimate.TotalCents,
-		discount, couponParam, quote.Estimate.ChargeMode, quote.Estimate.ChargeQuantity, expParam, in.OfferID,
-	)
-	if err != nil {
-		if mysql.IsUniqueViolation(err) {
-			if strings.Contains(err.Error(), "uk_active_coupon") {
-				return checkoutIntent{}, &HoldErr{Reason: "该券已预占在未完成的支付中"}
+		var discount int64
+		if in.CouponGrantID != 0 {
+			var err error
+			discount, err = PrepareHoldCtx(ctx, userID, in.CouponGrantID, quote.Estimate.TotalCents)
+			if err != nil {
+				return checkoutIntentEntity{}, err
 			}
-			return checkoutIntent{}, ErrConflict
 		}
-		return checkoutIntent{}, err
-	}
-	if in.CouponGrantID > 0 {
-		if err := MarkReserved(ctx, tx, userID, in.CouponGrantID, intentID); err != nil {
-			return checkoutIntent{}, err
+		payable, ok := PayableCents(quote.Estimate.TotalCents, discount)
+		if !ok {
+			return checkoutIntentEntity{}, ErrConflict
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return checkoutIntent{}, err
-	}
-	return checkoutIntent{
-		id:        intentID,
-		merchant:  merchantNo,
-		paymentID: payID,
-		openid:    openid,
-		portID:    quote.Port.PortID,
-		deviceID:  quote.Port.DeviceID,
-		stationID: quote.Station,
-		estimate:  quote.Estimate,
-		discount:  discount,
-		couponID:  in.CouponGrantID,
-		expiresAt: expiresAt,
-	}, nil
+
+		openid, err := db.Table("user").
+			WhereEq("id", userID).
+			WhereEq("status", "active").
+			WhereNull("deleted_at").
+			Value[[]byte](ctx, "openid")
+		if err != nil {
+			return checkoutIntentEntity{}, err
+		}
+		if len(openid) == 0 {
+			return checkoutIntentEntity{}, ErrConflict
+		}
+
+		seq, err := idgen.NextCtx(ctx)
+		if err != nil {
+			return checkoutIntentEntity{}, err
+		}
+		merchantNo := "P" + formatUint64(seq)
+
+		occupied, err := OccupiedPortCtx(ctx, quote.Port.PortID)
+		if err != nil {
+			return checkoutIntentEntity{}, err
+		}
+		if occupied {
+			return checkoutIntentEntity{}, ErrConflict
+		}
+
+		expParam := dbtime.FormatMySQLParam(expiresAt)
+		payID64, err := db.Table("payment_order").InsertGetID(ctx, db.Values{
+			"order_no":    merchantNo,
+			"biz_type":    "charge",
+			"biz_id":      0,
+			"user_id":     userID,
+			"pay_method":  "wechat",
+			"total_cents": payable,
+			"status":      "initiated",
+			"expired_at":  expParam,
+		})
+		if err != nil {
+			return checkoutIntentEntity{}, err
+		}
+		payID := uint64(payID64)
+
+		var couponParam any
+		if in.CouponGrantID > 0 {
+			couponParam = in.CouponGrantID
+		}
+		if err := db.Table("charge_payment_intent").Insert(ctx, db.Values{
+			"intent_id":            intentID,
+			"client_request_id":    in.ClientRequestID,
+			"merchant_order_no":    merchantNo,
+			"payment_order_id":     payID,
+			"user_id":              userID,
+			"openid":               openid,
+			"device_id":            quote.Port.DeviceID,
+			"port_no":              quote.Port.PortNo,
+			"port_code":            quote.Port.PortID,
+			"station_id":           quote.Station,
+			"pricing_rule_id":      quote.RuleID,
+			"pricing_rule_version": quote.Version,
+			"pricing_snapshot":     string(quote.Snapshot),
+			"estimated_kwh":        0.000,
+			"estimated_minutes":    quote.Estimate.EstimatedMinutes,
+			"electric_cents":       quote.Estimate.ElectricCents,
+			"service_cents":        quote.Estimate.ServiceCents,
+			"total_cents":          quote.Estimate.TotalCents,
+			"discount_cents":       discount,
+			"coupon_grant_id":      couponParam,
+			"charge_mode":          quote.Estimate.ChargeMode,
+			"charge_quantity":      quote.Estimate.ChargeQuantity,
+			"status":               "initiated",
+			"expires_at":           expParam,
+			"offer_id":             in.OfferID,
+		}); err != nil {
+			if mysql.IsUniqueViolation(err) {
+				if strings.Contains(err.Error(), "uk_active_coupon") {
+					return checkoutIntentEntity{}, &HoldErr{Reason: "该券已预占在未完成的支付中"}
+				}
+				return checkoutIntentEntity{}, ErrConflict
+			}
+			return checkoutIntentEntity{}, err
+		}
+		if in.CouponGrantID > 0 {
+			if err := MarkReservedCtx(ctx, userID, in.CouponGrantID, intentID); err != nil {
+				return checkoutIntentEntity{}, err
+			}
+		}
+		return checkoutIntentEntity{
+			id:        intentID,
+			merchant:  merchantNo,
+			paymentID: payID,
+			openid:    openid,
+			portID:    quote.Port.PortID,
+			deviceID:  quote.Port.DeviceID,
+			stationID: quote.Station,
+			estimate:  quote.Estimate,
+			discount:  discount,
+			couponID:  in.CouponGrantID,
+			expiresAt: expiresAt,
+		}, nil
+	})
 }
 
 type fmtPrepayErr struct{ err error }

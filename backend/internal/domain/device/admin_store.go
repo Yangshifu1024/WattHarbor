@@ -4,18 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"go.laravel.com/db"
 
 	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/mysql"
 )
 
 const (
@@ -69,50 +70,53 @@ type AdminListRequest struct {
 	Offset    uint32
 }
 
-func scanAdmin(scanner interface {
-	Scan(dest ...any) error
-}) (AdminEntity, error) {
-	var d AdminEntity
-	var stationID, vendorID sql.NullInt64
-	var stationName, model, serialNo, tagsRaw sql.NullString
-	var warranty sql.NullTime
-	var updatedAt time.Time
-	if err := scanner.Scan(
-		&d.ID, &d.DeviceID, &stationID, &vendorID, &model, &serialNo,
-		&d.Status, &warranty, &tagsRaw, &updatedAt, &d.ChargeMode, &d.ProtocolAdapter, &stationName,
-	); err != nil {
-		return AdminEntity{}, err
+type adminDeviceEntity struct {
+	ID              uint64     `db:"id"`
+	DeviceID        string     `db:"device_id"`
+	StationID       *int64     `db:"station_id"`
+	StationName     *string    `db:"station_name"`
+	VendorID        *int64     `db:"vendor_id"`
+	Model           *string    `db:"model"`
+	SerialNo        *string    `db:"serial_no"`
+	Status          string     `db:"status"`
+	WarrantyUntil   *time.Time `db:"warranty_until"`
+	TagsJSON        *string    `db:"tags_json"`
+	UpdatedAt       time.Time  `db:"updated_at"`
+	ChargeMode      string     `db:"charge_mode"`
+	ProtocolAdapter string     `db:"protocol_adapter"`
+}
+
+func (adminDeviceEntity) TableName() string { return "device_meta" }
+
+func (row adminDeviceEntity) toAdminEntity() AdminEntity {
+	d := AdminEntity{
+		ID:              row.ID,
+		DeviceID:        row.DeviceID,
+		StationName:     row.StationName,
+		Model:           row.Model,
+		SerialNo:        row.SerialNo,
+		Status:          row.Status,
+		UpdatedAt:       dbtime.UTCMillis(row.UpdatedAt),
+		ChargeMode:      row.ChargeMode,
+		ProtocolAdapter: row.ProtocolAdapter,
+		Ports:           []Port{},
+		Tags:            []string{},
 	}
-	if stationID.Valid && stationID.Int64 > 0 {
-		v := uint64(stationID.Int64)
+	if row.StationID != nil && *row.StationID > 0 {
+		v := uint64(*row.StationID)
 		d.StationID = &v
 	}
-	if vendorID.Valid && vendorID.Int64 > 0 {
-		v := uint64(vendorID.Int64)
+	if row.VendorID != nil && *row.VendorID > 0 {
+		v := uint64(*row.VendorID)
 		d.VendorID = &v
 	}
-	if stationName.Valid {
-		v := stationName.String
-		d.StationName = &v
-	}
-	if model.Valid {
-		v := model.String
-		d.Model = &v
-	}
-	if serialNo.Valid {
-		v := serialNo.String
-		d.SerialNo = &v
-	}
-	if warranty.Valid {
-		t := dbtime.UTCMillis(warranty.Time)
+	if row.WarrantyUntil != nil {
+		t := dbtime.UTCMillis(*row.WarrantyUntil)
 		d.WarrantyUntil = &t
 	}
-	d.UpdatedAt = dbtime.UTCMillis(updatedAt)
-	d.Ports = []Port{}
-	d.Tags = []string{}
-	if tagsRaw.Valid && tagsRaw.String != "" {
+	if row.TagsJSON != nil && *row.TagsJSON != "" {
 		var parsed []*string
-		if json.Unmarshal([]byte(tagsRaw.String), &parsed) == nil {
+		if json.Unmarshal([]byte(*row.TagsJSON), &parsed) == nil {
 			for _, p := range parsed {
 				if p != nil {
 					d.Tags = append(d.Tags, *p)
@@ -122,87 +126,108 @@ func scanAdmin(scanner interface {
 			}
 		}
 	}
-	return d, nil
+	return d
 }
 
 // FindAdmin 按设备编号（live_device_id）在数据范围内读取未删除设备；
-// lock 为 true 时追加 FOR UPDATE OF d，须在事务内调用。不存在或越权时返回 sql.ErrNoRows。
-func FindAdmin(ctx context.Context, q interface {
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}, deviceID string, ds scope.DataScope, lock bool) (AdminEntity, error) {
+// lock 为 true 时追加 FOR UPDATE OF d，须在事务内调用。不存在或越权时返回匹配 sql.ErrNoRows 的错误。
+func FindAdmin(ctx context.Context, sqlDB *sql.DB, deviceID string, ds scope.DataScope, lock bool) (AdminEntity, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return AdminEntity{}, err
+		}
+	}
+	return FindAdminCtx(ctx, deviceID, ds, lock)
+}
+
+// FindAdminCtx 在当前上下文中按设备编号（live_device_id）与数据范围读取未删除设备；
+// lock 为 true 时在事务内追加 FOR UPDATE OF d。不存在或越权时返回匹配 sql.ErrNoRows 的错误。
+func FindAdminCtx(ctx context.Context, deviceID string, ds scope.DataScope, lock bool) (AdminEntity, error) {
 	scFrag, scArgs := ds.RestrictDevices("d")
 	query := adminDeviceFields + adminDeviceFrom + " AND d.live_device_id = ?" + scFrag
-	if lock {
+	if lock && db.From(ctx).Dialect() != db.SQLite {
 		query += " FOR UPDATE OF d"
 	}
 	args := append([]any{deviceID}, scArgs...)
-	return scanAdmin(q.QueryRowContext(ctx, query, args...))
+	row, err := db.SelectOne[adminDeviceEntity](ctx, query, args...)
+	if err != nil {
+		return AdminEntity{}, err
+	}
+	return row.toAdminEntity(), nil
 }
 
 // ListAdmin 按数据范围、站点、状态与关键词分页查询未删除设备，按 ID 倒序。
 // 返回当前页（无数据时为空切片）与过滤后的总数；运行态字段未补全。
-func ListAdmin(ctx context.Context, db *sql.DB, req AdminListRequest) ([]AdminEntity, int64, error) {
-	scFrag, scArgs := req.Scope.RestrictDevices("d")
-	where := scFrag
-	args := slices.Clone(scArgs)
-	if req.StationID != nil {
-		where += " AND d.station_id = ?"
-		args = append(args, *req.StationID)
-	}
-	if req.Status != "" {
-		where += " AND d.status = ?"
-		args = append(args, req.Status)
-	}
-	if req.Keyword != "" {
-		pat := paging.LikePattern(req.Keyword)
-		where += " AND (d.device_id LIKE ? ESCAPE '!' OR d.model LIKE ? ESCAPE '!' OR s.name LIKE ? ESCAPE '!')"
-		args = append(args, pat, pat, pat)
-	}
-
-	var total int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+adminDeviceFrom+where, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	rows, err := db.QueryContext(
-		ctx,
-		adminDeviceFields+adminDeviceFrom+where+" ORDER BY d.id DESC LIMIT ? OFFSET ?",
-		append(slices.Clone(args), req.Limit, req.Offset)...,
-	)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]AdminEntity, 0)
-	for rows.Next() {
-		item, err := scanAdmin(rows)
+func ListAdmin(ctx context.Context, sqlDB *sql.DB, req AdminListRequest) ([]AdminEntity, int64, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
 		if err != nil {
 			return nil, 0, err
 		}
-		items = append(items, item)
 	}
-	if err := rows.Err(); err != nil {
+	q := db.Table("device_meta as d").
+		LeftJoinOn("station as s", func(j *db.Query) *db.Query {
+			return j.WhereColumn("s.id", "=", "d.station_id").WhereNull("s.deleted_at")
+		}).
+		WhereNull("d.deleted_at")
+	if scFrag, scArgs := req.Scope.RestrictDevices("d"); scFrag != "" {
+		q = q.WhereRaw(strings.TrimPrefix(scFrag, " AND "), scArgs...)
+	}
+	if req.StationID != nil {
+		q = q.WhereEq("d.station_id", *req.StationID)
+	}
+	if req.Status != "" {
+		q = q.WhereEq("d.status", req.Status)
+	}
+	if req.Keyword != "" {
+		pat := paging.LikePattern(req.Keyword)
+		q = q.WhereGroup(func(g *db.Query) *db.Query {
+			return g.WhereRaw("d.device_id LIKE ? ESCAPE '!'", pat).
+				OrWhereRaw("d.model LIKE ? ESCAPE '!'", pat).
+				OrWhereRaw("s.name LIKE ? ESCAPE '!'", pat)
+		})
+	}
+
+	total, err := q.Count(ctx)
+	if err != nil {
 		return nil, 0, err
 	}
-	return items, total, nil
+	rows, err := q.Select("d.id", "d.device_id", "d.station_id", "d.vendor_id", "d.model", "d.serial_no", "d.warranty_until", "d.tags_json", "d.updated_at", "d.charge_mode", "d.protocol_adapter", "s.name AS station_name").
+		SelectRaw("CAST(d.status AS CHAR) AS status").
+		OrderByDesc("d.id").
+		Limit(int(req.Limit)).
+		Offset(int(req.Offset)).
+		Get[adminDeviceEntity](ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	items := make([]AdminEntity, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, row.toAdminEntity())
+	}
+	return items, int64(total), nil
 }
 
-// UpdateAdminStatus 在调用方事务内更新设备运营状态与 updated_at（UTC 毫秒）；
-// 调用方须已用 FindAdmin(lock=true) 锁定该行。
-func UpdateAdminStatus(ctx context.Context, tx *sql.Tx, id uint64, status string, updatedAt time.Time) error {
-	_, err := tx.ExecContext(
-		ctx,
-		"UPDATE device_meta SET status = ?, updated_at = ? WHERE id = ?",
-		status, dbtime.FormatMySQLParam(updatedAt), id,
-	)
+// UpdateAdminStatusCtx 在当前上下文事务内更新设备运营状态与 updated_at（UTC 毫秒）；
+// 调用方须已用 FindAdminCtx(lock=true) 锁定该行。
+func UpdateAdminStatusCtx(ctx context.Context, id uint64, status string, updatedAt time.Time) error {
+	_, err := db.Table("device_meta").
+		WhereEq("id", id).
+		Update(ctx, db.Values{
+			"status":     status,
+			"updated_at": dbtime.FormatMySQLParam(updatedAt),
+		})
 	return err
 }
 
-// UpdateAdminProfile 在调用方事务内覆盖设备资料；model、serialNo、warranty 为 nil 时写入 NULL，
-// tags 以 JSON 数组存储。调用方须已用 FindAdmin(lock=true) 锁定该行。
-func UpdateAdminProfile(
+// UpdateAdminProfileCtx 在当前上下文事务内覆盖设备资料；model、serialNo、warranty 为 nil 时写入 NULL，
+// tags 以 JSON 数组存储。调用方须已用 FindAdminCtx(lock=true) 锁定该行。
+func UpdateAdminProfileCtx(
 	ctx context.Context,
-	tx *sql.Tx,
 	id uint64,
 	model, serialNo *string,
 	warranty *time.Time,
@@ -217,11 +242,15 @@ func UpdateAdminProfile(
 	if warranty != nil {
 		wParam = dbtime.FormatMySQLParam(*warranty)
 	}
-	_, err = tx.ExecContext(
-		ctx,
-		"UPDATE device_meta SET model = ?, serial_no = ?, warranty_until = ?, tags_json = ?, updated_at = ? WHERE id = ?",
-		model, serialNo, wParam, string(tagsJSON), dbtime.FormatMySQLParam(updatedAt), id,
-	)
+	_, err = db.Table("device_meta").
+		WhereEq("id", id).
+		Update(ctx, db.Values{
+			"model":          model,
+			"serial_no":      serialNo,
+			"warranty_until": wParam,
+			"tags_json":      string(tagsJSON),
+			"updated_at":     dbtime.FormatMySQLParam(updatedAt),
+		})
 	return err
 }
 
@@ -275,98 +304,97 @@ type ImportRequest struct {
 
 // ImportJobEntity 是 device_import 批次记录；LastError 为 nil 表示无失败原因。
 type ImportJobEntity struct {
-	ImportID  string  `json:"import_id"`
-	Status    string  `json:"status"`
-	LastError *string `json:"last_error"`
-	ActorID   uint64  `json:"actor_id"`
-	Attempts  uint32  `json:"attempts"`
+	ImportID  string  `json:"import_id" db:"import_id"`
+	Status    string  `json:"status" db:"status"`
+	LastError *string `json:"last_error" db:"last_error"`
+	ActorID   uint64  `json:"actor_id" db:"actor_id"`
+	Attempts  uint32  `json:"attempts" db:"attempts"`
 }
 
+// TableName 指定 ImportJobEntity 对应的数据库表名。
+func (ImportJobEntity) TableName() string { return "device_import" }
+
+type importJobWithReqEntity struct {
+	ImportJobEntity
+	RequestJSON string `db:"request_json"`
+}
+
+func (importJobWithReqEntity) TableName() string { return "device_import" }
+
+type deviceOwnerEntity struct {
+	VendorID  *int64 `db:"vendor_id"`
+	StationID *int64 `db:"station_id"`
+}
+
+func (deviceOwnerEntity) TableName() string { return "device_meta" }
+
 // ListImports 按状态分页返回导入批次（无数据时为空切片）。
-func ListImports(ctx context.Context, db *sql.DB, page paging.Page, status string) ([]ImportJobEntity, int64, error) {
-	fromWhere := " FROM device_import WHERE 1=1"
-	var args []any
+func ListImports(ctx context.Context, sqlDB *sql.DB, page paging.Page, status string) ([]ImportJobEntity, int64, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	q := db.Table("device_import")
 	if status != "" {
-		fromWhere += " AND status = ?"
-		args = append(args, status)
+		q = q.WhereEq("status", status)
 	}
-
-	var total int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+fromWhere, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-
-	rows, err := db.QueryContext(
-		ctx,
-		"SELECT import_id, CAST(status AS CHAR) AS status, last_error, actor_id, attempts"+fromWhere+" ORDER BY created_at DESC, import_id DESC LIMIT ? OFFSET ?",
-		append(slices.Clone(args), page.Size, page.Offset())...,
-	)
+	total, err := q.Count(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]ImportJobEntity, 0)
-	for rows.Next() {
-		var j ImportJobEntity
-		var lastErr sql.NullString
-		if err := rows.Scan(&j.ImportID, &j.Status, &lastErr, &j.ActorID, &j.Attempts); err != nil {
-			return nil, 0, err
-		}
-		if lastErr.Valid {
-			v := lastErr.String
-			j.LastError = &v
-		}
-		items = append(items, j)
-	}
-	if err := rows.Err(); err != nil {
+	items, err := q.Select("import_id", "last_error", "actor_id", "attempts").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		OrderByDesc("created_at").
+		OrderByDesc("import_id").
+		Limit(int(page.Size)).
+		Offset(int(page.Offset())).
+		Get[ImportJobEntity](ctx)
+	if err != nil {
 		return nil, 0, err
 	}
-	return items, total, nil
+	return items, int64(total), nil
 }
 
-// InsertImport 在调用方事务内登记导入批次（status=pending）；批次已存在时不覆盖。
+// InsertImportCtx 在当前上下文事务内登记导入批次（status=pending）；批次已存在时不覆盖。
 // created 为 true 表示本次新建，false 表示命中既有批次（重放）。
-func InsertImport(ctx context.Context, tx *sql.Tx, importID string, actorID uint64, devices []ImportDeviceRequest) (bool, error) {
+func InsertImportCtx(ctx context.Context, importID string, actorID uint64, devices []ImportDeviceRequest) (bool, error) {
 	rawDevices, err := json.Marshal(devices)
 	if err != nil {
 		return false, err
 	}
-	res, err := tx.ExecContext(
-		ctx,
-		"INSERT INTO device_import (import_id, actor_id, request_json, status) VALUES (?, ?, ?, 'pending') ON DUPLICATE KEY UPDATE import_id = import_id",
-		importID, actorID, string(rawDevices),
-	)
+	affected, err := db.Table("device_import").InsertOrIgnore(ctx, db.Values{
+		"import_id":    importID,
+		"actor_id":     actorID,
+		"request_json": string(rawDevices),
+		"status":       "pending",
+	})
 	if err != nil {
 		return false, err
 	}
-	affected, _ := res.RowsAffected()
 	return affected == 1, nil
 }
 
-// AcceptImport 在调用方事务内受理导入批次并写审计。
+// AcceptImportCtx 在当前上下文事务内受理导入批次并写审计。
 // 重放（created=false）时锁定批次并核对发起人与设备清单，不一致返回 ImportConflict。
 // 新建时锁顺序为：站点按 ID 升序 FOR SHARE → 设备身份按编号（小写）升序 FOR UPDATE，
 // 随后校验站点计费方式；pricingReason 接收站点生效规则的 spec_json，返回不兼容原因，
-// 空串表示兼容或无法解析（跳过）。站点不存在或未启用返回 sql.ErrNoRows。
-func AcceptImport(
+// 空串表示兼容或无法解析（跳过）。站点不存在或未启用返回匹配 sql.ErrNoRows 的错误。
+func AcceptImportCtx(
 	ctx context.Context,
-	tx *sql.Tx,
 	actor audit.Actor,
 	req ImportRequest,
 	created bool,
 	pricingReason func(specJSON string) string,
 ) error {
 	if !created {
-		_, stored, err := LockImportJob(ctx, tx, req.ImportID)
+		job, stored, err := LockImportJobCtx(ctx, req.ImportID)
 		if err != nil {
 			return err
 		}
-		var owner uint64
-		if err := tx.QueryRowContext(ctx, "SELECT actor_id FROM device_import WHERE import_id = ?", req.ImportID).Scan(&owner); err != nil {
-			return err
-		}
-		if owner != actor.ID || !reflect.DeepEqual(stored, req.Devices) {
+		if job.ActorID != actor.ID || !reflect.DeepEqual(stored, req.Devices) {
 			return &ImportError{Kind: ImportConflict, Message: importConflictMsg}
 		}
 		return nil
@@ -382,22 +410,27 @@ func AcceptImport(
 	}
 	sort.Slice(stations, func(i, j int) bool { return stations[i] < stations[j] })
 	for _, st := range stations {
-		var hit uint64
-		if err := tx.QueryRowContext(ctx, "SELECT id FROM station WHERE id = ? AND deleted_at IS NULL AND status = 'active' FOR SHARE", st).Scan(&hit); err != nil {
+		if _, err := db.Table("station").
+			Select("id").
+			WhereEq("id", st).
+			WhereNull("deleted_at").
+			WhereEq("status", "active").
+			SharedLock().
+			First[uint64](ctx); err != nil {
 			return err
 		}
 	}
 
 	ordered := SortImportDevices(req.Devices)
 	for _, d := range ordered {
-		if err := ClaimIdentity(ctx, tx, d); err != nil {
+		if err := ClaimIdentityCtx(ctx, d); err != nil {
 			return err
 		}
 	}
-	if err := checkStationImportPricing(ctx, tx, req.Devices, pricingReason); err != nil {
+	if err := checkStationImportPricingCtx(ctx, req.Devices, pricingReason); err != nil {
 		return err
 	}
-	return audit.Append(ctx, tx, actor, audit.Change{
+	return audit.AppendCtx(ctx, actor, audit.Change{
 		Module:    "device_import",
 		Action:    "create",
 		TargetID:  0,
@@ -417,33 +450,28 @@ func SortImportDevices(items []ImportDeviceRequest) []ImportDeviceRequest {
 	return out
 }
 
-// LockImportJob 在调用方事务内 FOR UPDATE 锁定导入批次，返回批次与已登记的设备清单。
-// 批次不存在时返回 sql.ErrNoRows。
-func LockImportJob(ctx context.Context, tx *sql.Tx, importID string) (ImportJobEntity, []ImportDeviceRequest, error) {
-	var j ImportJobEntity
-	var lastErr sql.NullString
-	var rawReq string
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT import_id, CAST(status AS CHAR) AS status, last_error, actor_id, attempts, request_json FROM device_import WHERE import_id = ? FOR UPDATE",
-		importID,
-	).Scan(&j.ImportID, &j.Status, &lastErr, &j.ActorID, &j.Attempts, &rawReq); err != nil {
+// LockImportJobCtx 在当前上下文事务内 FOR UPDATE 锁定导入批次，返回批次与已登记的设备清单。
+// 批次不存在时返回匹配 sql.ErrNoRows 的错误。
+func LockImportJobCtx(ctx context.Context, importID string) (ImportJobEntity, []ImportDeviceRequest, error) {
+	row, err := db.Table("device_import").
+		Select("import_id", "last_error", "actor_id", "attempts", "request_json").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("import_id", importID).
+		LockForUpdate().
+		First[importJobWithReqEntity](ctx)
+	if err != nil {
 		return ImportJobEntity{}, nil, err
-	}
-	if lastErr.Valid {
-		v := lastErr.String
-		j.LastError = &v
 	}
 	var devs []ImportDeviceRequest
-	if err := json.Unmarshal([]byte(rawReq), &devs); err != nil {
+	if err := json.Unmarshal([]byte(row.RequestJSON), &devs); err != nil {
 		return ImportJobEntity{}, nil, err
 	}
-	return j, devs, nil
+	return row.ImportJobEntity, devs, nil
 }
 
-// ClaimIdentity 在调用方事务内占用并 FOR UPDATE 锁定设备身份：首次导入登记参数，
+// ClaimIdentityCtx 在当前上下文事务内占用并 FOR UPDATE 锁定设备身份：首次导入登记参数，
 // 重放时要求参数完全一致，否则返回 ImportConflict。历史记录仅端口数超限时允许以新端口数修正。
-func ClaimIdentity(ctx context.Context, tx *sql.Tx, d ImportDeviceRequest) error {
+func ClaimIdentityCtx(ctx context.Context, d ImportDeviceRequest) error {
 	if err := d.ValidatePorts(); err != nil {
 		return err
 	}
@@ -451,19 +479,18 @@ func ClaimIdentity(ctx context.Context, tx *sql.Tx, d ImportDeviceRequest) error
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"INSERT INTO device_import_identity (device_id, request_json) VALUES (?, ?) ON DUPLICATE KEY UPDATE device_id = device_id",
-		d.DeviceID, string(raw),
-	); err != nil {
+	if _, err := db.Table("device_import_identity").InsertOrIgnore(ctx, db.Values{
+		"device_id":    d.DeviceID,
+		"request_json": string(raw),
+	}); err != nil {
 		return err
 	}
-	var storedRaw string
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT request_json FROM device_import_identity WHERE device_id = ? FOR UPDATE",
-		d.DeviceID,
-	).Scan(&storedRaw); err != nil {
+	storedRaw, err := db.Table("device_import_identity").
+		Select("request_json").
+		WhereEq("device_id", d.DeviceID).
+		LockForUpdate().
+		First[string](ctx)
+	if err != nil {
 		return err
 	}
 	var orig ImportDeviceRequest
@@ -473,7 +500,9 @@ func ClaimIdentity(ctx context.Context, tx *sql.Tx, d ImportDeviceRequest) error
 	if orig.ValidatePorts() != nil {
 		orig.PortCount = d.PortCount
 		if reflect.DeepEqual(d, orig) {
-			if _, err := tx.ExecContext(ctx, "UPDATE device_import_identity SET request_json = ? WHERE device_id = ?", string(raw), d.DeviceID); err != nil {
+			if _, err := db.Table("device_import_identity").
+				WhereEq("device_id", d.DeviceID).
+				Update(ctx, db.Values{"request_json": string(raw)}); err != nil {
 				return err
 			}
 		}
@@ -484,31 +513,36 @@ func ClaimIdentity(ctx context.Context, tx *sql.Tx, d ImportDeviceRequest) error
 	return nil
 }
 
-// checkStationImportPricing 对含新设备的站点读取最新生效的站点级计费规则，
+// checkStationImportPricingCtx 对含新设备的站点读取最新生效的站点级计费规则，
 // 由 pricingReason 判定兼容性，不兼容时返回 ImportPricingConflict。
-func checkStationImportPricing(ctx context.Context, tx *sql.Tx, items []ImportDeviceRequest, pricingReason func(specJSON string) string) error {
+func checkStationImportPricingCtx(ctx context.Context, items []ImportDeviceRequest, pricingReason func(specJSON string) string) error {
 	checked := make(map[uint64]struct{}, len(items))
 	for _, d := range items {
 		if _, ok := checked[d.StationID]; ok {
 			continue
 		}
-		var existing uint64
-		err := tx.QueryRowContext(ctx, "SELECT id FROM device_meta WHERE live_device_id = ?", d.DeviceID).Scan(&existing)
+		_, err := db.Table("device_meta").
+			Select("id").
+			WhereEq("live_device_id", d.DeviceID).
+			First[uint64](ctx)
 		if err == nil {
 			continue
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		if !db.IsNotFound(err) {
 			return err
 		}
 		checked[d.StationID] = struct{}{}
 
-		var specRaw string
-		err = tx.QueryRowContext(
-			ctx,
-			"SELECT spec_json FROM pricing_rule WHERE station_id = ? AND device_id IS NULL AND status = 'active' AND deleted_at IS NULL ORDER BY version DESC LIMIT 1",
-			d.StationID,
-		).Scan(&specRaw)
-		if errors.Is(err, sql.ErrNoRows) {
+		specRaw, err := db.Table("pricing_rule").
+			Select("spec_json").
+			WhereEq("station_id", d.StationID).
+			WhereNull("device_id").
+			WhereEq("status", "active").
+			WhereNull("deleted_at").
+			OrderByDesc("version").
+			Limit(1).
+			First[string](ctx)
+		if db.IsNotFound(err) {
 			continue
 		}
 		if err != nil {
@@ -524,41 +558,49 @@ func checkStationImportPricing(ctx context.Context, tx *sql.Tx, items []ImportDe
 	return nil
 }
 
-// CompleteImport 在调用方事务内落地 Gateway 已确认的设备档案并将批次置为 completed，写审计。
+// CompleteImportCtx 在当前上下文事务内落地 Gateway 已确认的设备档案并将批次置为 completed，写审计。
 // ordered 须为 SortImportDevices 的结果；已有档案的厂商或站点不一致时返回 ImportConflict。
-func CompleteImport(ctx context.Context, tx *sql.Tx, actor audit.Actor, job ImportJobEntity, ordered []ImportDeviceRequest) error {
+func CompleteImportCtx(ctx context.Context, actor audit.Actor, job ImportJobEntity, ordered []ImportDeviceRequest) error {
 	for _, d := range ordered {
-		var vendorID, stationID sql.NullInt64
-		err := tx.QueryRowContext(
-			ctx,
-			"SELECT vendor_id, station_id FROM device_meta WHERE device_id = ? ORDER BY deleted_at IS NOT NULL, id LIMIT 1 FOR UPDATE",
-			d.DeviceID,
-		).Scan(&vendorID, &stationID)
+		owner, err := db.Table("device_meta").
+			Select("vendor_id", "station_id").
+			WhereEq("device_id", d.DeviceID).
+			OrderByRaw("deleted_at IS NOT NULL").
+			OrderBy("id").
+			Limit(1).
+			LockForUpdate().
+			First[deviceOwnerEntity](ctx)
 		if err == nil {
-			if !vendorID.Valid || uint64(vendorID.Int64) != d.VendorID || !stationID.Valid || uint64(stationID.Int64) != d.StationID {
+			if owner.VendorID == nil || uint64(*owner.VendorID) != d.VendorID || owner.StationID == nil || uint64(*owner.StationID) != d.StationID {
 				return &ImportError{Kind: ImportConflict, Message: importConflictMsg}
 			}
 			continue
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		if !db.IsNotFound(err) {
 			return err
 		}
-		if _, err := tx.ExecContext(
-			ctx,
-			"INSERT INTO device_meta (device_id, vendor_id, station_id, model, protocol_adapter, charge_mode) VALUES (?, ?, ?, ?, ?, COALESCE(NULLIF(?, ''), DEFAULT(charge_mode)))",
-			d.DeviceID, d.VendorID, d.StationID, d.Model, d.ProtocolAdapter, d.ChargeMode,
-		); err != nil {
+		if err := db.Table("device_meta").Insert(ctx, db.Values{
+			"device_id":        d.DeviceID,
+			"vendor_id":        d.VendorID,
+			"station_id":       d.StationID,
+			"model":            d.Model,
+			"protocol_adapter": d.ProtocolAdapter,
+			"charge_mode":      db.Raw("COALESCE(NULLIF(?, ''), DEFAULT(charge_mode))", d.ChargeMode),
+		}); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"UPDATE device_import SET status = 'completed', last_error = NULL, attempts = attempts + 1, retryable = 0 WHERE import_id = ?",
-		job.ImportID,
-	); err != nil {
+	if _, err := db.Table("device_import").
+		WhereEq("import_id", job.ImportID).
+		Update(ctx, db.Values{
+			"status":     "completed",
+			"last_error": nil,
+			"attempts":   db.Raw("attempts + 1"),
+			"retryable":  0,
+		}); err != nil {
 		return err
 	}
-	return audit.Append(ctx, tx, actor, audit.Change{
+	return audit.AppendCtx(ctx, actor, audit.Change{
 		Module:    "device_import",
 		Action:    "complete",
 		TargetID:  0,
@@ -568,12 +610,14 @@ func CompleteImport(ctx context.Context, tx *sql.Tx, actor audit.Actor, job Impo
 	})
 }
 
-// MarkImportFailed 在调用方事务内将批次置为 failed、记录 lastError 并累加尝试次数。
-func MarkImportFailed(ctx context.Context, tx *sql.Tx, importID, lastError string) error {
-	_, err := tx.ExecContext(
-		ctx,
-		"UPDATE device_import SET status = 'failed', last_error = ?, attempts = attempts + 1 WHERE import_id = ?",
-		lastError, importID,
-	)
+// MarkImportFailedCtx 在当前上下文事务内将批次置为 failed、记录 lastError 并累加尝试次数。
+func MarkImportFailedCtx(ctx context.Context, importID, lastError string) error {
+	_, err := db.Table("device_import").
+		WhereEq("import_id", importID).
+		Update(ctx, db.Values{
+			"status":     "failed",
+			"last_error": lastError,
+			"attempts":   db.Raw("attempts + 1"),
+		})
 	return err
 }

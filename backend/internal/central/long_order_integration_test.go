@@ -100,7 +100,7 @@ func TestLongOrderIntegration(t *testing.T) {
 	waitReady(ctx, t, httpClient, "http://"+publicAddr+"/health/ready")
 
 	// 通过 MultiStatements 单条物理连接装载夹具，确保 @scan_unix 等会话变量同一连接可见。
-	db, err := mysql.ConnectForMigration(ctx, mysqlURL, "")
+	db, err := mysql.ConnectForMigration(ctx, mysqlURL)
 	if err != nil {
 		t.Fatalf("连接测试 MySQL 失败: %v", err)
 	}

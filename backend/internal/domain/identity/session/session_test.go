@@ -20,8 +20,12 @@ func TestExactIDAndLayoutParse(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil || decoded.UID != ExactID(9007199254740993) {
 		t.Fatalf("ExactID 字符串反序列化失败: %v %+v", err, decoded)
 	}
-	if err := json.Unmarshal([]byte(`{"uid":42}`), &decoded); err != nil || decoded.UID != ExactID(42) {
-		t.Fatalf("ExactID 兼容旧整数反序列化失败: %v %+v", err, decoded)
+	if err := json.Unmarshal([]byte(`{"uid":42}`), &decoded); err == nil {
+		t.Fatalf("ExactID 不应接受裸整型数字: %+v", decoded)
+	}
+	decoded.UID = ExactID(99)
+	if err := json.Unmarshal([]byte(`{"uid":null}`), &decoded); err != nil || decoded.UID != 0 {
+		t.Fatalf("ExactID null 反序列化应为 0: %v %+v", err, decoded)
 	}
 
 	layout := Layout{KeyPrefix: "admin:session:", TokenPrefix: "ART_"}

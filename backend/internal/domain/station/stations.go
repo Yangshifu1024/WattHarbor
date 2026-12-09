@@ -7,17 +7,66 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
+
+	"go.laravel.com/db"
 
 	"wattharbor/internal/domain/announcement"
 	"wattharbor/internal/domain/device"
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/mysql"
 	"wattharbor/internal/platform/serviceclient"
 )
 
-const stationFields = `id, name, address, CAST(longitude AS CHAR) AS longitude,
-	CAST(latitude AS CHAR) AS latitude, CAST(status AS CHAR) AS status, contact_phone`
+// StationEntity 是 `station` 表的 ORM 映射模型。
+type StationEntity struct {
+	ID                uint64     `db:"id"`
+	Name              string     `db:"name"`
+	Address           *string    `db:"address"`
+	Longitude         float64    `db:"longitude"`
+	Latitude          float64    `db:"latitude"`
+	ContactPhone      *string    `db:"contact_phone"`
+	Status            string     `db:"status"`
+	PricingTemplateID *uint64    `db:"pricing_template_id"`
+	ConfigJSON        *string    `db:"config_json"`
+	CreatedAt         time.Time  `db:"created_at"`
+	UpdatedAt         time.Time  `db:"updated_at"`
+	DeletedAt         *time.Time `db:"deleted_at"`
+	DeletedBy         *uint64    `db:"deleted_by"`
+}
+
+// TableName 返回站点表名。
+func (StationEntity) TableName() string { return "station" }
+
+type stationScanEntity struct {
+	ID           uint64   `db:"id"`
+	Name         string   `db:"name"`
+	Address      *string  `db:"address"`
+	Longitude    string   `db:"longitude"`
+	Latitude     string   `db:"latitude"`
+	Status       string   `db:"status"`
+	ContactPhone *string  `db:"contact_phone"`
+	DistanceKM   *float64 `db:"distance_km"`
+}
+
+func selectStationCols(q *db.Query) *db.Query {
+	return q.Select("id", "name", "address").
+		SelectRaw("CAST(longitude AS CHAR) AS longitude, CAST(latitude AS CHAR) AS latitude, CAST(status AS CHAR) AS status").
+		Select("contact_phone")
+}
+
+func (r stationScanEntity) toStation() Station {
+	return Station{
+		ID:           r.ID,
+		IDText:       strconv.FormatUint(r.ID, 10),
+		Name:         r.Name,
+		Address:      r.Address,
+		Longitude:    r.Longitude,
+		Latitude:     r.Latitude,
+		Status:       r.Status,
+		ContactPhone: r.ContactPhone,
+	}
+}
 
 // ErrInvalidCoordinates 表示经纬度或半径参数格式/范围无效，并携带中文提示。
 type ErrInvalidCoordinates struct {
@@ -101,10 +150,13 @@ type NearbyListReply struct {
 }
 
 type stationDeviceEntity struct {
-	stationID uint64
-	deviceID  string
-	status    string
+	StationID uint64 `db:"station_id"`
+	DeviceID  string `db:"device_id"`
+	Status    string `db:"status"`
 }
+
+// TableName 返回设备元数据表名。
+func (stationDeviceEntity) TableName() string { return "device_meta" }
 
 // ParseCoordinates 解析经纬度参数；两者均缺省时返回 (nil, nil)。
 func ParseCoordinates(rawQuery string) (*[2]float64, error) {
@@ -142,7 +194,19 @@ func ParseRadiusKM(rawQuery string) (float64, error) {
 }
 
 // ListNearby 分页查询启用的充电站点，提供经纬度时按地球半径过滤并按距离升序返回。
-func ListNearby(ctx context.Context, db *sql.DB, gw *serviceclient.Client, rawQuery string) (*NearbyListReply, error) {
+func ListNearby(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, rawQuery string) (*NearbyListReply, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return ListNearbyCtx(ctx, gw, rawQuery)
+}
+
+// ListNearbyCtx 基于 ctx 携带的数据库连接分页查询启用的充电站点。
+func ListNearbyCtx(ctx context.Context, gw *serviceclient.Client, rawQuery string) (*NearbyListReply, error) {
 	coords, err := ParseCoordinates(rawQuery)
 	if err != nil {
 		return nil, err
@@ -160,68 +224,59 @@ func ListNearby(ctx context.Context, db *sql.DB, gw *serviceclient.Client, rawQu
 		return nil, err
 	}
 
-	var args []any
-	var sqlStr string
+	var scanned []stationScanEntity
 	if coords != nil {
 		lon, lat := coords[0], coords[1]
-		sqlStr = `SELECT * FROM (SELECT ` + stationFields + `,
-			ROUND(6371 * ACOS(LEAST(1, COS(RADIANS(?)) * COS(RADIANS(latitude)) * COS(RADIANS(longitude) - RADIANS(?)) + SIN(RADIANS(?)) * SIN(RADIANS(latitude)))), 3) AS distance_km
-			FROM station WHERE deleted_at IS NULL AND status = 'active') nearby
-			WHERE distance_km <= ? ORDER BY distance_km ASC, id ASC LIMIT ? OFFSET ?`
-		args = append(args, lat, lon, lat, radius, page.Size, page.Offset())
+		inner := selectStationCols(db.Table("station")).
+			SelectRaw(
+				"ROUND(6371 * ACOS(LEAST(1, COS(RADIANS(?)) * COS(RADIANS(latitude)) * COS(RADIANS(longitude) - RADIANS(?)) + SIN(RADIANS(?)) * SIN(RADIANS(latitude)))), 3) AS distance_km",
+				lat, lon, lat,
+			).
+			WhereNull("deleted_at").
+			WhereEq("status", "active")
+		scanned, err = db.TableSub(inner, "nearby").
+			WhereLe("distance_km", radius).
+			OrderBy("distance_km").
+			OrderBy("id").
+			Limit(int(page.Size)).
+			Offset(int(page.Offset())).
+			Get[stationScanEntity](ctx)
 	} else {
-		sqlStr = `SELECT ` + stationFields + `, NULL AS distance_km FROM station
-			WHERE deleted_at IS NULL AND status = 'active' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
-		args = append(args, page.Size, page.Offset())
+		scanned, err = selectStationCols(db.Table("station")).
+			SelectRaw("NULL AS distance_km").
+			WhereNull("deleted_at").
+			WhereEq("status", "active").
+			OrderByDesc("created_at").
+			OrderByDesc("id").
+			Limit(int(page.Size)).
+			Offset(int(page.Offset())).
+			Get[stationScanEntity](ctx)
 	}
-
-	rows, err := db.QueryContext(ctx, sqlStr, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
 
-	items := make([]Nearby, 0)
-	stationIndex := make(map[uint64]int)
-	var stationIDs []uint64
-	for rows.Next() {
-		var item Nearby
-		var addr, phone sql.NullString
-		var dist sql.NullFloat64
-		if err := rows.Scan(
-			&item.ID, &item.Name, &addr, &item.Longitude, &item.Latitude, &item.Status, &phone, &dist,
-		); err != nil {
-			return nil, err
+	items := make([]Nearby, 0, len(scanned))
+	stationIndex := make(map[uint64]int, len(scanned))
+	stationIDs := make([]uint64, 0, len(scanned))
+	for _, r := range scanned {
+		item := Nearby{
+			Station:    r.toStation(),
+			Counts:     zeroCounts(),
+			DistanceKM: r.DistanceKM,
 		}
-		item.IDText = strconv.FormatUint(item.ID, 10)
-		if addr.Valid {
-			v := addr.String
-			item.Address = &v
-		}
-		if phone.Valid {
-			v := phone.String
-			item.ContactPhone = &v
-		}
-		if dist.Valid {
-			v := dist.Float64
-			item.DistanceKM = &v
-		}
-		item.Counts = zeroCounts()
 		stationIndex[item.ID] = len(items)
 		stationIDs = append(stationIDs, item.ID)
 		items = append(items, item)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
 
-	devRows, err := loadStationDevices(ctx, db, stationIDs)
+	devRows, err := loadStationDevices(ctx, stationIDs)
 	if err != nil {
 		return nil, err
 	}
 	views := buildRuntimeViews(ctx, gw, devRows)
 	for i, dr := range devRows {
-		if idx, ok := stationIndex[dr.stationID]; ok {
+		if idx, ok := stationIndex[dr.StationID]; ok {
 			items[idx].Counts.add(views[i].Counts)
 		}
 	}
@@ -235,92 +290,72 @@ func ListNearby(ctx context.Context, db *sql.DB, gw *serviceclient.Client, rawQu
 }
 
 // GetDetail 读取指定启用站点的详情、有效公告及关联设备实时端口情况；未找到返回 sql.ErrNoRows。
-func GetDetail(ctx context.Context, db *sql.DB, gw *serviceclient.Client, stationID uint64) (*Detail, error) {
+func GetDetail(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, stationID uint64) (*Detail, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return GetDetailCtx(ctx, gw, stationID)
+}
+
+// GetDetailCtx 基于 ctx 携带的数据库连接读取指定启用站点的详情、有效公告及关联设备实时端口情况。
+func GetDetailCtx(ctx context.Context, gw *serviceclient.Client, stationID uint64) (*Detail, error) {
 	if stationID == 0 {
 		return nil, ErrStationIDInvalid
 	}
-	var st Station
-	var addr, phone sql.NullString
-	err := db.QueryRowContext(
-		ctx,
-		`SELECT `+stationFields+` FROM station WHERE deleted_at IS NULL AND status = 'active' AND id = ?`,
-		stationID,
-	).Scan(&st.ID, &st.Name, &addr, &st.Longitude, &st.Latitude, &st.Status, &phone)
+	row, err := selectStationCols(db.Table("station")).
+		WhereNull("deleted_at").
+		WhereEq("status", "active").
+		WhereEq("id", stationID).
+		First[stationScanEntity](ctx)
 	if err != nil {
 		return nil, err
 	}
-	st.IDText = strconv.FormatUint(st.ID, 10)
-	if addr.Valid {
-		v := addr.String
-		st.Address = &v
-	}
-	if phone.Valid {
-		v := phone.String
-		st.ContactPhone = &v
-	}
 
-	ann, err := announcement.ListActive(ctx, db, 50, 0, &stationID)
+	ann, err := announcement.ListActiveCtx(ctx, 50, 0, &stationID)
 	if err != nil {
 		return nil, fmt.Errorf("站点公告暂时无法读取: %w", err)
 	}
-	devRows, err := loadStationDevices(ctx, db, []uint64{stationID})
+	devRows, err := loadStationDevices(ctx, []uint64{stationID})
 	if err != nil {
 		return nil, fmt.Errorf("站点设备暂时无法读取: %w", err)
 	}
 	views := buildRuntimeViews(ctx, gw, devRows)
 	return &Detail{
-		Station:       st,
+		Station:       row.toStation(),
 		Announcements: ann,
 		Devices:       views,
 	}, nil
 }
 
-func loadStationDevices(ctx context.Context, db *sql.DB, ids []uint64) ([]stationDeviceEntity, error) {
+func loadStationDevices(ctx context.Context, ids []uint64) ([]stationDeviceEntity, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	placeholders := strings.Repeat("?,", len(ids))
-	placeholders = placeholders[:len(placeholders)-1]
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
-	}
-	rows, err := db.QueryContext(
-		ctx,
-		fmt.Sprintf(
-			`SELECT station_id, device_id, CAST(status AS CHAR) FROM device_meta
-			 WHERE deleted_at IS NULL AND status <> 'retired' AND station_id IN (%s)
-			 ORDER BY station_id, device_id`,
-			placeholders,
-		),
-		args...,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	out := make([]stationDeviceEntity, 0)
-	for rows.Next() {
-		var r stationDeviceEntity
-		if err := rows.Scan(&r.stationID, &r.deviceID, &r.status); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return db.Table("device_meta").
+		Select("station_id", "device_id").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereNull("deleted_at").
+		WhereNe("status", "retired").
+		WhereIn("station_id", ids).
+		OrderBy("station_id").
+		OrderBy("device_id").
+		Get[stationDeviceEntity](ctx)
 }
 
 func buildRuntimeViews(ctx context.Context, gw *serviceclient.Client, devs []stationDeviceEntity) []Runtime {
 	ids := make([]string, len(devs))
 	for i, d := range devs {
-		ids[i] = d.deviceID
+		ids[i] = d.DeviceID
 	}
 	known := device.ReadSummaries(ctx, gw, ids)
 	now := time.Now().UTC()
 	out := make([]Runtime, 0, len(devs))
 	for _, d := range devs {
-		sum, ok := known[d.deviceID]
+		sum, ok := known[d.DeviceID]
 		var totalPtr, availPtr *uint64
 		var lastHB *time.Time
 		online := false
@@ -328,7 +363,7 @@ func buildRuntimeViews(ctx context.Context, gw *serviceclient.Client, devs []sta
 			if sum.Ports != nil {
 				tot := uint64(len(sum.Ports))
 				totalPtr = &tot
-				if d.status == "enabled" {
+				if d.Status == "enabled" {
 					if sum.AvailablePortCount != nil {
 						av := uint64(*sum.AvailablePortCount)
 						availPtr = &av
@@ -349,8 +384,8 @@ func buildRuntimeViews(ctx context.Context, gw *serviceclient.Client, devs []sta
 				AvailablePortCount: availPtr,
 				TotalPortCount:     totalPtr,
 			},
-			DeviceID:         d.deviceID,
-			Status:           d.status,
+			DeviceID:         d.DeviceID,
+			Status:           d.Status,
 			LastHeartbeatAt:  lastHB,
 			Online:           online,
 			RuntimeAvailable: ok,

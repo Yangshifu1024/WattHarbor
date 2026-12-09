@@ -8,8 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/mysql"
 )
 
 // ErrManualGrantConflict 表示后台人工发券不满足发放条件（用户/券状态、时间窗或额度），
@@ -18,20 +21,23 @@ var ErrManualGrantConflict = errors.New("人工发券冲突")
 
 // CouponEntity 对应 `coupon` 模板行；金额单位为分，时间均为 UTC，空值字段为 nil。
 type CouponEntity struct {
-	ID                 uint64     `json:"id"`
-	Name               string     `json:"name"`
-	DiscountType       string     `json:"discount_type"`
-	DiscountValueCents *int64     `json:"discount_value_cents"`
-	DiscountPercent    *string    `json:"discount_percent"`
-	FreeMinutes        *uint32    `json:"free_minutes"`
-	MinChargeCents     int64      `json:"min_charge_cents"`
-	ValidHours         uint32     `json:"valid_hours"`
-	TotalQuota         uint32     `json:"total_quota"`
-	PerUserQuota       uint32     `json:"per_user_quota"`
-	Status             string     `json:"status"`
-	StartAt            *time.Time `json:"start_at"`
-	EndAt              *time.Time `json:"end_at"`
+	ID                 uint64     `json:"id" db:"id"`
+	Name               string     `json:"name" db:"name"`
+	DiscountType       string     `json:"discount_type" db:"discount_type"`
+	DiscountValueCents *int64     `json:"discount_value_cents" db:"discount_value_cents"`
+	DiscountPercent    *string    `json:"discount_percent" db:"discount_percent"`
+	FreeMinutes        *uint32    `json:"free_minutes" db:"free_minutes"`
+	MinChargeCents     int64      `json:"min_charge_cents" db:"min_charge_cents"`
+	ValidHours         uint32     `json:"valid_hours" db:"valid_hours"`
+	TotalQuota         uint32     `json:"total_quota" db:"total_quota"`
+	PerUserQuota       uint32     `json:"per_user_quota" db:"per_user_quota"`
+	Status             string     `json:"status" db:"status"`
+	StartAt            *time.Time `json:"start_at" db:"start_at"`
+	EndAt              *time.Time `json:"end_at" db:"end_at"`
 }
+
+// TableName 指定 CouponEntity 对应的数据库表名。
+func (CouponEntity) TableName() string { return "coupon" }
 
 // CouponStatsReply 为单张券模板的发放统计；计数口径与后台统计接口一致。
 type CouponStatsReply struct {
@@ -51,93 +57,68 @@ func TrimDecimalZeros(s string) string {
 	return strings.TrimRight(s, ".")
 }
 
-const couponSelectCols = `SELECT id, name, CAST(discount_type AS CHAR) AS discount_type, discount_value_cents,
+func normalizeCouponEntity(c *CouponEntity) {
+	if c.DiscountPercent != nil {
+		v := TrimDecimalZeros(*c.DiscountPercent)
+		c.DiscountPercent = &v
+	}
+	if c.StartAt != nil {
+		t := c.StartAt.UTC()
+		c.StartAt = &t
+	}
+	if c.EndAt != nil {
+		t := c.EndAt.UTC()
+		c.EndAt = &t
+	}
+}
+
+const couponSelectRawCols = `id, name, CAST(discount_type AS CHAR) AS discount_type, discount_value_cents,
  CAST(discount_percent AS CHAR) AS discount_percent, free_minutes, min_charge_cents, valid_hours,
  total_quota, per_user_quota, CAST(status AS CHAR) AS status, start_at, end_at`
 
-const couponCols = couponSelectCols + ` FROM coupon WHERE deleted_at IS NULL`
-
-func scanCoupon(scanner interface {
-	Scan(dest ...any) error
-}) (CouponEntity, error) {
-	var c CouponEntity
-	var valCents, freeMin sql.NullInt64
-	var pct sql.NullString
-	var startAt, endAt sql.NullTime
-	if err := scanner.Scan(
-		&c.ID, &c.Name, &c.DiscountType, &valCents, &pct, &freeMin,
-		&c.MinChargeCents, &c.ValidHours, &c.TotalQuota, &c.PerUserQuota, &c.Status, &startAt, &endAt,
-	); err != nil {
-		return CouponEntity{}, err
-	}
-	if valCents.Valid {
-		v := valCents.Int64
-		c.DiscountValueCents = &v
-	}
-	if pct.Valid {
-		v := TrimDecimalZeros(pct.String)
-		c.DiscountPercent = &v
-	}
-	if freeMin.Valid {
-		v := uint32(freeMin.Int64)
-		c.FreeMinutes = &v
-	}
-	if startAt.Valid {
-		t := startAt.Time.UTC()
-		c.StartAt = &t
-	}
-	if endAt.Valid {
-		t := endAt.Time.UTC()
-		c.EndAt = &t
-	}
-	return c, nil
-}
-
 // ListAdminCoupons 按状态与名称关键词分页查询未删除券模板，返回当前页与总数。
-func ListAdminCoupons(ctx context.Context, db *sql.DB, page paging.Page, status, keyword string) ([]CouponEntity, int64, error) {
-	where := " FROM coupon WHERE deleted_at IS NULL"
-	var args []any
-	if status != "" {
-		where += " AND status = ?"
-		args = append(args, status)
-	}
-	if keyword != "" {
-		where += " AND name LIKE ? ESCAPE '!'"
-		args = append(args, paging.LikePattern(keyword))
-	}
-
-	var total int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+where, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-
-	rows, err := db.QueryContext(
-		ctx,
-		couponSelectCols+where+" ORDER BY id DESC LIMIT ? OFFSET ?",
-		append(slices.Clone(args), page.Size, page.Offset())...,
-	)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]CouponEntity, 0)
-	for rows.Next() {
-		c, err := scanCoupon(rows)
+func ListAdminCoupons(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, keyword string) ([]CouponEntity, int64, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
 		if err != nil {
 			return nil, 0, err
 		}
-		items = append(items, c)
 	}
-	if err := rows.Err(); err != nil {
+	base := db.Table("coupon").
+		WhereNull("deleted_at").
+		When(status != "", func(q *db.Query) *db.Query {
+			return q.WhereEq("status", status)
+		}).
+		When(keyword != "", func(q *db.Query) *db.Query {
+			return q.WhereRaw("name LIKE ? ESCAPE '!'", paging.LikePattern(keyword))
+		})
+
+	totalInt, err := base.Count(ctx)
+	if err != nil {
 		return nil, 0, err
 	}
-	return items, total, nil
+
+	items, err := base.
+		SelectRaw(couponSelectRawCols).
+		OrderByDesc("id").
+		Limit(int(page.Size)).
+		Offset(int(page.Offset())).
+		Get[CouponEntity](ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	if items == nil {
+		items = make([]CouponEntity, 0)
+	}
+	for i := range items {
+		normalizeCouponEntity(&items[i])
+	}
+	return items, int64(totalInt), nil
 }
 
-// InsertCoupon 在调用方事务内新增状态为 active 的券模板并返回自增编号；
-// StartAt/EndAt 为 nil 时写入 NULL。
-func InsertCoupon(ctx context.Context, tx *sql.Tx, item CouponEntity) (uint64, error) {
+// InsertCouponCtx 在 Laravel 事务上下文内新增状态为 active 的券模板并返回自增编号。
+func InsertCouponCtx(ctx context.Context, item CouponEntity) (uint64, error) {
 	var startParam, endParam any
 	if item.StartAt != nil {
 		startParam = dbtime.FormatMySQLParam(*item.StartAt)
@@ -145,137 +126,190 @@ func InsertCoupon(ctx context.Context, tx *sql.Tx, item CouponEntity) (uint64, e
 	if item.EndAt != nil {
 		endParam = dbtime.FormatMySQLParam(*item.EndAt)
 	}
-	res, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO coupon (name, discount_type, discount_value_cents, discount_percent, free_minutes,
-		 min_charge_cents, valid_hours, total_quota, per_user_quota, status, start_at, end_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-		item.Name, item.DiscountType, item.DiscountValueCents, item.DiscountPercent, item.FreeMinutes,
-		item.MinChargeCents, item.ValidHours, item.TotalQuota, item.PerUserQuota, startParam, endParam,
-	)
-	if err != nil {
-		return 0, err
-	}
-	id, err := res.LastInsertId()
+	id, err := db.Table("coupon").InsertGetID(ctx, db.Values{
+		"name":                 item.Name,
+		"discount_type":        item.DiscountType,
+		"discount_value_cents": item.DiscountValueCents,
+		"discount_percent":     item.DiscountPercent,
+		"free_minutes":         item.FreeMinutes,
+		"min_charge_cents":     item.MinChargeCents,
+		"valid_hours":          item.ValidHours,
+		"total_quota":          item.TotalQuota,
+		"per_user_quota":       item.PerUserQuota,
+		"status":               "active",
+		"start_at":             startParam,
+		"end_at":               endParam,
+	})
 	if err != nil {
 		return 0, err
 	}
 	return uint64(id), nil
 }
 
-// LockCoupon 在调用方事务内以 FOR UPDATE 锁定未删除券模板；不存在时返回 sql.ErrNoRows。
-func LockCoupon(ctx context.Context, tx *sql.Tx, couponID uint64) (CouponEntity, error) {
-	return scanCoupon(tx.QueryRowContext(ctx, couponCols+" AND id = ? FOR UPDATE", couponID))
+// LockCouponCtx 在 Laravel 事务上下文内以 FOR UPDATE 锁定未删除券模板；不存在时返回 *db.NotFoundError（匹配 sql.ErrNoRows）。
+func LockCouponCtx(ctx context.Context, couponID uint64) (CouponEntity, error) {
+	c, err := db.Table("coupon").
+		SelectRaw(couponSelectRawCols).
+		WhereNull("deleted_at").
+		WhereEq("id", couponID).
+		LockForUpdate().
+		First[CouponEntity](ctx)
+	if err != nil {
+		return CouponEntity{}, err
+	}
+	normalizeCouponEntity(&c)
+	return c, nil
 }
 
-// UpdateCouponNameStatus 在调用方事务内更新券模板名称与状态；调用方须已持有行锁。
-func UpdateCouponNameStatus(ctx context.Context, tx *sql.Tx, couponID uint64, name, status string) error {
-	_, err := tx.ExecContext(ctx, "UPDATE coupon SET name = ?, status = ? WHERE id = ?", name, status, couponID)
+// UpdateCouponNameStatusCtx 在 Laravel 事务上下文内更新券模板名称与状态；调用方须已持有行锁。
+func UpdateCouponNameStatusCtx(ctx context.Context, couponID uint64, name, status string) error {
+	_, err := db.Table("coupon").WhereEq("id", couponID).Update(ctx, db.Values{
+		"name":   name,
+		"status": status,
+	})
 	return err
 }
 
-// LoadCouponStats 读取券模板总额度与发放统计；模板不存在或已删除时返回 sql.ErrNoRows。
-func LoadCouponStats(ctx context.Context, db *sql.DB, couponID uint64) (CouponStatsReply, error) {
-	var st CouponStatsReply
-	if err := db.QueryRowContext(ctx, "SELECT total_quota FROM coupon WHERE id = ? AND deleted_at IS NULL", couponID).Scan(&st.TotalQuota); err != nil {
-		return CouponStatsReply{}, err
-	}
-	if err := db.QueryRowContext(
-		ctx,
-		`SELECT COUNT(*),
-		 CAST(COALESCE(SUM(status IN ('unused','reserved') AND expired_at > UTC_TIMESTAMP(3)), 0) AS SIGNED),
-		 CAST(COALESCE(SUM(status = 'used'), 0) AS SIGNED),
-		 CAST(COALESCE(SUM(status = 'expired' OR (status IN ('unused','reserved') AND expired_at <= UTC_TIMESTAMP(3))), 0) AS SIGNED)
-		 FROM coupon_grant WHERE coupon_id = ?`,
-		couponID,
-	).Scan(&st.Granted, &st.Unused, &st.Used, &st.Expired); err != nil {
-		return CouponStatsReply{}, err
-	}
-	return st, nil
+type couponStatsRowEntity struct {
+	Granted int64 `db:"granted"`
+	Unused  int64 `db:"unused"`
+	Used    int64 `db:"used"`
+	Expired int64 `db:"expired"`
 }
 
-// GrantCouponOrReplay 在调用方事务内按幂等请求编号人工发券，返回 coupon_grant 编号。
-// 锁顺序：先查幂等记录，再锁 `user` 行、`coupon` 行，锁后复查幂等记录，最后统计额度并写入
-// coupon_grant 与 coupon_grant_request。同一请求编号且券/用户一致时直接返回原发放编号；
-// 编号被占用或不满足发放条件时返回 ErrManualGrantConflict；用户或券不存在时返回 sql.ErrNoRows。
-func GrantCouponOrReplay(ctx context.Context, tx *sql.Tx, couponID, userID uint64, reqID string) (uint64, error) {
-	if id, hit, err := checkCouponGrantReplay(ctx, tx, couponID, userID, reqID); hit || err != nil {
+// LoadCouponStats 读取券模板总额度与发放统计；模板不存在或已删除时返回 sql.ErrNoRows。
+func LoadCouponStats(ctx context.Context, sqlDB *sql.DB, couponID uint64) (CouponStatsReply, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return CouponStatsReply{}, err
+		}
+	}
+	totalQuota, err := db.Table("coupon").
+		WhereEq("id", couponID).
+		WhereNull("deleted_at").
+		Value[uint32](ctx, "total_quota")
+	if err != nil {
+		return CouponStatsReply{}, err
+	}
+	nowParam := dbtime.FormatMySQLParam(dbtime.UTCMillis(time.Now()))
+	row, err := db.SelectOne[couponStatsRowEntity](
+		ctx,
+		`SELECT COUNT(*) AS granted,
+		 CAST(COALESCE(SUM(status IN ('unused','reserved') AND expired_at > ?), 0) AS SIGNED) AS unused,
+		 CAST(COALESCE(SUM(status = 'used'), 0) AS SIGNED) AS used,
+		 CAST(COALESCE(SUM(status = 'expired' OR (status IN ('unused','reserved') AND expired_at <= ?)), 0) AS SIGNED) AS expired
+		 FROM coupon_grant WHERE coupon_id = ?`,
+		nowParam, nowParam, couponID,
+	)
+	if err != nil {
+		return CouponStatsReply{}, err
+	}
+	return CouponStatsReply{
+		TotalQuota: totalQuota,
+		Granted:    row.Granted,
+		Unused:     row.Unused,
+		Used:       row.Used,
+		Expired:    row.Expired,
+	}, nil
+}
+
+type grantReplayRowEntity struct {
+	CouponID      uint64 `db:"coupon_id"`
+	UserID        uint64 `db:"user_id"`
+	CouponGrantID uint64 `db:"coupon_grant_id"`
+}
+
+// TableName 指定 grantReplayRowEntity 对应的数据库表名。
+func (grantReplayRowEntity) TableName() string { return "coupon_grant_request" }
+
+type manualGrantCountsEntity struct {
+	TotalCount int64 `db:"total_count"`
+	UserCount  int64 `db:"user_count"`
+}
+
+// GrantCouponOrReplayCtx 在 Laravel 事务上下文内按既定锁序幂等人工发券并返回 coupon_grant 编号。
+func GrantCouponOrReplayCtx(ctx context.Context, couponID, userID uint64, reqID string) (uint64, error) {
+	if id, hit, err := checkCouponGrantReplayCtx(ctx, couponID, userID, reqID); hit || err != nil {
 		return id, err
 	}
-	var userStatus string
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT CAST(status AS CHAR) FROM `user` WHERE id = ? AND deleted_at IS NULL FOR UPDATE",
-		userID,
-	).Scan(&userStatus); err != nil {
-		return 0, err
+	type userStatusEntity struct {
+		Status string `db:"status"`
 	}
-	c, err := scanCoupon(tx.QueryRowContext(ctx, couponCols+" AND id = ? FOR UPDATE", couponID))
+	userRow, err := db.Table("user").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("id", userID).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		First[userStatusEntity](ctx)
 	if err != nil {
 		return 0, err
 	}
-	if id, hit, err := checkCouponGrantReplay(ctx, tx, couponID, userID, reqID); hit || err != nil {
+	c, err := LockCouponCtx(ctx, couponID)
+	if err != nil {
+		return 0, err
+	}
+	if id, hit, err := checkCouponGrantReplayCtx(ctx, couponID, userID, reqID); hit || err != nil {
 		return id, err
 	}
 
-	var totalCount, userCount int64
-	if err := tx.QueryRowContext(
+	counts, err := db.SelectOne[manualGrantCountsEntity](
 		ctx,
-		"SELECT COUNT(*), CAST(COALESCE(SUM(user_id = ?), 0) AS SIGNED) FROM coupon_grant WHERE coupon_id = ?",
+		"SELECT COUNT(*) AS total_count, CAST(COALESCE(SUM(user_id = ?), 0) AS SIGNED) AS user_count FROM coupon_grant WHERE coupon_id = ?",
 		userID, couponID,
-	).Scan(&totalCount, &userCount); err != nil {
+	)
+	if err != nil {
 		return 0, err
 	}
 	now := time.Now().UTC()
-	if userStatus != "active" ||
+	if userRow.Status != "active" ||
 		c.Status != "active" ||
 		(c.StartAt != nil && now.Before(*c.StartAt)) ||
 		(c.EndAt != nil && !now.Before(*c.EndAt)) ||
-		(c.TotalQuota > 0 && totalCount >= int64(c.TotalQuota)) ||
-		userCount >= int64(c.PerUserQuota) {
+		(c.TotalQuota > 0 && counts.TotalCount >= int64(c.TotalQuota)) ||
+		counts.UserCount >= int64(c.PerUserQuota) {
 		return 0, ErrManualGrantConflict
 	}
 	expires := now.Add(time.Duration(c.ValidHours) * time.Hour)
 	if c.EndAt != nil && c.EndAt.Before(expires) {
 		expires = *c.EndAt
 	}
-	res, err := tx.ExecContext(
-		ctx,
-		"INSERT INTO coupon_grant (coupon_id, user_id, grant_source, status, expired_at, source_event_id) VALUES (?, ?, 'manual', 'unused', ?, ?)",
-		couponID, userID, dbtime.FormatMySQLParam(expires), reqID,
-	)
+	gid, err := db.Table("coupon_grant").InsertGetID(ctx, db.Values{
+		"coupon_id":       couponID,
+		"user_id":         userID,
+		"grant_source":    "manual",
+		"status":          "unused",
+		"expired_at":      dbtime.FormatMySQLParam(expires),
+		"source_event_id": reqID,
+	})
 	if err != nil {
 		return 0, err
 	}
-	gid, err := res.LastInsertId()
-	if err != nil {
-		return 0, err
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"INSERT INTO coupon_grant_request (request_id, coupon_id, user_id, coupon_grant_id) VALUES (?, ?, ?, ?)",
-		reqID, couponID, userID, gid,
-	); err != nil {
+	if err := db.Table("coupon_grant_request").Insert(ctx, db.Values{
+		"request_id":      reqID,
+		"coupon_id":       couponID,
+		"user_id":         userID,
+		"coupon_grant_id": gid,
+	}); err != nil {
 		return 0, err
 	}
 	return uint64(gid), nil
 }
 
-func checkCouponGrantReplay(ctx context.Context, tx *sql.Tx, couponID, userID uint64, reqID string) (uint64, bool, error) {
-	var priorTpl, priorUser, priorGrant uint64
-	err := tx.QueryRowContext(
-		ctx,
-		"SELECT coupon_id, user_id, coupon_grant_id FROM coupon_grant_request WHERE request_id = ?",
-		reqID,
-	).Scan(&priorTpl, &priorUser, &priorGrant)
-	if errors.Is(err, sql.ErrNoRows) {
+func checkCouponGrantReplayCtx(ctx context.Context, couponID, userID uint64, reqID string) (uint64, bool, error) {
+	prior, err := db.Table("coupon_grant_request").
+		Select("coupon_id", "user_id", "coupon_grant_id").
+		WhereEq("request_id", reqID).
+		First[grantReplayRowEntity](ctx)
+	if db.IsNotFound(err) {
 		return 0, false, nil
 	}
 	if err != nil {
 		return 0, false, err
 	}
-	if priorTpl == couponID && priorUser == userID {
-		return priorGrant, true, nil
+	if prior.CouponID == couponID && prior.UserID == userID {
+		return prior.CouponGrantID, true, nil
 	}
 	return 0, false, ErrManualGrantConflict
 }
@@ -315,175 +349,199 @@ type ActivityWriteRequest struct {
 	EndAt           time.Time
 }
 
-const activityCols = `SELECT r.id, r.name, CAST(r.trigger_type AS CHAR) AS trigger_type, r.coupon_id,
- r.inviter_coupon_id, r.threshold_cents, r.max_grants, r.per_user_limit, CAST(r.status AS CHAR) AS status,
- r.start_at, r.end_at`
+type activityRowEntity struct {
+	ID              uint64     `db:"id"`
+	Name            string     `db:"name"`
+	TriggerType     string     `db:"trigger_type"`
+	CouponID        uint64     `db:"coupon_id"`
+	CouponName      *string    `db:"coupon_name"`
+	InviterCouponID *uint64    `db:"inviter_coupon_id"`
+	ThresholdCents  int64      `db:"threshold_cents"`
+	MaxGrants       int32      `db:"max_grants"`
+	PerUserLimit    int32      `db:"per_user_limit"`
+	Status          string     `db:"status"`
+	StartAt         time.Time  `db:"start_at"`
+	EndAt           *time.Time `db:"end_at"`
+	CreatedAt       *time.Time `db:"created_at"`
+}
 
-func scanActivity(scanner interface {
-	Scan(dest ...any) error
-}) (ActivityReply, error) {
-	var v ActivityReply
-	var couponName sql.NullString
-	var inviter sql.NullInt64
-	var endAt, createdAt sql.NullTime
-	if err := scanner.Scan(
-		&v.ID, &v.Name, &v.TriggerType, &v.CouponID, &inviter, &v.ThresholdCents,
-		&v.MaxGrants, &v.PerUserLimit, &v.Status, &v.StartAt, &endAt, &couponName, &createdAt,
-	); err != nil {
-		return ActivityReply{}, err
+// TableName 指定 activityRowEntity 对应的数据库表名。
+func (activityRowEntity) TableName() string { return "coupon_activity_rule" }
+
+func (e activityRowEntity) toReply() ActivityReply {
+	v := ActivityReply{
+		ID:              e.ID,
+		Name:            e.Name,
+		TriggerType:     e.TriggerType,
+		CouponID:        e.CouponID,
+		InviterCouponID: e.InviterCouponID,
+		ThresholdCents:  e.ThresholdCents,
+		MaxGrants:       e.MaxGrants,
+		PerUserLimit:    e.PerUserLimit,
+		Status:          e.Status,
+		StartAt:         e.StartAt.UTC(),
 	}
-	v.StartAt = v.StartAt.UTC()
-	v.CouponName = couponName.String
-	if inviter.Valid {
-		val := uint64(inviter.Int64)
-		v.InviterCouponID = &val
+	if e.CouponName != nil {
+		v.CouponName = *e.CouponName
 	}
-	if endAt.Valid {
-		t := endAt.Time.UTC()
+	if e.EndAt != nil {
+		t := e.EndAt.UTC()
 		v.EndAt = &t
 	}
-	if createdAt.Valid {
-		v.CreatedAt = createdAt.Time.UTC()
+	if e.CreatedAt != nil {
+		v.CreatedAt = e.CreatedAt.UTC()
 	} else {
 		v.CreatedAt = dbtime.UTCMillis(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC))
 	}
-	return v, nil
+	return v
 }
+
+type couponGrantCountEntity struct {
+	CouponID uint64 `db:"coupon_id"`
+	Count    int64  `db:"cnt"`
+}
+
+const activitySelectRawCols = `r.id, r.name, CAST(r.trigger_type AS CHAR) AS trigger_type, r.coupon_id,
+ r.inviter_coupon_id, r.threshold_cents, r.max_grants, r.per_user_limit, CAST(r.status AS CHAR) AS status,
+ r.start_at, r.end_at`
 
 // ListAdminActivities 按状态（空串不过滤）与名称关键词（空串不过滤）分页查询活动规则，
 // 返回当前页（含各奖励券发放数）与总数。
-func ListAdminActivities(ctx context.Context, db *sql.DB, page paging.Page, status, keyword string) ([]ActivityReply, int64, error) {
-	where := " FROM coupon_activity_rule r LEFT JOIN coupon c ON c.id = r.coupon_id WHERE r.deleted_at IS NULL"
-	var args []any
-	if status != "" {
-		where += " AND r.status = ?"
-		args = append(args, status)
-	}
-	if keyword != "" {
-		pat := paging.LikePattern(keyword)
-		where += " AND r.name LIKE ? ESCAPE '!'"
-		args = append(args, pat)
-	}
-
-	var total int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+where, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	rows, err := db.QueryContext(
-		ctx,
-		activityCols+", c.name AS coupon_name, r.created_at"+where+" ORDER BY r.id DESC LIMIT ? OFFSET ?",
-		append(slices.Clone(args), page.Size, page.Offset())...,
-	)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]ActivityReply, 0)
-	cIDSet := make(map[uint64]struct{})
-	var cIDs []uint64
-	for rows.Next() {
-		item, err := scanActivity(rows)
+func ListAdminActivities(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, keyword string) ([]ActivityReply, int64, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
 		if err != nil {
 			return nil, 0, err
 		}
+	}
+	base := db.Table("coupon_activity_rule as r").
+		LeftJoin("coupon as c", "c.id", "=", "r.coupon_id").
+		WhereNull("r.deleted_at").
+		When(status != "", func(q *db.Query) *db.Query {
+			return q.WhereEq("r.status", status)
+		}).
+		When(keyword != "", func(q *db.Query) *db.Query {
+			return q.WhereRaw("r.name LIKE ? ESCAPE '!'", paging.LikePattern(keyword))
+		})
+
+	totalInt, err := base.Count(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows, err := base.
+		SelectRaw(activitySelectRawCols + ", c.name AS coupon_name, r.created_at").
+		OrderByDesc("r.id").
+		Limit(int(page.Size)).
+		Offset(int(page.Offset())).
+		Get[activityRowEntity](ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	items := make([]ActivityReply, 0, len(rows))
+	cIDSet := make(map[uint64]struct{})
+	var cIDs []uint64
+	for _, r := range rows {
+		item := r.toReply()
 		items = append(items, item)
 		if _, seen := cIDSet[item.CouponID]; !seen {
 			cIDSet[item.CouponID] = struct{}{}
 			cIDs = append(cIDs, item.CouponID)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
 
 	if len(cIDs) > 0 {
-		ph := make([]string, len(cIDs))
-		qArgs := make([]any, len(cIDs))
-		for i, cid := range cIDs {
-			ph[i] = "?"
-			qArgs[i] = cid
-		}
-		gRows, err := db.QueryContext(
-			ctx,
-			"SELECT coupon_id, COUNT(*) FROM coupon_grant WHERE deleted_at IS NULL AND grant_source IN ('activity', 'invite_reward') AND coupon_id IN ("+strings.Join(ph, ",")+") GROUP BY coupon_id",
-			qArgs...,
-		)
+		gRows, err := db.Table("coupon_grant").
+			SelectRaw("coupon_id, COUNT(*) AS cnt").
+			WhereNull("deleted_at").
+			WhereIn("grant_source", []string{"activity", "invite_reward"}).
+			WhereIn("coupon_id", cIDs).
+			GroupBy("coupon_id").
+			Get[couponGrantCountEntity](ctx)
 		if err != nil {
 			return nil, 0, err
 		}
-		defer func() { _ = gRows.Close() }()
-		counts := make(map[uint64]int64, len(cIDs))
-		for gRows.Next() {
-			var cid uint64
-			var cnt int64
-			if err := gRows.Scan(&cid, &cnt); err != nil {
-				return nil, 0, err
-			}
-			counts[cid] = cnt
-		}
-		if err := gRows.Err(); err != nil {
-			return nil, 0, err
+		counts := make(map[uint64]int64, len(gRows))
+		for _, gr := range gRows {
+			counts[gr.CouponID] = gr.Count
 		}
 		for i := range items {
 			items[i].GrantedCount = counts[items[i].CouponID]
 		}
 	}
-	return items, total, nil
+	return items, int64(totalInt), nil
 }
 
-// LockActivity 在调用方事务内以 FOR UPDATE 锁定未删除活动规则（不含券名与创建时间）；
-// 不存在时返回 sql.ErrNoRows。
-func LockActivity(ctx context.Context, tx *sql.Tx, id uint64) (ActivityReply, error) {
-	return scanActivity(tx.QueryRowContext(ctx, activityCols+", NULL AS coupon_name, NULL AS created_at FROM coupon_activity_rule r WHERE r.id = ? AND r.deleted_at IS NULL FOR UPDATE", id))
+// LockActivityCtx 在 Laravel 事务上下文内以 FOR UPDATE 锁定未删除活动规则。
+func LockActivityCtx(ctx context.Context, id uint64) (ActivityReply, error) {
+	row, err := db.Table("coupon_activity_rule as r").
+		SelectRaw(activitySelectRawCols+", NULL AS coupon_name, NULL AS created_at").
+		WhereEq("r.id", id).
+		WhereNull("r.deleted_at").
+		LockForUpdate().
+		First[activityRowEntity](ctx)
+	if err != nil {
+		return ActivityReply{}, err
+	}
+	return row.toReply(), nil
 }
 
-// LockCouponUsability 在调用方事务内按券编号升序逐个加共享锁，返回各券是否为 active；
-// 不存在或已删除的券不出现在结果中（读取为 false）。会对入参切片原地排序以固定锁顺序。
-func LockCouponUsability(ctx context.Context, tx *sql.Tx, couponIDs []uint64) (map[uint64]bool, error) {
+// LockCouponUsabilityCtx 在 Laravel 事务上下文内按券编号升序逐个加共享锁校验券可用性。
+func LockCouponUsabilityCtx(ctx context.Context, couponIDs []uint64) (map[uint64]bool, error) {
 	slices.Sort(couponIDs)
 	usable := make(map[uint64]bool, len(couponIDs))
+	type statusRowEntity struct {
+		Status string `db:"status"`
+	}
 	for _, cid := range couponIDs {
-		var st string
-		if err := tx.QueryRowContext(ctx, "SELECT CAST(status AS CHAR) FROM coupon WHERE id = ? AND deleted_at IS NULL FOR SHARE", cid).Scan(&st); err == nil {
-			usable[cid] = st == "active"
-		} else if !errors.Is(err, sql.ErrNoRows) {
+		row, err := db.Table("coupon").
+			SelectRaw("CAST(status AS CHAR) AS status").
+			WhereEq("id", cid).
+			WhereNull("deleted_at").
+			SharedLock().
+			First[statusRowEntity](ctx)
+		if err == nil {
+			usable[cid] = row.Status == "active"
+		} else if !db.IsNotFound(err) {
 			return nil, err
 		}
 	}
 	return usable, nil
 }
 
-// UpdateActivity 在调用方事务内更新未删除活动规则（触发类型不变），返回受影响行数；
-// 受影响行数读取失败按 0 处理。
-func UpdateActivity(ctx context.Context, tx *sql.Tx, id uint64, in ActivityWriteRequest) (int64, error) {
-	res, err := tx.ExecContext(
-		ctx,
-		`UPDATE coupon_activity_rule SET name = ?, coupon_id = ?, inviter_coupon_id = ?, threshold_cents = ?,
-		 max_grants = ?, per_user_limit = ?, status = ?, start_at = ?, end_at = ? WHERE id = ? AND deleted_at IS NULL`,
-		in.Name, in.CouponID, in.InviterCouponID, in.ThresholdCents,
-		in.MaxGrants, in.PerUserLimit, in.Status, dbtime.FormatMySQLParam(in.StartAt), dbtime.FormatMySQLParam(in.EndAt), id,
-	)
-	if err != nil {
-		return 0, err
-	}
-	aff, _ := res.RowsAffected()
-	return aff, nil
+// UpdateActivityCtx 在 Laravel 事务上下文内更新未删除活动规则并返回受影响行数。
+func UpdateActivityCtx(ctx context.Context, id uint64, in ActivityWriteRequest) (int64, error) {
+	return db.Table("coupon_activity_rule").
+		WhereEq("id", id).
+		WhereNull("deleted_at").
+		Update(ctx, db.Values{
+			"name":              in.Name,
+			"coupon_id":         in.CouponID,
+			"inviter_coupon_id": in.InviterCouponID,
+			"threshold_cents":   in.ThresholdCents,
+			"max_grants":        in.MaxGrants,
+			"per_user_limit":    in.PerUserLimit,
+			"status":            in.Status,
+			"start_at":          dbtime.FormatMySQLParam(in.StartAt),
+			"end_at":            dbtime.FormatMySQLParam(in.EndAt),
+		})
 }
 
-// InsertActivity 在调用方事务内新增活动规则并返回自增编号。
-func InsertActivity(ctx context.Context, tx *sql.Tx, in ActivityWriteRequest) (uint64, error) {
-	res, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO coupon_activity_rule (name, trigger_type, coupon_id, inviter_coupon_id, threshold_cents, max_grants, per_user_limit, status, start_at, end_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		in.Name, in.TriggerType, in.CouponID, in.InviterCouponID, in.ThresholdCents,
-		in.MaxGrants, in.PerUserLimit, in.Status, dbtime.FormatMySQLParam(in.StartAt), dbtime.FormatMySQLParam(in.EndAt),
-	)
-	if err != nil {
-		return 0, err
-	}
-	lastID, err := res.LastInsertId()
+// InsertActivityCtx 在 Laravel 事务上下文内新增活动规则并返回自增编号。
+func InsertActivityCtx(ctx context.Context, in ActivityWriteRequest) (uint64, error) {
+	lastID, err := db.Table("coupon_activity_rule").InsertGetID(ctx, db.Values{
+		"name":              in.Name,
+		"trigger_type":      in.TriggerType,
+		"coupon_id":         in.CouponID,
+		"inviter_coupon_id": in.InviterCouponID,
+		"threshold_cents":   in.ThresholdCents,
+		"max_grants":        in.MaxGrants,
+		"per_user_limit":    in.PerUserLimit,
+		"status":            in.Status,
+		"start_at":          dbtime.FormatMySQLParam(in.StartAt),
+		"end_at":            dbtime.FormatMySQLParam(in.EndAt),
+	})
 	if err != nil {
 		return 0, err
 	}

@@ -11,7 +11,6 @@ x-frontend: &frontend
   restart: unless-stopped
 
 x-runtime-env: &runtime-env
-  MYSQL_CA_PATH: ${MYSQL_CA_PATH:-}
   REDIS_STREAM_URL: redis://:${REDIS_STREAM_PASSWORD:?required}@stream:6379/0
   SERVICE_TOKEN: ${SERVICE_TOKEN:?required}
   DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-20}
@@ -62,7 +61,6 @@ services:
     command: ["migrate"]
     environment:
       DATABASE_URL: mysql://wattharbor:${DB_PASSWORD:?required}@mysql:3306/wattharbor
-      MYSQL_CA_PATH: ${MYSQL_CA_PATH:-}
     depends_on:
       mysql: { condition: service_healthy }
 

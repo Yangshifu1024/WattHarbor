@@ -7,8 +7,9 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
-	"strings"
 	"time"
+
+	"go.laravel.com/db"
 
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/platform/mysql"
@@ -50,20 +51,73 @@ type QuotedCoupon struct {
 	Reason        string `json:"reason"`
 }
 
-type couponTemplate struct {
-	kind      string
-	fixed     sql.NullInt64
-	percentBP sql.NullInt64
-	threshold int64
+type couponTemplateEntity struct {
+	Kind      string        `db:"discount_type"`
+	Fixed     sql.NullInt64 `db:"discount_value_cents"`
+	PercentBP sql.NullInt64 `db:"percent_bp"`
+	Threshold int64         `db:"min_charge_cents"`
 }
 
-type lockedGrant struct {
-	couponID       uint64
-	status         string
-	unexpired      bool
-	reservedIntent sql.NullString
-	usedByPayment  sql.NullInt64
-	template       couponTemplate
+type lockedGrantEntity struct {
+	CouponID       uint64         `db:"coupon_id"`
+	Status         string         `db:"status"`
+	Unexpired      bool           `db:"unexpired"`
+	ReservedIntent sql.NullString `db:"reserved_intent_id"`
+	UsedByPayment  sql.NullInt64  `db:"used_payment_order_id"`
+	Template       couponTemplateEntity
+}
+
+type lockedGrantRowEntity struct {
+	CouponID       uint64         `db:"coupon_id"`
+	Status         string         `db:"status"`
+	Unexpired      bool           `db:"unexpired"`
+	ReservedIntent sql.NullString `db:"reserved_intent_id"`
+	UsedByPayment  sql.NullInt64  `db:"used_payment_order_id"`
+	Kind           string         `db:"discount_type"`
+	Fixed          sql.NullInt64  `db:"discount_value_cents"`
+	PercentBP      sql.NullInt64  `db:"percent_bp"`
+	Threshold      int64          `db:"min_charge_cents"`
+}
+
+type checkoutCouponRowEntity struct {
+	GrantID   uint64        `db:"grant_id"`
+	Name      string        `db:"name"`
+	Status    string        `db:"status"`
+	Unexpired bool          `db:"unexpired"`
+	Kind      string        `db:"discount_type"`
+	Fixed     sql.NullInt64 `db:"discount_value_cents"`
+	PercentBP sql.NullInt64 `db:"percent_bp"`
+	Threshold int64         `db:"min_charge_cents"`
+}
+
+type intentExpiryEntity struct {
+	IntentID      string        `db:"intent_id"`
+	CouponGrantID sql.NullInt64 `db:"coupon_grant_id"`
+	Status        string        `db:"status"`
+	Expired       int64         `db:"expired"`
+}
+
+type grantReleaseEntity struct {
+	ID             uint64         `db:"id"`
+	ReservedIntent sql.NullString `db:"reserved_intent_id"`
+}
+
+type redemptionRowEntity struct {
+	CouponID      uint64 `db:"coupon_id"`
+	UserID        uint64 `db:"user_id"`
+	DiscountCents int64  `db:"discount_cents"`
+	OrderNo       string `db:"order_no"`
+}
+
+type releaseReservationGrantEntity struct {
+	Status         string         `db:"status"`
+	ReservedIntent sql.NullString `db:"reserved_intent_id"`
+	UsedByPayment  sql.NullInt64  `db:"used_payment_order_id"`
+}
+
+type restoreGrantEntity struct {
+	ID       uint64 `db:"id"`
+	CouponID uint64 `db:"coupon_id"`
 }
 
 // PayableCents 按标价减去折扣得到实付现金（至少保留 1 分钱）。
@@ -112,7 +166,20 @@ func DiscountCents(total int64, kind string, fixed, percentBP *int64, threshold 
 	return discount, ""
 }
 
-func judgeCoupon(total int64, status string, unexpired bool, tpl couponTemplate) (bool, int64, string) {
+func templateDiscount(total int64, tpl couponTemplateEntity) (int64, string) {
+	var fixedPtr, bpPtr *int64
+	if tpl.Fixed.Valid {
+		v := tpl.Fixed.Int64
+		fixedPtr = &v
+	}
+	if tpl.PercentBP.Valid {
+		v := tpl.PercentBP.Int64
+		bpPtr = &v
+	}
+	return DiscountCents(total, tpl.Kind, fixedPtr, bpPtr, tpl.Threshold)
+}
+
+func judgeCoupon(total int64, status string, unexpired bool, tpl couponTemplateEntity) (bool, int64, string) {
 	if !unexpired || status == "expired" {
 		return false, 0, "优惠券已过期"
 	}
@@ -125,98 +192,79 @@ func judgeCoupon(total int64, status string, unexpired bool, tpl couponTemplate)
 	if status != "unused" {
 		return false, 0, "优惠券不可用"
 	}
-	var fixedPtr, bpPtr *int64
-	if tpl.fixed.Valid {
-		v := tpl.fixed.Int64
-		fixedPtr = &v
-	}
-	if tpl.percentBP.Valid {
-		v := tpl.percentBP.Int64
-		bpPtr = &v
-	}
-	discount, reason := DiscountCents(total, tpl.kind, fixedPtr, bpPtr, tpl.threshold)
+	discount, reason := templateDiscount(total, tpl)
 	if reason != "" {
 		return false, 0, reason
 	}
 	return true, discount, ""
 }
 
-// ReleaseExpired 在锁序（支付意图 -> 优惠券模板 -> 发放记录）下将已过期的预占交还为可用状态。
-func ReleaseExpired(ctx context.Context, tx *sql.Tx, userID uint64, portCode string) error {
-	query := "SELECT intent_id FROM charge_payment_intent WHERE status = 'initiated' AND expires_at <= UTC_TIMESTAMP(3) AND (user_id = ?"
-	args := []any{userID}
-	if portCode != "" {
-		query += " OR port_code = ?"
-		args = append(args, portCode)
+func buildQuotedCoupon(totalCents int64, gid uint64, name, status string, unexpired bool, tpl couponTemplateEntity) QuotedCoupon {
+	usable, discount, reason := judgeCoupon(totalCents, status, unexpired, tpl)
+	payable := max(totalCents, 0)
+	if usable {
+		if p, ok := PayableCents(totalCents, discount); ok {
+			payable = p
+		}
 	}
-	query += ") ORDER BY intent_id"
+	return QuotedCoupon{
+		GrantID:       gid,
+		Name:          name,
+		DiscountType:  tpl.Kind,
+		DiscountCents: discount,
+		PayableCents:  payable,
+		Usable:        usable,
+		Reason:        reason,
+	}
+}
 
-	var ids []string
-	if err := func() error {
-		rows, err := tx.QueryContext(ctx, query, args...)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				return err
+// ReleaseExpiredCtx 在 ctx 事务内按锁序（支付意图 -> 优惠券模板 -> 发放记录）释放已过期预占。
+func ReleaseExpiredCtx(ctx context.Context, userID uint64, portCode string) error {
+	q := db.Table("charge_payment_intent").
+		WhereEq("status", "initiated").
+		WhereRaw("expires_at <= UTC_TIMESTAMP(3)").
+		WhereGroup(func(g *db.Query) *db.Query {
+			g = g.WhereEq("user_id", userID)
+			if portCode != "" {
+				g = g.OrWhere("port_code", "=", portCode)
 			}
-			ids = append(ids, id)
-		}
-		return rows.Err()
-	}(); err != nil {
+			return g
+		}).
+		OrderBy("intent_id")
+	ids, err := q.Pluck[string](ctx, "intent_id")
+	if err != nil {
 		return err
 	}
 	if len(ids) == 0 {
 		return nil
 	}
 
-	ph := make([]string, len(ids))
-	iArgs := make([]any, len(ids))
-	for i, id := range ids {
-		ph[i] = "?"
-		iArgs[i] = id
+	lRows, err := db.Select[intentExpiryEntity](
+		ctx,
+		`SELECT intent_id, coupon_grant_id, CAST(status AS CHAR) AS status,
+		 CAST((expires_at <= UTC_TIMESTAMP(3)) AS SIGNED) AS expired
+		 FROM charge_payment_intent WHERE intent_id IN (?) ORDER BY intent_id FOR UPDATE`,
+		db.In(ids),
+	)
+	if err != nil {
+		return err
 	}
 	expiredSet := make(map[string]struct{})
 	var expiredIDs []string
 	grantSet := make(map[uint64]struct{})
 	var grantIDs []uint64
-	if err := func() error {
-		lRows, err := tx.QueryContext(
-			ctx,
-			`SELECT intent_id, coupon_grant_id, CAST(status AS CHAR) AS status,
-			 CAST((expires_at <= UTC_TIMESTAMP(3)) AS SIGNED) AS expired
-			 FROM charge_payment_intent WHERE intent_id IN (`+strings.Join(ph, ",")+") ORDER BY intent_id FOR UPDATE",
-			iArgs...,
-		)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = lRows.Close() }()
-		for lRows.Next() {
-			var iid, st string
-			var gid sql.NullInt64
-			var exp int64
-			if err := lRows.Scan(&iid, &gid, &st, &exp); err != nil {
-				return err
-			}
-			if st == "initiated" && exp == 1 {
-				expiredSet[iid] = struct{}{}
-				expiredIDs = append(expiredIDs, iid)
-				if gid.Valid && gid.Int64 > 0 {
-					g := uint64(gid.Int64)
-					if _, seen := grantSet[g]; !seen {
-						grantSet[g] = struct{}{}
-						grantIDs = append(grantIDs, g)
-					}
+	for _, lr := range lRows {
+		if lr.Status == "initiated" && lr.Expired == 1 {
+			expiredSet[lr.IntentID] = struct{}{}
+			expiredIDs = append(expiredIDs, lr.IntentID)
+			if lr.CouponGrantID.Valid && lr.CouponGrantID.Int64 > 0 {
+				g := uint64(lr.CouponGrantID.Int64)
+				if _, seen := grantSet[g]; !seen {
+					grantSet[g] = struct{}{}
+					grantIDs = append(grantIDs, g)
 				}
 			}
 		}
-		return lRows.Err()
-	}(); err != nil {
-		return err
 	}
 	if len(expiredIDs) == 0 {
 		return nil
@@ -224,108 +272,67 @@ func ReleaseExpired(ctx context.Context, tx *sql.Tx, userID uint64, portCode str
 
 	slices.Sort(grantIDs)
 	if len(grantIDs) > 0 {
-		gPH := make([]string, len(grantIDs))
-		gArgs := make([]any, len(grantIDs))
-		for i, g := range grantIDs {
-			gPH[i] = "?"
-			gArgs[i] = g
-		}
-		inG := strings.Join(gPH, ",")
-
-		var tplIDs []uint64
-		if err := func() error {
-			tRows, err := tx.QueryContext(ctx, "SELECT DISTINCT coupon_id FROM coupon_grant WHERE id IN ("+inG+") ORDER BY coupon_id", gArgs...)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = tRows.Close() }()
-			for tRows.Next() {
-				var cid uint64
-				if err := tRows.Scan(&cid); err != nil {
-					return err
-				}
-				tplIDs = append(tplIDs, cid)
-			}
-			return tRows.Err()
-		}(); err != nil {
+		tplIDs, err := db.Table("coupon_grant").
+			Distinct().
+			WhereIn("id", grantIDs).
+			OrderBy("coupon_id").
+			Pluck[uint64](ctx, "coupon_id")
+		if err != nil {
 			return err
 		}
 		slices.Sort(tplIDs)
 		if len(tplIDs) > 0 {
-			cPH := make([]string, len(tplIDs))
-			cArgs := make([]any, len(tplIDs))
-			for i, cid := range tplIDs {
-				cPH[i] = "?"
-				cArgs[i] = cid
-			}
-			if err := func() error {
-				cRows, err := tx.QueryContext(ctx, "SELECT id FROM coupon WHERE id IN ("+strings.Join(cPH, ",")+") ORDER BY id FOR UPDATE", cArgs...)
-				if err != nil {
-					return err
-				}
-				defer func() { _ = cRows.Close() }()
-				for cRows.Next() {
-				}
-				return cRows.Err()
-			}(); err != nil {
+			if _, err := db.Table("coupon").
+				WhereIn("id", tplIDs).
+				OrderBy("id").
+				LockForUpdate().
+				Pluck[uint64](ctx, "id"); err != nil {
 				return err
 			}
 		}
-
-		type releaseTarget struct {
-			id       uint64
-			reserved string
-		}
-		var toRelease []releaseTarget
-		if err := func() error {
-			lgRows, err := tx.QueryContext(ctx, "SELECT id, reserved_intent_id FROM coupon_grant WHERE id IN ("+inG+") ORDER BY id FOR UPDATE", gArgs...)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = lgRows.Close() }()
-			for lgRows.Next() {
-				var gid uint64
-				var resIntent sql.NullString
-				if err := lgRows.Scan(&gid, &resIntent); err != nil {
-					return err
-				}
-				if resIntent.Valid {
-					if _, match := expiredSet[resIntent.String]; match {
-						toRelease = append(toRelease, releaseTarget{id: gid, reserved: resIntent.String})
-					}
-				}
-			}
-			return lgRows.Err()
-		}(); err != nil {
+		lgRows, err := db.Table("coupon_grant").
+			Select("id", "reserved_intent_id").
+			WhereIn("id", grantIDs).
+			OrderBy("id").
+			LockForUpdate().
+			Get[grantReleaseEntity](ctx)
+		if err != nil {
 			return err
 		}
-		for _, t := range toRelease {
-			if _, err := tx.ExecContext(
-				ctx,
-				"UPDATE coupon_grant SET status = 'unused', reserved_intent_id = NULL WHERE id = ? AND status = 'reserved' AND reserved_intent_id = ?",
-				t.id, t.reserved,
-			); err != nil {
-				return err
+		for _, lg := range lgRows {
+			if lg.ReservedIntent.Valid {
+				if _, match := expiredSet[lg.ReservedIntent.String]; match {
+					if _, err := db.Table("coupon_grant").
+						WhereEq("id", lg.ID).
+						WhereEq("status", "reserved").
+						WhereEq("reserved_intent_id", lg.ReservedIntent.String).
+						Update(ctx, db.Values{
+							"status":             "unused",
+							"reserved_intent_id": nil,
+						}); err != nil {
+						return err
+					}
+				}
 			}
 		}
 	}
 
 	for _, eid := range expiredIDs {
-		if _, err := tx.ExecContext(
-			ctx,
-			"UPDATE charge_payment_intent SET status = 'expired' WHERE intent_id = ? AND status = 'initiated' AND expires_at <= UTC_TIMESTAMP(3)",
-			eid,
-		); err != nil {
+		if _, err := db.Table("charge_payment_intent").
+			WhereEq("intent_id", eid).
+			WhereEq("status", "initiated").
+			WhereRaw("expires_at <= UTC_TIMESTAMP(3)").
+			Update(ctx, db.Values{"status": "expired"}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// ListForCheckout 读取用户最多 100 张尚未使用的券，并按订单标价试算各自折扣与可用原因。
-func ListForCheckout(ctx context.Context, tx *sql.Tx, userID uint64, totalCents int64) ([]QuotedCoupon, error) {
+// ListForCheckoutCtx 在 ctx 事务内读取用户最多 100 张尚未使用的券并试算折扣。
+func ListForCheckoutCtx(ctx context.Context, userID uint64, totalCents int64) ([]QuotedCoupon, error) {
 	nowParam := dbtime.FormatMySQLParam(time.Now().UTC())
-	rows, err := tx.QueryContext(
+	rows, err := db.Select[checkoutCouponRowEntity](
 		ctx,
 		`SELECT g.id AS grant_id, c.name, CAST(g.status AS CHAR) AS status, g.expired_at > ? AS unexpired,
 		 CAST(c.discount_type AS CHAR) AS discount_type, c.discount_value_cents,
@@ -338,60 +345,36 @@ func ListForCheckout(ctx context.Context, tx *sql.Tx, userID uint64, totalCents 
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-
-	items := make([]QuotedCoupon, 0)
-	for rows.Next() {
-		var gid uint64
-		var name, status string
-		var unexpired bool
-		var tpl couponTemplate
-		if err := rows.Scan(&gid, &name, &status, &unexpired, &tpl.kind, &tpl.fixed, &tpl.percentBP, &tpl.threshold); err != nil {
-			return nil, err
-		}
-		usable, discount, reason := judgeCoupon(totalCents, status, unexpired, tpl)
-		payable := max(totalCents, 0)
-		if usable {
-			if p, ok := PayableCents(totalCents, discount); ok {
-				payable = p
-			}
-		}
-		items = append(items, QuotedCoupon{
-			GrantID:       gid,
-			Name:          name,
-			DiscountType:  tpl.kind,
-			DiscountCents: discount,
-			PayableCents:  payable,
-			Usable:        usable,
-			Reason:        reason,
-		})
+	items := make([]QuotedCoupon, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, buildQuotedCoupon(totalCents, r.GrantID, r.Name, r.Status, r.Unexpired, couponTemplateEntity{
+			Kind:      r.Kind,
+			Fixed:     r.Fixed,
+			PercentBP: r.PercentBP,
+			Threshold: r.Threshold,
+		}))
 	}
-	return items, rows.Err()
+	return items, nil
 }
 
-// PrepareHold 在写事务中先锁模板再锁发放记录，校验并计算本单折扣（分）。
-func PrepareHold(ctx context.Context, tx *sql.Tx, userID, grantID uint64, totalCents int64) (int64, error) {
-	gr, err := lockGrantInner(ctx, tx, grantID, userID, true)
-	if err != nil {
-		return 0, err
+func evalHoldGrant(gr lockedGrantEntity, totalCents int64) (int64, error) {
+	if gr.Status != "unused" || !gr.Unexpired {
+		return 0, &HoldErr{Reason: holdBlockReason(gr.Status, gr.Unexpired)}
 	}
-	if gr.status != "unused" || !gr.unexpired {
-		return 0, &HoldErr{Reason: holdBlockReason(gr.status, gr.unexpired)}
-	}
-	var fixedPtr, bpPtr *int64
-	if gr.template.fixed.Valid {
-		v := gr.template.fixed.Int64
-		fixedPtr = &v
-	}
-	if gr.template.percentBP.Valid {
-		v := gr.template.percentBP.Int64
-		bpPtr = &v
-	}
-	discount, reason := DiscountCents(totalCents, gr.template.kind, fixedPtr, bpPtr, gr.template.threshold)
+	discount, reason := templateDiscount(totalCents, gr.Template)
 	if reason != "" {
 		return 0, &HoldErr{Reason: reason}
 	}
 	return discount, nil
+}
+
+// PrepareHoldCtx 在 ctx 写事务中先锁模板再锁发放记录，校验并计算本单折扣（分）。
+func PrepareHoldCtx(ctx context.Context, userID, grantID uint64, totalCents int64) (int64, error) {
+	gr, err := lockGrantInnerCtx(ctx, grantID, userID, true)
+	if err != nil {
+		return 0, err
+	}
+	return evalHoldGrant(gr, totalCents)
 }
 
 func holdBlockReason(status string, unexpired bool) string {
@@ -408,190 +391,194 @@ func holdBlockReason(status string, unexpired bool) string {
 	}
 }
 
-// MarkReserved 将已锁定的未使用发放记录标记为预占状态，绑定到对应支付意图。
-func MarkReserved(ctx context.Context, tx *sql.Tx, userID, grantID uint64, intentID string) error {
-	res, err := tx.ExecContext(
-		ctx,
-		"UPDATE coupon_grant SET status = 'reserved', reserved_intent_id = ? WHERE id = ? AND user_id = ? AND status = 'unused' AND deleted_at IS NULL",
-		intentID, grantID, userID,
-	)
+// MarkReservedCtx 在 ctx 事务中将已锁定的未使用发放记录标记为预占状态，绑定到对应支付意图。
+func MarkReservedCtx(ctx context.Context, userID, grantID uint64, intentID string) error {
+	aff, err := db.Table("coupon_grant").
+		WhereEq("id", grantID).
+		WhereEq("user_id", userID).
+		WhereEq("status", "unused").
+		WhereNull("deleted_at").
+		Update(ctx, db.Values{
+			"status":             "reserved",
+			"reserved_intent_id": intentID,
+		})
 	if err != nil {
 		return err
 	}
-	aff, err := res.RowsAffected()
-	if err != nil || aff != 1 {
+	if aff != 1 {
 		return &HoldErr{Reason: "该券已预占在未完成的支付中"}
 	}
 	return nil
 }
 
-// Redeem 在支付回调确认且创建充电订单后核销预占优惠券，并支持同一支付单幂等重放检验。
-func Redeem(ctx context.Context, tx *sql.Tx, r Redemption) error {
-	gr, err := lockGrantInner(ctx, tx, r.GrantID, r.UserID, false)
-	if err != nil {
+func validateRedemptionForGrant(gr lockedGrantEntity, r Redemption) error {
+	if gr.Status != "reserved" || !gr.ReservedIntent.Valid || gr.ReservedIntent.String != r.IntentID {
 		return ErrCouponHold
 	}
-	if gr.status == "used" && gr.usedByPayment.Valid && uint64(gr.usedByPayment.Int64) == r.Payment {
-		return verifyExistingRedemption(ctx, tx, gr.couponID, r)
-	}
-	if gr.status != "reserved" || !gr.reservedIntent.Valid || gr.reservedIntent.String != r.IntentID {
-		return ErrCouponHold
-	}
-	var fixedPtr, bpPtr *int64
-	if gr.template.fixed.Valid {
-		v := gr.template.fixed.Int64
-		fixedPtr = &v
-	}
-	if gr.template.percentBP.Valid {
-		v := gr.template.percentBP.Int64
-		bpPtr = &v
-	}
-	discount, reason := DiscountCents(r.Total, gr.template.kind, fixedPtr, bpPtr, gr.template.threshold)
+	discount, reason := templateDiscount(r.Total, gr.Template)
 	if reason != "" || discount != r.Discount {
 		return ErrCouponHold
 	}
 	if _, ok := PayableCents(r.Total, discount); !ok {
 		return ErrCouponHold
 	}
+	return nil
+}
+
+// RedeemCtx 在 ctx 事务中核销预占优惠券并支持同一支付单幂等重放检验。
+func RedeemCtx(ctx context.Context, r Redemption) error {
+	gr, err := lockGrantInnerCtx(ctx, r.GrantID, r.UserID, false)
+	if err != nil {
+		return ErrCouponHold
+	}
+	if gr.Status == "used" && gr.UsedByPayment.Valid && uint64(gr.UsedByPayment.Int64) == r.Payment {
+		return verifyExistingRedemptionCtx(ctx, gr.CouponID, r)
+	}
+	if err := validateRedemptionForGrant(gr, r); err != nil {
+		return err
+	}
 	nowParam := dbtime.FormatMySQLParam(time.Now().UTC())
-	res, err := tx.ExecContext(
-		ctx,
-		`UPDATE coupon_grant SET status = 'used', reserved_intent_id = NULL, used_payment_order_id = ?, used_at = ?
-		 WHERE id = ? AND user_id = ? AND status = 'reserved' AND reserved_intent_id = ?`,
-		r.Payment, nowParam, r.GrantID, r.UserID, r.IntentID,
-	)
+	aff, err := db.Table("coupon_grant").
+		WhereEq("id", r.GrantID).
+		WhereEq("user_id", r.UserID).
+		WhereEq("status", "reserved").
+		WhereEq("reserved_intent_id", r.IntentID).
+		Update(ctx, db.Values{
+			"status":                "used",
+			"reserved_intent_id":    nil,
+			"used_payment_order_id": r.Payment,
+			"used_at":               nowParam,
+		})
 	if err != nil {
 		return err
 	}
-	aff, err := res.RowsAffected()
-	if err != nil || aff != 1 {
+	if aff != 1 {
 		return ErrCouponHold
 	}
-
-	_, err = tx.ExecContext(
-		ctx,
-		"INSERT INTO coupon_redemption (coupon_id, user_id, biz_type, biz_id, discount_cents, order_no) VALUES (?, ?, 'charge', ?, ?, ?)",
-		gr.couponID, r.UserID, r.Payment, r.Discount, r.OrderNo,
-	)
-	if err != nil {
+	if err := db.Table("coupon_redemption").Insert(ctx, db.Values{
+		"coupon_id":      gr.CouponID,
+		"user_id":        r.UserID,
+		"biz_type":       "charge",
+		"biz_id":         r.Payment,
+		"discount_cents": r.Discount,
+		"order_no":       r.OrderNo,
+	}); err != nil {
 		if mysql.IsUniqueViolation(err) {
-			return verifyExistingRedemption(ctx, tx, gr.couponID, r)
+			return verifyExistingRedemptionCtx(ctx, gr.CouponID, r)
 		}
 		return err
 	}
 	return nil
 }
 
-func verifyExistingRedemption(ctx context.Context, tx *sql.Tx, couponID uint64, r Redemption) error {
-	var cID, uID uint64
-	var disc int64
-	var ordNo string
-	err := tx.QueryRowContext(
-		ctx,
-		"SELECT coupon_id, user_id, discount_cents, order_no FROM coupon_redemption WHERE biz_type = 'charge' AND biz_id = ? FOR UPDATE",
-		r.Payment,
-	).Scan(&cID, &uID, &disc, &ordNo)
+func verifyExistingRedemptionCtx(ctx context.Context, couponID uint64, r Redemption) error {
+	row, err := db.Table("coupon_redemption").
+		Select("coupon_id", "user_id", "discount_cents", "order_no").
+		WhereEq("biz_type", "charge").
+		WhereEq("biz_id", r.Payment).
+		LockForUpdate().
+		First[redemptionRowEntity](ctx)
+	if db.IsNotFound(err) {
+		return ErrCouponHold
+	}
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrCouponHold
-		}
 		return err
 	}
-	if cID == couponID && uID == r.UserID && disc == r.Discount && ordNo == r.OrderNo {
+	if row.CouponID == couponID && row.UserID == r.UserID && row.DiscountCents == r.Discount && row.OrderNo == r.OrderNo {
 		return nil
 	}
 	return ErrCouponHold
 }
 
-// ReleaseReservation 在迟到付款未创建充电单时，若券仍由当前 intent 预占则安全释放回 unused。
-func ReleaseReservation(ctx context.Context, tx *sql.Tx, grantID, userID uint64, intentID string, paymentID uint64) error {
-	var couponID uint64
-	err := tx.QueryRowContext(
-		ctx,
-		"SELECT coupon_id FROM coupon_grant WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
-		grantID, userID,
-	).Scan(&couponID)
-	if errors.Is(err, sql.ErrNoRows) {
+// ReleaseReservationCtx 在迟到付款未创建充电单的 ctx 事务中安全释放预占券回 unused。
+func ReleaseReservationCtx(ctx context.Context, grantID, userID uint64, intentID string, paymentID uint64) error {
+	couponID, err := db.Table("coupon_grant").
+		WhereEq("id", grantID).
+		WhereEq("user_id", userID).
+		WhereNull("deleted_at").
+		Value[uint64](ctx, "coupon_id")
+	if db.IsNotFound(err) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	var lockedCoupon uint64
-	err = tx.QueryRowContext(ctx, "SELECT id FROM coupon WHERE id = ? FOR UPDATE", couponID).Scan(&lockedCoupon)
-	if errors.Is(err, sql.ErrNoRows) {
+	if _, err := db.Table("coupon").WhereEq("id", couponID).LockForUpdate().Value[uint64](ctx, "id"); db.IsNotFound(err) {
 		return nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return err
 	}
 
-	var st string
-	var resIntent sql.NullString
-	var usedBy sql.NullInt64
-	err = tx.QueryRowContext(
-		ctx,
-		`SELECT CAST(status AS CHAR) AS status, reserved_intent_id, used_payment_order_id
-		 FROM coupon_grant WHERE id = ? AND user_id = ? AND coupon_id = ? AND deleted_at IS NULL FOR UPDATE`,
-		grantID, userID, couponID,
-	).Scan(&st, &resIntent, &usedBy)
-	if errors.Is(err, sql.ErrNoRows) {
+	row, err := db.Table("coupon_grant").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		Select("reserved_intent_id", "used_payment_order_id").
+		WhereEq("id", grantID).
+		WhereEq("user_id", userID).
+		WhereEq("coupon_id", couponID).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		First[releaseReservationGrantEntity](ctx)
+	if db.IsNotFound(err) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if usedBy.Valid && uint64(usedBy.Int64) == paymentID {
+	if row.UsedByPayment.Valid && uint64(row.UsedByPayment.Int64) == paymentID {
 		return ErrConflict
 	}
-	if st != "reserved" || !resIntent.Valid || resIntent.String != intentID {
+	if row.Status != "reserved" || !row.ReservedIntent.Valid || row.ReservedIntent.String != intentID {
 		return nil
 	}
-	res, err := tx.ExecContext(
-		ctx,
-		"UPDATE coupon_grant SET status = 'unused', reserved_intent_id = NULL WHERE id = ? AND user_id = ? AND status = 'reserved' AND reserved_intent_id = ?",
-		grantID, userID, intentID,
-	)
+	aff, err := db.Table("coupon_grant").
+		WhereEq("id", grantID).
+		WhereEq("user_id", userID).
+		WhereEq("status", "reserved").
+		WhereEq("reserved_intent_id", intentID).
+		Update(ctx, db.Values{
+			"status":             "unused",
+			"reserved_intent_id": nil,
+		})
 	if err != nil {
 		return err
 	}
-	aff, _ := res.RowsAffected()
 	if aff != 1 {
 		return ErrConflict
 	}
 	return nil
 }
 
-// RestoreFullRefund 在充电启动明确失败并退回全部实付现金时，将已核销的券退回可用并清理核销记录。
-func RestoreFullRefund(ctx context.Context, tx *sql.Tx, paymentID, userID uint64, orderNo string) (bool, error) {
-	var grantID, couponID uint64
-	err := tx.QueryRowContext(
-		ctx,
-		"SELECT id, coupon_id FROM coupon_grant WHERE used_payment_order_id = ? AND user_id = ? AND deleted_at IS NULL",
-		paymentID, userID,
-	).Scan(&grantID, &couponID)
-	if errors.Is(err, sql.ErrNoRows) {
+// RestoreFullRefundCtx 在 ctx 事务中将全额退款订单关联的已核销优惠券退回可用并清理核销记录。
+func RestoreFullRefundCtx(ctx context.Context, paymentID, userID uint64, orderNo string) (bool, error) {
+	gr, err := db.Table("coupon_grant").
+		Select("id", "coupon_id").
+		WhereEq("used_payment_order_id", paymentID).
+		WhereEq("user_id", userID).
+		WhereNull("deleted_at").
+		First[restoreGrantEntity](ctx)
+	if db.IsNotFound(err) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	var lockedCoupon uint64
-	if err := tx.QueryRowContext(ctx, "SELECT id FROM coupon WHERE id = ? FOR UPDATE", couponID).Scan(&lockedCoupon); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+	if _, err := db.Table("coupon").WhereEq("id", gr.CouponID).LockForUpdate().Value[uint64](ctx, "id"); err != nil {
+		if db.IsNotFound(err) {
 			return false, ErrRestoreConflict
 		}
 		return false, err
 	}
-	var st string
-	err = tx.QueryRowContext(
-		ctx,
-		`SELECT CAST(status AS CHAR) FROM coupon_grant
-		 WHERE id = ? AND user_id = ? AND coupon_id = ? AND used_payment_order_id = ? AND deleted_at IS NULL FOR UPDATE`,
-		grantID, userID, couponID, paymentID,
-	).Scan(&st)
+	st, err := db.Table("coupon_grant").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("id", gr.ID).
+		WhereEq("user_id", userID).
+		WhereEq("coupon_id", gr.CouponID).
+		WhereEq("used_payment_order_id", paymentID).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		Value[string](ctx, "status")
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		if db.IsNotFound(err) {
 			return false, ErrRestoreConflict
 		}
 		return false, err
@@ -599,57 +586,60 @@ func RestoreFullRefund(ctx context.Context, tx *sql.Tx, paymentID, userID uint64
 	if st != "used" {
 		return false, ErrRestoreConflict
 	}
-	delRes, err := tx.ExecContext(
-		ctx,
-		"DELETE FROM coupon_redemption WHERE biz_type = 'charge' AND biz_id = ? AND coupon_id = ? AND user_id = ? AND order_no = ?",
-		paymentID, couponID, userID, orderNo,
-	)
+	delAff, err := db.Table("coupon_redemption").
+		WhereEq("biz_type", "charge").
+		WhereEq("biz_id", paymentID).
+		WhereEq("coupon_id", gr.CouponID).
+		WhereEq("user_id", userID).
+		WhereEq("order_no", orderNo).
+		Delete(ctx)
 	if err != nil {
 		return false, err
 	}
-	if aff, _ := delRes.RowsAffected(); aff != 1 {
+	if delAff != 1 {
 		return false, ErrRestoreConflict
 	}
-	updRes, err := tx.ExecContext(
-		ctx,
-		`UPDATE coupon_grant SET status = 'unused', reserved_intent_id = NULL, used_payment_order_id = NULL, used_at = NULL
-		 WHERE id = ? AND user_id = ? AND status = 'used' AND used_payment_order_id = ?`,
-		grantID, userID, paymentID,
-	)
+	updAff, err := db.Table("coupon_grant").
+		WhereEq("id", gr.ID).
+		WhereEq("user_id", userID).
+		WhereEq("status", "used").
+		WhereEq("used_payment_order_id", paymentID).
+		Update(ctx, db.Values{
+			"status":                "unused",
+			"reserved_intent_id":    nil,
+			"used_payment_order_id": nil,
+			"used_at":               nil,
+		})
 	if err != nil {
 		return false, err
 	}
-	if aff, _ := updRes.RowsAffected(); aff != 1 {
+	if updAff != 1 {
 		return false, ErrRestoreConflict
 	}
 	return true, nil
 }
 
-func lockGrantInner(ctx context.Context, tx *sql.Tx, grantID, userID uint64, requireActiveTpl bool) (lockedGrant, error) {
-	var couponID uint64
-	err := tx.QueryRowContext(
-		ctx,
-		"SELECT coupon_id FROM coupon_grant WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
-		grantID, userID,
-	).Scan(&couponID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return lockedGrant{}, &HoldErr{Reason: "优惠券不存在或已失效"}
+func lockGrantInnerCtx(ctx context.Context, grantID, userID uint64, requireActiveTpl bool) (lockedGrantEntity, error) {
+	couponID, err := db.Table("coupon_grant").
+		WhereEq("id", grantID).
+		WhereEq("user_id", userID).
+		WhereNull("deleted_at").
+		Value[uint64](ctx, "coupon_id")
+	if db.IsNotFound(err) {
+		return lockedGrantEntity{}, &HoldErr{Reason: "优惠券不存在或已失效"}
 	}
 	if err != nil {
-		return lockedGrant{}, err
+		return lockedGrantEntity{}, err
 	}
 
-	tplQuery := "SELECT id FROM coupon WHERE id = ? FOR UPDATE"
+	tplQ := db.Table("coupon").WhereEq("id", couponID)
 	if requireActiveTpl {
-		tplQuery = "SELECT id FROM coupon WHERE id = ? AND deleted_at IS NULL AND status = 'active' FOR UPDATE"
+		tplQ = tplQ.WhereNull("deleted_at").WhereEq("status", "active")
 	}
-	var lockedCoupon uint64
-	err = tx.QueryRowContext(ctx, tplQuery, couponID).Scan(&lockedCoupon)
-	if errors.Is(err, sql.ErrNoRows) {
-		return lockedGrant{}, &HoldErr{Reason: "优惠券不存在或已失效"}
-	}
-	if err != nil {
-		return lockedGrant{}, err
+	if _, err := tplQ.LockForUpdate().Value[uint64](ctx, "id"); db.IsNotFound(err) {
+		return lockedGrantEntity{}, &HoldErr{Reason: "优惠券不存在或已失效"}
+	} else if err != nil {
+		return lockedGrantEntity{}, err
 	}
 
 	nowParam := dbtime.FormatMySQLParam(time.Now().UTC())
@@ -657,8 +647,7 @@ func lockGrantInner(ctx context.Context, tx *sql.Tx, grantID, userID uint64, req
 	if requireActiveTpl {
 		joinCond = "JOIN coupon c ON c.id = g.coupon_id AND c.deleted_at IS NULL AND c.status = 'active'"
 	}
-	var gr lockedGrant
-	err = tx.QueryRowContext(
+	row, err := db.SelectOne[lockedGrantRowEntity](
 		ctx,
 		`SELECT g.coupon_id, CAST(g.status AS CHAR) AS status, g.expired_at > ? AS unexpired,
 		 g.reserved_intent_id, g.used_payment_order_id, CAST(c.discount_type AS CHAR) AS discount_type,
@@ -666,15 +655,24 @@ func lockGrantInner(ctx context.Context, tx *sql.Tx, grantID, userID uint64, req
 		 FROM coupon_grant g `+joinCond+`
 		 WHERE g.id = ? AND g.user_id = ? AND g.coupon_id = ? AND g.deleted_at IS NULL FOR UPDATE`,
 		nowParam, grantID, userID, couponID,
-	).Scan(
-		&gr.couponID, &gr.status, &gr.unexpired, &gr.reservedIntent, &gr.usedByPayment,
-		&gr.template.kind, &gr.template.fixed, &gr.template.percentBP, &gr.template.threshold,
 	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return lockedGrant{}, &HoldErr{Reason: "优惠券不存在或已失效"}
+	if db.IsNotFound(err) {
+		return lockedGrantEntity{}, &HoldErr{Reason: "优惠券不存在或已失效"}
 	}
 	if err != nil {
-		return lockedGrant{}, err
+		return lockedGrantEntity{}, err
 	}
-	return gr, nil
+	return lockedGrantEntity{
+		CouponID:       row.CouponID,
+		Status:         row.Status,
+		Unexpired:      row.Unexpired,
+		ReservedIntent: row.ReservedIntent,
+		UsedByPayment:  row.UsedByPayment,
+		Template: couponTemplateEntity{
+			Kind:      row.Kind,
+			Fixed:     row.Fixed,
+			PercentBP: row.PercentBP,
+			Threshold: row.Threshold,
+		},
+	}, nil
 }

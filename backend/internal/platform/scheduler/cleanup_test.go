@@ -9,6 +9,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"wattharbor/internal/kit/dbtime"
+	"wattharbor/internal/platform/mysql"
 )
 
 func openCleanupTestDB(t *testing.T) *sql.DB {
@@ -109,7 +110,11 @@ func TestCleanupHistoryTablesRetentionAndActiveGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	deleted, err := cleanupHistoryTables(context.Background(), db, now, 90, 100, 10)
+	dbCtx, err := mysql.EnsureContext(context.Background(), db)
+	if err != nil {
+		t.Fatalf("构造 db 上下文失败: %v", err)
+	}
+	deleted, err := cleanupHistoryTables(dbCtx, now, 90, 100, 10)
 	if err != nil {
 		t.Fatalf("cleanupHistoryTables 失败: %v", err)
 	}
@@ -142,8 +147,12 @@ func TestCleanupHistoryTablesRespectsBatchCap(t *testing.T) {
 		}
 	}
 
+	dbCtx, err := mysql.EnsureContext(context.Background(), db)
+	if err != nil {
+		t.Fatalf("构造 db 上下文失败: %v", err)
+	}
 	// batchSize=2, maxBatches=2 -> 第一轮最多删除 4 条
-	deleted, err := cleanupHistoryTables(context.Background(), db, now, 90, 2, 2)
+	deleted, err := cleanupHistoryTables(dbCtx, now, 90, 2, 2)
 	if err != nil {
 		t.Fatalf("第 1 轮清理失败: %v", err)
 	}
@@ -155,7 +164,7 @@ func TestCleanupHistoryTablesRespectsBatchCap(t *testing.T) {
 	}
 
 	// 第二轮把剩余 3 条清完
-	deleted, err = cleanupHistoryTables(context.Background(), db, now, 90, 2, 2)
+	deleted, err = cleanupHistoryTables(dbCtx, now, 90, 2, 2)
 	if err != nil {
 		t.Fatalf("第 2 轮清理失败: %v", err)
 	}

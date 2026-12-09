@@ -9,6 +9,9 @@ import (
 	"net/url"
 	"strings"
 
+	"go.laravel.com/db"
+
+	"wattharbor/internal/platform/mysql"
 	"wattharbor/internal/platform/serviceclient"
 )
 
@@ -41,7 +44,7 @@ type ScanReply struct {
 }
 
 // LookupScan 从 Gateway 查询物理连接和端口，并结合 Central `device_meta` 运营状态收敛可用性。
-func LookupScan(ctx context.Context, db *sql.DB, gw *serviceclient.Client, code string) (*ScanReply, error) {
+func LookupScan(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, code string) (*ScanReply, error) {
 	if gw == nil {
 		return nil, ErrScanNoGateway
 	}
@@ -66,12 +69,18 @@ func LookupScan(ctx context.Context, db *sql.DB, gw *serviceclient.Client, code 
 	if scan.DeviceID == "" {
 		return nil, errors.New("Gateway 扫码结果缺少设备编号")
 	}
-	var status string
-	if err := db.QueryRowContext(
-		ctx,
-		"SELECT CAST(status AS CHAR) FROM device_meta WHERE live_device_id = ?",
-		scan.DeviceID,
-	).Scan(&status); err != nil {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, fmt.Errorf("读取设备运营状态失败: %w", err)
+		}
+	}
+	status, err := db.Table("device_meta").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("live_device_id", scan.DeviceID).
+		First[string](ctx)
+	if err != nil {
 		return nil, fmt.Errorf("读取设备运营状态失败: %w", err)
 	}
 	if scan.Port != nil {

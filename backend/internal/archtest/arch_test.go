@@ -99,8 +99,10 @@ type rule struct {
 	from []string
 	// except 为豁免的包目录前缀。
 	except []string
-	// deny 为禁止引用的目录前缀（模块内）或外部 import 前缀。
+	// deny 为禁止引用的目录前缀（模块内）或外部 import 前缀（含子包）。
 	deny []string
+	// exactDeny 为精确禁止引用的外部包名（不匹配其子包）。
+	exactDeny []string
 	// onlyLocal 非空时，模块内 import 只能落在这些前缀下。
 	onlyLocal []string
 }
@@ -134,7 +136,13 @@ func TestLayerDependencies(t *testing.T) {
 		{name: "kit 为零依赖纯工具", from: []string{"internal/kit"},
 			onlyLocal: []string{"internal/kit"}},
 		{name: "业务模块不依赖进程、接口层与 Web 框架", from: []string{"internal/domain"},
-			deny: []string{"internal/central", "internal/gateway", "internal/simulator", "internal/devtools", "go.laravel.com"}},
+			deny: []string{
+				"internal/central", "internal/gateway", "internal/simulator", "internal/devtools",
+				"go.laravel.com/web", "go.laravel.com/routing", "go.laravel.com/middleware",
+				"go.laravel.com/auth", "go.laravel.com/console", "go.laravel.com/session",
+				"go.laravel.com/cookie", "go.laravel.com/inertia", "go.laravel.com/view",
+			},
+			exactDeny: []string{"go.laravel.com"}},
 		{name: "外部系统适配器不依赖业务与进程", from: []string{"internal/integration"},
 			deny: []string{"internal/domain", "internal/central", "internal/gateway", "internal/devtools"}},
 		{name: "平台基础设施无业务语义", from: []string{"internal/platform"},
@@ -169,6 +177,11 @@ func TestLayerDependencies(t *testing.T) {
 							bad = true
 						}
 					}
+					for _, d := range r.exactDeny {
+						if ip == d {
+							bad = true
+						}
+					}
 				}
 				if bad {
 					violations = append(violations, r.name+": "+dir+" -> "+ip)
@@ -182,8 +195,8 @@ func TestLayerDependencies(t *testing.T) {
 	}
 }
 
-// dbCall 匹配直接执行 SQL 或开启事务的调用。
-var dbCall = regexp.MustCompile(`\.(QueryContext|QueryRowContext|ExecContext|BeginTx|PrepareContext)\(`)
+// dbCall 匹配直接执行 SQL、开启事务或调用 ORM/QueryBuilder 的操作。
+var dbCall = regexp.MustCompile(`\.(QueryContext|QueryRowContext|ExecContext|BeginTx|PrepareContext)\(|\b(db\.(Select|SelectOne|SelectInto|SelectOneInto|Exec|Unprepared|Table|TableSub|Cursor)|model\.(Query|Find|FindMany|Create|InsertMany|Update|Save|Delete|FromRoute|FromRouteBy|Related))\(`)
 
 // TestAPILayerHasNoDirectSQL 断言 Central 与 Gateway 的 *api 接口包不直接访问数据库：
 // 处理器只做鉴权、绑定、调用用例与响应映射，SQL 归属 internal/domain/* 或 internal/gateway/store。

@@ -4,6 +4,7 @@ package central
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,11 +16,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"wattharbor/internal/platform/server"
-
 	goredis "github.com/redis/go-redis/v9"
+	grant "github.com/shipfastlabs/grant/src/go"
 	laravel "go.laravel.com"
+	"go.laravel.com/cache"
 	"go.laravel.com/config"
+	"go.laravel.com/db"
+	laravelRedis "go.laravel.com/redis"
 	"go.laravel.com/routing"
 
 	"wattharbor/internal/central/adminapi"
@@ -30,6 +33,7 @@ import (
 	"wattharbor/internal/domain/charging"
 	"wattharbor/internal/domain/export"
 	"wattharbor/internal/domain/identity"
+	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/domain/identity/token"
 	"wattharbor/internal/domain/refund"
 	"wattharbor/internal/integration/paychannel"
@@ -41,6 +45,7 @@ import (
 	"wattharbor/internal/platform/outbox"
 	"wattharbor/internal/platform/redis"
 	"wattharbor/internal/platform/scheduler"
+	"wattharbor/internal/platform/server"
 	"wattharbor/internal/platform/serviceclient"
 	"wattharbor/internal/platform/webstatic"
 )
@@ -53,8 +58,6 @@ type Config struct {
 	InternalAddr string
 	// DatabaseURL 为 wattharbor 单库连接串。
 	DatabaseURL string
-	// MySQLCAPath 为可选的 MySQL CA 证书路径（为空时走容器内网直连）。
-	MySQLCAPath string
 	// DBMaxOpenConns 为单个数据库连接池最大连接数。
 	DBMaxOpenConns int
 	// RedisCacheURL 为会话与缓存 Redis 连接串。
@@ -106,7 +109,6 @@ func ConfigFromEnv(version string) Config {
 		PublicAddr:       publicAddr,
 		InternalAddr:     internalAddr,
 		DatabaseURL:      os.Getenv("DATABASE_URL"),
-		MySQLCAPath:      os.Getenv("MYSQL_CA_PATH"),
 		DBMaxOpenConns:   maxConns,
 		RedisCacheURL:    os.Getenv("REDIS_CACHE_URL"),
 		RedisStreamURL:   os.Getenv("REDIS_STREAM_URL"),
@@ -142,6 +144,16 @@ type Deps struct {
 	ServiceToken string
 	// Metrics 为两套路由器共用的 Prometheus 指标收集器。
 	Metrics *metrics.Collector
+	// DB 与 RCDB 为可选的 REPEATABLE READ 主库池与 READ COMMITTED 隔离池。
+	DB      *sql.DB
+	RCDB    *sql.DB
+	Dialect db.Dialect
+	// Cache 为可选的分布式缓存实现（用于 go.laravel.com/cache 与 rate）。
+	Cache cache.Store
+	// TrustedProxies 为受可信代理 IP 或 CIDR 字符串列表，供 Laravel m.Proxies 使用。
+	TrustedProxies []string
+	// QueryListener 为可选的慢查询或 SQL 执行监听器。
+	QueryListener db.Listener
 	// Management、User 与 Central 为三套互不引用的装配面服务；为空时仅保留 /ping 骨架。
 	Management *adminapi.Service
 	User       *userapi.Service
@@ -229,20 +241,51 @@ func BuildApps(deps Deps) (*Apps, error) {
 		centralSvc = []*internalapi.Service{deps.Central}
 	}
 
-	publicApp, err := server.NewLaravelApp(deps.Env, deps.Metrics, func(route *routing.Router, _ *config.Config) {
-		healthCheck(route)
-		webstatic.RegisterRoutes(route, deps.WebRoot)
-		adminapi.RegisterRoutes(route, mgmtSvc...)
-		userapi.RegisterRoutes(route, userSvc...)
+	var packages []laravel.Package
+	if deps.DB != nil {
+		packages = append(packages, grant.New(grant.Config{Roles: rbac.All()}))
+	}
+
+	publicApp, err := server.NewApp(server.AppOptions{
+		Env:                deps.Env,
+		Collector:          deps.Metrics,
+		DB:                 deps.DB,
+		RCDB:               deps.RCDB,
+		Dialect:            deps.Dialect,
+		Packages:           packages,
+		Cache:              deps.Cache,
+		TrustedProxies:     deps.TrustedProxies,
+		QueryListener:      deps.QueryListener,
+		EnableErrorHandler: true,
+		BareRoutes: func(route *routing.Router, _ *config.Config) {
+			healthCheck(route)
+			webstatic.RegisterRoutes(route, deps.WebRoot)
+		},
+		APIRoutes: func(route *routing.Router, _ *config.Config) {
+			adminapi.RegisterRoutes(route, mgmtSvc...)
+			userapi.RegisterRoutes(route, userSvc...)
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("构造 Central 公开应用失败: %w", err)
 	}
 
-	internalApp, err := server.NewLaravelApp(deps.Env, deps.Metrics, func(route *routing.Router, _ *config.Config) {
-		healthCheck(route)
-		route.Handle("/metrics", deps.Metrics.Handler(nil))
-		internalapi.RegisterInternalRoutes(route, tokenDigest, centralSvc...)
+	internalApp, err := server.NewApp(server.AppOptions{
+		Env:                deps.Env,
+		Collector:          deps.Metrics,
+		DB:                 deps.DB,
+		RCDB:               deps.RCDB,
+		Dialect:            deps.Dialect,
+		Cache:              deps.Cache,
+		QueryListener:      deps.QueryListener,
+		EnableErrorHandler: true,
+		BareRoutes: func(route *routing.Router, _ *config.Config) {
+			healthCheck(route)
+			route.Handle("/metrics", deps.Metrics.Handler(nil))
+		},
+		APIRoutes: func(route *routing.Router, _ *config.Config) {
+			internalapi.RegisterInternalRoutes(route, tokenDigest, centralSvc...)
+		},
 	})
 	if err != nil {
 		_ = publicApp.Close()
@@ -255,28 +298,31 @@ func BuildApps(deps Deps) (*Apps, error) {
 	}, nil
 }
 
-func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+func parseTrustedProxies(raw string) ([]netip.Prefix, []string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
-	var out []netip.Prefix
+	var prefixes []netip.Prefix
+	var rawList []string
 	for _, entry := range strings.Split(trimmed, ",") {
 		item := strings.TrimSpace(entry)
 		if item == "" {
 			continue
 		}
 		if p, err := netip.ParsePrefix(item); err == nil {
-			out = append(out, p)
+			prefixes = append(prefixes, p)
+			rawList = append(rawList, item)
 			continue
 		}
 		if addr, err := netip.ParseAddr(item); err == nil {
-			out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+			rawList = append(rawList, item)
 			continue
 		}
-		return nil, fmt.Errorf("ADMIN_TRUSTED_PROXIES 中的 IP 或网段无效: %s", item)
+		return nil, nil, fmt.Errorf("ADMIN_TRUSTED_PROXIES 中的 IP 或网段无效: %s", item)
 	}
-	return out, nil
+	return prefixes, rawList, nil
 }
 
 // Run 初始化连接池、安全组件、三套业务装配面与后台 Worker，启动公开/内网双 HTTP 服务并有序停机。
@@ -299,7 +345,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 
-	trustedNets, err := parseTrustedProxies(cfg.AdminTrustedProxies)
+	trustedNets, trustedProxyStrings, err := parseTrustedProxies(cfg.AdminTrustedProxies)
 	if err != nil {
 		return err
 	}
@@ -327,17 +373,24 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.DBMaxOpenConns > 0 {
 		limits.MaxConnections = cfg.DBMaxOpenConns
 	}
-	db, err := mysql.Connect(ctx, cfg.DatabaseURL, cfg.MySQLCAPath, limits, mysql.IsolationRepeatableRead)
+	rrDB, err := mysql.Connect(ctx, cfg.DatabaseURL, limits, mysql.IsolationRepeatableRead)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
+	defer func() { _ = rrDB.Close() }()
 
-	cache, err := redis.Connect(ctx, cfg.RedisCacheURL)
+	rcDB, err := mysql.Connect(ctx, cfg.DatabaseURL, limits, mysql.IsolationReadCommitted)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = cache.Close() }()
+	defer func() { _ = rcDB.Close() }()
+
+	cacheClient, err := redis.Connect(ctx, cfg.RedisCacheURL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = cacheClient.Close() }()
+	cacheStore := laravelRedis.NewCacheStore(cacheClient, cacheClient)
 
 	var stream *goredis.Client
 	if cfg.RedisStreamURL != "" {
@@ -346,10 +399,10 @@ func Run(ctx context.Context, cfg Config) error {
 			return fmt.Errorf("连接业务事件流失败: %w", err)
 		}
 		defer func() { _ = stream.Close() }()
-		if err := outbox.QueueUser.Validate(ctx, db); err != nil {
+		if err := outbox.QueueUser.Validate(ctx, rrDB); err != nil {
 			return err
 		}
-		if err := outbox.QueueAdmin.Validate(ctx, db); err != nil {
+		if err := outbox.QueueAdmin.Validate(ctx, rrDB); err != nil {
 			return err
 		}
 	}
@@ -361,11 +414,11 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 
 	passwords := identity.NewPasswords()
-	if err := identity.BootstrapAdmin(ctx, db, passwords, cfg.AdminBootstrapUser, cfg.AdminBootstrapPassword); err != nil {
+	if err := identity.BootstrapAdmin(ctx, rrDB, passwords, cfg.AdminBootstrapUser, cfg.AdminBootstrapPassword); err != nil {
 		return fmt.Errorf("初始化后台账号失败: %w", err)
 	}
 
-	pools := []metrics.SchemaPool{{Schema: "wattharbor", DB: db}}
+	pools := []metrics.SchemaPool{{Schema: "wattharbor", DB: rrDB}}
 	collector, err := metrics.New("central", cfg.Version, pools)
 	if err != nil {
 		return err
@@ -373,14 +426,14 @@ func Run(ctx context.Context, cfg Config) error {
 
 	scanners := diagnostics.NewScanners()
 	exportDir := export.NewDirectory(cfg.ExportDir)
-	refundWorker := refund.NewWorker(db, paymentProvider)
-	autoStop := charging.NewAutoStop(db, gatewayClient, cfg.AutoStopClock)
-	alertSync := alert.New(db, gatewayClient)
-	scheduler := scheduler.New(db, nil)
+	refundWorker := refund.NewWorker(rrDB, paymentProvider)
+	autoStop := charging.NewAutoStop(rrDB, gatewayClient, cfg.AutoStopClock)
+	alertSync := alert.New(rrDB, gatewayClient)
+	sched := scheduler.New(rrDB, nil)
 
 	mgmtSvc, err := adminapi.NewService(adminapi.Dependencies{
-		DB:           db,
-		Cache:        cache,
+		DB:           rrDB,
+		Cache:        cacheClient,
 		JWT:          jwtSvc,
 		Passwords:    passwords,
 		TrustedNets:  trustedNets,
@@ -393,8 +446,8 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	userSvc, err := userapi.NewService(userapi.Dependencies{
-		DB:              db,
-		Cache:           cache,
+		DB:              rrDB,
+		Cache:           cacheClient,
 		JWT:             jwtSvc,
 		LoginChannel:    loginChannel,
 		Gateway:         gatewayClient,
@@ -405,7 +458,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	centralSvc := internalapi.NewService(internalapi.Dependencies{
-		DB:              db,
+		DB:              rrDB,
 		Stream:          stream,
 		Gateway:         gatewayClient,
 		Scanners:        scanners,
@@ -413,27 +466,39 @@ func Run(ctx context.Context, cfg Config) error {
 		AlertSync:       alertSync,
 		PaymentProvider: paymentProvider,
 		RefundWorker:    refundWorker,
-		Scheduler:       scheduler,
+		Scheduler:       sched,
 		AppID:           cfg.WechatAppID,
 	})
 
+	slowQueryListener := func(qCtx context.Context, q db.ExecutedQuery) {
+		if q.Duration > 500*time.Millisecond {
+			slog.WarnContext(qCtx, "慢查询告警", "connection", q.Connection, "duration", q.Duration, "sql", q.SQL)
+		}
+	}
+
 	var stopping atomic.Bool
 	apps, err := BuildApps(Deps{
-		PublicAddr:   pubAddr,
-		InternalAddr: intAddr,
-		ServiceToken: cfg.ServiceToken,
-		Metrics:      collector,
-		Management:   mgmtSvc,
-		User:         userSvc,
-		Central:      centralSvc,
-		WebRoot:      cfg.WebRoot,
-		SyncReady:    syncReady,
-		Stopping:     &stopping,
+		PublicAddr:     pubAddr,
+		InternalAddr:   intAddr,
+		ServiceToken:   cfg.ServiceToken,
+		Metrics:        collector,
+		DB:             rrDB,
+		RCDB:           rcDB,
+		Dialect:        db.MySQL,
+		Cache:          cacheStore,
+		TrustedProxies: trustedProxyStrings,
+		QueryListener:  slowQueryListener,
+		Management:     mgmtSvc,
+		User:           userSvc,
+		Central:        centralSvc,
+		WebRoot:        cfg.WebRoot,
+		SyncReady:      syncReady,
+		Stopping:       &stopping,
 		ReadyCheck: func(checkCtx context.Context) error {
-			if err := mysql.Ping(checkCtx, db); err != nil {
+			if err := mysql.Ping(checkCtx, rrDB); err != nil {
 				return err
 			}
-			if err := redis.Ping(checkCtx, cache); err != nil {
+			if err := redis.Ping(checkCtx, cacheClient); err != nil {
 				return err
 			}
 			if stream != nil {
@@ -449,7 +514,9 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	defer func() { _ = apps.Close() }()
 
-	workerCtx, cancelWorkers := context.WithCancel(ctx)
+	// 为后台 Worker 注入完整 Laravel App 上下文，使 db.From(ctx) / db.Connection(ctx, "rc") / cache 与日志追踪一致生效。
+	workerBaseCtx := apps.Public.Context(ctx)
+	workerCtx, cancelWorkers := context.WithCancel(workerBaseCtx)
 	var workerWG sync.WaitGroup
 	launchWorker := func(fn func()) {
 		workerWG.Add(1)
@@ -460,18 +527,18 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 
 	if stream != nil {
-		launchWorker(func() { _ = outbox.Run(workerCtx, db, outbox.QueueUser, stream, scanners) })
-		launchWorker(func() { _ = outbox.Run(workerCtx, db, outbox.QueueAdmin, stream, scanners) })
+		launchWorker(func() { _ = outbox.Run(workerCtx, rcDB, outbox.QueueUser, stream, scanners) })
+		launchWorker(func() { _ = outbox.Run(workerCtx, rcDB, outbox.QueueAdmin, stream, scanners) })
 	}
 	if gatewayClient != nil && syncReady != nil {
 		launchWorker(func() { alertSync.Run(workerCtx, scanners) })
 		launchWorker(func() { autoStop.Run(workerCtx, scanners) })
-		launchWorker(func() { card.RunWorker(workerCtx, db, gatewayClient, scanners) })
-		launchWorker(func() { charging.RunSync(workerCtx, db, gatewayClient, syncReady, scanners) })
+		launchWorker(func() { card.RunWorker(workerCtx, rrDB, gatewayClient, scanners) })
+		launchWorker(func() { charging.RunSync(workerCtx, rrDB, gatewayClient, syncReady, scanners) })
 	}
-	launchWorker(func() { charging.RunBilling(workerCtx, db, scanners) })
-	launchWorker(func() { export.RunCleanup(workerCtx, db, exportDir, scanners) })
-	launchWorker(func() { scheduler.Run(workerCtx, scanners) })
+	launchWorker(func() { charging.RunBilling(workerCtx, rrDB, scanners) })
+	launchWorker(func() { export.RunCleanup(workerCtx, rrDB, exportDir, scanners) })
+	launchWorker(func() { sched.Run(workerCtx, scanners) })
 	if refundWorker.Enabled() {
 		launchWorker(func() { refundWorker.Run(workerCtx, scanners) })
 	}

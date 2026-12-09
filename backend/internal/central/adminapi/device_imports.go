@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"go.laravel.com/db"
 	"go.laravel.com/web"
 
 	"wattharbor/internal/domain/audit"
@@ -76,16 +77,13 @@ func validDeviceIDChars(s string) bool {
 }
 
 func (s *Service) handleDeviceImportsList(r *web.Request) *web.Response {
-	if _, err := s.requirePermission(r, rbac.PermDeviceImport); err != nil {
-		return respondAuthFailure(r, err)
-	}
 	page, filters, badMsg := parseStrictListQuery(r.Request.URL.RawQuery, 20, "status")
 	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+		return failInvalid(badMsg)
 	}
 	status := filters["status"]
 	if status != "" && status != "pending" && status != "completed" && status != "failed" {
-		return httpx.Invalid(r, "导入批次状态无效")
+		return failInvalid("导入批次状态无效")
 	}
 	items, total, err := device.ListImports(r.Context(), s.db, page, status)
 	if err != nil {
@@ -100,13 +98,13 @@ func (s *Service) handleDeviceImportsList(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleDeviceImportCreate(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermDeviceImport)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	input, badMsg := decodeStrictJSON[device.ImportRequest](r, true)
-	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+	input, err := httpx.ValidateStrict[device.ImportRequest](r, r.Limits().Body, true)
+	if err != nil {
+		return web.Fail(err)
 	}
 	if err := validateImportRequest(&input); err != nil {
 		return respondImportError(r, err)
@@ -117,44 +115,41 @@ func (s *Service) handleDeviceImportCreate(r *web.Request) *web.Response {
 		return respondImportError(r, err)
 	}
 	if !importDevicesAllowed(ds, input.Devices) {
-		return httpx.Error(r, http.StatusForbidden, 1003, "导入设备的站点或厂商不在您的数据范围内")
+		return failAPI(http.StatusForbidden, 1003, "导入设备的站点或厂商不在您的数据范围内")
 	}
 	if err := s.fillImportProtocols(r.Context(), httpx.RequestID(r), input.Devices); err != nil {
 		return respondImportError(r, err)
 	}
 
-	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
+	txCtx, err := mysql.EnsureContext(r, s.db)
 	if err != nil {
 		return respondImportError(r, err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	err = db.Transaction(mysql.ReadCommitted(txCtx), func(txCtx context.Context) error {
+		created, err := device.InsertImportCtx(txCtx, input.ImportID, profile.ID, input.Devices)
+		if err != nil {
+			return err
+		}
+		current, err := identity.LockManagementProfileCtx(txCtx, profile, rbac.PermDeviceImport)
+		if err != nil {
+			return err
+		}
+		dsLocked, err := scope.LockCtx(txCtx, current.ID)
+		if err != nil {
+			return err
+		}
+		if !importDevicesAllowed(dsLocked, input.Devices) {
+			return &codedAccountErr{status: http.StatusForbidden, code: 1003, message: "导入设备的站点或厂商不在您的数据范围内"}
+		}
 
-	created, err := device.InsertImport(r.Context(), tx, input.ImportID, profile.ID, input.Devices)
+		actor := audit.Actor{
+			ID:       current.ID,
+			Username: current.Username,
+			ClientIP: s.clientIP(r),
+		}
+		return device.AcceptImportCtx(txCtx, actor, input, created, importPricingReason)
+	})
 	if err != nil {
-		return respondImportError(r, err)
-	}
-
-	current, err := identity.LockManagementProfile(r.Context(), tx, profile, rbac.PermDeviceImport)
-	if err != nil {
-		return respondLockedProfileError(r, err)
-	}
-	dsLocked, err := scope.Lock(r.Context(), tx, current.ID)
-	if err != nil {
-		return respondImportError(r, err)
-	}
-	if !importDevicesAllowed(dsLocked, input.Devices) {
-		return httpx.Error(r, http.StatusForbidden, 1003, "导入设备的站点或厂商不在您的数据范围内")
-	}
-
-	actor := audit.Actor{
-		ID:       current.ID,
-		Username: current.Username,
-		ClientIP: s.clientIP(r),
-	}
-	if err := device.AcceptImport(r.Context(), tx, actor, input, created, importPricingReason); err != nil {
-		return respondImportError(r, err)
-	}
-	if err := tx.Commit(); err != nil {
 		return respondImportError(r, err)
 	}
 
@@ -163,26 +158,26 @@ func (s *Service) handleDeviceImportCreate(r *web.Request) *web.Response {
 		return respondImportError(r, err)
 	}
 	if job.Status == "failed" {
-		return httpx.WebRespond(httpx.RequestID(r), http.StatusServiceUnavailable, 5003, importGatewayFailMsg, job)
+		return web.Fail(httpx.NewErrorWithData(http.StatusServiceUnavailable, 5003, importGatewayFailMsg, job))
 	}
 	return httpx.OK(r, job)
 }
 
 func (s *Service) handleDeviceImportRetry(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermDeviceImport)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	importID := r.PathValue("import_id")
 	if !validImportUUID(importID) {
-		return httpx.Invalid(r, "导入编号无效")
+		return failInvalid("导入编号无效")
 	}
 	job, err := s.executeDeviceImport(r.Context(), profile, s.clientIP(r), importID)
 	if err != nil {
 		return respondImportError(r, err)
 	}
 	if job.Status == "failed" {
-		return httpx.WebRespond(httpx.RequestID(r), http.StatusServiceUnavailable, 5003, importGatewayFailMsg, job)
+		return web.Fail(httpx.NewErrorWithData(http.StatusServiceUnavailable, 5003, importGatewayFailMsg, job))
 	}
 	return httpx.OK(r, job)
 }
@@ -258,60 +253,64 @@ func importPricingReason(specRaw string) string {
 }
 
 func (s *Service) executeDeviceImport(ctx context.Context, original *identity.AdminProfile, ip, importID string) (device.ImportJobEntity, error) {
-	tx, err := mysql.BeginReadCommitted(ctx, s.db)
+	txCtx, err := mysql.EnsureContext(ctx, s.db)
 	if err != nil {
 		return device.ImportJobEntity{}, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	var result device.ImportJobEntity
+	err = db.Transaction(mysql.ReadCommitted(txCtx), func(txCtx context.Context) error {
+		job, devs, err := device.LockImportJobCtx(txCtx, importID)
+		if err != nil {
+			return err
+		}
+		current, err := identity.LockManagementProfileCtx(txCtx, original, rbac.PermDeviceImport)
+		if err != nil {
+			return err
+		}
+		ds, err := scope.LockCtx(txCtx, current.ID)
+		if err != nil {
+			return err
+		}
+		if !importDevicesAllowed(ds, devs) {
+			return &codedAccountErr{status: http.StatusForbidden, code: 1003, message: "导入设备的站点或厂商不在您的数据范围内"}
+		}
+		if job.Status == "completed" {
+			result = job
+			return nil
+		}
 
-	job, devs, err := device.LockImportJob(ctx, tx, importID)
+		ordered := device.SortImportDevices(devs)
+		for _, d := range ordered {
+			if err := device.ClaimIdentityCtx(txCtx, d); err != nil {
+				return err
+			}
+		}
+		actor := audit.Actor{
+			ID:       current.ID,
+			Username: current.Username,
+			ClientIP: ip,
+		}
+		if provisionGatewayDevices(txCtx, s.gateway, ordered) == nil {
+			if err := device.CompleteImportCtx(txCtx, actor, job, ordered); err != nil {
+				return err
+			}
+			job.Status = "completed"
+			job.LastError = nil
+		} else {
+			if err := device.MarkImportFailedCtx(txCtx, job.ImportID, importGatewayFailMsg); err != nil {
+				return err
+			}
+			job.Status = "failed"
+			msg := importGatewayFailMsg
+			job.LastError = &msg
+		}
+		result = job
+		return nil
+	})
 	if err != nil {
 		return device.ImportJobEntity{}, err
 	}
-	current, err := identity.LockManagementProfile(ctx, tx, original, rbac.PermDeviceImport)
-	if err != nil {
-		return device.ImportJobEntity{}, err
-	}
-	ds, err := scope.Lock(ctx, tx, current.ID)
-	if err != nil {
-		return device.ImportJobEntity{}, err
-	}
-	if !importDevicesAllowed(ds, devs) {
-		return device.ImportJobEntity{}, &codedAccountErr{status: http.StatusForbidden, code: 1003, message: "导入设备的站点或厂商不在您的数据范围内"}
-	}
-	if job.Status == "completed" {
-		return job, nil
-	}
-
-	ordered := device.SortImportDevices(devs)
-	for _, d := range ordered {
-		if err := device.ClaimIdentity(ctx, tx, d); err != nil {
-			return device.ImportJobEntity{}, err
-		}
-	}
-	actor := audit.Actor{
-		ID:       current.ID,
-		Username: current.Username,
-		ClientIP: ip,
-	}
-	if provisionGatewayDevices(ctx, s.gateway, ordered) == nil {
-		if err := device.CompleteImport(ctx, tx, actor, job, ordered); err != nil {
-			return device.ImportJobEntity{}, err
-		}
-		job.Status = "completed"
-		job.LastError = nil
-	} else {
-		if err := device.MarkImportFailed(ctx, tx, job.ImportID, importGatewayFailMsg); err != nil {
-			return device.ImportJobEntity{}, err
-		}
-		job.Status = "failed"
-		msg := importGatewayFailMsg
-		job.LastError = &msg
-	}
-	if err := tx.Commit(); err != nil {
-		return device.ImportJobEntity{}, err
-	}
-	return job, nil
+	return result, nil
 }
 
 func provisionGatewayDevices(ctx context.Context, gw *serviceclient.Client, items []device.ImportDeviceRequest) error {
@@ -352,17 +351,17 @@ func provisionGatewayDevices(ctx context.Context, gw *serviceclient.Client, item
 func respondImportError(r *web.Request, err error) *web.Response {
 	var coded *codedAccountErr
 	if errors.As(err, &coded) {
-		return httpx.Error(r, coded.status, coded.code, coded.message)
+		return failAPI(coded.status, uint16(coded.code), coded.message)
 	}
 	var importErr *device.ImportError
 	if errors.As(err, &importErr) {
 		switch importErr.Kind {
 		case device.ImportInvalid:
-			return httpx.Error(r, http.StatusBadRequest, 1005, importErr.Message)
+			return failInvalid(importErr.Message)
 		case device.ImportPricingConflict:
-			return httpx.Error(r, http.StatusConflict, 1009, importErr.Message)
+			return failAPI(http.StatusConflict, 1009, importErr.Message)
 		default:
-			return httpx.Error(r, http.StatusConflict, 2009, importErr.Message)
+			return failAPI(http.StatusConflict, 2009, importErr.Message)
 		}
 	}
 	var remote *gatewayRemoteError
@@ -373,7 +372,7 @@ func respondImportError(r *web.Request, err error) *web.Response {
 		return respondAuthFailure(r, err)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return web.Fail(notFoundError())
 	}
-	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return web.Fail(storageUnavailableError())
 }

@@ -1,8 +1,9 @@
 package adminapi
 
 import (
-	"net/http"
+	"context"
 
+	"go.laravel.com/db"
 	"go.laravel.com/web"
 
 	"wattharbor/internal/domain/announcement"
@@ -16,20 +17,17 @@ import (
 // ==================== 公告 ====================
 
 func (s *Service) handleAnnouncementsList(r *web.Request) *web.Response {
-	if _, err := s.requirePermission(r, rbac.PermAnnouncementRead); err != nil {
-		return respondAuthFailure(r, err)
-	}
 	page, filters, badMsg := parseStrictListQuery(r.Request.URL.RawQuery, 20, "status", "scope")
 	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+		return failInvalid(badMsg)
 	}
 	status := filters["status"]
 	if status != "" && status != "draft" && status != "published" && status != "expired" {
-		return httpx.Invalid(r, "公告状态无效")
+		return failInvalid("公告状态无效")
 	}
 	annScope := filters["scope"]
 	if annScope != "" && annScope != "global" && annScope != "station" && annScope != "city" {
-		return httpx.Invalid(r, "公告范围无效")
+		return failInvalid("公告范围无效")
 	}
 	items, total, err := announcement.ListAdmin(r.Context(), s.db, announcement.AdminListRequest{
 		Page:   page,
@@ -37,7 +35,7 @@ func (s *Service) handleAnnouncementsList(r *web.Request) *web.Response {
 		Scope:  annScope,
 	})
 	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
 	return httpx.OK(r, map[string]any{
 		"items":     items,
@@ -48,48 +46,51 @@ func (s *Service) handleAnnouncementsList(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleAnnouncementCreate(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermAnnouncementCreate)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	input, badMsg := decodeStrictJSON[announcement.PublishRequest](r, true)
-	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+	input, err := httpx.ValidateStrict[announcement.PublishRequest](r, r.Limits().Body, true)
+	if err != nil {
+		return web.Fail(err)
 	}
 	start, err := input.Validate()
 	if err != nil {
-		return httpx.Invalid(r, err.Error())
+		return failInvalid(err.Error())
 	}
-	tx, err := mysql.BeginReadCommitted(r.Context(), s.db)
+	txCtx, err := mysql.EnsureContext(r, s.db)
 	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	current, err := identity.LockManagementProfile(r.Context(), tx, profile, rbac.PermAnnouncementCreate)
+	var id uint64
+	err = db.Transaction(mysql.ReadCommitted(txCtx), func(txCtx context.Context) error {
+		current, err := identity.LockManagementProfileCtx(txCtx, profile, rbac.PermAnnouncementCreate)
+		if err != nil {
+			return lockedProfileError(err)
+		}
+		insertedID, err := input.InsertCtx(txCtx, current.ID, start)
+		if err != nil {
+			return storageUnavailableError()
+		}
+		if err := audit.AppendCtx(txCtx, audit.Actor{
+			ID:       current.ID,
+			Username: current.Username,
+			ClientIP: s.clientIP(r),
+		}, audit.Change{
+			Module:    "announcement",
+			Action:    "create",
+			TargetID:  insertedID,
+			RequestID: httpx.RequestID(r),
+			Before:    nil,
+			After:     input.AuditSnapshot(current.ID),
+		}); err != nil {
+			return storageUnavailableError()
+		}
+		id = insertedID
+		return nil
+	})
 	if err != nil {
-		return respondLockedProfileError(r, err)
-	}
-	id, err := input.Insert(r.Context(), tx, current.ID, start)
-	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
-	}
-	if err := audit.Append(r.Context(), tx, audit.Actor{
-		ID:       current.ID,
-		Username: current.Username,
-		ClientIP: s.clientIP(r),
-	}, audit.Change{
-		Module:    "announcement",
-		Action:    "create",
-		TargetID:  id,
-		RequestID: httpx.RequestID(r),
-		Before:    nil,
-		After:     input.AuditSnapshot(current.ID),
-	}); err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
-	}
-	if err := tx.Commit(); err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(err)
 	}
 	return httpx.OK(r, map[string]any{"id": id, "status": "published"})
 }

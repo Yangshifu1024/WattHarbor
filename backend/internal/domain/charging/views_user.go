@@ -13,8 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/mysql"
 	"wattharbor/internal/platform/serviceclient"
 )
 
@@ -61,25 +64,35 @@ type UserOrderSummary struct {
 	EndedAt        *time.Time `json:"ended_at"`
 }
 
-func scanUserOrderSummary(s interface{ Scan(...any) error }, sum *UserOrderSummary, extra ...any) error {
-	var st, ed sql.NullTime
-	dest := []any{
-		&sum.OrderNo, &sum.DeviceID, &sum.PortNo, &sum.BusinessStatus, &sum.PaymentStatus, &sum.RefundStatus,
-		&st, &ed,
+type userOrderSummaryEntity struct {
+	OrderNo        string       `db:"order_no"`
+	DeviceID       string       `db:"device_id"`
+	PortNo         uint8        `db:"port_no"`
+	BusinessStatus string       `db:"business_status"`
+	PaymentStatus  string       `db:"payment_status"`
+	RefundStatus   string       `db:"refund_status"`
+	StartedAt      sql.NullTime `db:"started_at"`
+	EndedAt        sql.NullTime `db:"ended_at"`
+}
+
+func (r userOrderSummaryEntity) toSummary() UserOrderSummary {
+	s := UserOrderSummary{
+		OrderNo:        r.OrderNo,
+		BusinessStatus: r.BusinessStatus,
+		PaymentStatus:  r.PaymentStatus,
+		RefundStatus:   r.RefundStatus,
+		DeviceID:       r.DeviceID,
+		PortNo:         r.PortNo,
 	}
-	dest = append(dest, extra...)
-	if err := s.Scan(dest...); err != nil {
-		return err
+	if r.StartedAt.Valid {
+		t := r.StartedAt.Time.UTC()
+		s.StartedAt = &t
 	}
-	if st.Valid {
-		t := st.Time.UTC()
-		sum.StartedAt = &t
+	if r.EndedAt.Valid {
+		t := r.EndedAt.Time.UTC()
+		s.EndedAt = &t
 	}
-	if ed.Valid {
-		t := ed.Time.UTC()
-		sum.EndedAt = &t
-	}
-	return nil
+	return s
 }
 
 // UserHistoryReply 描述 C 端历史充电订单列表项。
@@ -94,11 +107,55 @@ type UserHistoryReply struct {
 	DiscountCents  int64   `json:"discount_cents"`
 }
 
+type userHistoryRowEntity struct {
+	OrderNo        string         `db:"order_no"`
+	DeviceID       string         `db:"device_id"`
+	PortNo         uint8          `db:"port_no"`
+	BusinessStatus string         `db:"business_status"`
+	PaymentStatus  string         `db:"payment_status"`
+	RefundStatus   string         `db:"refund_status"`
+	StartedAt      sql.NullTime   `db:"started_at"`
+	EndedAt        sql.NullTime   `db:"ended_at"`
+	OrderID        uint64         `db:"id"`
+	ChargedKWh     sql.NullString `db:"charged_kwh"`
+	ChargedSeconds sql.NullInt64  `db:"charged_seconds"`
+	DiscountCents  int64          `db:"discount_cents"`
+}
+
+type ownedUserOrderRowEntity struct {
+	OrderNo        string         `db:"order_no"`
+	DeviceID       string         `db:"device_id"`
+	PortNo         uint8          `db:"port_no"`
+	BusinessStatus string         `db:"business_status"`
+	PaymentStatus  string         `db:"payment_status"`
+	RefundStatus   string         `db:"refund_status"`
+	StartedAt      sql.NullTime   `db:"started_at"`
+	EndedAt        sql.NullTime   `db:"ended_at"`
+	OrderID        uint64         `db:"id"`
+	ChargedKWh     sql.NullString `db:"charged_kwh"`
+	ChargedSeconds sql.NullInt64  `db:"charged_seconds"`
+	DiscountCents  int64          `db:"discount_cents"`
+	PaymentOrderID sql.NullInt64  `db:"payment_order_id"`
+}
+
 type userFeeReceipt struct {
 	ElectricCents  *int64 `json:"electric_cents"`
 	ServiceCents   *int64 `json:"service_cents"`
 	TotalCents     *int64 `json:"total_cents"`
 	shortfallCents int64
+}
+
+type userFeeReceiptRowEntity struct {
+	ChargeOrderID  uint64 `db:"charge_order_id"`
+	ResultJSON     []byte `db:"result_json"`
+	ShortfallCents int64  `db:"shortfall_cents"`
+}
+
+type userOrderBaseMetaEntity struct {
+	Snapshot      sql.NullString `db:"pricing_snapshot"`
+	BillingStatus sql.NullString `db:"billing_status"`
+	CutoffAt      sql.NullTime   `db:"cutoff_at"`
+	CutoffReason  sql.NullString `db:"reason"`
 }
 
 // UserCutoffReply 描述订单详细视图内的计费截止点信息。
@@ -109,24 +166,24 @@ type UserCutoffReply struct {
 
 // UserCardOperationReply 描述用户订单关联在线卡操作明细。
 type UserCardOperationReply struct {
-	OperationID   string `json:"operation_id"`
-	DeviceID      string `json:"device_id"`
-	EventID       string `json:"event_id"`
-	ChargeOrderID uint64 `json:"charge_order_id"`
-	CardID        uint64 `json:"card_id"`
-	Kind          string `json:"kind"`
-	PriceCents    int64  `json:"price_cents"`
-	Minutes       uint16 `json:"minutes"`
-	Status        string `json:"status"`
+	OperationID   string `db:"operation_id" json:"operation_id"`
+	DeviceID      string `db:"device_id" json:"device_id"`
+	EventID       string `db:"event_id" json:"event_id"`
+	ChargeOrderID uint64 `db:"charge_order_id" json:"charge_order_id"`
+	CardID        uint64 `db:"card_id" json:"card_id"`
+	Kind          string `db:"kind" json:"kind"`
+	PriceCents    int64  `db:"price_cents" json:"price_cents"`
+	Minutes       uint16 `db:"minutes" json:"minutes"`
+	Status        string `db:"status" json:"status"`
 }
 
 // UserPaymentReply 描述订单详情关联的支付单摘要。
 type UserPaymentReply struct {
-	OrderNo       string `json:"order_no"`
-	TotalCents    int64  `json:"total_cents"`
-	PaidCents     int64  `json:"paid_cents"`
-	RefundedCents int64  `json:"refunded_cents"`
-	Status        string `json:"status"`
+	OrderNo       string `db:"order_no" json:"order_no"`
+	TotalCents    int64  `db:"total_cents" json:"total_cents"`
+	PaidCents     int64  `db:"paid_cents" json:"paid_cents"`
+	RefundedCents int64  `db:"refunded_cents" json:"refunded_cents"`
+	Status        string `db:"status" json:"status"`
 }
 
 // UserRefundReply 描述订单关联的退款记录条目。
@@ -136,6 +193,14 @@ type UserRefundReply struct {
 	Status      string    `json:"status"`
 	Reason      *string   `json:"reason"`
 	CreatedAt   time.Time `json:"created_at"`
+}
+
+type userOrderRefundRowEntity struct {
+	RefundNo    string         `db:"refund_no"`
+	RefundCents int64          `db:"refund_cents"`
+	Status      string         `db:"status"`
+	Reason      sql.NullString `db:"reason"`
+	CreatedAt   time.Time      `db:"created_at"`
 }
 
 // UserOrderDetailReply 描述用户充电订单详情及轮询快照基础结构。
@@ -216,27 +281,34 @@ type UserHistoricalCurveReply struct {
 }
 
 // GetUserOngoing 返回用户当前处于 pending_start 或 charging 的最新一笔订单；无进行中返回 nil。
-func GetUserOngoing(ctx context.Context, db *sql.DB, userID uint64) (*UserOrderSummary, error) {
-	row := db.QueryRowContext(
+func GetUserOngoing(ctx context.Context, sqlDB *sql.DB, userID uint64) (*UserOrderSummary, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return nil, err
+	}
+	row, err := db.SelectOne[userOrderSummaryEntity](
 		ctx,
 		`SELECT `+userOrderSummaryCols+` FROM charge_order c
 		 WHERE c.deleted_at IS NULL AND c.business_status IN ('pending_start','charging') AND c.user_id = ?
 		 ORDER BY c.id DESC LIMIT 1`,
 		userID,
 	)
-	var sum UserOrderSummary
-	err := scanUserOrderSummary(row, &sum)
-	if errors.Is(err, sql.ErrNoRows) {
+	if db.IsNotFound(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	sum := row.toSummary()
 	return &sum, nil
 }
 
 // ListUserHistory 分页查询用户充电订单历史并回填计费回执金额。
-func ListUserHistory(ctx context.Context, db *sql.DB, userID uint64, page paging.Page, bizStatus, payStatus string) ([]UserHistoryReply, int64, error) {
+func ListUserHistory(ctx context.Context, sqlDB *sql.DB, userID uint64, page paging.Page, bizStatus, payStatus string) ([]UserHistoryReply, int64, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return nil, 0, err
+	}
 	where := " FROM charge_order c WHERE c.deleted_at IS NULL AND c.user_id = ?"
 	args := []any{userID}
 	if bizStatus != "" {
@@ -248,13 +320,13 @@ func ListUserHistory(ctx context.Context, db *sql.DB, userID uint64, page paging
 		args = append(args, payStatus)
 	}
 
-	var total int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+where, args...).Scan(&total); err != nil {
+	total, err := db.SelectOne[int64](ctx, "SELECT COUNT(*)"+where, args...)
+	if err != nil {
 		return nil, 0, err
 	}
 
-	qArgs := append(append([]any{}, args...), page.Size, page.Offset())
-	rows, err := db.QueryContext(
+	qArgs := append(append([]any{}, args...), int(page.Size), int(page.Offset()))
+	rows, err := db.Select[userHistoryRowEntity](
 		ctx,
 		`SELECT `+userOrderSummaryCols+`, c.id, CAST(c.charged_kwh AS CHAR) AS charged_kwh, c.charged_seconds, c.discount_cents`+
 			where+` ORDER BY c.id DESC LIMIT ? OFFSET ?`,
@@ -263,33 +335,37 @@ func ListUserHistory(ctx context.Context, db *sql.DB, userID uint64, page paging
 	if err != nil {
 		return nil, 0, err
 	}
-	defer func() { _ = rows.Close() }()
 
-	items := make([]UserHistoryReply, 0)
-	orderIDs := make([]uint64, 0)
-	for rows.Next() {
-		var r UserHistoryReply
-		var kwh sql.NullString
-		var secs sql.NullInt64
-		if err := scanUserOrderSummary(rows, &r.UserOrderSummary, &r.OrderID, &kwh, &secs, &r.DiscountCents); err != nil {
-			return nil, 0, err
+	items := make([]UserHistoryReply, 0, len(rows))
+	orderIDs := make([]uint64, 0, len(rows))
+	for _, r := range rows {
+		item := UserHistoryReply{
+			OrderID: r.OrderID,
+			UserOrderSummary: (userOrderSummaryEntity{
+				OrderNo:        r.OrderNo,
+				DeviceID:       r.DeviceID,
+				PortNo:         r.PortNo,
+				BusinessStatus: r.BusinessStatus,
+				PaymentStatus:  r.PaymentStatus,
+				RefundStatus:   r.RefundStatus,
+				StartedAt:      r.StartedAt,
+				EndedAt:        r.EndedAt,
+			}).toSummary(),
+			DiscountCents: r.DiscountCents,
 		}
-		if kwh.Valid {
-			v := kwh.String
-			r.ChargedKWh = &v
+		if r.ChargedKWh.Valid {
+			v := r.ChargedKWh.String
+			item.ChargedKWh = &v
 		}
-		if secs.Valid {
-			v := uint32(secs.Int64)
-			r.ChargedSeconds = &v
+		if r.ChargedSeconds.Valid {
+			v := uint32(r.ChargedSeconds.Int64)
+			item.ChargedSeconds = &v
 		}
-		items = append(items, r)
+		items = append(items, item)
 		orderIDs = append(orderIDs, r.OrderID)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
 	if len(orderIDs) > 0 {
-		fees, err := loadUserFeeReceipts(ctx, db, orderIDs)
+		fees, err := loadUserFeeReceiptsCtx(ctx, orderIDs)
 		if err != nil {
 			return nil, 0, fmt.Errorf("费用暂时无法读取: %w", err)
 		}
@@ -314,41 +390,26 @@ func ListUserHistory(ctx context.Context, db *sql.DB, userID uint64, page paging
 	return items, total, nil
 }
 
-func loadUserFeeReceipts(ctx context.Context, db *sql.DB, ids []uint64) (map[uint64]userFeeReceipt, error) {
-	placeholders := strings.Repeat("?,", len(ids))
-	placeholders = placeholders[:len(placeholders)-1]
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
-	}
-	rows, err := db.QueryContext(
-		ctx,
-		fmt.Sprintf("SELECT charge_order_id, result_json, shortfall_cents FROM charge_fee_receipt WHERE charge_order_id IN (%s)", placeholders),
-		args...,
-	)
+func loadUserFeeReceiptsCtx(ctx context.Context, ids []uint64) (map[uint64]userFeeReceipt, error) {
+	rows, err := db.Table("charge_fee_receipt").
+		Select("charge_order_id", "result_json", "shortfall_cents").
+		WhereIn("charge_order_id", ids).
+		Get[userFeeReceiptRowEntity](ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-
 	out := make(map[uint64]userFeeReceipt, len(ids))
-	for rows.Next() {
-		var id uint64
-		var raw []byte
-		var shortfall int64
-		if err := rows.Scan(&id, &raw, &shortfall); err != nil {
-			return nil, err
-		}
+	for _, r := range rows {
 		var fee userFeeReceipt
-		if len(raw) > 0 && string(raw) != "null" {
-			if err := json.Unmarshal(raw, &fee); err != nil {
+		if len(r.ResultJSON) > 0 && string(r.ResultJSON) != "null" {
+			if err := json.Unmarshal(r.ResultJSON, &fee); err != nil {
 				continue
 			}
 		}
-		fee.shortfallCents = shortfall
-		out[id] = fee
+		fee.shortfallCents = r.ShortfallCents
+		out[r.ChargeOrderID] = fee
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 type ownedUserOrder struct {
@@ -360,51 +421,58 @@ type ownedUserOrder struct {
 	paymentID      *uint64
 }
 
-func loadOwnedUserOrder(ctx context.Context, db *sql.DB, userID uint64, rawOrderNo string) (*ownedUserOrder, error) {
+func loadOwnedUserOrderCtx(ctx context.Context, userID uint64, rawOrderNo string) (*ownedUserOrder, error) {
 	no := strings.TrimSpace(rawOrderNo)
 	if len(no) < 1 || len(no) > 64 {
 		return nil, ErrUserOrderInvalid
 	}
-	var o ownedUserOrder
-	var kwh sql.NullString
-	var secs, pay sql.NullInt64
-	row := db.QueryRowContext(
+	row, err := db.SelectOne[ownedUserOrderRowEntity](
 		ctx,
 		`SELECT `+userOrderSummaryCols+`, c.id, CAST(c.charged_kwh AS CHAR) AS charged_kwh, c.charged_seconds, c.discount_cents, c.payment_order_id
 		 FROM charge_order c WHERE c.deleted_at IS NULL AND c.user_id = ? AND c.order_no = ? LIMIT 1`,
 		userID, no,
 	)
-	err := scanUserOrderSummary(row, &o.summary, &o.id, &kwh, &secs, &o.discountCents, &pay)
-	if errors.Is(err, sql.ErrNoRows) {
+	if db.IsNotFound(err) {
 		return nil, ErrUserOrderNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	if kwh.Valid {
-		v := kwh.String
+	o := &ownedUserOrder{
+		id: row.OrderID,
+		summary: (userOrderSummaryEntity{
+			OrderNo:        row.OrderNo,
+			DeviceID:       row.DeviceID,
+			PortNo:         row.PortNo,
+			BusinessStatus: row.BusinessStatus,
+			PaymentStatus:  row.PaymentStatus,
+			RefundStatus:   row.RefundStatus,
+			StartedAt:      row.StartedAt,
+			EndedAt:        row.EndedAt,
+		}).toSummary(),
+		discountCents: row.DiscountCents,
+	}
+	if row.ChargedKWh.Valid {
+		v := row.ChargedKWh.String
 		o.chargedKWh = &v
 	}
-	if secs.Valid {
-		v := uint32(secs.Int64)
+	if row.ChargedSeconds.Valid {
+		v := uint32(row.ChargedSeconds.Int64)
 		o.chargedSeconds = &v
 	}
-	if pay.Valid && pay.Int64 > 0 {
-		v := uint64(pay.Int64)
+	if row.PaymentOrderID.Valid && row.PaymentOrderID.Int64 > 0 {
+		v := uint64(row.PaymentOrderID.Int64)
 		o.paymentID = &v
 	}
-	return &o, nil
+	return o, nil
 }
 
-func buildUserBaseView(ctx context.Context, db *sql.DB, o *ownedUserOrder) (*UserOrderDetailReply, error) {
-	fees, err := loadUserFeeReceipts(ctx, db, []uint64{o.id})
+func buildUserBaseViewCtx(ctx context.Context, o *ownedUserOrder) (*UserOrderDetailReply, error) {
+	fees, err := loadUserFeeReceiptsCtx(ctx, []uint64{o.id})
 	if err != nil {
 		return nil, err
 	}
-	var snapRaw sql.NullString
-	var billStatus, cutoffReason sql.NullString
-	var cutoffAt sql.NullTime
-	if err := db.QueryRowContext(
+	meta, err := db.SelectOne[userOrderBaseMetaEntity](
 		ctx,
 		`SELECT p.pricing_snapshot, CAST(j.status AS CHAR) AS billing_status, c.cutoff_at, c.reason
 		 FROM (SELECT CAST(? AS UNSIGNED) AS id) order_id
@@ -412,44 +480,34 @@ func buildUserBaseView(ctx context.Context, db *sql.DB, o *ownedUserOrder) (*Use
 		 LEFT JOIN charge_billing_job j ON j.charge_order_id = order_id.id
 		 LEFT JOIN charge_billing_cutoff c ON c.charge_order_id = order_id.id`,
 		o.id,
-	).Scan(&snapRaw, &billStatus, &cutoffAt, &cutoffReason); err != nil {
-		return nil, err
-	}
-	var pres pricing.Presentation
-	if snapRaw.Valid {
-		pres = pricing.PresentationFromSnapshot(json.RawMessage(snapRaw.String))
-	}
-	cutoff := UserCutoffReply{}
-	if cutoffAt.Valid {
-		t := cutoffAt.Time.UTC()
-		cutoff.CutoffAt = &t
-	}
-	if cutoffReason.Valid {
-		cutoff.Reason = cutoffReason.String
-	}
-
-	opRows, err := db.QueryContext(
-		ctx,
-		`SELECT operation_id, device_id, event_id, charge_order_id, card_id, price_cents, minutes,
-		 CAST(kind AS CHAR) AS kind, CAST(status AS CHAR) AS status
-		 FROM card_operation WHERE charge_order_id = ? ORDER BY created_at`,
-		o.id,
 	)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = opRows.Close() }()
-
-	ops := make([]UserCardOperationReply, 0)
-	for opRows.Next() {
-		var op UserCardOperationReply
-		if err := opRows.Scan(&op.OperationID, &op.DeviceID, &op.EventID, &op.ChargeOrderID, &op.CardID, &op.PriceCents, &op.Minutes, &op.Kind, &op.Status); err != nil {
-			return nil, err
-		}
-		ops = append(ops, op)
+	var pres pricing.Presentation
+	if meta.Snapshot.Valid {
+		pres = pricing.PresentationFromSnapshot(json.RawMessage(meta.Snapshot.String))
 	}
-	if err := opRows.Err(); err != nil {
+	cutoff := UserCutoffReply{}
+	if meta.CutoffAt.Valid {
+		t := meta.CutoffAt.Time.UTC()
+		cutoff.CutoffAt = &t
+	}
+	if meta.CutoffReason.Valid {
+		cutoff.Reason = meta.CutoffReason.String
+	}
+
+	ops, err := db.Table("card_operation").
+		Select("operation_id", "device_id", "event_id", "charge_order_id", "card_id", "price_cents", "minutes").
+		SelectRaw("CAST(kind AS CHAR) AS kind, CAST(status AS CHAR) AS status").
+		WhereEq("charge_order_id", o.id).
+		OrderBy("created_at").
+		Get[UserCardOperationReply](ctx)
+	if err != nil {
 		return nil, err
+	}
+	if ops == nil {
+		ops = make([]UserCardOperationReply, 0)
 	}
 
 	var kwhAny any
@@ -466,7 +524,7 @@ func buildUserBaseView(ctx context.Context, db *sql.DB, o *ownedUserOrder) (*Use
 		Tariff:                   pres.Tariff,
 		TariffLines:              pres.TariffLines,
 		RuleDescription:          pres.RuleDescription,
-		BillingStatus:            billStatus.String,
+		BillingStatus:            meta.BillingStatus.String,
 		CardOperations:           ops,
 		StartConfirmationPending: o.summary.BusinessStatus == "pending_start",
 		BillingCutoff:            cutoff,
@@ -492,69 +550,76 @@ func buildUserBaseView(ctx context.Context, db *sql.DB, o *ownedUserOrder) (*Use
 }
 
 // GetUserOrderDetail 读取已授权用户订单完整详情（含支付单及退款记录）。
-func GetUserOrderDetail(ctx context.Context, db *sql.DB, userID uint64, orderNo string) (*UserOrderDetailReply, error) {
-	o, err := loadOwnedUserOrder(ctx, db, userID, orderNo)
+func GetUserOrderDetail(ctx context.Context, sqlDB *sql.DB, userID uint64, orderNo string) (*UserOrderDetailReply, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
 	}
-	view, err := buildUserBaseView(ctx, db, o)
+	o, err := loadOwnedUserOrderCtx(ctx, userID, orderNo)
+	if err != nil {
+		return nil, err
+	}
+	view, err := buildUserBaseViewCtx(ctx, o)
 	if err != nil {
 		return nil, err
 	}
 	if o.paymentID != nil {
-		var p UserPaymentReply
-		err := db.QueryRowContext(
-			ctx,
-			`SELECT order_no, total_cents, paid_cents, refunded_cents, CAST(status AS CHAR) AS status
-			 FROM payment_order WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1`,
-			*o.paymentID, userID,
-		).Scan(&p.OrderNo, &p.TotalCents, &p.PaidCents, &p.RefundedCents, &p.Status)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		p, err := db.Table("payment_order").
+			Select("order_no", "total_cents", "paid_cents", "refunded_cents").
+			SelectRaw("CAST(status AS CHAR) AS status").
+			WhereEq("id", *o.paymentID).
+			WhereEq("user_id", userID).
+			WhereNull("deleted_at").
+			First[UserPaymentReply](ctx)
+		if err != nil && !db.IsNotFound(err) {
 			return nil, err
 		}
 		if err == nil {
 			view.Payment = &p
 		}
 	}
-	refRows, err := db.QueryContext(
-		ctx,
-		`SELECT refund_no, refund_cents, CAST(status AS CHAR) AS status, reason, created_at
-		 FROM refund_record WHERE biz_type = 'charge' AND biz_id = ? AND user_id = ? AND deleted_at IS NULL ORDER BY id DESC`,
-		o.id, userID,
-	)
+	refRows, err := db.Table("refund_record").
+		Select("refund_no", "refund_cents").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		Select("reason", "created_at").
+		WhereEq("biz_type", "charge").
+		WhereEq("biz_id", o.id).
+		WhereEq("user_id", userID).
+		WhereNull("deleted_at").
+		OrderByDesc("id").
+		Get[userOrderRefundRowEntity](ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = refRows.Close() }()
-
-	refunds := make([]UserRefundReply, 0)
-	for refRows.Next() {
-		var r UserRefundReply
-		var reason sql.NullString
-		if err := refRows.Scan(&r.RefundNo, &r.RefundCents, &r.Status, &reason, &r.CreatedAt); err != nil {
-			return nil, err
+	refunds := make([]UserRefundReply, 0, len(refRows))
+	for _, r := range refRows {
+		item := UserRefundReply{
+			RefundNo:    r.RefundNo,
+			RefundCents: r.RefundCents,
+			Status:      r.Status,
+			CreatedAt:   r.CreatedAt.UTC(),
 		}
-		r.CreatedAt = r.CreatedAt.UTC()
-		if reason.Valid {
-			v := reason.String
-			r.Reason = &v
+		if r.Reason.Valid {
+			v := r.Reason.String
+			item.Reason = &v
 		}
-		refunds = append(refunds, r)
-	}
-	if err := refRows.Err(); err != nil {
-		return nil, err
+		refunds = append(refunds, item)
 	}
 	view.Refunds = &refunds
 	return view, nil
 }
 
 // GetUserOrderSnapshot 查询用户订单轮询快照（含实时遥测观测及估费）。
-func GetUserOrderSnapshot(ctx context.Context, db *sql.DB, gw *serviceclient.Client, userID uint64, orderNo string) (*UserOrderSnapshotReply, error) {
-	o, err := loadOwnedUserOrder(ctx, db, userID, orderNo)
+func GetUserOrderSnapshot(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, userID uint64, orderNo string) (*UserOrderSnapshotReply, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
 	}
-	view, err := buildUserBaseView(ctx, db, o)
+	o, err := loadOwnedUserOrderCtx(ctx, userID, orderNo)
+	if err != nil {
+		return nil, err
+	}
+	view, err := buildUserBaseViewCtx(ctx, o)
 	if err != nil {
 		return nil, err
 	}
@@ -565,7 +630,7 @@ func GetUserOrderSnapshot(ctx context.Context, db *sql.DB, gw *serviceclient.Cli
 	}
 	if o.summary.BusinessStatus == "charging" && o.summary.StartedAt != nil {
 		start := o.summary.StartedAt.UTC()
-		liveRes := ReadLive(ctx, db, gw, o.id, o.summary.DeviceID, o.summary.PortNo, start)
+		liveRes := ReadLive(ctx, sqlDB, gw, o.id, o.summary.DeviceID, o.summary.PortNo, start)
 		snap.Live = liveRes.View
 		snap.LiveUnavailable = liveRes.Unavailable
 
@@ -601,8 +666,12 @@ func GetUserOrderSnapshot(ctx context.Context, db *sql.DB, gw *serviceclient.Cli
 }
 
 // GetUserLiveCurve 读取进行中订单的最近实时充电曲线（window 为 last_30min / last_2h / last_24h）。
-func GetUserLiveCurve(ctx context.Context, db *sql.DB, gw *serviceclient.Client, userID uint64, orderNo, window string) (*UserLiveCurveReply, error) {
-	o, err := loadOwnedUserOrder(ctx, db, userID, orderNo)
+func GetUserLiveCurve(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, userID uint64, orderNo, window string) (*UserLiveCurveReply, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return nil, err
+	}
+	o, err := loadOwnedUserOrderCtx(ctx, userID, orderNo)
 	if err != nil {
 		return nil, err
 	}
@@ -653,8 +722,12 @@ func GetUserLiveCurve(ctx context.Context, db *sql.DB, gw *serviceclient.Client,
 }
 
 // GetUserHistoricalCurve 读取历史充电订单曲线（支持 auto / 15min / hourly 粒度）。
-func GetUserHistoricalCurve(ctx context.Context, db *sql.DB, gw *serviceclient.Client, userID uint64, orderNo, granularity string) (*UserHistoricalCurveReply, error) {
-	o, err := loadOwnedUserOrder(ctx, db, userID, orderNo)
+func GetUserHistoricalCurve(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, userID uint64, orderNo, granularity string) (*UserHistoricalCurveReply, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return nil, err
+	}
+	o, err := loadOwnedUserOrderCtx(ctx, userID, orderNo)
 	if err != nil {
 		return nil, err
 	}

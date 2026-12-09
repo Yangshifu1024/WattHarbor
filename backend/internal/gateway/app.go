@@ -48,8 +48,6 @@ type Config struct {
 	DeviceMaxConnections int
 	// DatabaseURL 为 wattharbor 单库连接串。
 	DatabaseURL string
-	// MySQLCAPath 为可选的 MySQL CA 证书路径（为空时走容器内网直连）。
-	MySQLCAPath string
 	// DBMaxOpenConns 为数据库连接池上限。
 	DBMaxOpenConns int
 	// RedisStreamURL 为设备事件流 Redis 连接串。
@@ -83,7 +81,6 @@ func ConfigFromEnv(version string) Config {
 		InternalAddr:         cmp.Or(os.Getenv("GATEWAY_INTERNAL_ADDR"), "127.0.0.1:8082"),
 		DeviceMaxConnections: maxTCP,
 		DatabaseURL:          os.Getenv("DATABASE_URL"),
-		MySQLCAPath:          os.Getenv("MYSQL_CA_PATH"),
 		DBMaxOpenConns:       maxDB,
 		RedisStreamURL:       os.Getenv("REDIS_STREAM_URL"),
 		ServiceToken:         os.Getenv("SERVICE_TOKEN"),
@@ -129,33 +126,37 @@ func BuildApp(deps Deps) (*laravel.App, error) {
 	expectedToken := httpx.TokenDigest(deps.ServiceToken)
 	healthCheck := server.HealthRoutes(deps.Stopping, deps.ReadyCheck)
 
-	return server.NewLaravelApp(deps.Env, deps.Metrics, func(route *routing.Router, _ *config.Config) {
-		healthCheck(route)
-		route.Handle("/metrics", deps.Metrics.Handler(deps.TCPLimit.Metrics))
+	return server.NewApp(server.AppOptions{
+		Env:       deps.Env,
+		Collector: deps.Metrics,
+		BareRoutes: func(route *routing.Router, _ *config.Config) {
+			healthCheck(route)
+			route.Handle("/metrics", deps.Metrics.Handler(deps.TCPLimit.Metrics))
 
-		internal := route.Prefix("/api/v1/internal").Middleware(httpx.LaravelServiceTokenMiddleware{
-			Expected: expectedToken,
-		})
-		internal.Get("/ping", func(r *web.Request) *web.Response {
-			return httpx.WebRespond(httpx.RequestIDFromContext(r.Context()), http.StatusOK, 0, "ok", map[string]string{
-				"surface": "gateway-internal",
+			internal := route.Prefix("/api/v1/internal").Middleware(httpx.LaravelServiceTokenMiddleware{
+				Expected: expectedToken,
 			})
-		})
-		gwhttpapi.RegisterRoutes(internal, gwhttpapi.Deps{
-			DB:       deps.DB,
-			Latest:   deps.Latest,
-			Registry: deps.Registry,
-			Central:  deps.Central,
-			Scanners: deps.Scanners,
-		})
+			internal.Get("/ping", func(r *web.Request) *web.Response {
+				return httpx.WebRespond(httpx.RequestIDFromContext(r.Context()), http.StatusOK, 0, "ok", map[string]string{
+					"surface": "gateway-internal",
+				})
+			})
+			gwhttpapi.RegisterRoutes(internal, gwhttpapi.Deps{
+				DB:       deps.DB,
+				Latest:   deps.Latest,
+				Registry: deps.Registry,
+				Central:  deps.Central,
+				Scanners: deps.Scanners,
+			})
 
-		route.Fallback(func(r *web.Request) *web.Response {
-			id := httpx.RequestIDFromContext(r.Context())
-			if id == "" {
-				id = httpx.ResolveRequestID(r.Header.Get("X-Request-Id"))
-			}
-			return httpx.WebRespond(id, http.StatusNotFound, 1004, "接口尚未提供，请确认服务版本", nil)
-		})
+			route.Fallback(func(r *web.Request) *web.Response {
+				id := httpx.RequestIDFromContext(r.Context())
+				if id == "" {
+					id = httpx.ResolveRequestID(r.Header.Get("X-Request-Id"))
+				}
+				return httpx.WebRespond(id, http.StatusNotFound, 1004, "接口尚未提供，请确认服务版本", nil)
+			})
+		},
 	})
 }
 
@@ -182,7 +183,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.DBMaxOpenConns > 0 {
 		limits.MaxConnections = cfg.DBMaxOpenConns
 	}
-	db, err := mysql.Connect(ctx, cfg.DatabaseURL, cfg.MySQLCAPath, limits, mysql.IsolationReadCommitted)
+	db, err := mysql.Connect(ctx, cfg.DatabaseURL, limits, mysql.IsolationReadCommitted)
 	if err != nil {
 		return err
 	}

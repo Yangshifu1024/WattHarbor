@@ -54,6 +54,7 @@ func TestBatch35ExportRoutesAndFileDownload(t *testing.T) {
 			"APP_KEY":     "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
 			"LOG_CHANNEL": "stderr",
 		}),
+		Errors: httpx.LaravelErrorHandler(),
 		Routes: laravel.Routes{
 			Bare: func(route *routing.Router, _ *config.Config) {
 				RegisterRoutes(route, svc)

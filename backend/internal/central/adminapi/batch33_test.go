@@ -41,7 +41,8 @@ func TestBatch33RoutesMountedAndValidators(t *testing.T) {
 		"LOG_CHANNEL": "stderr",
 	})
 	app, err := laravel.New(laravel.Options{
-		Env: env,
+		Env:    env,
+		Errors: httpx.LaravelErrorHandler(),
 		Routes: laravel.Routes{
 			Bare: func(route *routing.Router, _ *config.Config) {
 				RegisterRoutes(route, svc)

@@ -2,11 +2,9 @@
 package adminapi
 
 import (
-	"bytes"
+	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -112,9 +110,59 @@ func (s *Service) authenticate(r *web.Request) (*identity.AdminProfile, string, 
 	return profile, sid, nil
 }
 
+type adminAuthContextKey struct{}
+
+// adminAuthEntity 保存在请求上下文中的已认证管理员档案与会话编号。
+type adminAuthEntity struct {
+	profile *identity.AdminProfile
+	sid     string
+}
+
+// AdminAuthMiddleware 校验管理端 Bearer JWT、Redis 会话与实时账号状态，并将身份写入请求上下文。
+type AdminAuthMiddleware struct {
+	Service *Service
+}
+
+// Handle 执行管理员认证拦截，失败时通过 web.Fail 返回约定错误信封（401/1001、423/2006 或 503/5003）。
+func (m AdminAuthMiddleware) Handle(r *web.Request, next web.Next) *web.Response {
+	profile, sid, err := m.Service.authenticate(r)
+	if err != nil {
+		return respondAuthFailure(r, err)
+	}
+	ctx := context.WithValue(r.Context(), adminAuthContextKey{}, adminAuthEntity{
+		profile: profile,
+		sid:     sid,
+	})
+	return next(r.WithContext(ctx))
+}
+
+// RequirePerm 校验已认证管理员是否具备目标 RBAC 权限，未通过时返回 403/1003。
+type RequirePerm struct {
+	Service *Service
+	Perm    rbac.Permission
+}
+
+// Handle 检查请求上下文中的管理员权限（若未经过认证中间件则回退执行一次认证）。
+func (m RequirePerm) Handle(r *web.Request, next web.Next) *web.Response {
+	if _, err := m.Service.requirePermission(r, m.Perm); err != nil {
+		return respondAuthFailure(r, err)
+	}
+	return next(r)
+}
+
+// currentAuth 读取当前请求的已认证管理员档案与会话 ID；若上下文尚未写入则回退执行完整认证。
+func (s *Service) currentAuth(r *web.Request) (*identity.AdminProfile, string, error) {
+	if r != nil {
+		if auth, ok := r.Context().Value(adminAuthContextKey{}).(adminAuthEntity); ok && auth.profile != nil {
+			return auth.profile, auth.sid, nil
+		}
+	}
+	return s.authenticate(r)
+}
+
 // requirePermission 校验管理员登录态并通过 shipfastlabs/grant 检查目标权限码。
 func (s *Service) requirePermission(r *web.Request, perm rbac.Permission) (*identity.AdminProfile, error) {
-	profile, _, err := s.authenticate(r)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return nil, err
 	}
@@ -124,8 +172,17 @@ func (s *Service) requirePermission(r *web.Request, perm rbac.Permission) (*iden
 	return profile, nil
 }
 
-// clientIP 解析受可信代理列表约束的客户端源 IP 字符串。
+// clientIP 优先使用 Laravel 经 m.Proxies 解析后的 r.IP()；仅在非内核直调场景回退本地解析。
 func (s *Service) clientIP(r *web.Request) string {
+	if r == nil {
+		return ""
+	}
+	if ip := strings.TrimSpace(r.IP()); ip != "" {
+		return ip
+	}
+	if r.Request == nil {
+		return ""
+	}
 	return identity.ClientIP(
 		r.Request.RemoteAddr,
 		r.Request.Header.Get("X-Forwarded-For"),
@@ -134,54 +191,63 @@ func (s *Service) clientIP(r *web.Request) string {
 	).String()
 }
 
-func respondRateLimited(r *web.Request, message string) *web.Response {
-	return httpx.WebRespond(httpx.RequestID(r), http.StatusTooManyRequests, 4291, message, nil).
-		WithHeader("Retry-After", "60")
+func rateLimitError(message string) *httpx.APIError {
+	apiErr := httpx.NewError(http.StatusTooManyRequests, 4291, message)
+	apiErr.Headers = http.Header{"Retry-After": []string{"60"}}
+	return apiErr
 }
 
-func respondAuthFailure(r *web.Request, err error) *web.Response {
+func respondRateLimited(_ *web.Request, message string) *web.Response {
+	return web.Fail(rateLimitError(message))
+}
+
+func authFailureError(err error) *httpx.APIError {
 	switch {
 	case errors.Is(err, identity.ErrCredentials):
-		return httpx.Error(r, http.StatusUnauthorized, 1001, "用户名或密码错误，或登录已失效")
+		return httpx.NewError(http.StatusUnauthorized, 1001, "用户名或密码错误，或登录已失效")
 	case errors.Is(err, identity.ErrLocked):
-		return httpx.Error(r, http.StatusLocked, 2006, "账号已锁定，请在 30 分钟后重试")
+		return httpx.NewError(http.StatusLocked, 2006, "账号已锁定，请在 30 分钟后重试")
 	case errors.Is(err, identity.ErrInvalidTotp):
-		return httpx.Error(r, http.StatusUnauthorized, 1001, "验证码无效或已过期")
+		return httpx.NewError(http.StatusUnauthorized, 1001, "验证码无效或已过期")
 	case errors.Is(err, identity.ErrUsedTotp):
-		return httpx.Error(r, http.StatusUnauthorized, 1001, "该验证码已使用，请等待下一个验证码")
+		return httpx.NewError(http.StatusUnauthorized, 1001, "该验证码已使用，请等待下一个验证码")
 	case errors.Is(err, identity.ErrChallenge):
-		return httpx.Error(r, http.StatusUnauthorized, 1001, "登录已失效，请重新登录")
+		return httpx.NewError(http.StatusUnauthorized, 1001, "登录已失效，请重新登录")
 	case errors.Is(err, errAuthRateLimited):
-		return respondRateLimited(r, "登录过于频繁，请稍后重试")
+		return rateLimitError("登录过于频繁，请稍后重试")
 	case errors.Is(err, identity.ErrPermission):
-		return httpx.Error(r, http.StatusForbidden, 1003, "没有操作权限")
+		return httpx.NewError(http.StatusForbidden, 1003, "没有操作权限")
 	default:
 		slog.Warn("管理端认证或查询失败", "error", err)
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "登录服务暂不可用")
+		return httpx.NewError(http.StatusServiceUnavailable, 5003, "登录服务暂不可用")
 	}
 }
 
-// decodeStrictJSON 按未知字段拒绝且仅允许单一 JSON 对象或 null（对应空请求体返回零值）。
-func decodeStrictJSON[T any](r *web.Request, allowEmptyNull bool) (T, string) {
-	var zero T
-	raw, err := httpx.ReadBoundedBody(r, httpx.DefaultMaxBodyBytes)
-	if err != nil {
-		return zero, "请求内容无效或包含未知字段"
+func respondAuthFailure(_ *web.Request, err error) *web.Response {
+	return web.Fail(authFailureError(err))
+}
+
+func failInvalid(message string) *web.Response {
+	return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, message))
+}
+
+func failAPI(status int, code uint16, message string) *web.Response {
+	return web.Fail(httpx.NewError(status, code, message))
+}
+
+func storageUnavailableError() *httpx.APIError {
+	return httpx.NewError(http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+}
+
+func notFoundError() *httpx.APIError {
+	return httpx.NewError(http.StatusNotFound, 1004, "记录不存在或已删除")
+}
+
+func lockedProfileError(err error) *httpx.APIError {
+	if errors.Is(err, identity.ErrCredentials) || errors.Is(err, identity.ErrPermission) || errors.Is(err, identity.ErrLocked) {
+		return authFailureError(err)
 	}
-	trimmed := bytes.TrimSpace(raw)
-	if allowEmptyNull && bytes.Equal(trimmed, []byte("null")) {
-		return zero, ""
-	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&zero); err != nil {
-		return zero, "请求内容无效或包含未知字段"
-	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return zero, "请求只能包含一个 JSON 对象"
-	}
-	return zero, ""
+	return storageUnavailableError()
 }
 
 func fitsRunes(s string, maxRunes int) bool {

@@ -6,11 +6,11 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"go.laravel.com/db"
 
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
@@ -51,80 +51,123 @@ type ManualCreated struct {
 	NewRecordID *uint64
 }
 
-// CreateManual 在事务中加锁订单、支付单与在途预占，按 request_id 幂等生成人工待审退款记录。
-func CreateManual(ctx context.Context, tx *sql.Tx, actorID, orderID uint64, input ManualRequest) (ManualCreated, error) {
-	var paymentID sql.NullInt64
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT payment_order_id FROM charge_order WHERE id = ? AND deleted_at IS NULL LIMIT 1",
-		orderID,
-	).Scan(&paymentID); err != nil {
+type manualRequestRowEntity struct {
+	PayloadJSON string         `db:"payload_json"`
+	RefundNo    sql.NullString `db:"refund_no"`
+}
+
+type manualOrderRowEntity struct {
+	UserID         uint64        `db:"user_id"`
+	BusinessStatus string        `db:"business_status"`
+	StartedAt      sql.NullTime  `db:"started_at"`
+	PaymentOrderID sql.NullInt64 `db:"payment_order_id"`
+}
+
+type refundReviewRowEntity struct {
+	SnapshotJSON string        `db:"snapshot_json"`
+	FirstSigner  uint64        `db:"first_signer"`
+	SecondSigner sql.NullInt64 `db:"second_signer"`
+}
+
+type chargeSettlementRowEntity struct {
+	BusinessStatus string       `db:"business_status"`
+	StartedAt      sql.NullTime `db:"started_at"`
+}
+
+func buildManualPayload(actorID, orderID uint64, input ManualRequest) ([]byte, error) {
+	return json.Marshal(map[string]any{
+		"actor_id":     actorID,
+		"order_id":     orderID,
+		"amount_cents": input.AmountCents,
+		"reason":       input.Reason,
+	})
+}
+
+func jsonStringsEqual(aRaw, bRaw []byte) bool {
+	var a, b any
+	_ = json.Unmarshal(aRaw, &a)
+	_ = json.Unmarshal(bRaw, &b)
+	na, _ := json.Marshal(a)
+	nb, _ := json.Marshal(b)
+	return string(na) == string(nb)
+}
+
+func manualRefundNumber(requestID string) string {
+	sum := sha256.Sum256([]byte(requestID))
+	return "MR" + hex.EncodeToString(sum[:16])
+}
+
+func buildReviewSnapshot(ident refundIdentityEntity) ([]byte, error) {
+	return json.Marshal(map[string]any{
+		"refund_no":        ident.number,
+		"payment_order_id": ident.payment,
+		"user_id":          ident.userID,
+		"biz_type":         ident.bizType,
+		"biz_id":           ident.bizID,
+		"refund_cents":     ident.cents,
+	})
+}
+
+// CreateManualCtx 在 ctx 事务中加锁订单、支付单与在途预占，按 request_id 幂等生成人工待审退款记录。
+func CreateManualCtx(ctx context.Context, actorID, orderID uint64, input ManualRequest) (ManualCreated, error) {
+	paymentID, err := db.Table("charge_order").
+		WhereEq("id", orderID).
+		WhereNull("deleted_at").
+		Value[sql.NullInt64](ctx, "payment_order_id")
+	if err != nil {
 		return ManualCreated{}, err
 	}
 	if !paymentID.Valid || paymentID.Int64 <= 0 {
 		return ManualCreated{}, sql.ErrNoRows
 	}
 	payID := uint64(paymentID.Int64)
-	pay, err := loadPaymentRow(ctx, tx, payID, false)
+	pay, err := loadPaymentRowCtx(ctx, payID, false)
 	if err != nil {
 		return ManualCreated{}, err
 	}
 
-	payloadObj := map[string]any{
-		"actor_id":     actorID,
-		"order_id":     orderID,
-		"amount_cents": input.AmountCents,
-		"reason":       input.Reason,
-	}
-	payloadRaw, err := json.Marshal(payloadObj)
+	payloadRaw, err := buildManualPayload(actorID, orderID, input)
 	if err != nil {
 		return ManualCreated{}, err
 	}
 
-	var storedPayloadRaw string
-	var storedRefundNo sql.NullString
-	err = tx.QueryRowContext(
-		ctx,
-		"SELECT payload_json, refund_no FROM manual_refund_request WHERE request_id = ? FOR UPDATE",
-		input.RequestID,
-	).Scan(&storedPayloadRaw, &storedRefundNo)
+	stored, err := db.Table("manual_refund_request").
+		Select("payload_json", "refund_no").
+		WhereEq("request_id", input.RequestID).
+		LockForUpdate().
+		First[manualRequestRowEntity](ctx)
 	if err == nil {
-		var a, b any
-		_ = json.Unmarshal([]byte(storedPayloadRaw), &a)
-		_ = json.Unmarshal(payloadRaw, &b)
-		na, _ := json.Marshal(a)
-		nb, _ := json.Marshal(b)
-		if string(na) != string(nb) || !storedRefundNo.Valid {
+		if !jsonStringsEqual([]byte(stored.PayloadJSON), payloadRaw) || !stored.RefundNo.Valid {
 			return ManualCreated{}, ErrConflict
 		}
-		return ManualCreated{Number: storedRefundNo.String}, nil
-	} else if !errors.Is(err, sql.ErrNoRows) {
+		return ManualCreated{Number: stored.RefundNo.String}, nil
+	} else if !db.IsNotFound(err) {
 		return ManualCreated{}, err
 	}
 
-	var userID uint64
-	var bizStatus string
-	var startedAt sql.NullTime
-	var currentPay sql.NullInt64
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT user_id, CAST(business_status AS CHAR), started_at, payment_order_id FROM charge_order WHERE id = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE",
-		orderID,
-	).Scan(&userID, &bizStatus, &startedAt, &currentPay); err != nil {
+	ord, err := db.Table("charge_order").
+		Select("user_id").
+		SelectRaw("CAST(business_status AS CHAR) AS business_status").
+		Select("started_at", "payment_order_id").
+		WhereEq("id", orderID).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		First[manualOrderRowEntity](ctx)
+	if err != nil {
 		return ManualCreated{}, err
 	}
-	if !currentPay.Valid || uint64(currentPay.Int64) != payID ||
-		(bizStatus != "completed" && bizStatus != "cancelled" && bizStatus != "failed") ||
-		pay.userID != userID ||
+	if !ord.PaymentOrderID.Valid || uint64(ord.PaymentOrderID.Int64) != payID ||
+		(ord.BusinessStatus != "completed" && ord.BusinessStatus != "cancelled" && ord.BusinessStatus != "failed") ||
+		pay.userID != ord.UserID ||
 		pay.method != "wechat" ||
 		(pay.status != "paid" && pay.status != "partial_refunded") ||
 		input.AmountCents > pay.paid-pay.refunded {
 		return ManualCreated{}, ErrConflict
 	}
-	if err := lockedOrderSettlement(ctx, tx, orderID, bizStatus, startedAt.Valid); err != nil {
+	if err := lockedOrderSettlementCtx(ctx, orderID, ord.BusinessStatus, ord.StartedAt.Valid); err != nil {
 		return ManualCreated{}, err
 	}
-	reserved, err := sumReservedRefunds(ctx, tx, payID, nil)
+	reserved, err := sumReservedRefundsCtx(ctx, payID, nil)
 	if err != nil {
 		return ManualCreated{}, err
 	}
@@ -132,48 +175,48 @@ func CreateManual(ctx context.Context, tx *sql.Tx, actorID, orderID uint64, inpu
 		return ManualCreated{}, ErrConflict
 	}
 
-	sum := sha256.Sum256([]byte(input.RequestID))
-	number := "MR" + hex.EncodeToString(sum[:16])
-	res, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO refund_record (refund_no, payment_order_id, user_id, biz_type, biz_id, refund_cents,
-		 reason, status, execution_policy, next_attempt_at)
-		 VALUES (?, ?, ?, 'charge', ?, ?, ?, 'pending', 'manual_review', UTC_TIMESTAMP(3))`,
-		number, payID, userID, orderID, input.AmountCents, input.Reason,
-	)
+	number := manualRefundNumber(input.RequestID)
+	recID64, err := db.Table("refund_record").InsertGetID(ctx, db.Values{
+		"refund_no":        number,
+		"payment_order_id": payID,
+		"user_id":          ord.UserID,
+		"biz_type":         "charge",
+		"biz_id":           orderID,
+		"refund_cents":     input.AmountCents,
+		"reason":           input.Reason,
+		"status":           "pending",
+		"execution_policy": "manual_review",
+		"next_attempt_at":  db.Raw("UTC_TIMESTAMP(3)"),
+	})
 	if err != nil {
 		return ManualCreated{}, err
 	}
-	recID64, err := res.LastInsertId()
-	if err != nil {
-		return ManualCreated{}, err
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"INSERT INTO manual_refund_request (request_id, payload_json, refund_no) VALUES (?, ?, ?)",
-		input.RequestID, string(payloadRaw), number,
-	); err != nil {
+	if err := db.Table("manual_refund_request").Insert(ctx, db.Values{
+		"request_id":   input.RequestID,
+		"payload_json": string(payloadRaw),
+		"refund_no":    number,
+	}); err != nil {
 		return ManualCreated{}, err
 	}
 	recID := uint64(recID64)
 	return ManualCreated{Number: number, NewRecordID: &recID}, nil
 }
 
-// ReviewManual 执行人工退款双签审批或驳回（一审待二审 -> 二审放行自动执行，且一审须具备审核权限并异于二审）。
-func ReviewManual(ctx context.Context, tx *sql.Tx, refundNo string, actorID uint64, approve bool, input ReviewRequest) (uint64, string, error) {
-	id, err := findRefundIDByNo(ctx, tx, refundNo, false)
+// ReviewManualCtx 在 ctx 事务中执行人工退款双签审批或驳回。
+func ReviewManualCtx(ctx context.Context, refundNo string, actorID uint64, approve bool, input ReviewRequest) (uint64, string, error) {
+	id, err := findRefundIDByNoCtx(ctx, refundNo, false)
 	if err != nil {
 		return 0, "", err
 	}
-	initial, err := loadRefundRow(ctx, tx, id, false)
+	initial, err := loadRefundRowCtx(ctx, id, false)
 	if err != nil {
 		return 0, "", err
 	}
-	pay, err := loadPaymentRow(ctx, tx, initial.identity.payment, false)
+	pay, err := loadPaymentRowCtx(ctx, initial.identity.payment, false)
 	if err != nil {
 		return 0, "", err
 	}
-	ref, err := loadRefundRow(ctx, tx, id, true)
+	ref, err := loadRefundRowCtx(ctx, id, true)
 	if err != nil {
 		return 0, "", err
 	}
@@ -181,26 +224,28 @@ func ReviewManual(ctx context.Context, tx *sql.Tx, refundNo string, actorID uint
 		return 0, "", ErrConflict
 	}
 
-	var storedSnapRaw string
-	var firstSigner uint64
-	var secondSigner sql.NullInt64
-	hasReview := false
-	err = tx.QueryRowContext(
-		ctx,
-		"SELECT snapshot_json, first_signer, second_signer FROM refund_review WHERE refund_record_id = ? FOR UPDATE",
-		id,
-	).Scan(&storedSnapRaw, &firstSigner, &secondSigner)
-	if err == nil {
-		hasReview = true
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	rev, err := db.Table("refund_review").
+		Select("snapshot_json", "first_signer", "second_signer").
+		WhereEq("refund_record_id", id).
+		LockForUpdate().
+		First[refundReviewRowEntity](ctx)
+	hasReview := err == nil
+	if err != nil && !db.IsNotFound(err) {
 		return 0, "", err
 	}
 
 	if !approve {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO refund_rejection (refund_record_id, actor_id, reason) VALUES (?, ?, ?)", id, actorID, input.Reason); err != nil {
+		if err := db.Table("refund_rejection").Insert(ctx, db.Values{
+			"refund_record_id": id,
+			"actor_id":         actorID,
+			"reason":           input.Reason,
+		}); err != nil {
 			return 0, "", err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE refund_record SET status = 'rejected', failure_reason = ? WHERE id = ?", input.Reason, id); err != nil {
+		if _, err := db.Table("refund_record").WhereEq("id", id).Update(ctx, db.Values{
+			"status":         "rejected",
+			"failure_reason": input.Reason,
+		}); err != nil {
 			return 0, "", err
 		}
 		return id, "rejected", nil
@@ -212,101 +257,88 @@ func ReviewManual(ctx context.Context, tx *sql.Tx, refundNo string, actorID uint
 		return 0, "", ErrConflict
 	}
 	if ident.bizType == "charge" {
-		var bizStatus string
-		var startedAt sql.NullTime
-		if err := tx.QueryRowContext(
-			ctx,
-			"SELECT CAST(business_status AS CHAR), started_at FROM charge_order WHERE id = ? AND deleted_at IS NULL LIMIT 1 FOR SHARE",
-			ident.bizID,
-		).Scan(&bizStatus, &startedAt); err != nil {
+		ord, err := db.Table("charge_order").
+			SelectRaw("CAST(business_status AS CHAR) AS business_status").
+			Select("started_at").
+			WhereEq("id", ident.bizID).
+			WhereNull("deleted_at").
+			SharedLock().
+			First[chargeSettlementRowEntity](ctx)
+		if err != nil {
 			return 0, "", err
 		}
-		if err := lockedOrderSettlement(ctx, tx, ident.bizID, bizStatus, startedAt.Valid); err != nil {
+		if err := lockedOrderSettlementCtx(ctx, ident.bizID, ord.BusinessStatus, ord.StartedAt.Valid); err != nil {
 			return 0, "", err
 		}
 	}
 
-	snapObj := map[string]any{
-		"refund_no":        ident.number,
-		"payment_order_id": ident.payment,
-		"user_id":          ident.userID,
-		"biz_type":         ident.bizType,
-		"biz_id":           ident.bizID,
-		"refund_cents":     ident.cents,
-	}
-	snapBytes, err := json.Marshal(snapObj)
+	snapBytes, err := buildReviewSnapshot(ident)
 	if err != nil {
 		return 0, "", err
 	}
-
 	if hasReview {
-		var sa, sb any
-		_ = json.Unmarshal([]byte(storedSnapRaw), &sa)
-		_ = json.Unmarshal(snapBytes, &sb)
-		nsa, _ := json.Marshal(sa)
-		nsb, _ := json.Marshal(sb)
-		if firstSigner == actorID || secondSigner.Valid || string(nsa) != string(nsb) {
+		if rev.FirstSigner == actorID || rev.SecondSigner.Valid || !jsonStringsEqual([]byte(rev.SnapshotJSON), snapBytes) {
 			return 0, "", ErrConflict
 		}
-		okPerm, err := identity.HasFinancePermission(ctx, tx, firstSigner, rbac.PermOrderRefundReview)
+		okPerm, err := identity.HasFinancePermissionCtx(ctx, rev.FirstSigner, rbac.PermOrderRefundReview)
 		if err != nil {
 			return 0, "", err
 		}
 		if !okPerm {
 			return 0, "", ErrConflict
 		}
-		if _, err := tx.ExecContext(
-			ctx,
-			"UPDATE refund_review SET second_signer = ?, second_comment = ?, approved_at = UTC_TIMESTAMP(3) WHERE refund_record_id = ?",
-			actorID, input.ApproveComment, id,
-		); err != nil {
+		if _, err := db.Table("refund_review").WhereEq("refund_record_id", id).Update(ctx, db.Values{
+			"second_signer":  actorID,
+			"second_comment": input.ApproveComment,
+			"approved_at":    db.Raw("UTC_TIMESTAMP(3)"),
+		}); err != nil {
 			return 0, "", err
 		}
-		if _, err := tx.ExecContext(
-			ctx,
-			"UPDATE refund_record SET execution_policy = 'automatic', next_attempt_at = UTC_TIMESTAMP(3) WHERE id = ?",
-			id,
-		); err != nil {
+		if _, err := db.Table("refund_record").WhereEq("id", id).Update(ctx, db.Values{
+			"execution_policy": "automatic",
+			"next_attempt_at":  db.Raw("UTC_TIMESTAMP(3)"),
+		}); err != nil {
 			return 0, "", err
 		}
 		return id, "approved", nil
 	}
 
-	if _, err := tx.ExecContext(
-		ctx,
-		"INSERT INTO refund_review (refund_record_id, snapshot_json, first_signer, first_comment) VALUES (?, ?, ?, ?)",
-		id, string(snapBytes), actorID, input.ApproveComment,
-	); err != nil {
+	if err := db.Table("refund_review").Insert(ctx, db.Values{
+		"refund_record_id": id,
+		"snapshot_json":    string(snapBytes),
+		"first_signer":     actorID,
+		"first_comment":    input.ApproveComment,
+	}); err != nil {
 		return 0, "", err
 	}
 	return id, "awaiting_second", nil
 }
 
-// RetryManual 将自动策略的待重试退款单立即排期执行。
-func RetryManual(ctx context.Context, tx *sql.Tx, refundNo string) (uint64, error) {
-	id, err := findRefundIDByNo(ctx, tx, refundNo, true)
+// RetryManualCtx 在 ctx 事务中将自动策略的待重试退款单立即排期执行。
+func RetryManualCtx(ctx context.Context, refundNo string) (uint64, error) {
+	id, err := findRefundIDByNoCtx(ctx, refundNo, true)
 	if err != nil {
 		return 0, err
 	}
-	ref, err := loadRefundRow(ctx, tx, id, true)
+	ref, err := loadRefundRowCtx(ctx, id, true)
 	if err != nil {
 		return 0, err
 	}
 	if ref.policy != "automatic" || (ref.status != "pending" && ref.status != "processing") {
 		return 0, ErrConflict
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE refund_record SET next_attempt_at = UTC_TIMESTAMP(3) WHERE id = ?", id); err != nil {
+	if _, err := db.Table("refund_record").WhereEq("id", id).Update(ctx, db.Values{
+		"next_attempt_at": db.Raw("UTC_TIMESTAMP(3)"),
+	}); err != nil {
 		return 0, err
 	}
 	return id, nil
 }
 
-func findRefundIDByNo(ctx context.Context, tx *sql.Tx, number string, lock bool) (uint64, error) {
-	q := "SELECT id FROM refund_record WHERE refund_no = ? AND deleted_at IS NULL LIMIT 1"
+func findRefundIDByNoCtx(ctx context.Context, number string, lock bool) (uint64, error) {
+	q := db.Table("refund_record").WhereEq("refund_no", number).WhereNull("deleted_at")
 	if lock {
-		q += " FOR UPDATE"
+		q = q.LockForUpdate()
 	}
-	var id uint64
-	err := tx.QueryRowContext(ctx, q, number).Scan(&id)
-	return id, err
+	return q.Value[uint64](ctx, "id")
 }

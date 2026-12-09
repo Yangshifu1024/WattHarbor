@@ -4,25 +4,20 @@ package outbox
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
+
+	"go.laravel.com/db"
 )
 
-// ExecTx 抽象同一事务中的写执行能力。
-type ExecTx interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
-
-// Enqueue 将待发布事件信封写入 Central `event_outbox`（与业务事务同提交）。
-func Enqueue(ctx context.Context, tx ExecTx, eventID, stream string, envelope any) error {
+// EnqueueCtx 使用当前 ctx 事务将待发布事件信封写入 Central `event_outbox`（与业务事务同提交）。
+func EnqueueCtx(ctx context.Context, eventID, stream string, envelope any) error {
 	raw, err := json.Marshal(envelope)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(
-		ctx,
-		"INSERT INTO event_outbox (event_id, stream, envelope_json) VALUES (?, ?, ?)",
-		eventID, stream, string(raw),
-	)
-	return err
+	return db.Table("event_outbox").Insert(ctx, db.Values{
+		"event_id":      eventID,
+		"stream":        stream,
+		"envelope_json": string(raw),
+	})
 }

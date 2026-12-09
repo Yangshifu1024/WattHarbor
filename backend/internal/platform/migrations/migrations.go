@@ -1,5 +1,5 @@
-// Package migrations 基于 pressly/goose/v3 执行 WattHarbor 单库 wattharbor 的顺序 SQL 迁移，
-// 并通过 MySQL 会话级 GET_LOCK 防止多实例并发迁移。
+// Package migrations 基于 go.laravel.com/db.Migrator 与 go.laravel.com/schema 执行 WattHarbor 单库 wattharbor 的顺序迁移，
+// 内置 MySQL 会话级迁移锁。
 package migrations
 
 import (
@@ -7,12 +7,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"strings"
 	"time"
 
-	"github.com/pressly/goose/v3"
+	"go.laravel.com/db"
 
 	"wattharbor/internal/platform/mysql"
 	repomigrations "wattharbor/migrations"
@@ -20,69 +19,71 @@ import (
 
 const targetSchema = "wattharbor"
 
-// NewProvider 构造基于 Goose MySQL 方言的迁移执行器；fsys 为空时默认使用编译内嵌的迁移 SQL。
-func NewProvider(db *sql.DB, fsys fs.FS) (*goose.Provider, error) {
-	if db == nil {
-		return nil, errors.New("MySQL 连接池未初始化")
+// NewMigrator 构造绑定至受控连接池的 Laravel Go 迁移执行器。
+// 要求底层连接池 MaxOpenConns >= 2（MySQL GET_LOCK 与建表并行需要）。
+func NewMigrator(ldb *db.DB) db.Migrator {
+	return db.Migrator{
+		DB:         ldb,
+		Migrations: repomigrations.All,
 	}
-	if fsys == nil {
-		fsys = repomigrations.FS
-	}
-	return goose.NewProvider(goose.DialectMySQL, db, fsys)
 }
 
-// Run 从环境变量 DATABASE_URL 读取单库连接串，在独立会话持有 MySQL 迁移锁后通过 Goose 执行待应用迁移。
-// migrationsDir 为空时使用二进制内嵌 SQL，非空时从指定目录加载。
-func Run(ctx context.Context, caPath, migrationsDir string) error {
+// Run 从环境变量 DATABASE_URL 读取单库连接串，校验目标库为 wattharbor 后通过 go.laravel.com/db.Migrator 执行待应用迁移。
+func Run(ctx context.Context) error {
 	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	if dsn == "" {
 		return errors.New("缺少环境变量 DATABASE_URL")
-	}
-	var fsys fs.FS = repomigrations.FS
-	if strings.TrimSpace(migrationsDir) != "" {
-		fsys = os.DirFS(migrationsDir)
 	}
 
 	runCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
-	db, err := mysql.ConnectForMigration(runCtx, dsn, caPath)
+	sqlDB, err := mysql.Connect(runCtx, dsn, mysql.PoolLimits{
+		MaxConnections: 2,
+		MaxLifetime:    15 * time.Minute,
+		IdleTimeout:    5 * time.Minute,
+	}, mysql.IsolationRepeatableRead)
 	if err != nil {
 		return fmt.Errorf("%s 迁移连接失败: %w", targetSchema, err)
 	}
-	defer func() { _ = db.Close() }()
-
-	lockConn, err := db.Conn(runCtx)
-	if err != nil {
-		return fmt.Errorf("获取迁移锁连接失败: %w", err)
-	}
-	// 关闭物理连接即自动释放会话级 GET_LOCK，即使上一步发生上下文取消也不归还连接池。
-	defer func() { _ = lockConn.Close() }()
+	defer func() { _ = sqlDB.Close() }()
 
 	var selected sql.NullString
-	if err := lockConn.QueryRowContext(runCtx, "SELECT DATABASE()").Scan(&selected); err != nil {
+	if err := sqlDB.QueryRowContext(runCtx, "SELECT DATABASE()").Scan(&selected); err != nil {
 		return fmt.Errorf("查询当前数据库名失败: %w", err)
 	}
 	if !selected.Valid || selected.String != targetSchema {
 		return fmt.Errorf("数据库 URL 指向 %q，预期 %q", selected.String, targetSchema)
 	}
 
-	var acquired sql.NullInt64
-	if err := lockConn.QueryRowContext(runCtx, "SELECT GET_LOCK('wattharbor:migrate:wattharbor', 5)").Scan(&acquired); err != nil {
-		return fmt.Errorf("申请迁移锁失败: %w", err)
-	}
-	if !acquired.Valid || acquired.Int64 != 1 {
-		return errors.New("无法取得数据库迁移锁")
+	ldb, err := mysql.WrapLaravelDB(sqlDB, db.MySQL)
+	if err != nil {
+		return fmt.Errorf("构造迁移器数据库句柄失败: %w", err)
 	}
 
-	provider, err := NewProvider(db, fsys)
-	if err != nil {
-		return fmt.Errorf("初始化 Goose 迁移器失败: %w", err)
-	}
-	results, err := provider.Up(runCtx)
+	applied, err := NewMigrator(ldb).Migrate(runCtx)
 	if err != nil {
 		return fmt.Errorf("%s 迁移失败: %w", targetSchema, err)
 	}
-	fmt.Printf("%s 迁移已完成（本次应用 %d 个版本）\n", targetSchema, len(results))
+	fmt.Printf("%s 迁移已完成（本次应用 %d 个版本）\n", targetSchema, applied)
 	return nil
+}
+
+// Status 返回当前数据库各迁移版本的执行状态。
+func Status(ctx context.Context) ([]db.MigrationStatus, error) {
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dsn == "" {
+		return nil, errors.New("缺少环境变量 DATABASE_URL")
+	}
+	sqlDB, err := mysql.Connect(ctx, dsn, mysql.PoolLimits{MaxConnections: 2}, mysql.IsolationRepeatableRead)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = sqlDB.Close() }()
+
+	ldb, err := mysql.WrapLaravelDB(sqlDB, db.MySQL)
+	if err != nil {
+		return nil, err
+	}
+	return NewMigrator(ldb).Status(ctx)
 }

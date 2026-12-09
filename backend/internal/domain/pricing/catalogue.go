@@ -8,7 +8,11 @@ import (
 	"fmt"
 	"time"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/domain/device"
+	"wattharbor/internal/kit/dbtime"
+	"wattharbor/internal/platform/mysql"
 	"wattharbor/internal/platform/serviceclient"
 )
 
@@ -185,40 +189,18 @@ func (r *ActiveRule) freeze(offer Offer) (frozenRule, Estimate, error) {
 	}, est, nil
 }
 
-// SQLQueryable 抽象 *sql.DB / *sql.Tx / *sql.Conn 查询能力。
-type SQLQueryable interface {
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+type activeRuleRowEntity struct {
+	ID       uint64  `db:"id"`
+	DeviceID *string `db:"device_id"`
+	Version  uint32  `db:"version"`
+	Channel  string  `db:"channel"`
+	SpecJSON string  `db:"spec_json"`
 }
 
-// LoadActiveRule 查询指定站点/设备在当前 UTC 时刻生效的最新计费规则（设备覆盖优先于站点默认）。
-func LoadActiveRule(ctx context.Context, db SQLQueryable, stationID uint64, deviceID string) (*ActiveRule, error) {
-	if stationID == 0 || stationID > 1<<63-1 {
-		return nil, ErrActiveRuleMissing
-	}
-	var id uint64
-	var dev sql.NullString
-	var version uint32
-	var channel string
-	var rawSpec json.RawMessage
-	err := db.QueryRowContext(
-		ctx,
-		`SELECT r.id, r.device_id, r.version, CAST(r.channel AS CHAR), r.spec_json
-		 FROM pricing_rule r JOIN station s ON s.id = r.station_id
-		 WHERE r.station_id = ? AND s.status = 'active' AND s.deleted_at IS NULL
-		 AND r.status = 'active' AND r.deleted_at IS NULL
-		 AND (r.device_id = NULLIF(?, '') OR r.device_id IS NULL)
-		 AND (r.effective_from IS NULL OR r.effective_from <= UTC_TIMESTAMP(3))
-		 AND (r.effective_to IS NULL OR r.effective_to > UTC_TIMESTAMP(3))
-		 ORDER BY r.device_id IS NULL, r.version DESC, r.id DESC LIMIT 1`,
-		stationID, deviceID,
-	).Scan(&id, &dev, &version, &channel, &rawSpec)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrActiveRuleMissing
-	}
-	if err != nil {
-		return nil, err
-	}
+// TableName 指定 activeRuleRowEntity 对应的数据库表名。
+func (activeRuleRowEntity) TableName() string { return "pricing_rule" }
 
+func parseActiveRuleRow(id uint64, dev string, version uint32, channel string, rawSpec []byte) (*ActiveRule, error) {
 	var envelope struct {
 		Scheme *Scheme `json:"scheme"`
 	}
@@ -232,16 +214,80 @@ func LoadActiveRule(ctx context.Context, db SQLQueryable, stationID uint64, devi
 	scheme.Normalize()
 	return &ActiveRule{
 		ID:      id,
-		Device:  dev.String,
+		Device:  dev,
 		Version: version,
 		Channel: channel,
 		Scheme:  scheme,
 	}, nil
 }
 
+// LoadActiveRule 查询指定站点/设备在当前 UTC 时刻生效的最新计费规则（设备覆盖优先于站点默认）。
+func LoadActiveRule(ctx context.Context, sqlDB *sql.DB, stationID uint64, deviceID string) (*ActiveRule, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return LoadActiveRuleCtx(ctx, stationID, deviceID)
+}
+
+// LoadActiveRuleCtx 在上下文携带的 Laravel DB/事务中查询当前 UTC 时刻生效的最新计费规则。
+func LoadActiveRuleCtx(ctx context.Context, stationID uint64, deviceID string) (*ActiveRule, error) {
+	if stationID == 0 || stationID > 1<<63-1 {
+		return nil, ErrActiveRuleMissing
+	}
+	nowParam := dbtime.FormatMySQLParam(dbtime.UTCMillis(time.Now()))
+	row, err := db.Table("pricing_rule as r").
+		SelectRaw("r.id, r.device_id, r.version, CAST(r.channel AS CHAR) AS channel, r.spec_json").
+		Join("station as s", "s.id", "=", "r.station_id").
+		WhereEq("r.station_id", stationID).
+		WhereEq("s.status", "active").
+		WhereNull("s.deleted_at").
+		WhereEq("r.status", "active").
+		WhereNull("r.deleted_at").
+		When(deviceID != "", func(q *db.Query) *db.Query {
+			return q.WhereGroup(func(gq *db.Query) *db.Query {
+				return gq.WhereEq("r.device_id", deviceID).OrWhere("r.device_id", "=", nil)
+			})
+		}).
+		When(deviceID == "", func(q *db.Query) *db.Query {
+			return q.WhereNull("r.device_id")
+		}).
+		WhereGroup(func(q *db.Query) *db.Query {
+			return q.WhereNull("r.effective_from").OrWhere("r.effective_from", "<=", nowParam)
+		}).
+		WhereGroup(func(q *db.Query) *db.Query {
+			return q.WhereNull("r.effective_to").OrWhere("r.effective_to", ">", nowParam)
+		}).
+		OrderByRaw("r.device_id IS NULL").
+		OrderByDesc("r.version").
+		OrderByDesc("r.id").
+		First[activeRuleRowEntity](ctx)
+	if db.IsNotFound(err) {
+		return nil, ErrActiveRuleMissing
+	}
+	if err != nil {
+		return nil, err
+	}
+	dev := ""
+	if row.DeviceID != nil {
+		dev = *row.DeviceID
+	}
+	return parseActiveRuleRow(row.ID, dev, row.Version, row.Channel, []byte(row.SpecJSON))
+}
+
 // CheckoutScanOffer 解析扫码端口并冻结选定套餐的计价快照供支付下单使用。
-func CheckoutScanOffer(ctx context.Context, db *sql.DB, gw *serviceclient.Client, portCode string, offerID uint64, at time.Time) (*CheckoutQuote, error) {
-	scan, err := device.LookupScan(ctx, db, gw, portCode)
+func CheckoutScanOffer(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, portCode string, offerID uint64, at time.Time) (*CheckoutQuote, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, err
+		}
+	}
+	scan, err := device.LookupScan(ctx, sqlDB, gw, portCode)
 	if errors.Is(err, device.ErrScanNotFound) {
 		return nil, ErrCheckoutNotFound
 	}
@@ -256,7 +302,7 @@ func CheckoutScanOffer(ctx context.Context, db *sql.DB, gw *serviceclient.Client
 		scan.Port.PortID == "" || scan.Port.DeviceID != scan.DeviceID || scan.Port.PortNo == 0 {
 		return nil, ErrCheckoutPort
 	}
-	rule, err := LoadActiveRule(ctx, db, scan.StationID, scan.DeviceID)
+	rule, err := LoadActiveRuleCtx(ctx, scan.StationID, scan.DeviceID)
 	if errors.Is(err, ErrActiveRuleMissing) || errors.Is(err, ErrActiveRuleInvalid) {
 		return nil, ErrCheckoutPricing
 	}
@@ -277,7 +323,7 @@ func CheckoutScanOffer(ctx context.Context, db *sql.DB, gw *serviceclient.Client
 	if matched == nil {
 		return nil, ErrCheckoutOffer
 	}
-	if err := CheckDeviceAdapter(ctx, db, scan.StationID, scan.DeviceID); err != nil {
+	if err := CheckDeviceAdapterCtx(ctx, scan.StationID, scan.DeviceID); err != nil {
 		return nil, err
 	}
 	frozen, est, err := rule.freeze(*matched)
@@ -304,8 +350,15 @@ func CheckoutScanOffer(ctx context.Context, db *sql.DB, gw *serviceclient.Client
 }
 
 // CardCheckoutQuote 生成在线刷卡使用的时长套餐冻结报价。
-func CardCheckoutQuote(ctx context.Context, db *sql.DB, stationID uint64, deviceID string) (*CardQuote, error) {
-	rule, err := LoadActiveRule(ctx, db, stationID, deviceID)
+func CardCheckoutQuote(ctx context.Context, sqlDB *sql.DB, stationID uint64, deviceID string) (*CardQuote, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, err
+		}
+	}
+	rule, err := LoadActiveRuleCtx(ctx, stationID, deviceID)
 	if errors.Is(err, ErrActiveRuleMissing) || errors.Is(err, ErrActiveRuleInvalid) {
 		return nil, ErrCheckoutPricing
 	}
@@ -360,14 +413,24 @@ func CardCheckoutQuote(ctx context.Context, db *sql.DB, stationID uint64, device
 }
 
 // CheckDeviceAdapter 读取设备保存的通信协议并校验其能力受支持。
-func CheckDeviceAdapter(ctx context.Context, db SQLQueryable, stationID uint64, deviceID string) error {
-	var adapter string
-	err := db.QueryRowContext(
-		ctx,
-		"SELECT protocol_adapter FROM device_meta WHERE live_device_id = ? AND station_id = ?",
-		deviceID, stationID,
-	).Scan(&adapter)
-	if errors.Is(err, sql.ErrNoRows) {
+func CheckDeviceAdapter(ctx context.Context, sqlDB *sql.DB, stationID uint64, deviceID string) error {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return err
+		}
+	}
+	return CheckDeviceAdapterCtx(ctx, stationID, deviceID)
+}
+
+// CheckDeviceAdapterCtx 在上下文携带的 Laravel DB/事务中读取设备协议并校验其能力受支持。
+func CheckDeviceAdapterCtx(ctx context.Context, stationID uint64, deviceID string) error {
+	adapter, err := db.Table("device_meta").
+		WhereEq("live_device_id", deviceID).
+		WhereEq("station_id", stationID).
+		Value[string](ctx, "protocol_adapter")
+	if db.IsNotFound(err) {
 		return errors.New("record not found")
 	}
 	if err != nil {

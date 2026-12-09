@@ -8,6 +8,8 @@ import (
 	"math"
 	"time"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/domain/pricing"
 )
 
@@ -24,6 +26,38 @@ type Source struct {
 	Rule          json.RawMessage `json:"rule"`
 	Offer         json.RawMessage `json:"offer"`
 	Meter         pricing.Meter   `json:"meter"`
+}
+
+type sourceOrderEntity struct {
+	OrderNo        string       `db:"order_no"`
+	UserID         uint64       `db:"user_id"`
+	BusinessStatus string       `db:"business_status"`
+	StartedAt      sql.NullTime `db:"started_at"`
+	EndedAt        time.Time    `db:"ended_at"`
+}
+
+type sourceCardEntity struct {
+	PaidCents        int64  `db:"paid_cents"`
+	PurchasedMinutes uint16 `db:"purchased_minutes"`
+	MaxMinutes       uint16 `db:"max_minutes"`
+}
+
+type sourceCutoffEntity struct {
+	CutoffAt      time.Time     `db:"cutoff_at"`
+	Reason        string        `db:"reason"`
+	ElectricCents sql.NullInt64 `db:"electric_cents"`
+	ServiceCents  sql.NullInt64 `db:"service_cents"`
+}
+
+type sourceManualEntity struct {
+	RequestID     string `db:"request_id"`
+	ElectricCents int64  `db:"electric_cents"`
+	ServiceCents  int64  `db:"service_cents"`
+}
+
+type sourceReviewEntity struct {
+	OriginalJSON  []byte `db:"original_json"`
+	CorrectedJSON []byte `db:"corrected_json"`
 }
 
 // ParseRule 反序列化计费来源中保留的冻结规则元数据。
@@ -117,86 +151,54 @@ func (s *Source) CalculateFee() (pricing.Fee, error) {
 	return pricing.PriceScheme(*rule.Spec.Scheme, offer, s.Meter)
 }
 
-// ReadSource 在计费任务锁中读取最终计价来源（包含人工已批准计量复核）。
-func ReadSource(ctx context.Context, tx *sql.Tx, orderID uint64) (*Source, error) {
-	src, err := ReadOriginalSource(ctx, tx, orderID)
+// ReadSourceCtx 在 ctx 计费任务锁中读取最终计价来源（包含人工已批准计量复核）。
+func ReadSourceCtx(ctx context.Context, orderID uint64) (*Source, error) {
+	src, err := ReadOriginalSourceCtx(ctx, orderID)
 	if err != nil {
 		return nil, err
 	}
 	if src.FinalFee == nil {
-		if err := applyApprovedMeterReview(ctx, tx, src); err != nil {
+		if err := applyApprovedMeterReviewCtx(ctx, src); err != nil {
 			return nil, err
 		}
 	}
 	return src, nil
 }
 
-// ReadOriginalSource 读取订单原始计量来源（叠加卡合并、停机截断与人工直定金额），不含计量分段人工复核改写。
-func ReadOriginalSource(ctx context.Context, tx *sql.Tx, orderID uint64) (*Source, error) {
-	var (
-		orderNo, bizStatus string
-		userID             uint64
-		startedAt          sql.NullTime
-		endedAt            time.Time
-	)
-	if err := tx.QueryRowContext(
-		ctx,
-		`SELECT order_no, user_id, CAST(business_status AS CHAR), started_at, ended_at
-		 FROM charge_order WHERE id = ? AND ended_at IS NOT NULL AND deleted_at IS NULL LIMIT 1`,
-		orderID,
-	).Scan(&orderNo, &userID, &bizStatus, &startedAt, &endedAt); err != nil {
-		return nil, err
+func buildBaseSource(orderID uint64, ord sourceOrderEntity, snapRaw, meterRaw []byte) (*Source, pricing.Rule, map[string]any, pricing.Offer, error) {
+	if ord.BusinessStatus != "completed" || !ord.StartedAt.Valid {
+		return nil, pricing.Rule{}, nil, pricing.Offer{}, ErrConflict
 	}
-	if bizStatus != "completed" || !startedAt.Valid {
-		return nil, ErrConflict
-	}
-	startUTC := startedAt.Time.UTC()
-	endUTC := endedAt.UTC()
+	startUTC := ord.StartedAt.Time.UTC()
+	endUTC := ord.EndedAt.UTC()
 
-	var snapRaw []byte
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT pricing_snapshot FROM charge_order_pricing WHERE charge_order_id = ?",
-		orderID,
-	).Scan(&snapRaw); err != nil {
-		return nil, err
-	}
 	var snap struct {
 		Rule  json.RawMessage `json:"rule"`
 		Offer json.RawMessage `json:"offer"`
 	}
 	if err := json.Unmarshal(snapRaw, &snap); err != nil {
-		return nil, err
+		return nil, pricing.Rule{}, nil, pricing.Offer{}, err
 	}
 	var rule pricing.Rule
 	if err := json.Unmarshal(snap.Rule, &rule); err != nil {
-		return nil, err
+		return nil, pricing.Rule{}, nil, pricing.Offer{}, err
 	}
 	var offerMap map[string]any
 	if err := json.Unmarshal(snap.Offer, &offerMap); err != nil || rule.Spec.Scheme == nil || offerMap == nil {
-		return nil, ErrConflict
-	}
-
-	var meterRaw []byte
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT meter_json FROM charge_end_receipt WHERE charge_order_id = ?",
-		orderID,
-	).Scan(&meterRaw); err != nil {
-		return nil, err
+		return nil, pricing.Rule{}, nil, pricing.Offer{}, ErrConflict
 	}
 	var endMeter EndMeter
 	if err := json.Unmarshal(meterRaw, &endMeter); err != nil {
-		return nil, err
+		return nil, pricing.Rule{}, nil, pricing.Offer{}, err
 	}
 	if !endMeter.EndedAt.UTC().Equal(endUTC) {
-		return nil, ErrConflict
+		return nil, pricing.Rule{}, nil, pricing.Offer{}, ErrConflict
 	}
 
 	src := &Source{
 		ChargeOrderID: orderID,
-		OrderNo:       orderNo,
-		UserID:        userID,
+		OrderNo:       ord.OrderNo,
+		UserID:        ord.UserID,
 		Rule:          snap.Rule,
 		Offer:         snap.Offer,
 		Meter: pricing.Meter{
@@ -210,94 +212,35 @@ func ReadOriginalSource(ctx context.Context, tx *sql.Tx, orderID uint64) (*Sourc
 	}
 	offer, err := src.ParseOffer()
 	if err != nil {
-		return nil, err
+		return nil, pricing.Rule{}, nil, pricing.Offer{}, err
 	}
-
-	var cardPaid int64
-	var cardMins, cardMax uint16
-	cardErr := tx.QueryRowContext(
-		ctx,
-		"SELECT paid_cents, purchased_minutes, max_minutes FROM card_charge WHERE charge_order_id = ?",
-		orderID,
-	).Scan(&cardPaid, &cardMins, &cardMax)
-	if cardErr != nil && !errors.Is(cardErr, sql.ErrNoRows) {
-		return nil, cardErr
-	}
-	if cardErr == nil {
-		if err := reconcileCard(ctx, tx, orderID, cardPaid, cardMins, cardMax, offer); err != nil {
-			return nil, err
-		}
-		offerMap["purchase_count"] = cardPaid / offer.PriceCents
-		offerMap["price_cents"] = cardPaid
-		offerMap["duration_minutes"] = cardMins
-		updatedOffer, mErr := json.Marshal(offerMap)
-		if mErr != nil {
-			return nil, mErr
-		}
-		src.Offer = updatedOffer
-		offer.PriceCents = cardPaid
-	}
-
-	if err := applyCutoff(ctx, tx, rule, offer, src); err != nil {
-		return nil, err
-	}
-
-	var reqID string
-	var manElec, manSvc int64
-	manErr := tx.QueryRowContext(
-		ctx,
-		"SELECT request_id, electric_cents, service_cents FROM charge_manual_settlement WHERE charge_order_id = ?",
-		orderID,
-	).Scan(&reqID, &manElec, &manSvc)
-	if manErr != nil && !errors.Is(manErr, sql.ErrNoRows) {
-		return nil, manErr
-	}
-	if manErr == nil {
-		fee, fErr := pricing.SplitFee(manElec, manSvc)
-		if fErr != nil {
-			return nil, ErrConflict
-		}
-		src.FinalFee = &fee
-		src.ReviewID = reqID
-	}
-	return src, nil
+	return src, rule, offerMap, offer, nil
 }
 
-func reconcileCard(ctx context.Context, tx *sql.Tx, orderID uint64, paid int64, purchased, maxMins uint16, offer pricing.Offer) error {
-	if !offer.Valid() || !offer.ServerDuration || paid <= 0 || paid%offer.PriceCents != 0 || paid/offer.PriceCents > math.MaxUint16 || purchased > maxMins {
-		return ErrConflict
-	}
-	var pending bool
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT EXISTS (SELECT 1 FROM card_operation WHERE charge_order_id = ? AND status = 'confirming')",
-		orderID,
-	).Scan(&pending); err != nil {
+func applyCardOfferToSource(src *Source, offerMap map[string]any, offer *pricing.Offer, card sourceCardEntity) error {
+	offerMap["purchase_count"] = card.PaidCents / offer.PriceCents
+	offerMap["price_cents"] = card.PaidCents
+	offerMap["duration_minutes"] = card.PurchasedMinutes
+	updatedOffer, err := json.Marshal(offerMap)
+	if err != nil {
 		return err
 	}
-	if pending {
-		return ErrPendingCard
+	src.Offer = updatedOffer
+	offer.PriceCents = card.PaidCents
+	return nil
+}
+
+func checkCardOfferBounds(card sourceCardEntity, offer pricing.Offer) error {
+	if !offer.Valid() || !offer.ServerDuration || card.PaidCents <= 0 || card.PaidCents%offer.PriceCents != 0 || card.PaidCents/offer.PriceCents > math.MaxUint16 || card.PurchasedMinutes > card.MaxMinutes {
+		return ErrConflict
 	}
 	return nil
 }
 
-func applyCutoff(ctx context.Context, tx *sql.Tx, rule pricing.Rule, offer pricing.Offer, src *Source) error {
-	var cutoffAt time.Time
-	var reason string
-	var elec, svc sql.NullInt64
-	err := tx.QueryRowContext(
-		ctx,
-		`SELECT cutoff_at, CAST(reason AS CHAR) AS reason, electric_cents, service_cents
-		 FROM charge_billing_cutoff WHERE charge_order_id = ?`,
-		src.ChargeOrderID,
-	).Scan(&cutoffAt, &reason, &elec, &svc)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	hasSaved := err == nil
+func applyCutoffValues(rule pricing.Rule, offer pricing.Offer, src *Source, saved *sourceCutoffEntity) error {
 	var cutoff *time.Time
-	if hasSaved {
-		t := cutoffAt.UTC()
+	if saved != nil {
+		t := saved.CutoffAt.UTC()
 		cutoff = &t
 	}
 	if offer.Mode == "amount" && rule.Spec.TimeCharge != nil {
@@ -310,8 +253,8 @@ func applyCutoff(ctx context.Context, tx *sql.Tx, rule pricing.Rule, offer prici
 		if err := pricing.Cutoff(rule.Spec.Mode, &src.Meter, *cutoff); err != nil {
 			src.Meter.ReviewRequired = true
 		}
-		if offer.Mode == "amount" && hasSaved && reason == "budget_exhausted" && elec.Valid && svc.Valid {
-			fee, fErr := pricing.SplitFee(elec.Int64, svc.Int64)
+		if offer.Mode == "amount" && saved != nil && saved.Reason == "budget_exhausted" && saved.ElectricCents.Valid && saved.ServiceCents.Valid {
+			fee, fErr := pricing.SplitFee(saved.ElectricCents.Int64, saved.ServiceCents.Int64)
 			if fErr != nil || fee.TotalCents != offer.PriceCents {
 				return ErrConflict
 			}
@@ -322,31 +265,28 @@ func applyCutoff(ctx context.Context, tx *sql.Tx, rule pricing.Rule, offer prici
 	return nil
 }
 
-func applyApprovedMeterReview(ctx context.Context, tx *sql.Tx, src *Source) error {
-	var origRaw, corrRaw []byte
-	err := tx.QueryRowContext(
-		ctx,
-		`SELECT original_json, corrected_json FROM charge_meter_review
-		 WHERE charge_order_id = ? AND status = 'approved' ORDER BY id DESC LIMIT 1`,
-		src.ChargeOrderID,
-	).Scan(&origRaw, &corrRaw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+func applyManualSettlementValue(src *Source, man sourceManualEntity) error {
+	fee, fErr := pricing.SplitFee(man.ElectricCents, man.ServiceCents)
+	if fErr != nil {
+		return ErrConflict
 	}
-	if err != nil {
-		return err
-	}
+	src.FinalFee = &fee
+	src.ReviewID = man.RequestID
+	return nil
+}
+
+func mergeApprovedReviewIntoSource(src *Source, rev sourceReviewEntity) error {
 	curOrigRaw, err := json.Marshal(src)
 	if err != nil {
 		return err
 	}
-	if !equalJSONValues(origRaw, curOrigRaw) {
+	if !equalJSONValues(rev.OriginalJSON, curOrigRaw) {
 		return ErrConflict
 	}
 	var corr struct {
 		Meter pricing.Meter `json:"meter"`
 	}
-	if err := json.Unmarshal(corrRaw, &corr); err != nil {
+	if err := json.Unmarshal(rev.CorrectedJSON, &corr); err != nil {
 		return err
 	}
 	src.Meter.Segments = corr.Meter.Segments
@@ -354,8 +294,112 @@ func applyApprovedMeterReview(ctx context.Context, tx *sql.Tx, src *Source) erro
 	if err != nil {
 		return err
 	}
-	if !equalJSONValues(corrRaw, curCorrRaw) {
+	if !equalJSONValues(rev.CorrectedJSON, curCorrRaw) {
 		return ErrConflict
 	}
 	return nil
+}
+
+// ReadOriginalSourceCtx 在 ctx 事务中读取订单原始计量来源，不含计量分段人工复核改写。
+func ReadOriginalSourceCtx(ctx context.Context, orderID uint64) (*Source, error) {
+	ord, err := db.Table("charge_order").
+		Select("order_no", "user_id").
+		SelectRaw("CAST(business_status AS CHAR) AS business_status").
+		Select("started_at", "ended_at").
+		WhereEq("id", orderID).
+		WhereNotNull("ended_at").
+		WhereNull("deleted_at").
+		First[sourceOrderEntity](ctx)
+	if err != nil {
+		return nil, err
+	}
+	snapRaw, err := db.Table("charge_order_pricing").
+		WhereEq("charge_order_id", orderID).
+		Value[[]byte](ctx, "pricing_snapshot")
+	if err != nil {
+		return nil, err
+	}
+	meterRaw, err := db.Table("charge_end_receipt").
+		WhereEq("charge_order_id", orderID).
+		Value[[]byte](ctx, "meter_json")
+	if err != nil {
+		return nil, err
+	}
+	src, rule, offerMap, offer, err := buildBaseSource(orderID, ord, snapRaw, meterRaw)
+	if err != nil {
+		return nil, err
+	}
+
+	card, cardErr := db.Table("card_charge").
+		Select("paid_cents", "purchased_minutes", "max_minutes").
+		WhereEq("charge_order_id", orderID).
+		First[sourceCardEntity](ctx)
+	if cardErr != nil && !db.IsNotFound(cardErr) {
+		return nil, cardErr
+	}
+	if cardErr == nil {
+		if err := checkCardOfferBounds(card, offer); err != nil {
+			return nil, err
+		}
+		pending, err := db.Table("card_operation").
+			WhereEq("charge_order_id", orderID).
+			WhereEq("status", "confirming").
+			Exists(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if pending {
+			return nil, ErrPendingCard
+		}
+		if err := applyCardOfferToSource(src, offerMap, &offer, card); err != nil {
+			return nil, err
+		}
+	}
+
+	cutoffRow, cutErr := db.Table("charge_billing_cutoff").
+		Select("cutoff_at").
+		SelectRaw("CAST(reason AS CHAR) AS reason").
+		Select("electric_cents", "service_cents").
+		WhereEq("charge_order_id", orderID).
+		First[sourceCutoffEntity](ctx)
+	if cutErr != nil && !db.IsNotFound(cutErr) {
+		return nil, cutErr
+	}
+	var savedCutoff *sourceCutoffEntity
+	if cutErr == nil {
+		savedCutoff = &cutoffRow
+	}
+	if err := applyCutoffValues(rule, offer, src, savedCutoff); err != nil {
+		return nil, err
+	}
+
+	man, manErr := db.Table("charge_manual_settlement").
+		Select("request_id", "electric_cents", "service_cents").
+		WhereEq("charge_order_id", orderID).
+		First[sourceManualEntity](ctx)
+	if manErr != nil && !db.IsNotFound(manErr) {
+		return nil, manErr
+	}
+	if manErr == nil {
+		if err := applyManualSettlementValue(src, man); err != nil {
+			return nil, err
+		}
+	}
+	return src, nil
+}
+
+func applyApprovedMeterReviewCtx(ctx context.Context, src *Source) error {
+	rev, err := db.Table("charge_meter_review").
+		Select("original_json", "corrected_json").
+		WhereEq("charge_order_id", src.ChargeOrderID).
+		WhereEq("status", "approved").
+		OrderByDesc("id").
+		First[sourceReviewEntity](ctx)
+	if db.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return mergeApprovedReviewIntoSource(src, rev)
 }

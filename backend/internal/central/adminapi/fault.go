@@ -11,7 +11,6 @@ import (
 
 	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/domain/fault"
-	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/httpx"
 )
@@ -39,17 +38,17 @@ func parseFaultQueryParams(raw string, history bool) (paging.Page, string, strin
 }
 
 func (s *Service) handleFaultsList(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermFaultRead)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	page, status, badMsg := parseFaultQueryParams(r.Request.URL.RawQuery, false)
 	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+		return failInvalid(badMsg)
 	}
 	items, total, err := fault.ListAdmin(r.Context(), s.db, profile.ID, page, status)
 	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
 	return httpx.OK(r, map[string]any{
 		"items":     items,
@@ -60,24 +59,24 @@ func (s *Service) handleFaultsList(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleFaultHistory(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermFaultRead)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	reportID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return httpx.Invalid(r, "ID 必须为正整数")
+		return failInvalid("ID 必须为正整数")
 	}
 	page, _, badMsg := parseFaultQueryParams(r.Request.URL.RawQuery, true)
 	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+		return failInvalid(badMsg)
 	}
 	items, total, err := fault.HistoryAdmin(r.Context(), s.db, profile.ID, reportID, page)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+			return web.Fail(notFoundError())
 		}
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
 	return httpx.OK(r, map[string]any{
 		"items":     items,
@@ -88,17 +87,17 @@ func (s *Service) handleFaultHistory(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleFaultDispatch(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermFaultDispatch)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	reportID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return httpx.Invalid(r, "ID 必须为正整数")
+		return failInvalid("ID 必须为正整数")
 	}
-	input, badMsg := decodeStrictJSON[fault.DispatchRequest](r, true)
-	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+	input, err := httpx.ValidateStrict[fault.DispatchRequest](r, r.Limits().Body, true)
+	if err != nil {
+		return web.Fail(err)
 	}
 	err = fault.DispatchApply(r.Context(), s.db, audit.Actor{
 		ID:       profile.ID,
@@ -112,17 +111,17 @@ func (s *Service) handleFaultDispatch(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleFaultResolve(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermFaultResolve)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	reportID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return httpx.Invalid(r, "ID 必须为正整数")
+		return failInvalid("ID 必须为正整数")
 	}
-	input, badMsg := decodeStrictJSON[fault.ResolutionRequest](r, true)
-	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+	input, err := httpx.ValidateStrict[fault.ResolutionRequest](r, r.Limits().Body, true)
+	if err != nil {
+		return web.Fail(err)
 	}
 	err = fault.ResolveApply(r.Context(), s.db, audit.Actor{
 		ID:       profile.ID,
@@ -135,16 +134,16 @@ func (s *Service) handleFaultResolve(r *web.Request) *web.Response {
 	return httpx.OK(r, map[string]any{"status": input.Status})
 }
 
-func respondFaultError(r *web.Request, err error) *web.Response {
+func respondFaultError(_ *web.Request, err error) *web.Response {
 	var inErr fault.InputErr
 	if errors.As(err, &inErr) {
-		return httpx.Invalid(r, inErr.Error())
+		return failInvalid(inErr.Error())
 	}
 	if errors.Is(err, fault.ErrConflict) {
-		return httpx.Error(r, http.StatusConflict, 2009, deviceConflictMsg)
+		return failAPI(http.StatusConflict, 2009, deviceConflictMsg)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
+		return web.Fail(notFoundError())
 	}
-	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+	return web.Fail(storageUnavailableError())
 }

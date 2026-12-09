@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"time"
 
+	"go.laravel.com/db"
+
 	"wattharbor/internal/domain/marketing"
 	"wattharbor/internal/domain/payment"
 	"wattharbor/internal/domain/pricing"
@@ -30,9 +32,45 @@ type frozenResultEntity struct {
 	pricing.Fee
 }
 
+type billingJobEntity struct {
+	ID  uint64 `db:"charge_order_id"`
+	Gen uint64 `db:"generation"`
+}
+
+type lockedBillingJobEntity struct {
+	Status     string `db:"status"`
+	Generation uint64 `db:"generation"`
+}
+
+type feeReceiptLockEntity struct {
+	SourceJSON    []byte        `db:"source_json"`
+	CalculationID sql.NullInt64 `db:"calculation_id"`
+}
+
+type issueBillOrderEntity struct {
+	UserID         uint64         `db:"user_id"`
+	DeviceID       string         `db:"device_id"`
+	PortNo         uint64         `db:"port_no"`
+	PaymentOrderID sql.NullInt64  `db:"payment_order_id"`
+	Energy         sql.NullString `db:"energy"`
+	Seconds        sql.NullInt64  `db:"charged_seconds"`
+	Started        sql.NullTime   `db:"started_at"`
+	Discount       int64          `db:"discount_cents"`
+}
+
+type issueBillPaymentEntity struct {
+	Paid     int64 `db:"paid_cents"`
+	Refunded int64 `db:"refunded_cents"`
+}
+
+type issueBillReceiptEntity struct {
+	ResultJSON []byte `db:"result_json"`
+	Shortfall  int64  `db:"shortfall_cents"`
+}
+
 // RunBilling 每秒执行计费入账、差额退款与账单补发扫描，与 Gateway 解耦独立运行。
-func RunBilling(ctx context.Context, db *sql.DB, scanners *diagnostics.Scanners) {
-	if db == nil {
+func RunBilling(ctx context.Context, sqlDB *sql.DB, scanners *diagnostics.Scanners) {
+	if sqlDB == nil {
 		return
 	}
 	ticker := time.NewTicker(time.Second)
@@ -44,7 +82,7 @@ func RunBilling(ctx context.Context, db *sql.DB, scanners *diagnostics.Scanners)
 			return
 		case <-ticker.C:
 			runFn := func() error {
-				_, err := RunBillingBatch(ctx, db)
+				_, err := RunBillingBatch(ctx, sqlDB)
 				return err
 			}
 			var err error
@@ -61,55 +99,41 @@ func RunBilling(ctx context.Context, db *sql.DB, scanners *diagnostics.Scanners)
 }
 
 // RunBillingBatch 执行单轮费率投递 -> 费用计算冻结 -> 再次投递 -> 历史账单恢复。
-func RunBillingBatch(ctx context.Context, db *sql.DB) (int, error) {
-	saved, firstErr := feeDeliveryRun(ctx, db)
-	calcErr := prepareBilling(ctx, db)
-	created, lastErr := feeDeliveryRun(ctx, db)
-	billErr := recoverBills(ctx, db)
+func RunBillingBatch(ctx context.Context, sqlDB *sql.DB) (int, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return 0, err
+	}
+	saved, firstErr := feeDeliveryRunCtx(ctx)
+	calcErr := prepareBillingCtx(ctx)
+	created, lastErr := feeDeliveryRunCtx(ctx)
+	billErr := recoverBillsCtx(ctx)
 	return saved + created, errors.Join(firstErr, calcErr, lastErr, billErr)
 }
 
-func prepareBilling(ctx context.Context, db *sql.DB) error {
-	type jobItem struct {
-		id  uint64
-		gen uint64
-	}
-	var jobs []jobItem
-	if err := func() error {
-		rows, err := db.QueryContext(
-			ctx,
-			`SELECT j.charge_order_id, j.generation FROM charge_billing_job j
-			 LEFT JOIN fee_delivery d ON d.charge_order_id = j.charge_order_id
-			 WHERE j.status = 'pending' AND j.next_attempt_at <= UTC_TIMESTAMP(3) AND d.charge_order_id IS NULL
-			 ORDER BY j.next_attempt_at, j.charge_order_id LIMIT 50`,
-		)
-		if err != nil {
-			return fmt.Errorf("读取待计算的充电计费任务失败: %w", err)
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var j jobItem
-			if scanErr := rows.Scan(&j.id, &j.gen); scanErr != nil {
-				return scanErr
-			}
-			jobs = append(jobs, j)
-		}
-		return rows.Err()
-	}(); err != nil {
-		return err
+func prepareBillingCtx(ctx context.Context) error {
+	jobs, err := db.Select[billingJobEntity](
+		ctx,
+		`SELECT j.charge_order_id, j.generation FROM charge_billing_job j
+		 LEFT JOIN fee_delivery d ON d.charge_order_id = j.charge_order_id
+		 WHERE j.status = 'pending' AND j.next_attempt_at <= UTC_TIMESTAMP(3) AND d.charge_order_id IS NULL
+		 ORDER BY j.next_attempt_at, j.charge_order_id LIMIT 50`,
+	)
+	if err != nil {
+		return fmt.Errorf("读取待计算的充电计费任务失败: %w", err)
 	}
 
 	var firstErr error
 	for _, j := range jobs {
-		if err := prepareOne(ctx, db, j.id, j.gen); err != nil {
-			slog.Warn("费用计算等待重试", "charge_order_id", j.id, "error", err)
-			if _, updErr := db.ExecContext(
+		if err := prepareOneCtx(ctx, j.ID, j.Gen); err != nil {
+			slog.Warn("费用计算等待重试", "charge_order_id", j.ID, "error", err)
+			if _, updErr := db.Exec(
 				ctx,
 				`UPDATE charge_billing_job j LEFT JOIN fee_delivery d ON d.charge_order_id = j.charge_order_id
 				 SET j.generation = j.generation + 1, j.attempts = j.attempts + 1, j.last_error = ?,
 				 j.next_attempt_at = UTC_TIMESTAMP(3) + INTERVAL 1 MINUTE
 				 WHERE j.charge_order_id = ? AND j.status = 'pending' AND j.generation = ? AND d.charge_order_id IS NULL`,
-				billingRetryMsg, j.id, j.gen,
+				billingRetryMsg, j.ID, j.Gen,
 			); updErr != nil && firstErr == nil {
 				firstErr = fmt.Errorf("持久化计费重试失败: %w", updErr)
 			}
@@ -118,75 +142,60 @@ func prepareBilling(ctx context.Context, db *sql.DB) error {
 	return firstErr
 }
 
-func prepareOne(ctx context.Context, db *sql.DB, orderID, generation uint64) error {
-	tx, err := mysql.BeginReadCommitted(ctx, db)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var status string
-	var actualGen uint64
-	err = tx.QueryRowContext(
-		ctx,
-		"SELECT CAST(status AS CHAR) AS status, generation FROM charge_billing_job WHERE charge_order_id = ? FOR UPDATE",
-		orderID,
-	).Scan(&status, &actualGen)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if status != "pending" || actualGen != generation {
-		return nil
-	}
-
-	var hasDelivery bool
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT EXISTS (SELECT 1 FROM fee_delivery WHERE charge_order_id = ?)",
-		orderID,
-	).Scan(&hasDelivery); err != nil {
-		return err
-	}
-	if hasDelivery {
-		return nil
-	}
-
-	src, err := ReadSource(ctx, tx, orderID)
-	if err != nil {
-		return err
-	}
-	rule, err := src.ParseRule()
-	if err != nil {
-		return err
-	}
-	if src.ChargeOrderID == 0 || src.UserID == 0 || src.OrderNo == "" || rule.StationID == 0 {
-		return ErrConflict
-	}
-	fee, feeErr := src.CalculateFee()
-	if feeErr != nil {
-		if errors.Is(feeErr, pricing.ErrInvalid) || errors.Is(feeErr, pricing.ErrMeter) {
-			if err := queueMeterReview(ctx, tx, src); err != nil {
-				return err
-			}
-			return tx.Commit()
+func prepareOneCtx(ctx context.Context, orderID, generation uint64) error {
+	return db.Transaction(mysql.ReadCommitted(ctx), func(ctx context.Context) error {
+		job, err := db.Table("charge_billing_job").
+			SelectRaw("CAST(status AS CHAR) AS status").
+			Select("generation").
+			WhereEq("charge_order_id", orderID).
+			LockForUpdate().
+			First[lockedBillingJobEntity](ctx)
+		if db.IsNotFound(err) {
+			return nil
 		}
-		return feeErr
-	}
-	if err := freezeBillingCalculation(ctx, tx, src, rule, fee); err != nil {
-		return err
-	}
-	return tx.Commit()
+		if err != nil {
+			return err
+		}
+		if job.Status != "pending" || job.Generation != generation {
+			return nil
+		}
+
+		hasDelivery, err := db.Table("fee_delivery").WhereEq("charge_order_id", orderID).Exists(ctx)
+		if err != nil {
+			return err
+		}
+		if hasDelivery {
+			return nil
+		}
+
+		src, err := ReadSourceCtx(ctx, orderID)
+		if err != nil {
+			return err
+		}
+		rule, err := src.ParseRule()
+		if err != nil {
+			return err
+		}
+		if src.ChargeOrderID == 0 || src.UserID == 0 || src.OrderNo == "" || rule.StationID == 0 {
+			return ErrConflict
+		}
+		fee, feeErr := src.CalculateFee()
+		if feeErr != nil {
+			if errors.Is(feeErr, pricing.ErrInvalid) || errors.Is(feeErr, pricing.ErrMeter) {
+				return queueMeterReviewCtx(ctx, src)
+			}
+			return feeErr
+		}
+		return freezeBillingCalculationCtx(ctx, src, rule, fee)
+	})
 }
 
-func queueMeterReview(ctx context.Context, tx *sql.Tx, src *Source) error {
+func queueMeterReviewCtx(ctx context.Context, src *Source) error {
 	srcRaw, err := json.Marshal(src)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(
+	if _, err := db.Exec(
 		ctx,
 		`INSERT INTO manual_fee_review (charge_order_id, order_no, reason, energy_wh, created_month, source_json)
 		 VALUES (?, ?, ?, ?, DATE_FORMAT(UTC_DATE(), '%Y-%m'), ?) ON DUPLICATE KEY UPDATE id = id`,
@@ -194,23 +203,23 @@ func queueMeterReview(ctx context.Context, tx *sql.Tx, src *Source) error {
 	); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(
-		ctx,
-		`UPDATE charge_billing_job SET status = 'manual_review', generation = generation + 1,
-		 attempts = attempts + 1, last_error = ?, next_attempt_at = UTC_TIMESTAMP(3) + INTERVAL 1 MINUTE
-		 WHERE charge_order_id = ?`,
-		meterReviewReason, src.ChargeOrderID,
-	)
+	_, err = db.Table("charge_billing_job").WhereEq("charge_order_id", src.ChargeOrderID).Update(ctx, db.Values{
+		"status":          "manual_review",
+		"generation":      db.Raw("generation + 1"),
+		"attempts":        db.Raw("attempts + 1"),
+		"last_error":      meterReviewReason,
+		"next_attempt_at": db.Raw("UTC_TIMESTAMP(3) + INTERVAL 1 MINUTE"),
+	})
 	return err
 }
 
-func freezeBillingCalculation(ctx context.Context, tx *sql.Tx, src *Source, rule pricing.Rule, fee pricing.Fee) error {
+func freezeBillingCalculationCtx(ctx context.Context, src *Source, rule pricing.Rule, fee pricing.Fee) error {
 	id := src.ChargeOrderID
 	srcRaw, err := json.Marshal(src)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(
+	if _, err := db.Exec(
 		ctx,
 		`INSERT INTO fee_receipt (charge_order_id, source_json) VALUES (?, ?)
 		 ON DUPLICATE KEY UPDATE charge_order_id = charge_order_id`,
@@ -218,25 +227,20 @@ func freezeBillingCalculation(ctx context.Context, tx *sql.Tx, src *Source, rule
 	); err != nil {
 		return err
 	}
-	var prevRaw []byte
-	var calcID sql.NullInt64
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT source_json, calculation_id FROM fee_receipt WHERE charge_order_id = ? FOR UPDATE",
-		id,
-	).Scan(&prevRaw, &calcID); err != nil {
+	rec, err := db.Table("fee_receipt").
+		Select("source_json", "calculation_id").
+		WhereEq("charge_order_id", id).
+		LockForUpdate().
+		First[feeReceiptLockEntity](ctx)
+	if err != nil {
 		return err
 	}
-	if !equalJSONValues(prevRaw, srcRaw) {
+	if !equalJSONValues(rec.SourceJSON, srcRaw) {
 		return ErrConflict
 	}
-	if calcID.Valid {
-		var checkID uint64
-		return tx.QueryRowContext(
-			ctx,
-			"SELECT charge_order_id FROM fee_delivery WHERE charge_order_id = ?",
-			id,
-		).Scan(&checkID)
+	if rec.CalculationID.Valid {
+		_, err := db.Table("fee_delivery").WhereEq("charge_order_id", id).Value[uint64](ctx, "charge_order_id")
+		return err
 	}
 
 	calcNo := CalculationNumber(src.OrderNo, id)
@@ -252,75 +256,64 @@ func freezeBillingCalculation(ctx context.Context, tx *sql.Tx, src *Source, rule
 	wh := src.Meter.ChargedWh
 	kwh := fmt.Sprintf("%d.%03d", wh/1000, wh%1000)
 
-	ins, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO fee_calculation (calculation_no, order_no, charge_order_id, user_id, station_id, pricing_rule_id,
-		 pricing_rule_version, charged_kwh, charged_seconds, electric_cents, service_cents, total_cents, breakdown_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		calcNo, src.OrderNo, id, src.UserID, rule.StationID, rule.RuleID, rule.Version,
-		kwh, src.Meter.ChargedSeconds, fee.ElectricCents, fee.ServiceCents, fee.TotalCents,
-		string(payloadRaw),
-	)
+	newCalcID, err := db.Table("fee_calculation").InsertGetID(ctx, db.Values{
+		"calculation_no":       calcNo,
+		"order_no":             src.OrderNo,
+		"charge_order_id":      id,
+		"user_id":              src.UserID,
+		"station_id":           rule.StationID,
+		"pricing_rule_id":      rule.RuleID,
+		"pricing_rule_version": rule.Version,
+		"charged_kwh":          kwh,
+		"charged_seconds":      src.Meter.ChargedSeconds,
+		"electric_cents":       fee.ElectricCents,
+		"service_cents":        fee.ServiceCents,
+		"total_cents":          fee.TotalCents,
+		"breakdown_json":       string(payloadRaw),
+	})
 	if err != nil {
 		return err
 	}
-	newCalcID, err := ins.LastInsertId()
-	if err != nil {
+	if _, err := db.Table("fee_receipt").WhereEq("charge_order_id", id).Update(ctx, db.Values{
+		"calculation_id": newCalcID,
+		"calculation_no": calcNo,
+	}); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"UPDATE fee_receipt SET calculation_id = ?, calculation_no = ? WHERE charge_order_id = ?",
-		newCalcID, calcNo, id,
-	); err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(
-		ctx,
-		"INSERT INTO fee_delivery (charge_order_id, payload_json) VALUES (?, ?)",
-		id, string(payloadRaw),
-	)
-	return err
+	return db.Table("fee_delivery").Insert(ctx, db.Values{
+		"charge_order_id": id,
+		"payload_json":    string(payloadRaw),
+	})
 }
 
-func feeDeliveryRun(ctx context.Context, db *sql.DB) (int, error) {
-	var ids []uint64
-	if err := func() error {
-		rows, err := db.QueryContext(
-			ctx,
-			`SELECT charge_order_id FROM fee_delivery WHERE delivered = FALSE AND scheduled_at <= UTC_TIMESTAMP(3)
-			 ORDER BY scheduled_at, charge_order_id LIMIT 50`,
-		)
-		if err != nil {
-			return fmt.Errorf("读取待入账费用失败: %w", err)
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var id uint64
-			if scanErr := rows.Scan(&id); scanErr != nil {
-				return scanErr
-			}
-			ids = append(ids, id)
-		}
-		return rows.Err()
-	}(); err != nil {
-		return 0, err
+func feeDeliveryRunCtx(ctx context.Context) (int, error) {
+	ids, err := db.Table("fee_delivery").
+		WhereEq("delivered", false).
+		WhereRaw("scheduled_at <= UTC_TIMESTAMP(3)").
+		OrderBy("scheduled_at").
+		OrderBy("charge_order_id").
+		Limit(50).
+		Pluck[uint64](ctx, "charge_order_id")
+	if err != nil {
+		return 0, fmt.Errorf("读取待入账费用失败: %w", err)
 	}
 
 	completed := 0
 	var firstErr error
 	for _, id := range ids {
-		written, err := applyFeeDelivery(ctx, db, id)
+		written, err := applyFeeDelivery(ctx, id)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("费用入账等待重试: %w", err)
 			}
-			if _, dErr := db.ExecContext(
-				ctx,
-				`UPDATE fee_delivery SET attempts = attempts + 1, scheduled_at = UTC_TIMESTAMP(3) + INTERVAL 1 MINUTE
-				 WHERE charge_order_id = ? AND delivered = FALSE AND scheduled_at <= UTC_TIMESTAMP(3)`,
-				id,
-			); dErr != nil {
+			if _, dErr := db.Table("fee_delivery").
+				WhereEq("charge_order_id", id).
+				WhereEq("delivered", false).
+				WhereRaw("scheduled_at <= UTC_TIMESTAMP(3)").
+				Update(ctx, db.Values{
+					"attempts":     db.Raw("attempts + 1"),
+					"scheduled_at": db.Raw("UTC_TIMESTAMP(3) + INTERVAL 1 MINUTE"),
+				}); dErr != nil {
 				slog.Warn("费用投递退避未保存", "charge_order_id", id, "error", dErr)
 			}
 			continue
@@ -339,210 +332,218 @@ type billingPayment struct {
 	refunded int64
 }
 
-func applyFeeDelivery(ctx context.Context, db *sql.DB, orderID uint64) (bool, error) {
-	var (
-		orderNo, payMethod string
-		userID, payID      uint64
-	)
-	if err := db.QueryRowContext(
+type billingTargetEntity struct {
+	OrderNo   string `db:"order_no"`
+	UserID    uint64 `db:"user_id"`
+	PayID     uint64 `db:"pay_id"`
+	PayMethod string `db:"pay_method"`
+}
+
+type billingPaymentRowEntity struct {
+	Total    int64  `db:"total_cents"`
+	Paid     int64  `db:"paid_cents"`
+	Refunded int64  `db:"refunded_cents"`
+	Status   string `db:"status"`
+}
+
+type feeDeliveryLockEntity struct {
+	PayloadJSON []byte `db:"payload_json"`
+	Delivered   bool   `db:"delivered"`
+}
+
+// applyFeeDelivery 在 READ COMMITTED 事务内完成费用入账、差额退款、营销发券与 Outbox 事件写入。
+func applyFeeDelivery(ctx context.Context, orderID uint64) (bool, error) {
+	target, err := db.SelectOne[billingTargetEntity](
 		ctx,
-		`SELECT c.order_no, c.user_id, p.id, CAST(p.pay_method AS CHAR)
+		`SELECT c.order_no, c.user_id, p.id AS pay_id, CAST(p.pay_method AS CHAR) AS pay_method
 		 FROM charge_order c JOIN payment_order p ON c.payment_order_id = p.id
 		 WHERE c.id = ? AND c.deleted_at IS NULL AND p.deleted_at IS NULL LIMIT 1`,
 		orderID,
-	).Scan(&orderNo, &userID, &payID, &payMethod); err != nil {
-		return false, err
-	}
-
-	tx, err := mysql.BeginReadCommitted(ctx, db)
+	)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback() }()
 
-	var lockedWallet *wallet.LockedWallet
-	if payMethod == "balance" {
-		lockedWallet, err = wallet.Lock(ctx, tx, userID)
-		if err != nil {
-			return false, err
-		}
-	}
-	pay, err := lockBillingPayment(ctx, tx, payID, orderID, userID, payMethod)
-	if err != nil {
-		return false, err
-	}
-	order, err := lockOrder(ctx, tx, orderID, orderNo)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, ErrConflict
-	}
-	if err != nil {
-		return false, err
-	}
-	if order.paymentOrderID == nil || *order.paymentOrderID != pay.id || order.userID != userID {
-		return false, ErrConflict
-	}
-
-	var existingRaw []byte
-	exErr := tx.QueryRowContext(
-		ctx,
-		"SELECT result_json FROM charge_fee_receipt WHERE charge_order_id = ? FOR UPDATE",
-		orderID,
-	).Scan(&existingRaw)
-	hasExisting := exErr == nil
-	if exErr != nil && !errors.Is(exErr, sql.ErrNoRows) {
-		return false, exErr
-	}
-
-	var jobStatus sql.NullString
-	jErr := tx.QueryRowContext(
-		ctx,
-		"SELECT CAST(status AS CHAR) FROM charge_billing_job WHERE charge_order_id = ? FOR UPDATE",
-		orderID,
-	).Scan(&jobStatus)
-	if jErr != nil && !errors.Is(jErr, sql.ErrNoRows) {
-		return false, jErr
-	}
-
-	var payloadRaw []byte
-	var delivered bool
-	if err := tx.QueryRowContext(
-		ctx,
-		"SELECT payload_json, delivered FROM fee_delivery WHERE charge_order_id = ? FOR UPDATE",
-		orderID,
-	).Scan(&payloadRaw, &delivered); err != nil {
-		return false, err
-	}
-	if delivered {
-		return false, nil
-	}
-
-	var frozen frozenResultEntity
-	if err := json.Unmarshal(payloadRaw, &frozen); err != nil {
-		return false, err
-	}
-	src, err := ReadSource(ctx, tx, orderID)
-	if err != nil {
-		return false, err
-	}
-	srcRaw, err := json.Marshal(src)
-	if err != nil {
-		return false, err
-	}
-	frozenSrcRaw, err := json.Marshal(frozen.Source)
-	if err != nil {
-		return false, err
-	}
-	recalcFee, err := src.CalculateFee()
-	if err != nil {
-		return false, err
-	}
-	if frozen.CalculationNo != CalculationNumber(src.OrderNo, orderID) ||
-		!equalJSONValues(frozenSrcRaw, srcRaw) ||
-		frozen.Fee.ElectricCents != recalcFee.ElectricCents ||
-		frozen.Fee.ServiceCents != recalcFee.ServiceCents ||
-		frozen.Fee.TotalCents != recalcFee.TotalCents {
-		return false, ErrConflict
-	}
-
-	if hasExisting {
-		if !equalJSONValues(existingRaw, payloadRaw) {
-			return false, ErrConflict
-		}
-	} else {
-		var discount int64
-		if err := tx.QueryRowContext(ctx, "SELECT discount_cents FROM charge_order WHERE id = ?", orderID).Scan(&discount); err != nil {
-			return false, err
-		}
-		surplus, err := CashRefundCents(pay.paid, pay.refunded, frozen.Fee.TotalCents, discount)
-		if err != nil {
-			return false, err
-		}
-		if jobStatus.Valid && jobStatus.String == "manual_review" {
-			return false, ErrConflict
-		}
-		now := time.Now().UTC()
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO charge_fee_receipt (charge_order_id, calculation_no, result_json, shortfall_cents)
-			 VALUES (?, ?, ?, 0)`,
-			orderID, frozen.CalculationNo, string(payloadRaw),
-		); err != nil {
-			return false, err
-		}
-		if _, err := tx.ExecContext(
-			ctx,
-			"UPDATE charge_order SET electric_cents = ?, service_cents = ?, total_cents = ? WHERE id = ?",
-			frozen.Fee.ElectricCents, frozen.Fee.ServiceCents, frozen.Fee.TotalCents, orderID,
-		); err != nil {
-			return false, err
-		}
-		evKey := "order:" + orderNo
-		for _, trigger := range []string{"threshold_redeem", "holiday"} {
-			if err := marketing.GrantFor(ctx, tx, trigger, userID, evKey, frozen.Fee.TotalCents, now); err != nil {
+	return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (bool, error) {
+		var lockedWallet *wallet.LockedWallet
+		if target.PayMethod == "balance" {
+			lockedWallet, err = wallet.LockCtx(ctx, target.UserID)
+			if err != nil {
 				return false, err
 			}
 		}
-		if err := refundSurplus(ctx, tx, src, frozen.CalculationNo, pay, surplus, lockedWallet); err != nil {
+		pay, err := lockBillingPaymentCtx(ctx, target.PayID, orderID, target.UserID, target.PayMethod)
+		if err != nil {
 			return false, err
 		}
-		if err := enqueueSettledEvent(ctx, tx, src, frozen.CalculationNo, frozen.Fee, surplus, now); err != nil {
+		order, err := lockOrderCtx(ctx, orderID, target.OrderNo)
+		if db.IsNotFound(err) {
+			return false, ErrConflict
+		}
+		if err != nil {
 			return false, err
 		}
-	}
+		if order.paymentOrderID == nil || *order.paymentOrderID != pay.id || order.userID != target.UserID {
+			return false, ErrConflict
+		}
 
-	if _, err := tx.ExecContext(
-		ctx,
-		"UPDATE charge_billing_job SET status = 'done', last_error = NULL WHERE charge_order_id = ?",
-		orderID,
-	); err != nil {
-		return false, err
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"UPDATE fee_delivery SET delivered = TRUE, delivered_at = UTC_TIMESTAMP(3) WHERE charge_order_id = ?",
-		orderID,
-	); err != nil {
-		return false, err
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"UPDATE manual_fee_review SET status = 'resolved', resolved_at = UTC_TIMESTAMP(3) WHERE charge_order_id = ? AND status = 'pending'",
-		orderID,
-	); err != nil {
-		return false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	return true, nil
+		existingRaw, exErr := db.Table("charge_fee_receipt").
+			WhereEq("charge_order_id", orderID).
+			LockForUpdate().
+			Value[[]byte](ctx, "result_json")
+		hasExisting := exErr == nil
+		if exErr != nil && !db.IsNotFound(exErr) {
+			return false, exErr
+		}
+
+		jobStatus, jErr := db.Table("charge_billing_job").
+			SelectRaw("CAST(status AS CHAR) AS status").
+			WhereEq("charge_order_id", orderID).
+			LockForUpdate().
+			Value[sql.NullString](ctx, "status")
+		if jErr != nil && !db.IsNotFound(jErr) {
+			return false, jErr
+		}
+
+		delivery, err := db.Table("fee_delivery").
+			Select("payload_json", "delivered").
+			WhereEq("charge_order_id", orderID).
+			LockForUpdate().
+			First[feeDeliveryLockEntity](ctx)
+		if err != nil {
+			return false, err
+		}
+		if delivery.Delivered {
+			return false, nil
+		}
+
+		var frozen frozenResultEntity
+		if err := json.Unmarshal(delivery.PayloadJSON, &frozen); err != nil {
+			return false, err
+		}
+		src, err := ReadSourceCtx(ctx, orderID)
+		if err != nil {
+			return false, err
+		}
+		srcRaw, err := json.Marshal(src)
+		if err != nil {
+			return false, err
+		}
+		frozenSrcRaw, err := json.Marshal(frozen.Source)
+		if err != nil {
+			return false, err
+		}
+		recalcFee, err := src.CalculateFee()
+		if err != nil {
+			return false, err
+		}
+		if frozen.CalculationNo != CalculationNumber(src.OrderNo, orderID) ||
+			!equalJSONValues(frozenSrcRaw, srcRaw) ||
+			frozen.Fee.ElectricCents != recalcFee.ElectricCents ||
+			frozen.Fee.ServiceCents != recalcFee.ServiceCents ||
+			frozen.Fee.TotalCents != recalcFee.TotalCents {
+			return false, ErrConflict
+		}
+
+		if hasExisting {
+			if !equalJSONValues(existingRaw, delivery.PayloadJSON) {
+				return false, ErrConflict
+			}
+		} else {
+			discount, err := db.Table("charge_order").WhereEq("id", orderID).Value[int64](ctx, "discount_cents")
+			if err != nil {
+				return false, err
+			}
+			surplus, err := CashRefundCents(pay.paid, pay.refunded, frozen.Fee.TotalCents, discount)
+			if err != nil {
+				return false, err
+			}
+			if jobStatus.Valid && jobStatus.String == "manual_review" {
+				return false, ErrConflict
+			}
+			now := time.Now().UTC()
+			if err := db.Table("charge_fee_receipt").Insert(ctx, db.Values{
+				"charge_order_id": orderID,
+				"calculation_no":  frozen.CalculationNo,
+				"result_json":     string(delivery.PayloadJSON),
+				"shortfall_cents": 0,
+			}); err != nil {
+				return false, err
+			}
+			if _, err := db.Table("charge_order").WhereEq("id", orderID).Update(ctx, db.Values{
+				"electric_cents": frozen.Fee.ElectricCents,
+				"service_cents":  frozen.Fee.ServiceCents,
+				"total_cents":    frozen.Fee.TotalCents,
+			}); err != nil {
+				return false, err
+			}
+			evKey := "order:" + target.OrderNo
+			for _, trigger := range []string{"threshold_redeem", "holiday"} {
+				if err := marketing.GrantForCtx(ctx, trigger, target.UserID, evKey, frozen.Fee.TotalCents, now); err != nil {
+					return false, err
+				}
+			}
+			if err := refundSurplusCtx(ctx, src, frozen.CalculationNo, pay, surplus, lockedWallet); err != nil {
+				return false, err
+			}
+			if err := enqueueSettledEventCtx(ctx, src, frozen.CalculationNo, frozen.Fee, surplus, now); err != nil {
+				return false, err
+			}
+		}
+
+		if _, err := db.Table("charge_billing_job").WhereEq("charge_order_id", orderID).Update(ctx, db.Values{
+			"status":     "done",
+			"last_error": nil,
+		}); err != nil {
+			return false, err
+		}
+		if _, err := db.Table("fee_delivery").WhereEq("charge_order_id", orderID).Update(ctx, db.Values{
+			"delivered":    true,
+			"delivered_at": db.Raw("UTC_TIMESTAMP(3)"),
+		}); err != nil {
+			return false, err
+		}
+		if _, err := db.Table("manual_fee_review").
+			WhereEq("charge_order_id", orderID).
+			WhereEq("status", "pending").
+			Update(ctx, db.Values{
+				"status":      "resolved",
+				"resolved_at": db.Raw("UTC_TIMESTAMP(3)"),
+			}); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
 }
 
-func lockBillingPayment(ctx context.Context, tx *sql.Tx, payID, orderID, userID uint64, method string) (billingPayment, error) {
-	var total, paid, refunded int64
-	var status string
-	err := tx.QueryRowContext(
-		ctx,
-		`SELECT total_cents, paid_cents, refunded_cents, CAST(status AS CHAR) AS status
-		 FROM payment_order WHERE id = ? AND biz_type = 'charge' AND biz_id = ? AND user_id = ?
-		 AND pay_method = ? AND deleted_at IS NULL FOR UPDATE`,
-		payID, orderID, userID, method,
-	).Scan(&total, &paid, &refunded, &status)
-	if errors.Is(err, sql.ErrNoRows) {
+func lockBillingPaymentCtx(ctx context.Context, payID, orderID, userID uint64, method string) (billingPayment, error) {
+	row, err := db.Table("payment_order").
+		Select("total_cents", "paid_cents", "refunded_cents").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("id", payID).
+		WhereEq("biz_type", "charge").
+		WhereEq("biz_id", orderID).
+		WhereEq("user_id", userID).
+		WhereEq("pay_method", method).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		First[billingPaymentRowEntity](ctx)
+	if db.IsNotFound(err) {
 		return billingPayment{}, ErrConflict
 	}
 	if err != nil {
 		return billingPayment{}, err
 	}
 	if (method != "wechat" && method != "balance") ||
-		(status != "paid" && status != "partial_refunded" && status != "refunded") ||
-		paid != total || paid <= 0 || refunded < 0 || refunded > paid {
+		(row.Status != "paid" && row.Status != "partial_refunded" && row.Status != "refunded") ||
+		row.Paid != row.Total || row.Paid <= 0 || row.Refunded < 0 || row.Refunded > row.Paid {
 		return billingPayment{}, ErrConflict
 	}
 	return billingPayment{
 		id:       payID,
 		balance:  method == "balance",
-		paid:     paid,
-		refunded: refunded,
+		paid:     row.Paid,
+		refunded: row.Refunded,
 	}, nil
 }
 
@@ -573,32 +574,22 @@ func CashRefundCents(paid, refunded, fee, discount int64) (int64, error) {
 	return remaining - due, nil
 }
 
-func refundSurplus(ctx context.Context, tx *sql.Tx, src *Source, calcNo string, pay billingPayment, surplus int64, lockedWallet *wallet.LockedWallet) error {
-	var reserved int64
-	if err := func() error {
-		rows, err := tx.QueryContext(
-			ctx,
-			`SELECT refund_cents FROM refund_record WHERE payment_order_id = ?
-			 AND status IN ('pending', 'processing') AND deleted_at IS NULL FOR UPDATE`,
-			pay.id,
-		)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var amt int64
-			if scanErr := rows.Scan(&amt); scanErr != nil {
-				return scanErr
-			}
-			if amt <= 0 {
-				return ErrConflict
-			}
-			reserved += amt
-		}
-		return rows.Err()
-	}(); err != nil {
+func refundSurplusCtx(ctx context.Context, src *Source, calcNo string, pay billingPayment, surplus int64, lockedWallet *wallet.LockedWallet) error {
+	amounts, err := db.Table("refund_record").
+		WhereEq("payment_order_id", pay.id).
+		WhereIn("status", []string{"pending", "processing"}).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		Pluck[int64](ctx, "refund_cents")
+	if err != nil {
 		return err
+	}
+	var reserved int64
+	for _, amt := range amounts {
+		if amt <= 0 {
+			return ErrConflict
+		}
+		reserved += amt
 	}
 
 	if surplus < 0 || surplus > pay.paid-pay.refunded {
@@ -618,10 +609,10 @@ func refundSurplus(ctx context.Context, tx *sql.Tx, src *Source, calcNo string, 
 
 	status := "pending"
 	if lockedWallet != nil {
-		if err := lockedWallet.Refund(ctx, tx, cents, refundNo, reason); err != nil {
+		if err := lockedWallet.RefundCtx(ctx, cents, refundNo, reason); err != nil {
 			return err
 		}
-		ok, err := payment.ConfirmBalanceRefund(ctx, tx, pay.id, src.UserID, id, pay.refunded+cents, pay.paid)
+		ok, err := payment.ConfirmBalanceRefundCtx(ctx, pay.id, src.UserID, id, pay.refunded+cents, pay.paid)
 		if err != nil {
 			return err
 		}
@@ -631,7 +622,7 @@ func refundSurplus(ctx context.Context, tx *sql.Tx, src *Source, calcNo string, 
 		status = "success"
 	} else {
 		evID := EventIDFor("billing-refund", calcNo)
-		if err := outbox.Enqueue(ctx, tx, evID, "refund_required_stream", map[string]any{
+		if err := outbox.EnqueueCtx(ctx, evID, "refund_required_stream", map[string]any{
 			"event_id":        evID,
 			"refund_no":       refundNo,
 			"charge_order_id": id,
@@ -640,7 +631,7 @@ func refundSurplus(ctx context.Context, tx *sql.Tx, src *Source, calcNo string, 
 			return err
 		}
 	}
-	return payment.RecordChargeRefund(ctx, tx, payment.ChargeRefund{
+	return payment.RecordChargeRefundCtx(ctx, payment.ChargeRefund{
 		Number:  refundNo,
 		Payment: pay.id,
 		User:    src.UserID,
@@ -651,15 +642,17 @@ func refundSurplus(ctx context.Context, tx *sql.Tx, src *Source, calcNo string, 
 	})
 }
 
-func enqueueSettledEvent(ctx context.Context, tx *sql.Tx, src *Source, calcNo string, fee pricing.Fee, refundCents int64, now time.Time) error {
+func enqueueSettledEventCtx(ctx context.Context, src *Source, calcNo string, fee pricing.Fee, refundCents int64, now time.Time) error {
 	evID := EventIDFor("billing-complete", calcNo)
 	detail := fmt.Sprintf("electric=%d service=%d total=%d shortfall=0", fee.ElectricCents, fee.ServiceCents, fee.TotalCents)
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO charge_event_log (charge_order_id, event_id, event, actor, detail, occurred_at)
-		 VALUES (?, ?, 'fee_calculated', 'billing', ?, ?)`,
-		src.ChargeOrderID, evID, detail, dbtime.FormatMySQLParam(now),
-	); err != nil {
+	if err := db.Table("charge_event_log").Insert(ctx, db.Values{
+		"charge_order_id": src.ChargeOrderID,
+		"event_id":        evID,
+		"event":           "fee_calculated",
+		"actor":           "billing",
+		"detail":          detail,
+		"occurred_at":     dbtime.FormatMySQLParam(now),
+	}); err != nil {
 		return err
 	}
 	disp, err := src.Display()
@@ -682,169 +675,151 @@ func enqueueSettledEvent(ctx context.Context, tx *sql.Tx, src *Source, calcNo st
 			data["service_cents"] = fee.ServiceCents
 		}
 	}
-	return outbox.Enqueue(ctx, tx, evID, "charge_settled_stream", data)
+	return outbox.EnqueueCtx(ctx, evID, "charge_settled_stream", data)
 }
 
-func recoverBills(ctx context.Context, db *sql.DB) error {
-	var ids []uint64
-	if err := func() error {
-		rows, err := db.QueryContext(
-			ctx,
-			`SELECT c.id FROM charge_fee_receipt f JOIN charge_order c ON c.id = f.charge_order_id AND c.deleted_at IS NULL
-			 WHERE CAST(JSON_UNQUOTE(JSON_EXTRACT(f.result_json, '$.total_cents')) AS SIGNED) > 0
-			 AND NOT EXISTS (SELECT 1 FROM charge_bill b WHERE b.charge_order_id = c.id)
-			 ORDER BY c.id LIMIT 50`,
-		)
-		if err != nil {
-			return fmt.Errorf("读取缺失的账单失败: %w", err)
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var id uint64
-			if scanErr := rows.Scan(&id); scanErr != nil {
-				return scanErr
-			}
-			ids = append(ids, id)
-		}
-		return rows.Err()
-	}(); err != nil {
-		return err
+func recoverBillsCtx(ctx context.Context) error {
+	ids, err := db.Select[uint64](
+		ctx,
+		`SELECT c.id FROM charge_fee_receipt f JOIN charge_order c ON c.id = f.charge_order_id AND c.deleted_at IS NULL
+		 WHERE CAST(JSON_UNQUOTE(JSON_EXTRACT(f.result_json, '$.total_cents')) AS SIGNED) > 0
+		 AND NOT EXISTS (SELECT 1 FROM charge_bill b WHERE b.charge_order_id = c.id)
+		 ORDER BY c.id LIMIT 50`,
+	)
+	if err != nil {
+		return fmt.Errorf("读取缺失的账单失败: %w", err)
 	}
 
 	var firstErr error
 	for _, id := range ids {
-		if err := issueBill(ctx, db, id); err != nil && firstErr == nil {
+		if err := issueBillCtx(ctx, id); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("生成充电账单失败: %w", err)
 		}
 	}
 	return firstErr
 }
 
-func issueBill(ctx context.Context, db *sql.DB, orderID uint64) error {
-	var payNull sql.NullInt64
-	if err := db.QueryRowContext(
-		ctx,
-		"SELECT payment_order_id FROM charge_order WHERE id = ? AND deleted_at IS NULL LIMIT 1",
-		orderID,
-	).Scan(&payNull); err != nil {
-		return err
-	}
-	tx, err := mysql.BeginReadCommitted(ctx, db)
+func issueBillCtx(ctx context.Context, orderID uint64) error {
+	payNull, err := db.Table("charge_order").
+		WhereEq("id", orderID).
+		WhereNull("deleted_at").
+		Value[sql.NullInt64](ctx, "payment_order_id")
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	return db.Transaction(mysql.ReadCommitted(ctx), func(ctx context.Context) error {
+		var paid, refunded int64
+		if payNull.Valid && payNull.Int64 > 0 {
+			payRow, err := db.Table("payment_order").
+				Select("paid_cents", "refunded_cents").
+				WhereEq("id", uint64(payNull.Int64)).
+				SharedLock().
+				First[issueBillPaymentEntity](ctx)
+			if err != nil {
+				return err
+			}
+			paid = payRow.Paid
+			refunded = payRow.Refunded
+		}
 
-	var paid, refunded int64
-	if payNull.Valid && payNull.Int64 > 0 {
-		if err := tx.QueryRowContext(
-			ctx,
-			"SELECT paid_cents, refunded_cents FROM payment_order WHERE id = ? FOR SHARE",
-			uint64(payNull.Int64),
-		).Scan(&paid, &refunded); err != nil {
+		ord, err := db.Table("charge_order").
+			Select("user_id", "device_id", "port_no", "payment_order_id").
+			SelectRaw("CAST(charged_kwh AS CHAR) AS energy").
+			Select("charged_seconds", "started_at", "discount_cents").
+			WhereEq("id", orderID).
+			WhereNull("deleted_at").
+			LockForUpdate().
+			First[issueBillOrderEntity](ctx)
+		if err != nil {
 			return err
 		}
-	}
+		if payNull.Valid != ord.PaymentOrderID.Valid || (payNull.Valid && payNull.Int64 != ord.PaymentOrderID.Int64) ||
+			paid < 0 || refunded < 0 || refunded > paid || ord.Discount < 0 {
+			return ErrConflict
+		}
 
-	var (
-		userID, portNo uint64
-		deviceID       string
-		orderPay       sql.NullInt64
-		energy         sql.NullString
-		seconds        sql.NullInt64
-		started        sql.NullTime
-		discount       int64
-	)
-	if err := tx.QueryRowContext(
-		ctx,
-		`SELECT user_id, device_id, port_no, payment_order_id, CAST(charged_kwh AS CHAR) AS energy,
-		 charged_seconds, started_at, discount_cents
-		 FROM charge_order WHERE id = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE`,
-		orderID,
-	).Scan(&userID, &deviceID, &portNo, &orderPay, &energy, &seconds, &started, &discount); err != nil {
-		return err
-	}
-	if payNull.Valid != orderPay.Valid || (payNull.Valid && payNull.Int64 != orderPay.Int64) ||
-		paid < 0 || refunded < 0 || refunded > paid || discount < 0 {
-		return ErrConflict
-	}
+		exists, err := db.Table("charge_bill").WhereEq("charge_order_id", orderID).Exists(ctx)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return nil
+		}
 
-	var exists bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM charge_bill WHERE charge_order_id = ?)", orderID).Scan(&exists); err != nil {
-		return err
-	}
-	if exists {
-		return nil
-	}
+		rec, rErr := db.Table("charge_fee_receipt").
+			Select("result_json", "shortfall_cents").
+			WhereEq("charge_order_id", orderID).
+			First[issueBillReceiptEntity](ctx)
+		if db.IsNotFound(rErr) {
+			return nil
+		}
+		if rErr != nil {
+			return rErr
+		}
+		var fees struct {
+			Electric *int64 `json:"electric_cents"`
+			Service  *int64 `json:"service_cents"`
+			Total    *int64 `json:"total_cents"`
+		}
+		if uErr := json.Unmarshal(rec.ResultJSON, &fees); uErr != nil || fees.Electric == nil || fees.Service == nil || fees.Total == nil {
+			return nil //nolint:nilerr // 回执字段未就绪时跳过账单生成，不阻断结算事务
+		}
+		elec, svc, total := *fees.Electric, *fees.Service, *fees.Total
+		if elec < 0 || svc < 0 || total <= 0 || elec+svc != total {
+			return nil
+		}
+		shortfall := rec.Shortfall
+		due := max(total-ord.Discount, 0)
+		if shortfall <= 0 && due > paid {
+			shortfall = due - paid
+		}
 
-	var resRaw []byte
-	var shortfall int64
-	rErr := tx.QueryRowContext(
-		ctx,
-		"SELECT result_json, shortfall_cents FROM charge_fee_receipt WHERE charge_order_id = ?",
-		orderID,
-	).Scan(&resRaw, &shortfall)
-	if errors.Is(rErr, sql.ErrNoRows) {
-		return nil
-	}
-	if rErr != nil {
-		return rErr
-	}
-	var fees struct {
-		Electric *int64 `json:"electric_cents"`
-		Service  *int64 `json:"service_cents"`
-		Total    *int64 `json:"total_cents"`
-	}
-	if json.Unmarshal(resRaw, &fees) != nil || fees.Electric == nil || fees.Service == nil || fees.Total == nil {
-		return nil
-	}
-	elec, svc, total := *fees.Electric, *fees.Service, *fees.Total
-	if elec < 0 || svc < 0 || total <= 0 || elec+svc != total {
-		return nil
-	}
-	due := max(total-discount, 0)
-	if shortfall <= 0 && due > paid {
-		shortfall = due - paid
-	}
+		billNo := fmt.Sprintf("BILL%020d", orderID)
+		now := time.Now().UTC()
+		issued := now
+		if ord.Started.Valid {
+			issued = ord.Started.Time.UTC()
+		}
 
-	billNo := fmt.Sprintf("BILL%020d", orderID)
-	now := time.Now().UTC()
-	issued := now
-	if started.Valid {
-		issued = started.Time.UTC()
-	}
-
-	var payArg, energyArg, secArg any
-	if orderPay.Valid {
-		payArg = orderPay.Int64
-	}
-	if energy.Valid {
-		energyArg = energy.String
-	}
-	if seconds.Valid {
-		secArg = seconds.Int64
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO charge_bill (bill_no, charge_order_id, payment_order_id, user_id, device_id, port_no,
-		 electric_cents, service_cents, total_cents, prepaid_cents, refund_cents, shortfall_cents,
-		 charged_kwh, charged_seconds, status, issued_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?)`,
-		billNo, orderID, payArg, userID, deviceID, uint8(portNo),
-		elec, svc, total, paid, refunded, shortfall,
-		energyArg, secArg, dbtime.FormatMySQLParam(issued),
-	); err != nil {
-		return err
-	}
-	evID := EventIDFor("bill-issued", billNo)
-	detail := fmt.Sprintf("bill=%s total=%d prepaid=%d shortfall=%d", billNo, total, paid, shortfall)
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO charge_event_log (charge_order_id, event_id, event, actor, detail, occurred_at)
-		 VALUES (?, ?, 'bill_issued', 'billing', ?, ?)`,
-		orderID, evID, detail, dbtime.FormatMySQLParam(now),
-	); err != nil {
-		return err
-	}
-	return tx.Commit()
+		var payArg, energyArg, secArg any
+		if ord.PaymentOrderID.Valid {
+			payArg = ord.PaymentOrderID.Int64
+		}
+		if ord.Energy.Valid {
+			energyArg = ord.Energy.String
+		}
+		if ord.Seconds.Valid {
+			secArg = ord.Seconds.Int64
+		}
+		if err := db.Table("charge_bill").Insert(ctx, db.Values{
+			"bill_no":          billNo,
+			"charge_order_id":  orderID,
+			"payment_order_id": payArg,
+			"user_id":          ord.UserID,
+			"device_id":        ord.DeviceID,
+			"port_no":          uint8(ord.PortNo),
+			"electric_cents":   elec,
+			"service_cents":    svc,
+			"total_cents":      total,
+			"prepaid_cents":    paid,
+			"refund_cents":     refunded,
+			"shortfall_cents":  shortfall,
+			"charged_kwh":      energyArg,
+			"charged_seconds":  secArg,
+			"status":           "issued",
+			"issued_at":        dbtime.FormatMySQLParam(issued),
+		}); err != nil {
+			return err
+		}
+		evID := EventIDFor("bill-issued", billNo)
+		detail := fmt.Sprintf("bill=%s total=%d prepaid=%d shortfall=%d", billNo, total, paid, shortfall)
+		return db.Table("charge_event_log").Insert(ctx, db.Values{
+			"charge_order_id": orderID,
+			"event_id":        evID,
+			"event":           "bill_issued",
+			"actor":           "billing",
+			"detail":          detail,
+			"occurred_at":     dbtime.FormatMySQLParam(now),
+		})
+	})
 }

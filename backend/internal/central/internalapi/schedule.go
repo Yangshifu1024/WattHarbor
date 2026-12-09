@@ -1,82 +1,81 @@
 package internalapi
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
 
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
 	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/scheduler"
 )
 
-func (s *Service) findScheduledTask(r *web.Request) (*scheduler.Task, *web.Response) {
-	reqID := httpx.RequestIDFromContext(r.Context())
+// triggerTaskRequest 描述手动触发定时任务的请求体。
+type triggerTaskRequest struct {
+	TriggerReason string `json:"trigger_reason"`
+	Force         bool   `json:"force"`
+}
+
+// Rules 声明手动触发定时任务请求的字段校验规则。
+func (req *triggerTaskRequest) Rules() validation.Rules {
+	return validation.For(req,
+		rule.Field(&req.TriggerReason, rule.Required, rule.Max(256)),
+	)
+}
+
+func (s *Service) findScheduledTask(r *web.Request) (*scheduler.Task, error) {
 	code := strings.TrimSpace(r.PathValue("task_code"))
 	if code == "" || len(code) > 64 {
-		return nil, httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "task_code 无效", nil)
+		return nil, httpx.NewError(http.StatusBadRequest, 1005, "task_code 无效")
 	}
 	task, err := s.scheduler.Find(r.Context(), code)
 	if err != nil {
 		slog.Warn("定时任务读取失败", "task_code", code, "error", err)
-		return nil, httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5003, "定时任务暂时无法读取", nil)
+		return nil, httpx.NewError(http.StatusServiceUnavailable, 5003, "定时任务暂时无法读取")
 	}
 	if task == nil {
-		return nil, httpx.WebRespond(reqID, http.StatusNotFound, 1004, "定时任务不存在", nil)
+		return nil, httpx.NewError(http.StatusNotFound, 1004, "定时任务不存在")
 	}
 	return task, nil
 }
 
 func (s *Service) handleScheduledTaskLastRun(r *web.Request) *web.Response {
-	reqID := httpx.RequestIDFromContext(r.Context())
-	task, errResp := s.findScheduledTask(r)
-	if errResp != nil {
-		return errResp
+	task, err := s.findScheduledTask(r)
+	if err != nil {
+		return web.Fail(err)
 	}
 	reply, err := s.scheduler.LastRun(r.Context(), task)
 	if err != nil {
 		slog.Warn("定时任务执行记录读取失败", "task_code", task.TaskCode, "error", err)
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5003, "执行记录暂时无法读取", nil)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5003, "执行记录暂时无法读取"))
 	}
-	return httpx.WebRespond(reqID, http.StatusOK, 0, "ok", reply)
+	return httpx.OK(r, reply)
 }
 
 func (s *Service) handleScheduledTaskTrigger(r *web.Request) *web.Response {
-	reqID := httpx.RequestIDFromContext(r.Context())
-	task, errResp := s.findScheduledTask(r)
-	if errResp != nil {
-		return errResp
+	task, err := s.findScheduledTask(r)
+	if err != nil {
+		return web.Fail(err)
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Request.Body, (16<<10)+1))
-	if err != nil || len(raw) > (16<<10) {
-		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "trigger_reason 须为 1 至 256 字符", nil)
+	in, err := httpx.ValidateStrict[triggerTaskRequest](r, 16<<10, false)
+	if err != nil {
+		return web.Fail(err)
 	}
-	var in struct {
-		TriggerReason *string `json:"trigger_reason"`
-		Force         bool    `json:"force"`
-	}
-	if err := json.Unmarshal(raw, &in); err != nil || in.TriggerReason == nil {
-		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "trigger_reason 须为 1 至 256 字符", nil)
-	}
-	reason := strings.TrimSpace(*in.TriggerReason)
-	if reason == "" || len(*in.TriggerReason) > 256 {
-		return httpx.WebRespond(reqID, http.StatusBadRequest, 1005, "trigger_reason 须为 1 至 256 字符", nil)
-	}
-	err = s.scheduler.Trigger(r.Context(), task, in.Force, reason)
+	err = s.scheduler.Trigger(r.Context(), task, in.Force, strings.TrimSpace(in.TriggerReason))
 	switch {
 	case errors.Is(err, scheduler.ErrPaused):
-		return httpx.WebRespond(reqID, http.StatusConflict, 2010, "任务已暂停", nil)
+		return web.Fail(httpx.NewError(http.StatusConflict, 2010, "任务已暂停"))
 	case errors.Is(err, scheduler.ErrBusy):
-		return httpx.WebRespond(reqID, http.StatusConflict, 2010, "任务正在执行", nil)
+		return web.Fail(httpx.NewError(http.StatusConflict, 2010, "任务正在执行"))
 	case err != nil:
 		slog.Warn("手动定时任务执行失败", "task_code", task.TaskCode, "error", err)
-		return httpx.WebRespond(reqID, http.StatusServiceUnavailable, 5003, "任务执行失败", nil)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5003, "任务执行失败"))
 	default:
-		return httpx.WebRespond(reqID, http.StatusOK, 0, "ok", map[string]any{
+		return httpx.OK(r, map[string]any{
 			"task_code": task.TaskCode,
 			"status":    "success",
 		})

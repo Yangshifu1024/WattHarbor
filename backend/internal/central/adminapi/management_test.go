@@ -109,6 +109,7 @@ func TestReadOnlyRolesAndGrantAuthorizationHTTP(t *testing.T) {
 		Env:      env,
 		DB:       laraDB,
 		Packages: []laravel.Package{grant.New(grant.Config{Roles: rbac.All()})},
+		Errors:   httpx.LaravelErrorHandler(),
 		Routes: laravel.Routes{
 			Bare: func(route *routing.Router, _ *config.Config) {
 				RegisterRoutes(route, svc)

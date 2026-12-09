@@ -6,12 +6,26 @@ import (
 	"database/sql"
 	"slices"
 	"strings"
+	"time"
+
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+
+	"wattharbor/internal/platform/mysql"
 )
 
-// QueryExecutor 抽象 *sql.DB / *sql.Tx / *sql.Conn 的只读查询能力。
-type QueryExecutor interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+// DataScopeEntity 是 `admin_data_scope` 表的 ORM 映射模型。
+type DataScopeEntity struct {
+	ID          uint64    `db:"id"`
+	AdminUserID uint64    `db:"admin_user_id"`
+	ScopeType   string    `db:"scope_type"`
+	ScopeID     uint64    `db:"scope_id"`
+	CreatedBy   uint64    `db:"created_by"`
+	CreatedAt   time.Time `db:"created_at"`
 }
+
+// TableName 返回管理员数据范围表名。
+func (DataScopeEntity) TableName() string { return "admin_data_scope" }
 
 // DataScope 描述管理员被限定的站点与厂商集合；为空表示无范围限制。
 type DataScope struct {
@@ -20,43 +34,48 @@ type DataScope struct {
 	vendors      []uint64
 }
 
-// Read 非锁定读取指定管理员的数据范围配置。
-func Read(ctx context.Context, db QueryExecutor, adminID uint64) (DataScope, error) {
-	return readRows(ctx, db, adminID, "SELECT CAST(scope_type AS CHAR), scope_id FROM admin_data_scope WHERE admin_user_id=?")
+// Read 从数据库非锁定读取指定管理员的数据范围配置。
+func Read(ctx context.Context, sqlDB *sql.DB, adminID uint64) (DataScope, error) {
+	if !mysql.HasDB(ctx) && sqlDB != nil {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return DataScope{}, err
+		}
+	}
+	return ReadCtx(ctx, adminID)
 }
 
-// Lock 在当前写事务中以 `FOR SHARE` 锁定并读取管理员的数据范围配置，防止并发授权漂移。
-func Lock(ctx context.Context, tx QueryExecutor, adminID uint64) (DataScope, error) {
-	return readRows(ctx, tx, adminID, "SELECT CAST(scope_type AS CHAR), scope_id FROM admin_data_scope WHERE admin_user_id=? FOR SHARE")
+// ReadCtx 从 ctx 携带的数据库连接非锁定读取指定管理员的数据范围配置。
+func ReadCtx(ctx context.Context, adminID uint64) (DataScope, error) {
+	return readRowsCtx(ctx, adminID, false)
 }
 
-func readRows(ctx context.Context, q QueryExecutor, adminID uint64, query string) (DataScope, error) {
-	rows, err := q.QueryContext(ctx, query, adminID)
+// LockCtx 在 ctx 携带的写事务中以 `FOR SHARE` 锁定并读取管理员的数据范围配置，防止并发授权漂移。
+func LockCtx(ctx context.Context, adminID uint64) (DataScope, error) {
+	return readRowsCtx(ctx, adminID, true)
+}
+
+func readRowsCtx(ctx context.Context, adminID uint64, lock bool) (DataScope, error) {
+	q := db.Table("admin_data_scope").
+		Select("scope_type", "scope_id").
+		WhereEq("admin_user_id", adminID)
+	if lock {
+		q = q.SharedLock()
+	}
+	rows, err := q.Get[DataScopeEntity](ctx)
 	if err != nil {
 		return DataScope{}, err
 	}
-	defer func() { _ = rows.Close() }()
-
-	ds := DataScope{}
-	rowCount := 0
-	for rows.Next() {
-		var kind string
-		var id uint64
-		if err := rows.Scan(&kind, &id); err != nil {
-			return DataScope{}, err
-		}
-		rowCount++
-		switch kind {
+	ds := DataScope{Unrestricted: len(rows) == 0}
+	for _, r := range rows {
+		switch r.ScopeType {
 		case "station":
-			ds.stations = append(ds.stations, id)
+			ds.stations = append(ds.stations, r.ScopeID)
 		case "vendor":
-			ds.vendors = append(ds.vendors, id)
+			ds.vendors = append(ds.vendors, r.ScopeID)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return DataScope{}, err
-	}
-	ds.Unrestricted = rowCount == 0
 	return ds, nil
 }
 
@@ -116,4 +135,60 @@ func (d DataScope) RestrictDevices(alias string) (string, []any) {
 	sFrag, sArgs := d.RestrictStations(alias + ".station_id")
 	vFrag, vArgs := d.RestrictVendors(alias + ".vendor_id")
 	return sFrag + vFrag, append(sArgs, vArgs...)
+}
+
+// ApplyQuery 按数据范围的站点限制向 *db.Query 追加 `stationCol IN (...)` 条件；无站点限制时原样返回。
+func (d DataScope) ApplyQuery(q *db.Query, stationCol string) *db.Query {
+	if q == nil || len(d.stations) == 0 || stationCol == "" {
+		return q
+	}
+	return q.WhereIn(stationCol, d.stations)
+}
+
+// ApplyVendorQuery 按数据范围的厂商限制向 *db.Query 追加 `vendorCol IN (...)` 条件；无厂商限制时原样返回。
+func (d DataScope) ApplyVendorQuery(q *db.Query, vendorCol string) *db.Query {
+	if q == nil || len(d.vendors) == 0 || vendorCol == "" {
+		return q
+	}
+	return q.WhereIn(vendorCol, d.vendors)
+}
+
+// ApplyDevicesQuery 按数据范围的站点与厂商限制向 *db.Query 追加设备过滤条件；alias 为空时不加表别名前缀。
+func (d DataScope) ApplyDevicesQuery(q *db.Query, alias string) *db.Query {
+	if q == nil {
+		return nil
+	}
+	prefix := ""
+	if alias != "" {
+		prefix = alias + "."
+	}
+	return d.ApplyVendorQuery(d.ApplyQuery(q, prefix+"station_id"), prefix+"vendor_id")
+}
+
+// ApplyModel 按数据范围的站点限制向 *model.Builder[T] 追加 `stationCol IN (...)` 条件；无站点限制时原样返回。
+func ApplyModel[T any](d DataScope, q *model.Builder[T], stationCol string) *model.Builder[T] {
+	if q == nil || len(d.stations) == 0 || stationCol == "" {
+		return q
+	}
+	return q.WhereIn(stationCol, d.stations)
+}
+
+// ApplyVendorModel 按数据范围的厂商限制向 *model.Builder[T] 追加 `vendorCol IN (...)` 条件；无厂商限制时原样返回。
+func ApplyVendorModel[T any](d DataScope, q *model.Builder[T], vendorCol string) *model.Builder[T] {
+	if q == nil || len(d.vendors) == 0 || vendorCol == "" {
+		return q
+	}
+	return q.WhereIn(vendorCol, d.vendors)
+}
+
+// ApplyDevicesModel 按数据范围的站点与厂商限制向 *model.Builder[T] 追加设备过滤条件；alias 为空时不加表别名前缀。
+func ApplyDevicesModel[T any](d DataScope, q *model.Builder[T], alias string) *model.Builder[T] {
+	if q == nil {
+		return nil
+	}
+	prefix := ""
+	if alias != "" {
+		prefix = alias + "."
+	}
+	return ApplyVendorModel(d, ApplyModel(d, q, prefix+"station_id"), prefix+"vendor_id")
 }

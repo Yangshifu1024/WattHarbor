@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.laravel.com/db"
 	"go.laravel.com/web"
 
 	"wattharbor/internal/domain/audit"
@@ -75,11 +76,11 @@ type gatewayRemoteError struct {
 
 func (e *gatewayRemoteError) Error() string { return e.message }
 
-func (e *gatewayRemoteError) respond(r *web.Request) *web.Response {
+func (e *gatewayRemoteError) respond(_ *web.Request) *web.Response {
 	if e.unavailable {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
+		return failAPI(http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
 	}
-	return httpx.WebRespond(httpx.RequestID(r), e.status, e.code, e.message, nil)
+	return failAPI(e.status, e.code, e.message)
 }
 
 func (s *Service) handleVendorsList(r *web.Request) *web.Response {
@@ -91,31 +92,27 @@ func (s *Service) handleVendorOptionsList(r *web.Request) *web.Response {
 }
 
 func (s *Service) listVendorsOrOptions(r *web.Request, options bool) *web.Response {
-	perm := rbac.PermVendorRead
-	if options {
-		perm = rbac.PermDeviceImport
-	}
-	profile, err := s.requirePermission(r, perm)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
-		return httpx.Invalid(r, err.Error())
+		return failInvalid(err.Error())
 	}
 	keyword, _ := paging.QueryFirst(raw, "keyword")
 	status, _ := paging.QueryFirst(raw, "status")
 	keywordTrim := strings.TrimSpace(keyword)
 	if utf8.RuneCountInString(keywordTrim) > 128 || (status != "" && status != "enabled" && status != "disabled") {
-		return httpx.Invalid(r, "关键词过长或状态无效")
+		return failInvalid("关键词过长或状态无效")
 	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
 	if s.gateway == nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
+		return failAPI(http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
 	}
 
 	q := url.Values{}
@@ -144,11 +141,11 @@ func (s *Service) listVendorsOrOptions(r *web.Request, options bool) *web.Respon
 		items = []vendorReply{}
 	}
 	if reply.Page == 0 || reply.PageSize < 1 || reply.PageSize > 100 || reply.Total < int64(len(items)) {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
+		return failAPI(http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
 	}
 	for _, row := range items {
 		if !row.valid() || !ds.AllowsVendor(row.ID) || (options && row.Status != "enabled") {
-			return httpx.Error(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
+			return failAPI(http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
 		}
 	}
 
@@ -172,23 +169,23 @@ func (s *Service) listVendorsOrOptions(r *web.Request, options bool) *web.Respon
 }
 
 func (s *Service) handleVendorDetail(r *web.Request) *web.Response {
-	profile, err := s.requirePermission(r, rbac.PermVendorRead)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
 	vendorID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
-		return httpx.Invalid(r, "ID 必须为正整数")
+		return failInvalid("ID 必须为正整数")
 	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
 	if !ds.AllowsVendor(vendorID) {
-		return httpx.Error(r, http.StatusNotFound, 1004, "厂商不存在或不在数据范围内")
+		return failAPI(http.StatusNotFound, 1004, "厂商不存在或不在数据范围内")
 	}
 	if s.gateway == nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
+		return failAPI(http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
 	}
 	row, remoteErr := getGatewayVendor(r.Context(), s.gateway, httpx.RequestID(r), vendorID)
 	if remoteErr != nil {
@@ -206,11 +203,7 @@ func (s *Service) handleVendorUpdate(r *web.Request) *web.Response {
 }
 
 func (s *Service) saveVendor(r *web.Request, isUpdate bool) *web.Response {
-	perm := rbac.PermVendorCreate
-	if isUpdate {
-		perm = rbac.PermVendorUpdate
-	}
-	profile, err := s.requirePermission(r, perm)
+	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
@@ -219,27 +212,27 @@ func (s *Service) saveVendor(r *web.Request, isUpdate bool) *web.Response {
 		var ok bool
 		vendorID, ok = httpx.PathPositiveUint64(r, "id")
 		if !ok {
-			return httpx.Invalid(r, "ID 必须为正整数")
+			return failInvalid("ID 必须为正整数")
 		}
 	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
 	if isUpdate {
 		if !ds.AllowsVendor(vendorID) {
-			return httpx.Error(r, http.StatusNotFound, 1004, "厂商不存在或不在数据范围内")
+			return failAPI(http.StatusNotFound, 1004, "厂商不存在或不在数据范围内")
 		}
 	} else if len(ds.VendorIDs()) > 0 {
-		return httpx.Error(r, http.StatusForbidden, 1003, "创建厂商需要不受厂商数据范围限制的账号")
+		return failAPI(http.StatusForbidden, 1003, "创建厂商需要不受厂商数据范围限制的账号")
 	}
 
-	input, badMsg := decodeStrictJSON[vendorMutationRequest](r, true)
-	if badMsg != "" {
-		return httpx.Invalid(r, badMsg)
+	input, err := httpx.ValidateStrict[vendorMutationRequest](r, r.Limits().Body, true)
+	if err != nil {
+		return web.Fail(err)
 	}
 	if s.gateway == nil {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
+		return failAPI(http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
 	}
 
 	var (
@@ -265,30 +258,28 @@ func (s *Service) saveVendor(r *web.Request, isUpdate bool) *web.Response {
 		return remoteErr.respond(r)
 	}
 	if !row.valid() || (isUpdate && row.ID != vendorID) {
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
+		return failAPI(http.StatusServiceUnavailable, 5003, "厂商服务暂时不可用，请稍后重试")
 	}
 
 	// Gateway 已提交厂商事务，中央审计落库限时尝试且不影响已确认结果。
 	auditCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	ip := s.clientIP(r)
-	if tx, err := mysql.BeginReadCommitted(auditCtx, s.db); err == nil {
-		if err := audit.Append(auditCtx, tx, audit.Actor{
-			ID:       profile.ID,
-			Username: profile.Username,
-			ClientIP: ip,
-		}, audit.Change{
-			Module:    "vendor",
-			Action:    action,
-			TargetID:  row.ID,
-			RequestID: reqID,
-			Before:    before,
-			After:     row,
-		}); err == nil {
-			_ = tx.Commit()
-		} else {
-			_ = tx.Rollback()
-		}
+	if txCtx, err := mysql.EnsureContext(auditCtx, s.db); err == nil {
+		_ = db.Transaction(mysql.ReadCommitted(txCtx), func(txCtx context.Context) error {
+			return audit.AppendCtx(txCtx, audit.Actor{
+				ID:       profile.ID,
+				Username: profile.Username,
+				ClientIP: ip,
+			}, audit.Change{
+				Module:    "vendor",
+				Action:    action,
+				TargetID:  row.ID,
+				RequestID: reqID,
+				Before:    before,
+				After:     row,
+			})
+		})
 	}
 	return httpx.OK(r, row)
 }

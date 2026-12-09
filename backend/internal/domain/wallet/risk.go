@@ -4,9 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"strconv"
 	"time"
+
+	"go.laravel.com/db"
 
 	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/kit/paging"
@@ -38,21 +39,64 @@ type RiskReply struct {
 	CanRelease       bool            `json:"can_release"`
 }
 
+type riskListEntity struct {
+	RequestID        string         `db:"request_id"`
+	UserID           uint64         `db:"user_id"`
+	AmountCents      int64          `db:"amount_cents"`
+	Reason           sql.NullString `db:"reason"`
+	CreatedAt        time.Time      `db:"created_at"`
+	ReviewJSON       sql.NullString `db:"review_json"`
+	ReviewCreatedAt  sql.NullTime   `db:"review_created_at"`
+	ReleaseJSON      sql.NullString `db:"release_json"`
+	ReleaseCreatedAt sql.NullTime   `db:"release_created_at"`
+	FreezeStatus     sql.NullString `db:"freeze_status"`
+	TriggerRule      sql.NullString `db:"trigger_rule"`
+}
+
+type riskAppEntity struct {
+	UserID      uint64 `db:"user_id"`
+	AmountCents int64  `db:"amount_cents"`
+}
+
+type riskReviewEntity struct {
+	ActorID      uint64 `db:"actor_id"`
+	Approved     bool   `db:"approved"`
+	Comment      string `db:"comment"`
+	ResponseJSON string `db:"response_json"`
+}
+
+type riskReleaseEntity struct {
+	ActorID      uint64 `db:"actor_id"`
+	Comment      string `db:"comment"`
+	ResponseJSON string `db:"response_json"`
+}
+
+type riskFreezeEntity struct {
+	ID          uint64 `db:"id"`
+	UserID      uint64 `db:"user_id"`
+	Status      string `db:"status"`
+	TriggerRule string `db:"trigger_rule"`
+}
+
 // ListRisk 分页读取已触发风控冻结的钱包退款申请。
-func ListRisk(ctx context.Context, db *sql.DB, page paging.Page, reviewed bool, access RiskAccess) ([]RiskReply, int64, error) {
-	var total int64
-	if err := db.QueryRowContext(
+func ListRisk(ctx context.Context, sqlDB *sql.DB, page paging.Page, reviewed bool, access RiskAccess) ([]RiskReply, int64, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return nil, 0, err
+	}
+	total, err := db.SelectOne[int64](
 		ctx,
 		`SELECT COUNT(*) FROM wallet_refund_request r
 		 JOIN wallet_risk_freeze_link l ON l.request_id = r.request_id
 		 LEFT JOIN wallet_risk_review v ON v.request_id = r.request_id
 		 WHERE (v.request_id IS NOT NULL) = ?`,
 		reviewed,
-	).Scan(&total); err != nil {
+	)
+	if err != nil {
 		return nil, 0, err
 	}
 
-	rows, err := db.QueryContext(
+	rows, err := db.Select[riskListEntity](
 		ctx,
 		`SELECT r.request_id, r.user_id, r.amount_cents, r.reason, r.created_at,
 		 v.response_json AS review_json, v.created_at AS review_created_at,
@@ -70,266 +114,258 @@ func ListRisk(ctx context.Context, db *sql.DB, page paging.Page, reviewed bool, 
 	if err != nil {
 		return nil, 0, err
 	}
-	defer func() { _ = rows.Close() }()
 
-	items := make([]RiskReply, 0)
-	for rows.Next() {
-		var it RiskReply
-		var uid uint64
-		var reason, revJSON, relJSON, fStatus, trig sql.NullString
-		var revAt, relAt sql.NullTime
-		var createdAt time.Time
-		if err := rows.Scan(
-			&it.RequestID, &uid, &it.AmountCents, &reason, &createdAt,
-			&revJSON, &revAt, &relJSON, &relAt, &fStatus, &trig,
-		); err != nil {
-			return nil, 0, err
+	items := make([]RiskReply, 0, len(rows))
+	for _, r := range rows {
+		it := RiskReply{
+			RequestID:    r.RequestID,
+			UserID:       strconv.FormatUint(r.UserID, 10),
+			AmountCents:  r.AmountCents,
+			CreatedAt:    r.CreatedAt.UTC(),
+			FreezeLinked: true,
+			Review:       json.RawMessage("null"),
+			Release:      json.RawMessage("null"),
+			CanReview:    access.Review,
 		}
-		it.UserID = strconv.FormatUint(uid, 10)
-		it.CreatedAt = createdAt.UTC()
-		it.FreezeLinked = true
-		if reason.Valid {
-			v := reason.String
+		if r.Reason.Valid {
+			v := r.Reason.String
 			it.Reason = &v
 		}
-		if revAt.Valid {
-			t := revAt.Time.UTC()
+		if r.ReviewCreatedAt.Valid {
+			t := r.ReviewCreatedAt.Time.UTC()
 			it.ReviewCreatedAt = &t
 		}
-		if relAt.Valid {
-			t := relAt.Time.UTC()
+		if r.ReleaseCreatedAt.Valid {
+			t := r.ReleaseCreatedAt.Time.UTC()
 			it.ReleaseCreatedAt = &t
 		}
-		if fStatus.Valid {
-			v := fStatus.String
+		if r.FreezeStatus.Valid {
+			v := r.FreezeStatus.String
 			it.FreezeStatus = &v
 		}
-		if revJSON.Valid && revJSON.String != "" {
-			it.Review = json.RawMessage(revJSON.String)
-		} else {
-			it.Review = json.RawMessage("null")
+		if r.ReviewJSON.Valid && r.ReviewJSON.String != "" {
+			it.Review = json.RawMessage(r.ReviewJSON.String)
 		}
-		if relJSON.Valid && relJSON.String != "" {
-			it.Release = json.RawMessage(relJSON.String)
-		} else {
-			it.Release = json.RawMessage("null")
+		if r.ReleaseJSON.Valid && r.ReleaseJSON.String != "" {
+			it.Release = json.RawMessage(r.ReleaseJSON.String)
 		}
-		it.CanReview = access.Review
 		it.CanRelease = access.Release &&
-			revJSON.Valid && revJSON.String != "" && revJSON.String != "null" &&
-			(!relJSON.Valid || relJSON.String == "" || relJSON.String == "null") &&
-			fStatus.Valid && fStatus.String == "frozen" &&
-			trig.Valid && trig.String == walletFreqRule
+			r.ReviewJSON.Valid && r.ReviewJSON.String != "" && r.ReviewJSON.String != "null" &&
+			(!r.ReleaseJSON.Valid || r.ReleaseJSON.String == "" || r.ReleaseJSON.String == "null") &&
+			r.FreezeStatus.Valid && r.FreezeStatus.String == "frozen" &&
+			r.TriggerRule.Valid && r.TriggerRule.String == walletFreqRule
 		items = append(items, it)
 	}
-	return items, total, rows.Err()
+	return items, total, nil
 }
 
 // ReviewRisk 审批或驳回钱包频次风控申请；批准时按序持锁并预占原充值退款额度。
-func ReviewRisk(ctx context.Context, db *sql.DB, actor audit.Actor, reqID string, approved bool, comment string) (json.RawMessage, error) {
-	tx, err := mysql.BeginReadCommitted(ctx, db)
+func ReviewRisk(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, reqID string, approved bool, comment string) (json.RawMessage, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	userID, cents, err := lockRiskApplication(ctx, tx, reqID)
-	if err != nil {
-		return nil, err
-	}
-	var prevActor uint64
-	var prevApproved bool
-	var prevComment, prevResp string
-	err = tx.QueryRowContext(
-		ctx,
-		"SELECT actor_id, approved, comment, response_json FROM wallet_risk_review WHERE request_id = ?",
-		reqID,
-	).Scan(&prevActor, &prevApproved, &prevComment, &prevResp)
-	if err == nil {
-		if prevActor != actor.ID || prevApproved != approved || prevComment != comment {
-			return nil, ErrRefundConflict
-		}
-		if err := tx.Commit(); err != nil {
-			return nil, err
-		}
-		return json.RawMessage(prevResp), nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-
-	var linked bool
-	if err := tx.QueryRowContext(
-		ctx,
-		`SELECT EXISTS (SELECT 1 FROM wallet_risk_freeze_link l
-		 JOIN risk_freeze_log f ON f.id = l.freeze_id
-		 WHERE l.request_id = ? AND f.user_id = ? AND f.trigger_rule = ?)`,
-		reqID, userID, walletFreqRule,
-	).Scan(&linked); err != nil {
-		return nil, err
-	}
-	if !linked {
-		return nil, ErrRefundConflict
-	}
-	if approved {
-		w, err := Lock(ctx, tx, userID)
+	return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (json.RawMessage, error) {
+		app, err := lockRiskApplicationCtx(ctx, reqID)
 		if err != nil {
 			return nil, err
 		}
-		if err := ReserveRefundSources(ctx, tx, w, reqID, cents, "wallet risk approved"); err != nil {
+		prev, err := db.Table("wallet_risk_review").
+			Select("actor_id", "approved", "comment", "response_json").
+			WhereEq("request_id", reqID).
+			First[riskReviewEntity](ctx)
+		if err == nil {
+			if prev.ActorID != actor.ID || prev.Approved != approved || prev.Comment != comment {
+				return nil, ErrRefundConflict
+			}
+			return json.RawMessage(prev.ResponseJSON), nil
+		}
+		if !db.IsNotFound(err) {
 			return nil, err
 		}
-	}
 
-	replyObj := map[string]any{
-		"actor_id": strconv.FormatUint(actor.ID, 10),
-		"approved": approved,
-		"comment":  comment,
-	}
-	replyBytes, err := json.Marshal(replyObj)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"INSERT INTO wallet_risk_review (request_id, actor_id, approved, comment, response_json) VALUES (?, ?, ?, ?, ?)",
-		reqID, actor.ID, approved, comment, string(replyBytes),
-	); err != nil {
-		return nil, err
-	}
-	if err := audit.Append(ctx, tx, actor, audit.Change{
-		Module:    "wallet_risk",
-		Action:    "review",
-		TargetID:  userID,
-		RequestID: reqID,
-		Before:    nil,
-		After:     map[string]any{"request_id": reqID, "review": replyObj},
-	}); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return json.RawMessage(replyBytes), nil
+		linked, err := db.SelectOne[bool](
+			ctx,
+			`SELECT EXISTS (SELECT 1 FROM wallet_risk_freeze_link l
+			 JOIN risk_freeze_log f ON f.id = l.freeze_id
+			 WHERE l.request_id = ? AND f.user_id = ? AND f.trigger_rule = ?)`,
+			reqID, app.UserID, walletFreqRule,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if !linked {
+			return nil, ErrRefundConflict
+		}
+		if approved {
+			w, err := LockCtx(ctx, app.UserID)
+			if err != nil {
+				return nil, err
+			}
+			if err := ReserveRefundSourcesCtx(ctx, w, reqID, app.AmountCents, "wallet risk approved"); err != nil {
+				return nil, err
+			}
+		}
+
+		replyObj := map[string]any{
+			"actor_id": strconv.FormatUint(actor.ID, 10),
+			"approved": approved,
+			"comment":  comment,
+		}
+		replyBytes, err := json.Marshal(replyObj)
+		if err != nil {
+			return nil, err
+		}
+		if err := db.Table("wallet_risk_review").Insert(ctx, db.Values{
+			"request_id":    reqID,
+			"actor_id":      actor.ID,
+			"approved":      approved,
+			"comment":       comment,
+			"response_json": string(replyBytes),
+		}); err != nil {
+			return nil, err
+		}
+		if err := audit.AppendCtx(ctx, actor, audit.Change{
+			Module:    "wallet_risk",
+			Action:    "review",
+			TargetID:  app.UserID,
+			RequestID: reqID,
+			Before:    nil,
+			After:     map[string]any{"request_id": reqID, "review": replyObj},
+		}); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(replyBytes), nil
+	})
 }
 
 // ReleaseRisk 解除本申请关联的频次风控冻结，仅在无其他在途冻结且用户启用时恢复钱包为 active。
-func ReleaseRisk(ctx context.Context, db *sql.DB, actor audit.Actor, reqID, comment string) (json.RawMessage, error) {
-	tx, err := mysql.BeginReadCommitted(ctx, db)
+func ReleaseRisk(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, reqID, comment string) (json.RawMessage, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (json.RawMessage, error) {
+		app, err := lockRiskApplicationCtx(ctx, reqID)
+		if err != nil {
+			return nil, err
+		}
+		prev, err := db.Table("wallet_risk_release").
+			Select("actor_id", "comment", "response_json").
+			WhereEq("request_id", reqID).
+			First[riskReleaseEntity](ctx)
+		if err == nil {
+			if prev.ActorID != actor.ID || prev.Comment != comment {
+				return nil, ErrRefundConflict
+			}
+			return json.RawMessage(prev.ResponseJSON), nil
+		}
+		if !db.IsNotFound(err) {
+			return nil, err
+		}
 
-	userID, _, err := lockRiskApplication(ctx, tx, reqID)
-	if err != nil {
-		return nil, err
-	}
-	var prevActor uint64
-	var prevComment, prevResp string
-	err = tx.QueryRowContext(
-		ctx,
-		"SELECT actor_id, comment, response_json FROM wallet_risk_release WHERE request_id = ?",
-		reqID,
-	).Scan(&prevActor, &prevComment, &prevResp)
-	if err == nil {
-		if prevActor != actor.ID || prevComment != comment {
+		reviewed, err := db.Table("wallet_risk_review").WhereEq("request_id", reqID).Exists(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !reviewed {
 			return nil, ErrRefundConflict
 		}
-		if err := tx.Commit(); err != nil {
+		w, err := LockCtx(ctx, app.UserID)
+		if err != nil {
 			return nil, err
 		}
-		return json.RawMessage(prevResp), nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
 
-	var reviewed bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM wallet_risk_review WHERE request_id = ?)", reqID).Scan(&reviewed); err != nil {
-		return nil, err
-	}
-	if !reviewed {
-		return nil, ErrRefundConflict
-	}
-	w, err := Lock(ctx, tx, userID)
-	if err != nil {
-		return nil, err
-	}
-	var freezeID, owner uint64
-	var status, trigger string
-	if err := tx.QueryRowContext(
-		ctx,
-		`SELECT f.id, f.user_id, CAST(f.status AS CHAR), f.trigger_rule
-		 FROM risk_freeze_log f JOIN wallet_risk_freeze_link l ON l.freeze_id = f.id
-		 WHERE l.request_id = ? FOR UPDATE OF f`,
-		reqID,
-	).Scan(&freezeID, &owner, &status, &trigger); err != nil {
-		return nil, err
-	}
-	if owner != userID || status != "frozen" || trigger != walletFreqRule {
-		return nil, ErrRefundConflict
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE risk_freeze_log SET status = 'unfrozen', unfreeze_at = UTC_TIMESTAMP(3) WHERE id = ?", freezeID); err != nil {
-		return nil, err
-	}
-	var remID uint64
-	hasOtherFrozen := !errors.Is(tx.QueryRowContext(
-		ctx,
-		"SELECT id FROM risk_freeze_log WHERE user_id = ? AND status = 'frozen' LIMIT 1 FOR UPDATE",
-		userID,
-	).Scan(&remID), sql.ErrNoRows)
-
-	var userStatus string
-	if err := tx.QueryRowContext(ctx, "SELECT CAST(status AS CHAR) FROM `user` WHERE id = ? AND deleted_at IS NULL", userID).Scan(&userStatus); err != nil {
-		return nil, err
-	}
-	active := !hasOtherFrozen && userStatus == "active"
-	if active {
-		if _, err := tx.ExecContext(ctx, "UPDATE wallet_account SET status = 'active', version = version + 1 WHERE id = ?", w.ID); err != nil {
+		// 先按关联表定位 freeze_id 再单独 FOR UPDATE 锁定 risk_freeze_log，保持与原 FOR UPDATE OF f 一致的锁范围。
+		freezeID, err := db.Table("wallet_risk_freeze_link").
+			WhereEq("request_id", reqID).
+			Value[uint64](ctx, "freeze_id")
+		if err != nil {
 			return nil, err
 		}
-	}
+		fz, err := db.Table("risk_freeze_log").
+			Select("id", "user_id", "trigger_rule").
+			SelectRaw("CAST(status AS CHAR) AS status").
+			WhereEq("id", freezeID).
+			LockForUpdate().
+			First[riskFreezeEntity](ctx)
+		if err != nil {
+			return nil, err
+		}
+		if fz.UserID != app.UserID || fz.Status != "frozen" || fz.TriggerRule != walletFreqRule {
+			return nil, ErrRefundConflict
+		}
+		if _, err := db.Table("risk_freeze_log").WhereEq("id", fz.ID).Update(ctx, db.Values{
+			"status":      "unfrozen",
+			"unfreeze_at": db.Raw("UTC_TIMESTAMP(3)"),
+		}); err != nil {
+			return nil, err
+		}
 
-	replyObj := map[string]any{
-		"actor_id":      strconv.FormatUint(actor.ID, 10),
-		"comment":       comment,
-		"wallet_active": active,
-	}
-	replyBytes, err := json.Marshal(replyObj)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"INSERT INTO wallet_risk_release (request_id, actor_id, comment, response_json) VALUES (?, ?, ?, ?)",
-		reqID, actor.ID, comment, string(replyBytes),
-	); err != nil {
-		return nil, err
-	}
-	if err := audit.Append(ctx, tx, actor, audit.Change{
-		Module:    "wallet_risk",
-		Action:    "release",
-		TargetID:  userID,
-		RequestID: reqID,
-		Before:    nil,
-		After:     map[string]any{"request_id": reqID, "release": replyObj},
-	}); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return json.RawMessage(replyBytes), nil
+		_, otherErr := db.Table("risk_freeze_log").
+			Select("id").
+			WhereEq("user_id", app.UserID).
+			WhereEq("status", "frozen").
+			LockForUpdate().
+			First[uint64](ctx)
+		if otherErr != nil && !db.IsNotFound(otherErr) {
+			return nil, otherErr
+		}
+		hasOtherFrozen := otherErr == nil
+
+		userStatus, err := db.Table("user").
+			SelectRaw("CAST(status AS CHAR) AS status").
+			WhereEq("id", app.UserID).
+			WhereNull("deleted_at").
+			Value[string](ctx, "status")
+		if err != nil {
+			return nil, err
+		}
+		active := !hasOtherFrozen && userStatus == "active"
+		if active {
+			if _, err := db.Table("wallet_account").WhereEq("id", w.ID).Update(ctx, db.Values{
+				"status":  "active",
+				"version": db.Raw("version + 1"),
+			}); err != nil {
+				return nil, err
+			}
+		}
+
+		replyObj := map[string]any{
+			"actor_id":      strconv.FormatUint(actor.ID, 10),
+			"comment":       comment,
+			"wallet_active": active,
+		}
+		replyBytes, err := json.Marshal(replyObj)
+		if err != nil {
+			return nil, err
+		}
+		if err := db.Table("wallet_risk_release").Insert(ctx, db.Values{
+			"request_id":    reqID,
+			"actor_id":      actor.ID,
+			"comment":       comment,
+			"response_json": string(replyBytes),
+		}); err != nil {
+			return nil, err
+		}
+		if err := audit.AppendCtx(ctx, actor, audit.Change{
+			Module:    "wallet_risk",
+			Action:    "release",
+			TargetID:  app.UserID,
+			RequestID: reqID,
+			Before:    nil,
+			After:     map[string]any{"request_id": reqID, "release": replyObj},
+		}); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(replyBytes), nil
+	})
 }
 
-func lockRiskApplication(ctx context.Context, tx *sql.Tx, reqID string) (uint64, int64, error) {
-	var userID uint64
-	var cents int64
-	err := tx.QueryRowContext(
-		ctx,
-		"SELECT user_id, amount_cents FROM wallet_refund_request WHERE request_id = ? FOR UPDATE",
-		reqID,
-	).Scan(&userID, &cents)
-	return userID, cents, err
+func lockRiskApplicationCtx(ctx context.Context, reqID string) (riskAppEntity, error) {
+	return db.Table("wallet_refund_request").
+		Select("user_id", "amount_cents").
+		WhereEq("request_id", reqID).
+		LockForUpdate().
+		First[riskAppEntity](ctx)
 }

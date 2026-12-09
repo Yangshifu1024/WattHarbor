@@ -1,0 +1,17 @@
+package migrations
+
+import "go.laravel.com/db"
+
+// All 按依赖顺序注册 WattHarbor 单库全部 go.laravel.com/schema 迁移与引导数据。
+var All = []db.Migration{
+	{Name: "0001_identity_rbac", Run: createIdentityRBACTables},
+	{Name: "0002_stations_pricing", Run: createStationsPricingTables},
+	{Name: "0003_device_gateway", Run: createDeviceGatewayTables},
+	{Name: "0004_charging_core", Run: createChargingCoreTables},
+	{Name: "0005_online_cards", Run: createOnlineCardTables},
+	{Name: "0006_payments_refunds_invoices", Run: createPaymentRefundInvoiceTables},
+	{Name: "0007_wallet_risk", Run: createWalletRiskTables},
+	{Name: "0008_coupons_ops", Run: createCouponOpsTables},
+	{Name: "0009_fee_outbox_scheduler", Run: createFeeOutboxSchedulerTables},
+	{Name: "0010_bootstrap_seeds", Run: seedBootstrapRows},
+}

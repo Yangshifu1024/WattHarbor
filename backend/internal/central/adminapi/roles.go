@@ -3,7 +3,6 @@ package adminapi
 import (
 	"context"
 	"log/slog"
-	"net/http"
 
 	"go.laravel.com/web"
 
@@ -26,13 +25,10 @@ type roleReply struct {
 // handleRolesList 返回由 shipfastlabs/grant 静态枚举定义的内置角色只读矩阵及数据库实时绑定人数。
 // 后台采用静态 Go 枚举角色模型（shipfastlabs/grant），不支持运行时自定义角色，因此不注册写接口（POST/PUT/DELETE），由 405 中间件统一拦截。
 func (s *Service) handleRolesList(r *web.Request) *web.Response {
-	if _, err := s.requirePermission(r, rbac.PermAdminUserRead); err != nil {
-		return respondAuthFailure(r, err)
-	}
 	items, err := s.readStaticRoles(r.Context())
 	if err != nil {
 		slog.Warn("后台角色列表读取失败", "error", err)
-		return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
+		return web.Fail(storageUnavailableError())
 	}
 	return httpx.OK(r, map[string]any{"items": items})
 }
@@ -75,8 +71,5 @@ func (s *Service) readStaticRoles(ctx context.Context) ([]roleReply, error) {
 
 // handlePermissionsList 返回 shipfastlabs/grant 静态权限字典，保留与历史前端一致的模块归类。
 func (s *Service) handlePermissionsList(r *web.Request) *web.Response {
-	if _, err := s.requirePermission(r, rbac.PermAdminUserRead); err != nil {
-		return respondAuthFailure(r, err)
-	}
 	return httpx.OK(r, map[string]any{"items": rbac.PermissionCatalog()})
 }
