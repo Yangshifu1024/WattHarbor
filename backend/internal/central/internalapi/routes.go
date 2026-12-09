@@ -2,10 +2,12 @@
 package internalapi
 
 import (
+	"cmp"
 	"database/sql"
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
@@ -167,14 +169,15 @@ func (s *Service) handleSimulatePaymentSuccess(r *web.Request) *web.Response {
 	if intent.Provider.Valid && intent.Provider.String != "simulation" {
 		return web.Fail(httpx.NewError(http.StatusConflict, 3001, "simulation payment conflict"))
 	}
-	if s.appID == "" || len(intent.OpenID) == 0 {
+	if len(intent.OpenID) == 0 {
 		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "simulation persistence unavailable"))
 	}
+	simAppID := cmp.Or(strings.TrimSpace(s.appID), "local-simulation")
 
 	reply, err := payment.ApplyVerifiedPayment(r.Context(), s.db, paychannel.VerifiedPayment{
 		Provider:    "simulation",
 		Merchant:    "local-simulation",
-		App:         s.appID,
+		App:         simAppID,
 		OrderNo:     in.MerchantOrderNo,
 		Transaction: "SIMTX" + intent.IntentID,
 		OpenID:      string(intent.OpenID),

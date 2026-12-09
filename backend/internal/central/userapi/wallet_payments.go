@@ -1,6 +1,7 @@
 package userapi
 
 import (
+	"cmp"
 	"database/sql"
 	"errors"
 	"log/slog"
@@ -207,14 +208,15 @@ func (s *Service) handleDevelopmentPaymentConfirm(r *web.Request) *web.Response 
 	if err != nil || !providerName.Valid || providerName.String != "simulation" {
 		return web.Fail(httpx.NewError(http.StatusConflict, 3001, "payment is not a simulated checkout"))
 	}
-	if s.appID == "" || len(pay.OpenID) == 0 {
+	if len(pay.OpenID) == 0 {
 		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "simulation persistence unavailable"))
 	}
+	simAppID := cmp.Or(strings.TrimSpace(s.appID), "local-simulation")
 
 	reply, err := payment.ApplyVerifiedPayment(r.Context(), s.db, paychannel.VerifiedPayment{
 		Provider:    "simulation",
 		Merchant:    "local-simulation",
-		App:         s.appID,
+		App:         simAppID,
 		OrderNo:     in.MerchantOrderNo,
 		Transaction: "SIMH5" + in.MerchantOrderNo,
 		OpenID:      string(pay.OpenID),
