@@ -55,7 +55,7 @@ func RegisterCA(caPath string) (string, error) {
 	if trimmed == "" {
 		return "", errors.New("必须提供 MySQL CA 文件")
 	}
-	pemBytes, err := os.ReadFile(trimmed)
+	pemBytes, err := os.ReadFile(trimmed) //nolint:gosec // 读取运维显式配置的 MySQL CA 证书路径
 	if err != nil {
 		return "", fmt.Errorf("读取 MySQL CA 文件失败: %w", err)
 	}

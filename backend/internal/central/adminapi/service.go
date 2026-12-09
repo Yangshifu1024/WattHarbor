@@ -184,19 +184,6 @@ func decodeStrictJSON[T any](r *web.Request, allowEmptyNull bool) (T, string) {
 	return zero, ""
 }
 
-// decodeJSON 解析允许宽松扩展字段的单一 JSON 对象。
-func decodeJSON[T any](r *web.Request) (T, bool) {
-	var zero T
-	raw, err := httpx.ReadBoundedBody(r, httpx.DefaultMaxBodyBytes)
-	if err != nil {
-		return zero, false
-	}
-	if err := json.Unmarshal(raw, &zero); err != nil {
-		return zero, false
-	}
-	return zero, true
-}
-
 func fitsRunes(s string, maxRunes int) bool {
 	return s != "" && utf8.RuneCountInString(s) <= maxRunes
 }

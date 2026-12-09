@@ -70,34 +70,34 @@ func RunBillingBatch(ctx context.Context, db *sql.DB) (int, error) {
 }
 
 func prepareBilling(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(
-		ctx,
-		`SELECT j.charge_order_id, j.generation FROM charge_billing_job j
-		 LEFT JOIN fee_delivery d ON d.charge_order_id = j.charge_order_id
-		 WHERE j.status = 'pending' AND j.next_attempt_at <= UTC_TIMESTAMP(3) AND d.charge_order_id IS NULL
-		 ORDER BY j.next_attempt_at, j.charge_order_id LIMIT 50`,
-	)
-	if err != nil {
-		return fmt.Errorf("读取待计算的充电计费任务失败: %w", err)
-	}
 	type jobItem struct {
 		id  uint64
 		gen uint64
 	}
 	var jobs []jobItem
-	for rows.Next() {
-		var j jobItem
-		if scanErr := rows.Scan(&j.id, &j.gen); scanErr != nil {
-			_ = rows.Close()
-			return scanErr
+	if err := func() error {
+		rows, err := db.QueryContext(
+			ctx,
+			`SELECT j.charge_order_id, j.generation FROM charge_billing_job j
+			 LEFT JOIN fee_delivery d ON d.charge_order_id = j.charge_order_id
+			 WHERE j.status = 'pending' AND j.next_attempt_at <= UTC_TIMESTAMP(3) AND d.charge_order_id IS NULL
+			 ORDER BY j.next_attempt_at, j.charge_order_id LIMIT 50`,
+		)
+		if err != nil {
+			return fmt.Errorf("读取待计算的充电计费任务失败: %w", err)
 		}
-		jobs = append(jobs, j)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var j jobItem
+			if scanErr := rows.Scan(&j.id, &j.gen); scanErr != nil {
+				return scanErr
+			}
+			jobs = append(jobs, j)
+		}
+		return rows.Err()
+	}(); err != nil {
 		return err
 	}
-	_ = rows.Close()
 
 	var firstErr error
 	for _, j := range jobs {
@@ -284,28 +284,28 @@ func freezeBillingCalculation(ctx context.Context, tx *sql.Tx, src *Source, rule
 }
 
 func feeDeliveryRun(ctx context.Context, db *sql.DB) (int, error) {
-	rows, err := db.QueryContext(
-		ctx,
-		`SELECT charge_order_id FROM fee_delivery WHERE delivered = FALSE AND scheduled_at <= UTC_TIMESTAMP(3)
-		 ORDER BY scheduled_at, charge_order_id LIMIT 50`,
-	)
-	if err != nil {
-		return 0, fmt.Errorf("读取待入账费用失败: %w", err)
-	}
 	var ids []uint64
-	for rows.Next() {
-		var id uint64
-		if scanErr := rows.Scan(&id); scanErr != nil {
-			_ = rows.Close()
-			return 0, scanErr
+	if err := func() error {
+		rows, err := db.QueryContext(
+			ctx,
+			`SELECT charge_order_id FROM fee_delivery WHERE delivered = FALSE AND scheduled_at <= UTC_TIMESTAMP(3)
+			 ORDER BY scheduled_at, charge_order_id LIMIT 50`,
+		)
+		if err != nil {
+			return fmt.Errorf("读取待入账费用失败: %w", err)
 		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id uint64
+			if scanErr := rows.Scan(&id); scanErr != nil {
+				return scanErr
+			}
+			ids = append(ids, id)
+		}
+		return rows.Err()
+	}(); err != nil {
 		return 0, err
 	}
-	_ = rows.Close()
 
 	completed := 0
 	var firstErr error
@@ -574,33 +574,32 @@ func CashRefundCents(paid, refunded, fee, discount int64) (int64, error) {
 }
 
 func refundSurplus(ctx context.Context, tx *sql.Tx, src *Source, calcNo string, pay billingPayment, surplus int64, lockedWallet *wallet.LockedWallet) error {
-	rows, err := tx.QueryContext(
-		ctx,
-		`SELECT refund_cents FROM refund_record WHERE payment_order_id = ?
-		 AND status IN ('pending', 'processing') AND deleted_at IS NULL FOR UPDATE`,
-		pay.id,
-	)
-	if err != nil {
-		return err
-	}
 	var reserved int64
-	for rows.Next() {
-		var amt int64
-		if scanErr := rows.Scan(&amt); scanErr != nil {
-			_ = rows.Close()
-			return scanErr
+	if err := func() error {
+		rows, err := tx.QueryContext(
+			ctx,
+			`SELECT refund_cents FROM refund_record WHERE payment_order_id = ?
+			 AND status IN ('pending', 'processing') AND deleted_at IS NULL FOR UPDATE`,
+			pay.id,
+		)
+		if err != nil {
+			return err
 		}
-		if amt <= 0 {
-			_ = rows.Close()
-			return ErrConflict
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var amt int64
+			if scanErr := rows.Scan(&amt); scanErr != nil {
+				return scanErr
+			}
+			if amt <= 0 {
+				return ErrConflict
+			}
+			reserved += amt
 		}
-		reserved += amt
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
+		return rows.Err()
+	}(); err != nil {
 		return err
 	}
-	_ = rows.Close()
 
 	if surplus < 0 || surplus > pay.paid-pay.refunded {
 		return ErrConflict
@@ -687,30 +686,30 @@ func enqueueSettledEvent(ctx context.Context, tx *sql.Tx, src *Source, calcNo st
 }
 
 func recoverBills(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(
-		ctx,
-		`SELECT c.id FROM charge_fee_receipt f JOIN charge_order c ON c.id = f.charge_order_id AND c.deleted_at IS NULL
-		 WHERE CAST(JSON_UNQUOTE(JSON_EXTRACT(f.result_json, '$.total_cents')) AS SIGNED) > 0
-		 AND NOT EXISTS (SELECT 1 FROM charge_bill b WHERE b.charge_order_id = c.id)
-		 ORDER BY c.id LIMIT 50`,
-	)
-	if err != nil {
-		return fmt.Errorf("读取缺失的账单失败: %w", err)
-	}
 	var ids []uint64
-	for rows.Next() {
-		var id uint64
-		if scanErr := rows.Scan(&id); scanErr != nil {
-			_ = rows.Close()
-			return scanErr
+	if err := func() error {
+		rows, err := db.QueryContext(
+			ctx,
+			`SELECT c.id FROM charge_fee_receipt f JOIN charge_order c ON c.id = f.charge_order_id AND c.deleted_at IS NULL
+			 WHERE CAST(JSON_UNQUOTE(JSON_EXTRACT(f.result_json, '$.total_cents')) AS SIGNED) > 0
+			 AND NOT EXISTS (SELECT 1 FROM charge_bill b WHERE b.charge_order_id = c.id)
+			 ORDER BY c.id LIMIT 50`,
+		)
+		if err != nil {
+			return fmt.Errorf("读取缺失的账单失败: %w", err)
 		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id uint64
+			if scanErr := rows.Scan(&id); scanErr != nil {
+				return scanErr
+			}
+			ids = append(ids, id)
+		}
+		return rows.Err()
+	}(); err != nil {
 		return err
 	}
-	_ = rows.Close()
 
 	var firstErr error
 	for _, id := range ids {

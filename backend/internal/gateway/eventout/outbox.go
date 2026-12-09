@@ -43,7 +43,10 @@ func (t Table) Validate(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("核对设备 Outbox 表失败: %w", err)
 	}
-	return rows.Close()
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+	}
+	return rows.Err()
 }
 
 // Run 启动基于平台 Outbox 发布的循环，将设备事件可靠投递至 device_event_stream。

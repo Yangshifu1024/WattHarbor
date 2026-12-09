@@ -170,38 +170,40 @@ func retryCompensationBatch(ctx context.Context, db *sql.DB, registry *session.R
 		 ORDER BY COALESCE(c.stop_sent_at, c.updated_at), c.command_id LIMIT 50`,
 		startAckOverdueSQL, strings.Join(placeholders, ", "),
 	)
-	rows, err := db.QueryContext(ctx, q, args...)
-	if err != nil {
-		return err
-	}
 	var jobs []compJob
-	for rows.Next() {
-		var cmdID, board string
-		var portNo uint8
-		var stopSessHex sql.NullString
-		if err := rows.Scan(&cmdID, &board, &portNo, &stopSessHex); err != nil {
-			_ = rows.Close()
+	if err := func() error {
+		rows, err := db.QueryContext(ctx, q, args...)
+		if err != nil {
 			return err
 		}
-		sess, sErr := decodeSessionHex(stopSessHex)
-		if sErr != nil {
-			continue
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var cmdID, board string
+			var portNo uint8
+			var stopSessHex sql.NullString
+			if err := rows.Scan(&cmdID, &board, &portNo, &stopSessHex); err != nil {
+				return err
+			}
+			sess, sErr := decodeSessionHex(stopSessHex)
+			if sErr != nil {
+				continue
+			}
+			wire, wErr := dc589.StopFrame(sess, portNo)
+			if wErr != nil {
+				continue
+			}
+			jobs = append(jobs, compJob{id: cmdID, board: board, wire: wire})
 		}
-		wire, wErr := dc589.StopFrame(sess, portNo)
-		if wErr != nil {
-			continue
-		}
-		jobs = append(jobs, compJob{id: cmdID, board: board, wire: wire})
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
+		return rows.Err()
+	}(); err != nil {
 		return err
 	}
-	_ = rows.Close()
 
 	for _, job := range jobs {
-		if ctx.Err() != nil {
-			break
+		select {
+		case <-ctx.Done():
+			return nil
+		default:
 		}
 		func() {
 			unlock := registry.Operation(job.board)

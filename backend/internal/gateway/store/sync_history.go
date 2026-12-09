@@ -45,37 +45,37 @@ func PendingEnd(ctx context.Context, tx *sql.Tx, id uint64) (bool, error) {
 // PurgeSyncHistory 清理超过 30 天且源记录已完成或缺失的同步投递退避记录，每轮最多处理 500 条。
 func PurgeSyncHistory(ctx context.Context, db *sql.DB) error {
 	cutoff := mysqlTime(time.Now().UTC().AddDate(0, 0, -30))
-	rows, err := db.QueryContext(
-		ctx,
-		`SELECT CAST(r.kind AS CHAR), r.delivery_key FROM sync_delivery_retry r WHERE r.updated_at < ?
-		 AND ((r.kind = 'start' AND NOT EXISTS (SELECT 1 FROM charge_command c
-		     WHERE c.command_id = CONVERT(r.delivery_key USING utf8mb4) COLLATE utf8mb4_bin AND NOT c.result_reported))
-		 OR (r.kind = 'end' AND NOT EXISTS (SELECT 1 FROM device_event e
-		     WHERE e.id = CAST(r.delivery_key AS UNSIGNED) AND e.processed_at IS NULL)))
-		 ORDER BY r.updated_at, r.kind, r.delivery_key LIMIT 500`,
-		cutoff,
-	)
-	if err != nil {
-		return err
-	}
 	type candidate struct {
 		kind string
 		key  string
 	}
 	var candidates []candidate
-	for rows.Next() {
-		var c candidate
-		if err := rows.Scan(&c.kind, &c.key); err != nil {
-			_ = rows.Close()
+	if err := func() error {
+		rows, err := db.QueryContext(
+			ctx,
+			`SELECT CAST(r.kind AS CHAR), r.delivery_key FROM sync_delivery_retry r WHERE r.updated_at < ?
+			 AND ((r.kind = 'start' AND NOT EXISTS (SELECT 1 FROM charge_command c
+			     WHERE c.command_id = CONVERT(r.delivery_key USING utf8mb4) COLLATE utf8mb4_bin AND NOT c.result_reported))
+			 OR (r.kind = 'end' AND NOT EXISTS (SELECT 1 FROM device_event e
+			     WHERE e.id = CAST(r.delivery_key AS UNSIGNED) AND e.processed_at IS NULL)))
+			 ORDER BY r.updated_at, r.kind, r.delivery_key LIMIT 500`,
+			cutoff,
+		)
+		if err != nil {
 			return err
 		}
-		candidates = append(candidates, c)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var c candidate
+			if err := rows.Scan(&c.kind, &c.key); err != nil {
+				return err
+			}
+			candidates = append(candidates, c)
+		}
+		return rows.Err()
+	}(); err != nil {
 		return err
 	}
-	_ = rows.Close()
 
 	for _, c := range candidates {
 		tx, err := db.BeginTx(ctx, nil)

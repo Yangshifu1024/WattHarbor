@@ -116,6 +116,9 @@ func UserBillReadSet(ctx context.Context, db *sql.DB, userID uint64, ids []uint6
 			readSet[bid] = struct{}{}
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return readSet, nil
 }
 

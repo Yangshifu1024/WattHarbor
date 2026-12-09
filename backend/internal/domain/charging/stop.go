@@ -63,11 +63,11 @@ func RequestStop(ctx context.Context, gw *serviceclient.Client, orderNo string, 
 	}
 	req, err := gw.BuildRequest(ctx, http.MethodPost, []string{"api", "v1", "internal", "charge-orders", "stop"}, nil, bytes.NewReader(payload))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrStopTransport, err)
+		return nil, fmt.Errorf("%w: %w", ErrStopTransport, err)
 	}
 	resp, err := gw.Send(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrStopTransport, err)
+		return nil, fmt.Errorf("%w: %w", ErrStopTransport, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -124,10 +124,10 @@ func FreezeForUser(ctx context.Context, db *sql.DB, orderNo string, userID uint6
 		return nil, errors.New("port_id out of int64 range")
 	}
 	if err := insertCutoff(ctx, tx, reply.ChargeOrderID, nil, "stop_request", nil, nil); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrStopCutoff, err)
+		return nil, fmt.Errorf("%w: %w", ErrStopCutoff, err)
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrStopCutoff, err)
+		return nil, fmt.Errorf("%w: %w", ErrStopCutoff, err)
 	}
 	return &reply, nil
 }
@@ -422,7 +422,7 @@ func (a *AutoStop) stopOrder(ctx context.Context, o autoStopOrder) (bool, error)
 	}
 	var frozen autoStopFrozen
 	if err := json.Unmarshal(o.snapshot, &frozen); err != nil || !frozen.Offer.Valid() {
-		return false, nil
+		return false, nil //nolint:nilerr // 畸形历史快照跳过自动停机，避免阻塞其余订单扫描
 	}
 	if frozen.Offer.Mode == "duration" {
 		var purchased sql.NullInt64

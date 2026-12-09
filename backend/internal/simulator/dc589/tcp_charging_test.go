@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -54,7 +55,8 @@ func (m *mockConn) tryNext(timeout time.Duration) (dc589.Frame, bool, error) {
 	defer m.conn.SetReadDeadline(time.Time{})
 	f, err := readNextFrame(m.r, &m.buf)
 	if err != nil {
-		if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
 			return dc589.Frame{}, false, nil
 		}
 		return dc589.Frame{}, false, err

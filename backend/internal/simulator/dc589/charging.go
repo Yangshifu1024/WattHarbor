@@ -185,11 +185,11 @@ func (a *ActiveCharge) limitElapsed(power uint16) (time.Duration, bool) {
 		nanos.Quo(nanos, p)
 		threshold = a.MeasuredUntil + time.Duration(nanos.Int64())
 	}
-	secs := threshold / time.Second
+	secs := int64(threshold / time.Second)
 	if threshold%time.Second != 0 {
 		secs++
 	}
-	return secs * time.Second, true
+	return time.Duration(secs) * time.Second, true
 }
 
 func (a *ActiveCharge) meter(power uint16, elapsed time.Duration) dc589.PortMeter {

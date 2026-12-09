@@ -28,7 +28,7 @@ func TestQuotaUnitsAndNaturalStopAtFirstCompleteSecond(t *testing.T) {
 		name        string
 		scenario    Scenario
 		mode        uint8
-		endSeconds  time.Duration
+		endDelay    time.Duration
 		endDuration []byte
 		chargedWh   uint8
 		reason      uint8
@@ -45,11 +45,11 @@ func TestQuotaUnitsAndNaturalStopAtFirstCompleteSecond(t *testing.T) {
 			if _, changed := charging.Start(testStartCommandFrame(tc.mode, 1), now, at); !changed {
 				t.Fatal("预期启动成功")
 			}
-			done, err := charging.CompleteDue(now.Add(tc.endSeconds - time.Second))
+			done, err := charging.CompleteDue(now.Add(tc.endDelay - time.Second))
 			if err != nil || done {
 				t.Fatalf("未到整秒不应结束: done=%v err=%v", done, err)
 			}
-			done, err = charging.CompleteDue(now.Add(tc.endSeconds + 6*time.Second))
+			done, err = charging.CompleteDue(now.Add(tc.endDelay + 6*time.Second))
 			if err != nil || !done {
 				t.Fatalf("到期后应结束: done=%v err=%v", done, err)
 			}
@@ -71,7 +71,7 @@ func TestIntegratesEachPowerIntervalAndPausesEnergyWhileUnplugged(t *testing.T) 
 	charging := NewCharging(2, 1500, ScenarioByEnergy)
 	at := time.Unix(1795874400, 0).UTC()
 	start := time.Now()
-	after := func(sec time.Duration) time.Time { return start.Add(sec * time.Second) }
+	after := func(sec int64) time.Time { return start.Add(time.Duration(sec) * time.Second) }
 
 	if _, changed := charging.Start(testStartCommandFrame(1, 2), start, at); !changed {
 		t.Fatal("预期启动成功")
@@ -138,7 +138,7 @@ func TestBandIncreaseScalesRemainingTimeAndEnergyOnlyOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings := Settings{Parameters: params}
-	after := func(s time.Duration) time.Time { return now.Add(s * time.Second) }
+	after := func(s int64) time.Time { return now.Add(time.Duration(s) * time.Second) }
 
 	tc := NewCharging(1, 1500, ScenarioByTime)
 	if _, err := tc.Configure(settings, now); err != nil {
@@ -178,7 +178,7 @@ func TestBandIncreaseScalesRemainingTimeAndEnergyOnlyOnce(t *testing.T) {
 func TestRemovalWindowResetsAfterReplugAndSkipsLongModes(t *testing.T) {
 	at := time.Unix(1795874400, 0).UTC()
 	now := time.Now()
-	after := func(s time.Duration) time.Time { return now.Add(s * time.Second) }
+	after := func(s int64) time.Time { return now.Add(time.Duration(s) * time.Second) }
 	table := dc589.DefaultConfigTable()
 	table.RemoveSeconds = 5
 	params, err := dc589.ParametersFromTable(table)
@@ -217,7 +217,7 @@ func TestRemovalWindowResetsAfterReplugAndSkipsLongModes(t *testing.T) {
 func TestFloatingStopRequiresContinuousPositiveLowPower(t *testing.T) {
 	at := time.Unix(1795874400, 0).UTC()
 	now := time.Now()
-	after := func(s time.Duration) time.Time { return now.Add(s * time.Second) }
+	after := func(s int64) time.Time { return now.Add(time.Duration(s) * time.Second) }
 	table := dc589.DefaultConfigTable()
 	table.StopWhenFull = 1
 	table.FloatDeciWatts = 50

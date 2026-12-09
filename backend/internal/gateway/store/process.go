@@ -27,22 +27,22 @@ func insertProcessSamples(ctx context.Context, tx *sql.Tx, key, board string, si
 
 	// 1. 按端口号升序锁定涉及到的端口记录。
 	lockSQL := fmt.Sprintf("SELECT id FROM device_port WHERE device_id = ? AND port_no IN (%s) AND deleted_at IS NULL ORDER BY port_no FOR UPDATE", inClause)
-	rows, err := tx.QueryContext(ctx, lockSQL, portArgs...)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var id uint64
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return nil, err
+	if err := func() error {
+		rows, err := tx.QueryContext(ctx, lockSQL, portArgs...)
+		if err != nil {
+			return err
 		}
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id uint64
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+		}
+		return rows.Err()
+	}(); err != nil {
 		return nil, err
 	}
-	_ = rows.Close()
 
 	// 2. 查询已确认占用且 ack_at 不晚于当前采样时刻的订单与端口匹配关系。
 	ownArgs := append([]any{}, portArgs...)
@@ -55,29 +55,29 @@ func insertProcessSamples(ctx context.Context, tx *sql.Tx, key, board string, si
 		   AND p.status = 'charging' AND c.status = 'acked' AND c.ack_at <= ?`,
 		inClause,
 	)
-	ownRows, err := tx.QueryContext(ctx, ownSQL, ownArgs...)
-	if err != nil {
-		return nil, err
-	}
 	type ownedSession struct {
 		orderID uint64
 		orderNo string
 		portNo  uint8
 	}
 	var sessions []ownedSession
-	for ownRows.Next() {
-		var s ownedSession
-		if err := ownRows.Scan(&s.orderID, &s.orderNo, &s.portNo); err != nil {
-			_ = ownRows.Close()
-			return nil, err
+	if err := func() error {
+		ownRows, err := tx.QueryContext(ctx, ownSQL, ownArgs...)
+		if err != nil {
+			return err
 		}
-		sessions = append(sessions, s)
-	}
-	if err := ownRows.Err(); err != nil {
-		_ = ownRows.Close()
+		defer func() { _ = ownRows.Close() }()
+		for ownRows.Next() {
+			var s ownedSession
+			if err := ownRows.Scan(&s.orderID, &s.orderNo, &s.portNo); err != nil {
+				return err
+			}
+			sessions = append(sessions, s)
+		}
+		return ownRows.Err()
+	}(); err != nil {
 		return nil, err
 	}
-	_ = ownRows.Close()
 
 	if len(sessions) == 0 {
 		return nil, nil

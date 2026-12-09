@@ -156,7 +156,7 @@ func (r *PreviewReply) settle(scheme *Scheme, meter Meter, count uint16) error {
 		EnergyWh:        uint32(pkg.KWh) * 1000,
 	}
 	fee, err := PriceScheme(*scheme, offer, meter)
-	if err == ErrMeter {
+	if errors.Is(err, ErrMeter) {
 		r.Status = "meter_review"
 		r.Reason = "无法可靠计算／待核对"
 		return nil

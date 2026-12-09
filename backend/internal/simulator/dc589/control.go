@@ -197,7 +197,7 @@ func BindControl(address string) (net.Listener, error) {
 	if !ap.Addr().IsLoopback() {
 		return nil, errors.New("控制接口只能监听环回地址")
 	}
-	ln, err := net.Listen("tcp", ap.String())
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", ap.String())
 	if err != nil {
 		return nil, fmt.Errorf("绑定控制接口失败: %w", err)
 	}

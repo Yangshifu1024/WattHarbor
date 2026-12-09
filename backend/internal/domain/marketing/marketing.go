@@ -62,27 +62,26 @@ func lockRules(ctx context.Context, tx *sql.Tx, triggerType string, amountCents 
 	const matchSQL = `trigger_type = ? AND status = 'active' AND deleted_at IS NULL
 	 AND start_at <= ? AND end_at > ? AND (? <> 'threshold_redeem' OR (threshold_cents > 0 AND threshold_cents <= ?))`
 
-	rows, err := tx.QueryContext(
-		ctx,
-		"SELECT id FROM coupon_activity_rule WHERE "+matchSQL+" ORDER BY id",
-		triggerType, nowParam, nowParam, triggerType, amountCents,
-	)
-	if err != nil {
-		return nil, err
-	}
 	var ids []uint64
-	for rows.Next() {
-		var id uint64
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return nil, err
+	if err := func() error {
+		rows, err := tx.QueryContext(
+			ctx,
+			"SELECT id FROM coupon_activity_rule WHERE "+matchSQL+" ORDER BY id",
+			triggerType, nowParam, nowParam, triggerType, amountCents,
+		)
+		if err != nil {
+			return err
 		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id uint64
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		return rows.Err()
+	}(); err != nil {
 		return nil, err
 	}
 	if len(ids) == 0 {

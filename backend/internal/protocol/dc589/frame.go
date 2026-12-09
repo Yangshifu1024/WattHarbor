@@ -5,7 +5,6 @@ package dc589
 import (
 	"bytes"
 	"errors"
-	"fmt"
 )
 
 // MaxPortCount 为 DC589 协议单设备支持的最大充电端口数。
@@ -137,8 +136,4 @@ func checksum(data []byte) uint8 {
 		sum ^= b
 	}
 	return sum
-}
-
-func fmtHexByte(b uint8) string {
-	return fmt.Sprintf("0x%02X", b)
 }

@@ -270,7 +270,7 @@ type StateFile struct {
 // OpenStateFile 创建或打开相邻 `.lock` 文件并取得排他锁。
 func OpenStateFile(path string) (*StateFile, error) {
 	lockPath := path + ".lock"
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // 模拟器本地状态锁文件路径由启动参数受控指定
 	if err != nil {
 		return nil, fmt.Errorf("打开模拟器状态锁失败: %w", err)
 	}
@@ -421,7 +421,7 @@ func CaptureBoard(id Identity, charging *Charging, health *Health, cards *Cards,
 	}
 	completed := make([]completedTuple, 0, len(charging.Completed))
 	for k := range charging.Completed {
-		completed = append(completed, completedTuple{Port: k.Port, Order: k.Order})
+		completed = append(completed, completedTuple(k))
 	}
 	sort.Slice(completed, func(i, j int) bool {
 		if completed[i].Port != completed[j].Port {
@@ -553,7 +553,7 @@ func (sb *SavedBoard) Restore(boardID string, charging *Charging, now, wall time
 		if _, ok := charging.portIndex(item.Port); !ok || !dc589.IsBCDOrder(item.Order) {
 			return Identity{}, Health{}, Cards{}, Settings{}, errors.New("已完成订单记录非法")
 		}
-		completed[completedOrderKey{Port: item.Port, Order: item.Order}] = struct{}{}
+		completed[completedOrderKey(item)] = struct{}{}
 	}
 	for _, saved := range sb.Active {
 		port := saved.Authorization.Port

@@ -246,7 +246,7 @@ func CheckoutScanOffer(ctx context.Context, db *sql.DB, gw *serviceclient.Client
 		return nil, ErrCheckoutNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrCheckoutGateway, err)
+		return nil, fmt.Errorf("%w: %w", ErrCheckoutGateway, err)
 	}
 	if scan.DeviceStatus != "enabled" {
 		return nil, ErrCheckoutPaused

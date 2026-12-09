@@ -151,23 +151,22 @@ func ReleaseExpired(ctx context.Context, tx *sql.Tx, userID uint64, portCode str
 	}
 	query += ") ORDER BY intent_id"
 
-	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return err
-	}
 	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
+	if err := func() error {
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
 			return err
 		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := rows.Err(); err != nil {
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		return rows.Err()
+	}(); err != nil {
 		return err
 	}
 	if len(ids) == 0 {
@@ -180,44 +179,43 @@ func ReleaseExpired(ctx context.Context, tx *sql.Tx, userID uint64, portCode str
 		ph[i] = "?"
 		iArgs[i] = id
 	}
-	lRows, err := tx.QueryContext(
-		ctx,
-		`SELECT intent_id, coupon_grant_id, CAST(status AS CHAR) AS status,
-		 CAST((expires_at <= UTC_TIMESTAMP(3)) AS SIGNED) AS expired
-		 FROM charge_payment_intent WHERE intent_id IN (`+strings.Join(ph, ",")+") ORDER BY intent_id FOR UPDATE",
-		iArgs...,
-	)
-	if err != nil {
-		return err
-	}
 	expiredSet := make(map[string]struct{})
 	var expiredIDs []string
 	grantSet := make(map[uint64]struct{})
 	var grantIDs []uint64
-	for lRows.Next() {
-		var iid, st string
-		var gid sql.NullInt64
-		var exp int64
-		if err := lRows.Scan(&iid, &gid, &st, &exp); err != nil {
-			_ = lRows.Close()
+	if err := func() error {
+		lRows, err := tx.QueryContext(
+			ctx,
+			`SELECT intent_id, coupon_grant_id, CAST(status AS CHAR) AS status,
+			 CAST((expires_at <= UTC_TIMESTAMP(3)) AS SIGNED) AS expired
+			 FROM charge_payment_intent WHERE intent_id IN (`+strings.Join(ph, ",")+") ORDER BY intent_id FOR UPDATE",
+			iArgs...,
+		)
+		if err != nil {
 			return err
 		}
-		if st == "initiated" && exp == 1 {
-			expiredSet[iid] = struct{}{}
-			expiredIDs = append(expiredIDs, iid)
-			if gid.Valid && gid.Int64 > 0 {
-				g := uint64(gid.Int64)
-				if _, seen := grantSet[g]; !seen {
-					grantSet[g] = struct{}{}
-					grantIDs = append(grantIDs, g)
+		defer func() { _ = lRows.Close() }()
+		for lRows.Next() {
+			var iid, st string
+			var gid sql.NullInt64
+			var exp int64
+			if err := lRows.Scan(&iid, &gid, &st, &exp); err != nil {
+				return err
+			}
+			if st == "initiated" && exp == 1 {
+				expiredSet[iid] = struct{}{}
+				expiredIDs = append(expiredIDs, iid)
+				if gid.Valid && gid.Int64 > 0 {
+					g := uint64(gid.Int64)
+					if _, seen := grantSet[g]; !seen {
+						grantSet[g] = struct{}{}
+						grantIDs = append(grantIDs, g)
+					}
 				}
 			}
 		}
-	}
-	if err := lRows.Close(); err != nil {
-		return err
-	}
-	if err := lRows.Err(); err != nil {
+		return lRows.Err()
+	}(); err != nil {
 		return err
 	}
 	if len(expiredIDs) == 0 {
@@ -234,23 +232,22 @@ func ReleaseExpired(ctx context.Context, tx *sql.Tx, userID uint64, portCode str
 		}
 		inG := strings.Join(gPH, ",")
 
-		tRows, err := tx.QueryContext(ctx, "SELECT DISTINCT coupon_id FROM coupon_grant WHERE id IN ("+inG+") ORDER BY coupon_id", gArgs...)
-		if err != nil {
-			return err
-		}
 		var tplIDs []uint64
-		for tRows.Next() {
-			var cid uint64
-			if err := tRows.Scan(&cid); err != nil {
-				_ = tRows.Close()
+		if err := func() error {
+			tRows, err := tx.QueryContext(ctx, "SELECT DISTINCT coupon_id FROM coupon_grant WHERE id IN ("+inG+") ORDER BY coupon_id", gArgs...)
+			if err != nil {
 				return err
 			}
-			tplIDs = append(tplIDs, cid)
-		}
-		if err := tRows.Close(); err != nil {
-			return err
-		}
-		if err := tRows.Err(); err != nil {
+			defer func() { _ = tRows.Close() }()
+			for tRows.Next() {
+				var cid uint64
+				if err := tRows.Scan(&cid); err != nil {
+					return err
+				}
+				tplIDs = append(tplIDs, cid)
+			}
+			return tRows.Err()
+		}(); err != nil {
 			return err
 		}
 		slices.Sort(tplIDs)
@@ -261,39 +258,45 @@ func ReleaseExpired(ctx context.Context, tx *sql.Tx, userID uint64, portCode str
 				cPH[i] = "?"
 				cArgs[i] = cid
 			}
-			cRows, err := tx.QueryContext(ctx, "SELECT id FROM coupon WHERE id IN ("+strings.Join(cPH, ",")+") ORDER BY id FOR UPDATE", cArgs...)
-			if err != nil {
+			if err := func() error {
+				cRows, err := tx.QueryContext(ctx, "SELECT id FROM coupon WHERE id IN ("+strings.Join(cPH, ",")+") ORDER BY id FOR UPDATE", cArgs...)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = cRows.Close() }()
+				for cRows.Next() {
+				}
+				return cRows.Err()
+			}(); err != nil {
 				return err
 			}
-			_ = cRows.Close()
 		}
 
-		lgRows, err := tx.QueryContext(ctx, "SELECT id, reserved_intent_id FROM coupon_grant WHERE id IN ("+inG+") ORDER BY id FOR UPDATE", gArgs...)
-		if err != nil {
-			return err
-		}
 		type releaseTarget struct {
 			id       uint64
 			reserved string
 		}
 		var toRelease []releaseTarget
-		for lgRows.Next() {
-			var gid uint64
-			var resIntent sql.NullString
-			if err := lgRows.Scan(&gid, &resIntent); err != nil {
-				_ = lgRows.Close()
+		if err := func() error {
+			lgRows, err := tx.QueryContext(ctx, "SELECT id, reserved_intent_id FROM coupon_grant WHERE id IN ("+inG+") ORDER BY id FOR UPDATE", gArgs...)
+			if err != nil {
 				return err
 			}
-			if resIntent.Valid {
-				if _, match := expiredSet[resIntent.String]; match {
-					toRelease = append(toRelease, releaseTarget{id: gid, reserved: resIntent.String})
+			defer func() { _ = lgRows.Close() }()
+			for lgRows.Next() {
+				var gid uint64
+				var resIntent sql.NullString
+				if err := lgRows.Scan(&gid, &resIntent); err != nil {
+					return err
+				}
+				if resIntent.Valid {
+					if _, match := expiredSet[resIntent.String]; match {
+						toRelease = append(toRelease, releaseTarget{id: gid, reserved: resIntent.String})
+					}
 				}
 			}
-		}
-		if err := lgRows.Close(); err != nil {
-			return err
-		}
-		if err := lgRows.Err(); err != nil {
+			return lgRows.Err()
+		}(); err != nil {
 			return err
 		}
 		for _, t := range toRelease {

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 
 	goredis "github.com/redis/go-redis/v9"
 	"go.laravel.com/web"
@@ -116,12 +115,4 @@ func decodeStrictJSON[T any](r *web.Request, limit int64) (T, bool) {
 
 func bearerHeaderToken(r *web.Request) string {
 	return customer.BearerToken(r.Request.Header.Get("Authorization"))
-}
-
-func trimDecimalString(raw string) string {
-	if !strings.ContainsRune(raw, '.') {
-		return raw
-	}
-	raw = strings.TrimRight(raw, "0")
-	return strings.TrimRight(raw, ".")
 }

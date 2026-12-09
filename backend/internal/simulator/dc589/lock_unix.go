@@ -17,10 +17,10 @@ func acquireFileLock(f *os.File) error {
 }
 
 func syncDir(dir string) error {
-	d, err := os.Open(dir)
+	d, err := os.Open(dir) //nolint:gosec // 仅打开本地受控模拟器状态目录以执行 fsync
 	if err != nil {
 		return err
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	return d.Sync()
 }

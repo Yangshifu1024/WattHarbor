@@ -60,28 +60,28 @@ func CloseIdleSessions(ctx context.Context, db *sql.DB, now, cutoff time.Time, l
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	rows, err := tx.QueryContext(
-		ctx,
-		`SELECT id FROM device_session WHERE ended_at IS NULL AND last_active_at < ? LIMIT ?`,
-		mysqlTime(cutoff), limit,
-	)
-	if err != nil {
-		return 0, err
-	}
 	var ids []uint64
-	for rows.Next() {
-		var id uint64
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return 0, err
+	if err := func() error {
+		rows, err := tx.QueryContext(
+			ctx,
+			`SELECT id FROM device_session WHERE ended_at IS NULL AND last_active_at < ? LIMIT ?`,
+			mysqlTime(cutoff), limit,
+		)
+		if err != nil {
+			return err
 		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id uint64
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		return rows.Err()
+	}(); err != nil {
 		return 0, err
 	}
-	_ = rows.Close()
 
 	at := mysqlTime(now)
 	var closed int64

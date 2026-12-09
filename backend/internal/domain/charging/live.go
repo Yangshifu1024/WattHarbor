@@ -231,55 +231,55 @@ func loadLivePriceInputs(ctx context.Context, db *sql.DB, ids []uint64) (map[uin
 	}
 
 	snapshots := make(map[uint64]frozenOrderRule, len(ids))
-	sRows, err := db.QueryContext(
-		ctx,
-		fmt.Sprintf("SELECT charge_order_id, pricing_snapshot FROM charge_order_pricing WHERE charge_order_id IN (%s)", placeholders),
-		args...,
-	)
-	if err != nil {
+	if err := func() error {
+		sRows, err := db.QueryContext(
+			ctx,
+			fmt.Sprintf("SELECT charge_order_id, pricing_snapshot FROM charge_order_pricing WHERE charge_order_id IN (%s)", placeholders),
+			args...,
+		)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = sRows.Close() }()
+		for sRows.Next() {
+			var orderID uint64
+			var raw []byte
+			if scanErr := sRows.Scan(&orderID, &raw); scanErr != nil {
+				return scanErr
+			}
+			var fr frozenOrderRule
+			if json.Unmarshal(raw, &fr) == nil {
+				snapshots[orderID] = fr
+			}
+		}
+		return sRows.Err()
+	}(); err != nil {
 		return nil, nil, err
 	}
-	for sRows.Next() {
-		var orderID uint64
-		var raw []byte
-		if scanErr := sRows.Scan(&orderID, &raw); scanErr != nil {
-			_ = sRows.Close()
-			return nil, nil, scanErr
-		}
-		var fr frozenOrderRule
-		if json.Unmarshal(raw, &fr) == nil {
-			snapshots[orderID] = fr
-		}
-	}
-	if err := sRows.Err(); err != nil {
-		_ = sRows.Close()
-		return nil, nil, err
-	}
-	_ = sRows.Close()
 
 	cards := make(map[uint64]cardPurchase)
-	cRows, err := db.QueryContext(
-		ctx,
-		fmt.Sprintf("SELECT charge_order_id, paid_cents, purchased_minutes FROM card_charge WHERE charge_order_id IN (%s)", placeholders),
-		args...,
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-	for cRows.Next() {
-		var orderID uint64
-		var cp cardPurchase
-		if scanErr := cRows.Scan(&orderID, &cp.paidCents, &cp.purchasedMinutes); scanErr != nil {
-			_ = cRows.Close()
-			return nil, nil, scanErr
+	if err := func() error {
+		cRows, err := db.QueryContext(
+			ctx,
+			fmt.Sprintf("SELECT charge_order_id, paid_cents, purchased_minutes FROM card_charge WHERE charge_order_id IN (%s)", placeholders),
+			args...,
+		)
+		if err != nil {
+			return err
 		}
-		cards[orderID] = cp
-	}
-	if err := cRows.Err(); err != nil {
-		_ = cRows.Close()
+		defer func() { _ = cRows.Close() }()
+		for cRows.Next() {
+			var orderID uint64
+			var cp cardPurchase
+			if scanErr := cRows.Scan(&orderID, &cp.paidCents, &cp.purchasedMinutes); scanErr != nil {
+				return scanErr
+			}
+			cards[orderID] = cp
+		}
+		return cRows.Err()
+	}(); err != nil {
 		return nil, nil, err
 	}
-	_ = cRows.Close()
 
 	return snapshots, cards, nil
 }

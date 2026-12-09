@@ -460,8 +460,8 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 
 	if stream != nil {
-		launchWorker(func() { outbox.Run(workerCtx, db, outbox.QueueUser, stream, scanners) })
-		launchWorker(func() { outbox.Run(workerCtx, db, outbox.QueueAdmin, stream, scanners) })
+		launchWorker(func() { _ = outbox.Run(workerCtx, db, outbox.QueueUser, stream, scanners) })
+		launchWorker(func() { _ = outbox.Run(workerCtx, db, outbox.QueueAdmin, stream, scanners) })
 	}
 	if gatewayClient != nil && syncReady != nil {
 		launchWorker(func() { alertSync.Run(workerCtx, scanners) })

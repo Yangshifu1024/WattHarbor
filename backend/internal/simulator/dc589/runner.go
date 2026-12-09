@@ -180,7 +180,7 @@ func Run(ctx context.Context, gateway string, once bool, args Options) error {
 		return err
 	}
 	if b.stateFile != nil {
-		defer b.stateFile.Close()
+		defer func() { _ = b.stateFile.Close() }()
 	}
 
 	input := make(chan ControlRequest, 16)
@@ -200,7 +200,7 @@ func Run(ctx context.Context, gateway string, once bool, args Options) error {
 		if err != nil {
 			return err
 		}
-		defer ln.Close()
+		defer func() { _ = ln.Close() }()
 	}
 
 	if err := b.checkpoint(); err != nil {
@@ -240,7 +240,7 @@ func (b *board) recover(ctx context.Context, gateway string, input <-chan Contro
 			return nil
 		}
 		if ctx.Err() != nil {
-			return nil
+			return nil //nolint:nilerr // 上下文取消时主动退出重连循环
 		}
 		var saveErr *SaveError
 		if errors.As(err, &saveErr) {
@@ -308,7 +308,7 @@ func (b *board) connect(ctx context.Context, gateway string, once bool, input <-
 	if err != nil {
 		return fmt.Errorf("连接网关失败: %w", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	// 若外部取消上下文，主动关闭连接唤醒读阻塞
 	stopClose := context.AfterFunc(ctx, func() {
@@ -846,7 +846,7 @@ func (b *board) evalControlEvent(ev ControlEvent, now time.Time, canSend, online
 			Quantity: ev.Quantity,
 		}, now, at, b.settings)
 		if err != nil {
-			return controlEffect{}, err.Error(), nil
+			return controlEffect{}, err.Error(), nil //nolint:nilerr // 控制请求错误通过响应体返回，不中断连接主循环
 		}
 		return controlEffect{kind: effectStartedLocal}, "", nil
 	case "heartbeat":
@@ -877,7 +877,7 @@ func (b *board) evalControlEvent(ev ControlEvent, now time.Time, canSend, online
 			p.PowerDeciwatts = ev.PowerDeciwatts
 		})
 		if err != nil {
-			return controlEffect{}, err.Error(), nil
+			return controlEffect{}, err.Error(), nil //nolint:nilerr // 控制请求错误通过响应体返回，不中断连接主循环
 		}
 		return controlEffect{kind: effectChanged, finished: finished}, "", nil
 	case "plug", "unplug":
@@ -886,7 +886,7 @@ func (b *board) evalControlEvent(ev ControlEvent, now time.Time, canSend, online
 			p.Connected = connected
 		})
 		if err != nil {
-			return controlEffect{}, err.Error(), nil
+			return controlEffect{}, err.Error(), nil //nolint:nilerr // 控制请求错误通过响应体返回，不中断连接主循环
 		}
 		return controlEffect{kind: effectChanged, finished: finished}, "", nil
 	case "fault":
@@ -897,10 +897,10 @@ func (b *board) evalControlEvent(ev ControlEvent, now time.Time, canSend, online
 			p.Fault = ev.Code
 		})
 		if err != nil {
-			return controlEffect{}, err.Error(), nil
+			return controlEffect{}, err.Error(), nil //nolint:nilerr // 控制请求错误通过响应体返回，不中断连接主循环
 		}
 		if err := b.queueFault(ev.Port, ev.Code); err != nil {
-			return controlEffect{}, err.Error(), nil
+			return controlEffect{}, err.Error(), nil //nolint:nilerr // 控制请求错误通过响应体返回，不中断连接主循环
 		}
 		return controlEffect{kind: effectChanged, finished: finished}, "", nil
 	case "temperature":
@@ -910,7 +910,7 @@ func (b *board) evalControlEvent(ev ControlEvent, now time.Time, canSend, online
 		b.health.Sensors.TemperatureC = ev.TemperatureC
 		code := b.health.Sensors.TemperatureFaultCode()
 		if err := b.queueFault(0xff, code); err != nil {
-			return controlEffect{}, err.Error(), nil
+			return controlEffect{}, err.Error(), nil //nolint:nilerr // 控制请求错误通过响应体返回，不中断连接主循环
 		}
 		return controlEffect{kind: effectChanged, finished: false}, "", nil
 	case "voltage":
@@ -923,7 +923,7 @@ func (b *board) evalControlEvent(ev ControlEvent, now time.Time, canSend, online
 			code = 0xbb
 		}
 		if err := b.queueFault(0xff, code); err != nil {
-			return controlEffect{}, err.Error(), nil
+			return controlEffect{}, err.Error(), nil //nolint:nilerr // 控制请求错误通过响应体返回，不中断连接主循环
 		}
 		return controlEffect{kind: effectChanged, finished: false}, "", nil
 	case "card":
@@ -931,7 +931,7 @@ func (b *board) evalControlEvent(ev ControlEvent, now time.Time, canSend, online
 	case "remove-card":
 		ref, err := b.charging.PresentCardRef(ev.Port)
 		if err != nil {
-			return controlEffect{}, err.Error(), nil
+			return controlEffect{}, err.Error(), nil //nolint:nilerr // 控制请求错误通过响应体返回，不中断连接主循环
 		}
 		if *ref == 0 {
 			return controlEffect{kind: effectNone}, "", nil
@@ -944,7 +944,7 @@ func (b *board) evalControlEvent(ev ControlEvent, now time.Time, canSend, online
 		}
 		f, err := dc589.CardBalanceQuery(ev.Card)
 		if err != nil {
-			return controlEffect{}, err.Error(), nil
+			return controlEffect{}, err.Error(), nil //nolint:nilerr // 控制请求错误通过响应体返回，不中断连接主循环
 		}
 		return controlEffect{kind: effectSendFrame, frame: f}, "", nil
 	case "config":
@@ -953,7 +953,7 @@ func (b *board) evalControlEvent(ev ControlEvent, now time.Time, canSend, online
 		}
 		params, err := dc589.ParametersFromTable(*ev.Config)
 		if err != nil {
-			return controlEffect{}, err.Error(), nil
+			return controlEffect{}, err.Error(), nil //nolint:nilerr // 控制请求错误通过响应体返回，不中断连接主循环
 		}
 		nextSettings := b.settings
 		nextSettings.Parameters = params
@@ -991,8 +991,8 @@ func (b *board) deviceTime(now time.Time) time.Time {
 		if delta < 0 {
 			delta = 0
 		}
-		secs := delta / time.Second
-		return b.clockWall.Add(secs * time.Second)
+		secs := int64(delta / time.Second)
+		return b.clockWall.Add(time.Duration(secs) * time.Second)
 	}
 	return time.Now().UTC().Truncate(time.Second)
 }
@@ -1032,11 +1032,11 @@ func (b *board) applySettings(next Settings, now time.Time) (bool, error) {
 func (b *board) placeCard(port uint8, card uint32, online bool) (controlEffect, string, error) {
 	frame, err := dc589.CardSwipe(port, card, b.cards.DebitTenths)
 	if err != nil {
-		return controlEffect{}, err.Error(), nil
+		return controlEffect{}, err.Error(), nil //nolint:nilerr // 控制请求错误通过响应体返回，不中断连接主循环
 	}
 	present, err := b.charging.PresentCardRef(port)
 	if err != nil {
-		return controlEffect{}, err.Error(), nil
+		return controlEffect{}, err.Error(), nil //nolint:nilerr // 控制请求错误通过响应体返回，不中断连接主循环
 	}
 	if *present == card {
 		return controlEffect{kind: effectNone}, "", nil
@@ -1153,7 +1153,8 @@ func sendFrame(conn net.Conn, frame dc589.Frame) error {
 	for len(raw) > 0 {
 		n, err := conn.Write(raw)
 		if err != nil {
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
 				return fmt.Errorf("发送 DC589 帧超时: %w", err)
 			}
 			return fmt.Errorf("发送 DC589 帧失败: %w", err)

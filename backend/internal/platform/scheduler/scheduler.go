@@ -194,8 +194,13 @@ func (s *Scheduler) Trigger(ctx context.Context, task *Task, force bool, reason 
 }
 
 func (s *Scheduler) runDue(ctx context.Context) error {
-	if len(s.handlers) == 0 || ctx.Err() != nil {
+	if len(s.handlers) == 0 {
 		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return nil
+	default:
 	}
 	codes := make([]string, 0, len(s.handlers))
 	for k := range s.handlers {
@@ -208,39 +213,39 @@ func (s *Scheduler) runDue(ctx context.Context) error {
 	for _, c := range codes {
 		args = append(args, c)
 	}
-	rows, err := s.db.QueryContext(
-		ctx,
-		fmt.Sprintf(
-			`SELECT id, task_code, cron_expr, enabled, next_run_at, consecutive_fail_count
-			 FROM scheduled_task
-			 WHERE enabled = 1 AND next_run_at <= ? AND (lease_until IS NULL OR lease_until < ?)
-			 AND task_code IN (%s) ORDER BY next_run_at, id LIMIT 10`,
-			placeholders,
-		),
-		args...,
-	)
-	if err != nil {
-		return err
-	}
 	var tasks []Task
-	for rows.Next() {
-		var t Task
-		var next sql.NullTime
-		if scanErr := rows.Scan(&t.ID, &t.TaskCode, &t.CronExpr, &t.Enabled, &next, &t.ConsecutiveFailCount); scanErr != nil {
-			_ = rows.Close()
-			return scanErr
+	if err := func() error {
+		rows, err := s.db.QueryContext(
+			ctx,
+			fmt.Sprintf(
+				`SELECT id, task_code, cron_expr, enabled, next_run_at, consecutive_fail_count
+				 FROM scheduled_task
+				 WHERE enabled = 1 AND next_run_at <= ? AND (lease_until IS NULL OR lease_until < ?)
+				 AND task_code IN (%s) ORDER BY next_run_at, id LIMIT 10`,
+				placeholders,
+			),
+			args...,
+		)
+		if err != nil {
+			return err
 		}
-		if next.Valid {
-			v := next.Time.UTC()
-			t.NextRunAt = &v
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var t Task
+			var next sql.NullTime
+			if scanErr := rows.Scan(&t.ID, &t.TaskCode, &t.CronExpr, &t.Enabled, &next, &t.ConsecutiveFailCount); scanErr != nil {
+				return scanErr
+			}
+			if next.Valid {
+				v := next.Time.UTC()
+				t.NextRunAt = &v
+			}
+			tasks = append(tasks, t)
 		}
-		tasks = append(tasks, t)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
+		return rows.Err()
+	}(); err != nil {
 		return err
 	}
-	_ = rows.Close()
 
 	var errs []error
 	for i := range tasks {

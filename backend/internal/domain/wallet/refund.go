@@ -241,23 +241,22 @@ func ReserveRefundSources(ctx context.Context, tx *sql.Tx, w *LockedWallet, reqI
 
 func lockRefundableSources(ctx context.Context, tx *sql.Tx, userID uint64) ([]rechargeSource, error) {
 	const refundableCond = " AND biz_type = 'wallet_recharge' AND pay_method = 'wechat' AND status IN ('paid', 'partial_refunded') AND deleted_at IS NULL"
-	idRows, err := tx.QueryContext(ctx, "SELECT id FROM payment_order WHERE user_id = ?"+refundableCond+" ORDER BY id", userID)
-	if err != nil {
-		return nil, err
-	}
 	var ids []uint64
-	for idRows.Next() {
-		var id uint64
-		if err := idRows.Scan(&id); err != nil {
-			_ = idRows.Close()
-			return nil, err
+	if err := func() error {
+		idRows, err := tx.QueryContext(ctx, "SELECT id FROM payment_order WHERE user_id = ?"+refundableCond+" ORDER BY id", userID)
+		if err != nil {
+			return err
 		}
-		ids = append(ids, id)
-	}
-	if err := idRows.Close(); err != nil {
-		return nil, err
-	}
-	if err := idRows.Err(); err != nil {
+		defer func() { _ = idRows.Close() }()
+		for idRows.Next() {
+			var id uint64
+			if err := idRows.Scan(&id); err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		return idRows.Err()
+	}(); err != nil {
 		return nil, err
 	}
 	if len(ids) == 0 {

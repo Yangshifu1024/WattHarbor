@@ -86,7 +86,7 @@ func spaHandler(dir, prefix string) web.Handler {
 		cleaned := strings.TrimPrefix(path.Clean("/"+rel), "/")
 		if cleaned != "" && cleaned != "." {
 			if info, statErr := rootFS.Stat(cleaned); statErr == nil && !info.IsDir() {
-				http.ServeFileFS(w, req, fsView, cleaned)
+				http.ServeFileFS(w, req, fsView, cleaned) //nolint:gosec // 已通过 os.OpenRoot 与 path.Clean 限定在静态根目录内
 				return
 			}
 		}

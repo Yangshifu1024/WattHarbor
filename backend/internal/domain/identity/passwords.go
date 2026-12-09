@@ -6,7 +6,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha1"
+	"crypto/sha1" //nolint:gosec // RFC 6238 TOTP 标准要求使用 HMAC-SHA1
 	"crypto/subtle"
 	"encoding/base32"
 	"encoding/binary"

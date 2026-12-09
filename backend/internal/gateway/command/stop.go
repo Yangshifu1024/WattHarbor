@@ -284,33 +284,35 @@ func retryStopBatch(ctx context.Context, db *sql.DB, registry *session.Registry)
 		`%s%s WHERE c.status = 'acked' AND p.status = 'charging' AND %s AND s.device_id IN (%s) ORDER BY COALESCE(s.sent_at, s.created_at), s.command_id LIMIT 50`,
 		stopFieldsSQL, activeStopJoinSQL, stopDueSQL, strings.Join(placeholders, ", "),
 	)
-	rows, err := db.QueryContext(ctx, q, args...)
-	if err != nil {
-		return err
-	}
 	var jobs []stopJob
-	for rows.Next() {
-		var cmdID, board, status string
-		var portNo uint8
-		var rowUser uint64
-		var sessHex sql.NullString
-		if err := rows.Scan(&cmdID, &board, &portNo, &rowUser, &status, &sessHex); err != nil {
-			_ = rows.Close()
+	if err := func() error {
+		rows, err := db.QueryContext(ctx, q, args...)
+		if err != nil {
 			return err
 		}
-		if job, dErr := decodeStopJob(cmdID, board, portNo, rowUser, status, sessHex, nil); dErr == nil {
-			jobs = append(jobs, job)
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var cmdID, board, status string
+			var portNo uint8
+			var rowUser uint64
+			var sessHex sql.NullString
+			if err := rows.Scan(&cmdID, &board, &portNo, &rowUser, &status, &sessHex); err != nil {
+				return err
+			}
+			if job, dErr := decodeStopJob(cmdID, board, portNo, rowUser, status, sessHex, nil); dErr == nil {
+				jobs = append(jobs, job)
+			}
 		}
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
+		return rows.Err()
+	}(); err != nil {
 		return err
 	}
-	_ = rows.Close()
 
 	for _, job := range jobs {
-		if ctx.Err() != nil {
-			break
+		select {
+		case <-ctx.Done():
+			return nil
+		default:
 		}
 		func() {
 			unlock := registry.Operation(job.board)

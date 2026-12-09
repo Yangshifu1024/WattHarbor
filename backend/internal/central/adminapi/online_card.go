@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -147,5 +146,5 @@ func respondCardError(r *web.Request, err error) *web.Response {
 	if errors.Is(err, sql.ErrNoRows) {
 		return httpx.Error(r, http.StatusNotFound, 1004, "记录不存在或已删除")
 	}
-	return httpx.Error(r, http.StatusServiceUnavailable, 5003, fmt.Sprintf("数据暂时无法读取或保存，请稍后重试"))
+	return httpx.Error(r, http.StatusServiceUnavailable, 5003, "数据暂时无法读取或保存，请稍后重试")
 }

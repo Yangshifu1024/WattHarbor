@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,7 +23,7 @@ func TestWeChatAuthorizationWireFieldsAndTokenRefresh(t *testing.T) {
 		case "/cgi-bin/stable_token":
 			n := tokenCalls.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"access_token": "test-token-" + string(rune('0'+n)),
+				"access_token": "test-token-" + strconv.Itoa(int(n)),
 				"expires_in":   7200,
 			})
 		case "/wxa/business/getuserphonenumber":

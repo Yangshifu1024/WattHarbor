@@ -84,7 +84,10 @@ func (q Queue) Validate(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("核对 %s Outbox 表失败: %w", table, err)
 	}
-	return rows.Close()
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+	}
+	return rows.Err()
 }
 
 // Run 每秒领取一次到期记录并发布到 Redis Stream，收到 ctx 取消后停止下轮扫描并完成当前事务。
@@ -139,24 +142,27 @@ func PublishBatch(ctx context.Context, db *sql.DB, queue Queue, stream *goredis.
 			"ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED",
 		table,
 	)
-	rows, err := tx.QueryContext(ctx, selectSQL, batchSize)
-	if err != nil {
-		return fmt.Errorf("领取待发布事件失败: %w", err)
-	}
 	var batch []pendingEntity
-	for rows.Next() {
-		var row pendingEntity
-		if scanErr := rows.Scan(&row.id, &row.eventID, &row.stream, &row.payload, &row.retries); scanErr != nil {
-			_ = rows.Close()
-			return fmt.Errorf("读取待发布事件失败: %w", scanErr)
+	if err := func() error {
+		rows, err := tx.QueryContext(ctx, selectSQL, batchSize)
+		if err != nil {
+			return fmt.Errorf("领取待发布事件失败: %w", err)
 		}
-		batch = append(batch, row)
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var row pendingEntity
+			if scanErr := rows.Scan(&row.id, &row.eventID, &row.stream, &row.payload, &row.retries); scanErr != nil {
+				return fmt.Errorf("读取待发布事件失败: %w", scanErr)
+			}
+			batch = append(batch, row)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("遍历待发布事件失败: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return fmt.Errorf("遍历待发布事件失败: %w", err)
-	}
-	_ = rows.Close()
 
 	markSQL := fmt.Sprintf("UPDATE %s SET status = 'published', published_at = UTC_TIMESTAMP(3), last_error = NULL WHERE id = ?", table)
 	failSQL := fmt.Sprintf("UPDATE %s SET status = 'failed', retry_count = retry_count + 1, last_error = ?, scheduled_at = TIMESTAMPADD(SECOND, ?, UTC_TIMESTAMP(3)) WHERE id = ?", table)

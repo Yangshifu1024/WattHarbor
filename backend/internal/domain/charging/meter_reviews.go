@@ -431,29 +431,29 @@ func ResolveManualAmount(ctx context.Context, tx *sql.Tx, input ManualAmount) (b
 	if err != nil {
 		return false, err
 	}
-	rows, err := tx.QueryContext(
-		ctx,
-		`SELECT charge_order_id, request_id, actor_id, electric_cents, service_cents, reason
-		 FROM charge_manual_settlement WHERE charge_order_id = ? OR request_id = ? FOR UPDATE`,
-		id, input.RequestID,
-	)
-	if err != nil {
-		return false, err
-	}
 	var priors []ManualAmount
-	for rows.Next() {
-		var p ManualAmount
-		if scanErr := rows.Scan(&p.ChargeOrderID, &p.RequestID, &p.ActorID, &p.ElectricCents, &p.ServiceCents, &p.Reason); scanErr != nil {
-			_ = rows.Close()
-			return false, scanErr
+	if err := func() error {
+		rows, err := tx.QueryContext(
+			ctx,
+			`SELECT charge_order_id, request_id, actor_id, electric_cents, service_cents, reason
+			 FROM charge_manual_settlement WHERE charge_order_id = ? OR request_id = ? FOR UPDATE`,
+			id, input.RequestID,
+		)
+		if err != nil {
+			return err
 		}
-		priors = append(priors, p)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var p ManualAmount
+			if scanErr := rows.Scan(&p.ChargeOrderID, &p.RequestID, &p.ActorID, &p.ElectricCents, &p.ServiceCents, &p.Reason); scanErr != nil {
+				return scanErr
+			}
+			priors = append(priors, p)
+		}
+		return rows.Err()
+	}(); err != nil {
 		return false, err
 	}
-	_ = rows.Close()
 
 	if len(priors) > 1 {
 		return false, ErrConflict

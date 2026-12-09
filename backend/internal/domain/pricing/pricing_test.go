@@ -1,6 +1,7 @@
 package pricing
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -56,7 +57,7 @@ func TestMatchesGoTariffsAtBeijingBoundary(t *testing.T) {
 	}
 
 	meter.Segments = nil
-	if _, err := PriceTariff(energy, AmountPolicy{}, meter); err != ErrMeter {
+	if _, err := PriceTariff(energy, AmountPolicy{}, meter); !errors.Is(err, ErrMeter) {
 		t.Fatalf("无分段跨时段电量期望 ErrMeter，实际 %v", err)
 	}
 
@@ -68,7 +69,7 @@ func TestMatchesGoTariffsAtBeijingBoundary(t *testing.T) {
 		t.Fatalf("恰好边界结束计价不符: res=%+v err=%v", res, err)
 	}
 	meter.EndedAt = meter.EndedAt.Add(time.Nanosecond)
-	if _, err := PriceTariff(energy, AmountPolicy{}, meter); err != ErrMeter {
+	if _, err := PriceTariff(energy, AmountPolicy{}, meter); !errors.Is(err, ErrMeter) {
 		t.Fatalf("跨边界 1ns 期望 ErrMeter，实际 %v", err)
 	}
 }

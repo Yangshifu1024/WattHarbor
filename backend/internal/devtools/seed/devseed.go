@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -469,8 +470,11 @@ func (s *seededSite) seedOrder(
 		return err
 	}
 	offers, err := histScheme.Offers(s.rule, s.id, "")
-	if err != nil || len(offers) == 0 {
-		return fmt.Errorf("构造历史计费套餐失败: %v", err)
+	if err != nil {
+		return fmt.Errorf("构造历史计费套餐失败: %w", err)
+	}
+	if len(offers) == 0 {
+		return errors.New("构造历史计费套餐失败: 未生成套餐")
 	}
 	offer := offers[0]
 	ruleObj := map[string]any{

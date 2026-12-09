@@ -1,6 +1,9 @@
 package pricing
 
-import "slices"
+import (
+	"errors"
+	"slices"
+)
 
 // BudgetReached 描述预算停机检查结果（已计费用及当计费无歧义时的精确拆分）。
 type BudgetReached struct {
@@ -56,7 +59,7 @@ func CheckBudgetReached(rule Rule, offer Offer, meter Meter) (*BudgetReached, er
 	exact := false
 	if err == nil {
 		exact = true
-	} else if err == ErrMeter && len(meter.Segments) > 0 {
+	} else if errors.Is(err, ErrMeter) && len(meter.Segments) > 0 {
 		lower, lErr := boundTariff(amount, policy, meter, false)
 		if lErr != nil {
 			return nil, lErr

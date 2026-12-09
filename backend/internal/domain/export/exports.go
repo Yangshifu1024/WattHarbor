@@ -585,28 +585,28 @@ func RunCleanup(ctx context.Context, db *sql.DB, dir *Directory, scanners *diagn
 }
 
 func cleanupBatch(ctx context.Context, db *sql.DB, dir *Directory) error {
-	rows, err := db.QueryContext(
-		ctx,
-		`SELECT id FROM export_task WHERE status IN ('completed', 'failed') AND expires_at <= UTC_TIMESTAMP(3)
-		 ORDER BY id LIMIT 1000`,
-	)
-	if err != nil {
-		return err
-	}
 	var ids []uint64
-	for rows.Next() {
-		var id uint64
-		if scanErr := rows.Scan(&id); scanErr != nil {
-			_ = rows.Close()
-			return scanErr
+	if err := func() error {
+		rows, err := db.QueryContext(
+			ctx,
+			`SELECT id FROM export_task WHERE status IN ('completed', 'failed') AND expires_at <= UTC_TIMESTAMP(3)
+			 ORDER BY id LIMIT 1000`,
+		)
+		if err != nil {
+			return err
 		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id uint64
+			if scanErr := rows.Scan(&id); scanErr != nil {
+				return scanErr
+			}
+			ids = append(ids, id)
+		}
+		return rows.Err()
+	}(); err != nil {
 		return err
 	}
-	_ = rows.Close()
 
 	for _, id := range ids {
 		tx, err := mysql.BeginReadCommitted(ctx, db)

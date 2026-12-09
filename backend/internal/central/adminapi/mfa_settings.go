@@ -204,7 +204,7 @@ func (s *Service) runMFASettingsTx(
 				return errSettingsUnavailable
 			}
 			uri := identity.OTPAuthURI(account.Username, secret)
-			pendingBytes, err := json.Marshal(mfaPendingEnrollmentEntity{
+			pendingBytes, err := json.Marshal(mfaPendingEnrollmentEntity{ //nolint:gosec // 仅序列化写入受控 Redis 短期 MFA 绑定缓存
 				ID:          enrollID,
 				Secret:      secret,
 				AdminID:     account.ID,

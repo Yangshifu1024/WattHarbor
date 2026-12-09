@@ -576,27 +576,26 @@ func LatestRuleVersion(ctx context.Context, q SQLQueryable, stationID uint64, de
 
 // disableActivePricingRules 按 ID 升序逐行停用目标的生效规则，保持稳定锁序。
 func disableActivePricingRules(ctx context.Context, tx *sql.Tx, stationID uint64, deviceID string) error {
-	rows, err := tx.QueryContext(
-		ctx,
-		"SELECT id FROM pricing_rule WHERE station_id = ? AND device_id <=> NULLIF(?, '') AND status = 'active' ORDER BY id",
-		stationID, deviceID,
-	)
-	if err != nil {
-		return err
-	}
 	var ids []uint64
-	for rows.Next() {
-		var id uint64
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
+	if err := func() error {
+		rows, err := tx.QueryContext(
+			ctx,
+			"SELECT id FROM pricing_rule WHERE station_id = ? AND device_id <=> NULLIF(?, '') AND status = 'active' ORDER BY id",
+			stationID, deviceID,
+		)
+		if err != nil {
 			return err
 		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := rows.Err(); err != nil {
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id uint64
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		return rows.Err()
+	}(); err != nil {
 		return err
 	}
 	for _, id := range ids {
