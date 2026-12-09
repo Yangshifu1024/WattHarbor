@@ -9,18 +9,7 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,
-    rolldownOptions: {
-      output: {
-        codeSplitting: {
-          groups: [
-            { name: 'react', test: /\/node_modules\/(react|react-dom|react-router-dom|react-router)\//, priority: 30 },
-            { name: 'antd-icons', test: /\/node_modules\/(@ant-design\/icons|@ant-design\/icons-svg)\//, priority: 25 },
-            { name: 'rc-vendor', test: /\/node_modules\/(@rc-component|rc-)\//, priority: 20, maxSize: 450_000 },
-            { name: 'antd', test: /\/node_modules\/antd\//, priority: 15, maxSize: 450_000 },
-          ],
-        },
-      },
-    },
+    // 依赖 App.tsx 的 React.lazy 由 Rolldown 按真实依赖图自然分包，禁止按 maxSize 硬拆 @rc-component/antd，以免触发循环依赖初始化异常。
   },
   resolve: {
     alias: {
