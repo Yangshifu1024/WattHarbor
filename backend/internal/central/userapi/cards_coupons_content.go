@@ -358,6 +358,9 @@ func (s *Service) handleScanOffers(r *web.Request) *web.Response {
 	}
 	rule, err := pricing.LoadActiveRule(r.Context(), s.db, scan.StationID, scan.DeviceID)
 	if err != nil {
+		if errors.Is(err, pricing.ErrActiveRuleMissing) {
+			return web.Fail(httpx.NewError(http.StatusConflict, 2004, "当前站点暂未发布充电方案"))
+		}
 		slog.Warn("扫码端口计费方案暂不可读", "error", err)
 		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5003, "充电方案暂时无法读取"))
 	}

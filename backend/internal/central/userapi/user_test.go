@@ -489,3 +489,109 @@ func TestUserRuntimeConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestUserScanOffersMissingPricing(t *testing.T) {
+	sqlDB, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("打开 SQLite 失败: %v", err)
+	}
+	defer func() { _ = sqlDB.Close() }()
+
+	stmts := []string{
+		`CREATE TABLE device_meta (live_device_id TEXT PRIMARY KEY, status TEXT NOT NULL)`,
+		`CREATE TABLE station (id INTEGER PRIMARY KEY, status TEXT NOT NULL, deleted_at TEXT)`,
+		`CREATE TABLE pricing_rule (
+			id INTEGER PRIMARY KEY,
+			station_id INTEGER NOT NULL,
+			device_id TEXT,
+			version INTEGER NOT NULL,
+			channel TEXT NOT NULL,
+			spec_json TEXT NOT NULL,
+			status TEXT NOT NULL,
+			deleted_at TEXT,
+			effective_from TEXT,
+			effective_to TEXT
+		)`,
+		`INSERT INTO device_meta (live_device_id, status) VALUES ('dev001', 'enabled')`,
+		`INSERT INTO station (id, status, deleted_at) VALUES (1, 'active', NULL)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := sqlDB.Exec(stmt); err != nil {
+			t.Fatalf("初始化表失败: %v", err)
+		}
+	}
+
+	gwSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/internal/scan/resolve" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code":    0,
+			"message": "ok",
+			"data": map[string]any{
+				"kind":       "port",
+				"device_id":  "dev001",
+				"station_id": 1,
+				"port": map[string]any{
+					"port_id":     "P001_1",
+					"device_id":   "dev001",
+					"port_no":     1,
+					"port_status": "idle",
+					"online":      true,
+					"available":   true,
+				},
+			},
+		})
+	}))
+	defer gwSrv.Close()
+
+	gwClient, err := serviceclient.New(gwSrv.URL, "0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatalf("Gateway 客户端创建失败: %v", err)
+	}
+	jwtSvc, err := token.New("0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatalf("JWT 初始化失败: %v", err)
+	}
+	svc, err := NewService(Dependencies{
+		DB:      sqlDB,
+		JWT:     jwtSvc,
+		Gateway: gwClient,
+	})
+	if err != nil {
+		t.Fatalf("NewService 失败: %v", err)
+	}
+	app, err := laravel.New(laravel.Options{
+		Env: config.NewEnv(map[string]string{
+			"APP_ENV":     "testing",
+			"APP_KEY":     "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+			"LOG_CHANNEL": "stderr",
+		}),
+		Errors: httpx.LaravelErrorHandler(),
+		Routes: laravel.Routes{
+			Bare: func(route *routing.Router, _ *config.Config) {
+				RegisterRoutes(route, svc)
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("创建 Laravel App 失败: %v", err)
+	}
+	defer func() { _ = app.Close() }()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/user/scan/offers", bytes.NewBufferString(`{"port_id":"P001_1"}`))
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("未发布方案期望 HTTP 409，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	var out httpx.Envelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("解码 Envelope 失败: %v", err)
+	}
+	if out.Code != 2004 || out.Message != "当前站点暂未发布充电方案" {
+		t.Fatalf("未发布方案期望 code=2004 msg=%q，实际 code=%d msg=%q", "当前站点暂未发布充电方案", out.Code, out.Message)
+	}
+}
