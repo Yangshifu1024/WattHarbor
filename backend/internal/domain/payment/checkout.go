@@ -12,12 +12,40 @@ import (
 	"go.laravel.com/db"
 
 	"wattharbor/internal/domain/pricing"
+	"wattharbor/internal/domain/wallet"
 	"wattharbor/internal/integration/paychannel"
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/platform/idgen"
 	"wattharbor/internal/platform/mysql"
+	"wattharbor/internal/platform/outbox"
 	"wattharbor/internal/platform/serviceclient"
 )
+
+const (
+	// PayMethodWechat 表示微信支付（含开发模拟支付渠道）。
+	PayMethodWechat = "wechat"
+	// PayMethodBalance 表示使用用户钱包可用余额直接扣款支付。
+	PayMethodBalance = "balance"
+)
+
+var (
+	// ErrInsufficientBalance 表示钱包可用余额不足以支付当前订单。
+	ErrInsufficientBalance = errors.New("钱包可用余额不足")
+	// ErrWalletFrozen 表示钱包处于冻结状态，禁止余额支付。
+	ErrWalletFrozen = errors.New("钱包已冻结")
+)
+
+// NormalizePayMethod 校验并规范化扫码下单支付方式；空字符串默认视作 wechat。
+func NormalizePayMethod(raw string) (string, bool) {
+	switch strings.TrimSpace(raw) {
+	case "", PayMethodWechat:
+		return PayMethodWechat, true
+	case PayMethodBalance:
+		return PayMethodBalance, true
+	default:
+		return "", false
+	}
+}
 
 // CheckoutRequest 描述扫码下单或优惠券报价请求参数。
 type CheckoutRequest struct {
@@ -25,23 +53,27 @@ type CheckoutRequest struct {
 	PortID          string `json:"port_id"`
 	OfferID         uint64 `json:"offer_id"`
 	CouponGrantID   uint64 `json:"coupon_grant_id"`
+	PayMethod       string `json:"pay_method,omitempty"`
 }
 
 // StartReply 描述 `/api/v1/user/scan/start` 响应主体。
 type StartReply struct {
-	IntentID        string                 `json:"intent_id"`
-	MerchantOrderNo string                 `json:"merchant_order_no"`
-	PortID          string                 `json:"port_id"`
-	DeviceID        string                 `json:"device_id"`
-	StationID       uint64                 `json:"station_id"`
-	ElectricCents   int64                  `json:"electric_cents"`
-	ServiceCents    int64                  `json:"service_cents"`
-	TotalCents      int64                  `json:"total_cents"`
-	DiscountCents   int64                  `json:"discount_cents"`
-	PayableCents    int64                  `json:"payable_cents"`
-	CouponGrantID   uint64                 `json:"coupon_grant_id"`
-	PaymentParams   paychannel.PrepayReply `json:"payment_params"`
-	ExpiresAt       time.Time              `json:"expires_at"`
+	IntentID        string                  `json:"intent_id"`
+	MerchantOrderNo string                  `json:"merchant_order_no"`
+	PayMethod       string                  `json:"pay_method"`
+	Paid            bool                    `json:"paid"`
+	ChargeOrderNo   string                  `json:"charge_order_no,omitempty"`
+	PortID          string                  `json:"port_id"`
+	DeviceID        string                  `json:"device_id"`
+	StationID       uint64                  `json:"station_id"`
+	ElectricCents   int64                   `json:"electric_cents"`
+	ServiceCents    int64                   `json:"service_cents"`
+	TotalCents      int64                   `json:"total_cents"`
+	DiscountCents   int64                   `json:"discount_cents"`
+	PayableCents    int64                   `json:"payable_cents"`
+	CouponGrantID   uint64                  `json:"coupon_grant_id"`
+	PaymentParams   *paychannel.PrepayReply `json:"payment_params,omitempty"`
+	ExpiresAt       time.Time               `json:"expires_at"`
 }
 
 // QuoteReply 描述 `/api/v1/user/scan/coupon-quote` 响应主体。
@@ -74,10 +106,14 @@ type replayIntentRowEntity struct {
 	IntentID        string        `db:"intent_id"`
 	MerchantOrderNo string        `db:"merchant_order_no"`
 	PaymentOrderID  uint64        `db:"payment_order_id"`
+	PayMethod       string        `db:"pay_method"`
+	ChargeOrderNo   string        `db:"charge_order_no"`
 	OpenID          []byte        `db:"openid"`
 	PortCode        string        `db:"port_code"`
 	DeviceID        string        `db:"device_id"`
 	StationID       uint64        `db:"station_id"`
+	ElectricCents   int64         `db:"electric_cents"`
+	ServiceCents    int64         `db:"service_cents"`
 	PricingSnapshot string        `db:"pricing_snapshot"`
 	DiscountCents   int64         `db:"discount_cents"`
 	ExpiresAt       time.Time     `db:"expires_at"`
@@ -88,7 +124,7 @@ type replayIntentRowEntity struct {
 	PayableCents    int64         `db:"payable_cents"`
 }
 
-// StartCheckout 执行扫码支付预占、优惠券锁定及渠道预支付（同 client_request_id 幂等重放）。
+// StartCheckout 执行扫码支付预占、优惠券锁定及渠道预支付（或余额直接扣款），同 client_request_id 幂等重放。
 func StartCheckout(
 	ctx context.Context,
 	sqlDB *sql.DB,
@@ -97,12 +133,19 @@ func StartCheckout(
 	userID uint64,
 	in CheckoutRequest,
 ) (StartReply, error) {
-	if provider == nil {
-		return StartReply{}, ErrPrepayDisabled
+	payMethod, ok := NormalizePayMethod(in.PayMethod)
+	if !ok {
+		return StartReply{}, ErrConflict
 	}
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return StartReply{}, err
+	}
+	if payMethod == PayMethodBalance {
+		return startBalanceCheckout(ctx, sqlDB, gw, userID, in)
+	}
+	if provider == nil {
+		return StartReply{}, ErrPrepayDisabled
 	}
 	intent, found, err := replayCheckoutIntentCtx(ctx, userID, in)
 	if err != nil {
@@ -146,6 +189,8 @@ func StartCheckout(
 	return StartReply{
 		IntentID:        intent.id,
 		MerchantOrderNo: intent.merchant,
+		PayMethod:       PayMethodWechat,
+		Paid:            false,
 		PortID:          intent.portID,
 		DeviceID:        intent.deviceID,
 		StationID:       intent.stationID,
@@ -155,7 +200,7 @@ func StartCheckout(
 		DiscountCents:   intent.discount,
 		PayableCents:    payable,
 		CouponGrantID:   intent.couponID,
-		PaymentParams:   params,
+		PaymentParams:   &params,
 		ExpiresAt:       intent.expiresAt,
 	}, nil
 }
@@ -240,9 +285,10 @@ func OccupiedPortCtx(ctx context.Context, portID string) (bool, error) {
 func replayCheckoutIntentCtx(ctx context.Context, userID uint64, in CheckoutRequest) (checkoutIntentEntity, bool, error) {
 	row, err := db.SelectOne[replayIntentRowEntity](
 		ctx,
-		`SELECT i.intent_id, i.merchant_order_no, i.payment_order_id, i.openid, i.port_code, i.device_id,
-		 i.station_id, i.pricing_snapshot, i.discount_cents, i.expires_at, CAST(i.status AS CHAR) AS status,
-		 i.total_cents, i.coupon_grant_id, i.offer_id, p.total_cents AS payable_cents
+		`SELECT i.intent_id, i.merchant_order_no, i.payment_order_id, CAST(p.pay_method AS CHAR) AS pay_method,
+		 '' AS charge_order_no, i.openid, i.port_code, i.device_id,
+		 i.station_id, i.electric_cents, i.service_cents, i.pricing_snapshot, i.discount_cents, i.expires_at,
+		 CAST(i.status AS CHAR) AS status, i.total_cents, i.coupon_grant_id, i.offer_id, p.total_cents AS payable_cents
 		 FROM charge_payment_intent i JOIN payment_order p ON p.id = i.payment_order_id AND p.deleted_at IS NULL
 		 WHERE i.user_id = ? AND i.client_request_id = ? LIMIT 1`,
 		userID, in.ClientRequestID,
@@ -259,7 +305,8 @@ func replayCheckoutIntentCtx(ctx context.Context, userID uint64, in CheckoutRequ
 	}
 	expiresAt := row.ExpiresAt.UTC()
 	expPay, ok := PayableCents(row.TotalCents, row.DiscountCents)
-	if row.PortCode != in.PortID ||
+	if row.PayMethod != PayMethodWechat ||
+		row.PortCode != in.PortID ||
 		cID != in.CouponGrantID ||
 		!row.OfferID.Valid || uint64(row.OfferID.Int64) != in.OfferID ||
 		row.Status != "initiated" ||
@@ -417,6 +464,369 @@ func reserveCheckoutIntentCtx(ctx context.Context, userID uint64, in CheckoutReq
 }
 
 type fmtPrepayErr struct{ err error }
+
+func startBalanceCheckout(
+	ctx context.Context,
+	sqlDB *sql.DB,
+	gw *serviceclient.Client,
+	userID uint64,
+	in CheckoutRequest,
+) (StartReply, error) {
+	if reply, found, err := replayBalanceCheckoutCtx(ctx, userID, in); err != nil {
+		return StartReply{}, err
+	} else if found {
+		return reply, nil
+	}
+	quote, err := pricing.CheckoutScanOffer(ctx, sqlDB, gw, in.PortID, in.OfferID, time.Now().UTC())
+	if err != nil {
+		return StartReply{}, err
+	}
+	reply, err := reserveBalanceCheckoutCtx(ctx, userID, in, quote)
+	if errors.Is(err, ErrConflict) {
+		if replayed, found, rErr := replayBalanceCheckoutCtx(ctx, userID, in); rErr != nil {
+			return StartReply{}, rErr
+		} else if found {
+			return replayed, nil
+		}
+		return StartReply{}, ErrConflict
+	}
+	return reply, err
+}
+
+func replayBalanceCheckoutCtx(ctx context.Context, userID uint64, in CheckoutRequest) (StartReply, bool, error) {
+	row, err := db.SelectOne[replayIntentRowEntity](
+		ctx,
+		`SELECT i.intent_id, i.merchant_order_no, i.payment_order_id, CAST(p.pay_method AS CHAR) AS pay_method,
+		 COALESCE(c.order_no, '') AS charge_order_no, i.openid, i.port_code, i.device_id,
+		 i.station_id, i.electric_cents, i.service_cents, i.pricing_snapshot, i.discount_cents, i.expires_at,
+		 CAST(i.status AS CHAR) AS status, i.total_cents, i.coupon_grant_id, i.offer_id, p.total_cents AS payable_cents
+		 FROM charge_payment_intent i
+		 JOIN payment_order p ON p.id = i.payment_order_id AND p.deleted_at IS NULL
+		 LEFT JOIN charge_order c ON c.id = i.charge_order_id AND c.deleted_at IS NULL
+		 WHERE i.user_id = ? AND i.client_request_id = ? LIMIT 1`,
+		userID, in.ClientRequestID,
+	)
+	if db.IsNotFound(err) {
+		return StartReply{}, false, nil
+	}
+	if err != nil {
+		return StartReply{}, false, err
+	}
+	var cID uint64
+	if row.CouponGrantID.Valid && row.CouponGrantID.Int64 > 0 {
+		cID = uint64(row.CouponGrantID.Int64)
+	}
+	expPay, ok := PayableCents(row.TotalCents, row.DiscountCents)
+	if row.PayMethod != PayMethodBalance ||
+		row.PortCode != in.PortID ||
+		cID != in.CouponGrantID ||
+		!row.OfferID.Valid || uint64(row.OfferID.Int64) != in.OfferID ||
+		row.Status != "paid" ||
+		row.ChargeOrderNo == "" ||
+		!ok || expPay != row.PayableCents {
+		return StartReply{}, false, ErrConflict
+	}
+	var snap struct {
+		Estimate pricing.Estimate `json:"estimate"`
+		Offer    struct {
+			ID uint64 `json:"id"`
+		} `json:"offer"`
+	}
+	if err := json.Unmarshal([]byte(row.PricingSnapshot), &snap); err != nil ||
+		snap.Estimate.TotalCents != row.TotalCents ||
+		snap.Offer.ID != in.OfferID {
+		return StartReply{}, false, ErrConflict
+	}
+	return StartReply{
+		IntentID:        row.IntentID,
+		MerchantOrderNo: row.MerchantOrderNo,
+		PayMethod:       PayMethodBalance,
+		Paid:            true,
+		ChargeOrderNo:   row.ChargeOrderNo,
+		PortID:          row.PortCode,
+		DeviceID:        row.DeviceID,
+		StationID:       row.StationID,
+		ElectricCents:   row.ElectricCents,
+		ServiceCents:    row.ServiceCents,
+		TotalCents:      row.TotalCents,
+		DiscountCents:   row.DiscountCents,
+		PayableCents:    row.PayableCents,
+		CouponGrantID:   cID,
+		ExpiresAt:       row.ExpiresAt.UTC(),
+	}, true, nil
+}
+
+func occupiedPortExcludingIntentCtx(ctx context.Context, portID, intentID string) (bool, error) {
+	return db.SelectOne[bool](
+		ctx,
+		`SELECT EXISTS (SELECT 1 FROM charge_payment_intent i LEFT JOIN charge_order c ON c.id = i.charge_order_id
+		 WHERE i.port_code = ? AND i.intent_id <> ? AND ((i.status = 'initiated' AND i.expires_at > UTC_TIMESTAMP(3))
+		   OR (i.status = 'paid' AND c.business_status IN ('pending_start', 'charging'))))`,
+		portID, intentID,
+	)
+}
+
+func reserveBalanceCheckoutCtx(ctx context.Context, userID uint64, in CheckoutRequest, quote *pricing.CheckoutQuote) (StartReply, error) {
+	return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (StartReply, error) {
+		nowUTC := dbtime.UTCMillis(time.Now().UTC())
+		nowParam := dbtime.FormatMySQLParam(nowUTC)
+		expiresAt := dbtime.UTCMillis(nowUTC.Add(5 * time.Minute))
+		expParam := dbtime.FormatMySQLParam(expiresAt)
+		intentID := uuid.NewString()
+
+		// 按全仓资金事务锁序优先锁定用户钱包，再释放过期预占与锁定优惠券。
+		lockedW, err := wallet.LockCtx(ctx, userID)
+		if db.IsNotFound(err) {
+			return StartReply{}, ErrInsufficientBalance
+		}
+		if err != nil {
+			return StartReply{}, err
+		}
+		if !lockedW.Active() {
+			return StartReply{}, ErrWalletFrozen
+		}
+		if err := ReleaseExpiredCtx(ctx, userID, quote.Port.PortID); err != nil {
+			return StartReply{}, err
+		}
+		var discount int64
+		if in.CouponGrantID != 0 {
+			discount, err = PrepareHoldCtx(ctx, userID, in.CouponGrantID, quote.Estimate.TotalCents)
+			if err != nil {
+				return StartReply{}, err
+			}
+		}
+		payable, ok := PayableCents(quote.Estimate.TotalCents, discount)
+		if !ok {
+			return StartReply{}, ErrConflict
+		}
+		if lockedW.Available() < payable {
+			return StartReply{}, ErrInsufficientBalance
+		}
+
+		openid, err := db.Table("user").
+			WhereEq("id", userID).
+			WhereEq("status", "active").
+			WhereNull("deleted_at").
+			Value[[]byte](ctx, "openid")
+		if db.IsNotFound(err) {
+			return StartReply{}, ErrConflict
+		}
+		if err != nil {
+			return StartReply{}, err
+		}
+
+		occupied, err := OccupiedPortCtx(ctx, quote.Port.PortID)
+		if err != nil {
+			return StartReply{}, err
+		}
+		if occupied {
+			return StartReply{}, ErrConflict
+		}
+
+		seq, err := idgen.NextCtx(ctx)
+		if err != nil {
+			return StartReply{}, err
+		}
+		merchantNo := "P" + formatUint64(seq)
+		orderNo, ok := ChargeOrderNo(quote.Port.DeviceID, quote.Port.PortNo, nowUTC)
+		if !ok {
+			return StartReply{}, ErrOrderNumber
+		}
+		orderExists, err := db.Table("charge_order").
+			WhereEq("order_no", orderNo).
+			WhereNull("deleted_at").
+			Exists(ctx)
+		if err != nil {
+			return StartReply{}, err
+		}
+		if orderExists {
+			return StartReply{}, ErrOrderNumber
+		}
+
+		payID64, err := db.Table("payment_order").InsertGetID(ctx, db.Values{
+			"order_no":    merchantNo,
+			"biz_type":    "charge",
+			"biz_id":      0,
+			"user_id":     userID,
+			"pay_method":  PayMethodBalance,
+			"total_cents": payable,
+			"paid_cents":  payable,
+			"status":      "paid",
+			"paid_at":     nowParam,
+			"expired_at":  expParam,
+		})
+		if err != nil {
+			return StartReply{}, err
+		}
+		payID := uint64(payID64)
+
+		var couponParam any
+		if in.CouponGrantID > 0 {
+			couponParam = in.CouponGrantID
+		}
+		if err := db.Table("charge_payment_intent").Insert(ctx, db.Values{
+			"intent_id":            intentID,
+			"client_request_id":    in.ClientRequestID,
+			"merchant_order_no":    merchantNo,
+			"payment_order_id":     payID,
+			"user_id":              userID,
+			"openid":               openid,
+			"device_id":            quote.Port.DeviceID,
+			"port_no":              quote.Port.PortNo,
+			"port_code":            quote.Port.PortID,
+			"station_id":           quote.Station,
+			"pricing_rule_id":      quote.RuleID,
+			"pricing_rule_version": quote.Version,
+			"pricing_snapshot":     string(quote.Snapshot),
+			"estimated_kwh":        0.000,
+			"estimated_minutes":    quote.Estimate.EstimatedMinutes,
+			"electric_cents":       quote.Estimate.ElectricCents,
+			"service_cents":        quote.Estimate.ServiceCents,
+			"total_cents":          quote.Estimate.TotalCents,
+			"discount_cents":       discount,
+			"coupon_grant_id":      couponParam,
+			"charge_mode":          quote.Estimate.ChargeMode,
+			"charge_quantity":      quote.Estimate.ChargeQuantity,
+			"status":               "initiated",
+			"expires_at":           expParam,
+			"offer_id":             in.OfferID,
+		}); err != nil {
+			if mysql.IsUniqueViolation(err) {
+				if strings.Contains(err.Error(), "uk_active_coupon") {
+					return StartReply{}, &HoldErr{Reason: "该券已预占在未完成的支付中"}
+				}
+				return StartReply{}, ErrConflict
+			}
+			return StartReply{}, err
+		}
+
+		// 并发双余额下单时若另一方恰好刚切为 paid，复用排除自身后的占用复检拦截。
+		otherOccupied, err := occupiedPortExcludingIntentCtx(ctx, quote.Port.PortID, intentID)
+		if err != nil {
+			return StartReply{}, err
+		}
+		if otherOccupied {
+			return StartReply{}, ErrConflict
+		}
+
+		if err := lockedW.DebitChargeCtx(ctx, payable, merchantNo, "scan balance charge"); err != nil {
+			if errors.Is(err, wallet.ErrInvalidBalance) {
+				return StartReply{}, ErrInsufficientBalance
+			}
+			return StartReply{}, err
+		}
+
+		orderID64, err := db.Table("charge_order").InsertGetID(ctx, db.Values{
+			"order_no":         orderNo,
+			"user_id":          userID,
+			"device_id":        quote.Port.DeviceID,
+			"port_no":          quote.Port.PortNo,
+			"port_code":        quote.Port.PortID,
+			"payment_order_id": payID,
+			"business_status":  "pending_start",
+			"payment_status":   "paid",
+			"charge_mode":      quote.Estimate.ChargeMode,
+			"charge_quantity":  quote.Estimate.ChargeQuantity,
+			"discount_cents":   discount,
+		})
+		if err != nil {
+			return StartReply{}, err
+		}
+		if orderID64 <= 0 {
+			return StartReply{}, ErrConflict
+		}
+		orderID := uint64(orderID64)
+
+		if err := db.Table("charge_order_pricing").Insert(ctx, db.Values{
+			"charge_order_id":   orderID,
+			"payment_intent_id": intentID,
+			"user_id":           userID,
+			"port_code":         quote.Port.PortID,
+			"pricing_snapshot":  string(quote.Snapshot),
+		}); err != nil {
+			return StartReply{}, err
+		}
+
+		affP, err := db.Table("payment_order").
+			WhereEq("id", payID).
+			WhereEq("biz_id", 0).
+			WhereEq("status", "paid").
+			Update(ctx, db.Values{"biz_id": orderID})
+		if err != nil {
+			return StartReply{}, err
+		}
+		affI, err := db.Table("charge_payment_intent").
+			WhereEq("intent_id", intentID).
+			WhereEq("status", "initiated").
+			WhereNull("charge_order_id").
+			Update(ctx, db.Values{
+				"status":          "paid",
+				"paid_at":         nowParam,
+				"charge_order_id": orderID,
+			})
+		if err != nil {
+			return StartReply{}, err
+		}
+		if affP != 1 || affI != 1 {
+			return StartReply{}, ErrConflict
+		}
+
+		if in.CouponGrantID > 0 {
+			if err := MarkReservedCtx(ctx, userID, in.CouponGrantID, intentID); err != nil {
+				return StartReply{}, err
+			}
+			if err := RedeemCtx(ctx, Redemption{
+				GrantID:  in.CouponGrantID,
+				UserID:   userID,
+				Payment:  payID,
+				IntentID: intentID,
+				Total:    quote.Estimate.TotalCents,
+				Discount: discount,
+				OrderNo:  orderNo,
+			}); err != nil {
+				return StartReply{}, err
+			}
+		}
+
+		evID := "B" + strings.ReplaceAll(intentID, "-", "")[:32]
+		if err := db.Table("charge_event_log").Insert(ctx, db.Values{
+			"charge_order_id": orderID,
+			"event_id":        evID,
+			"event":           "payment_confirmed",
+			"actor":           "wallet_balance",
+			"detail":          "wallet balance payment confirmed",
+			"occurred_at":     nowParam,
+		}); err != nil {
+			return StartReply{}, err
+		}
+		if err := outbox.EnqueueCtx(ctx, evID, "charge_payment_confirmed_stream", map[string]any{
+			"event_id":         evID,
+			"charge_order_id":  orderID,
+			"order_no":         orderNo,
+			"payment_order_id": payID,
+		}); err != nil {
+			return StartReply{}, err
+		}
+
+		return StartReply{
+			IntentID:        intentID,
+			MerchantOrderNo: merchantNo,
+			PayMethod:       PayMethodBalance,
+			Paid:            true,
+			ChargeOrderNo:   orderNo,
+			PortID:          quote.Port.PortID,
+			DeviceID:        quote.Port.DeviceID,
+			StationID:       quote.Station,
+			ElectricCents:   quote.Estimate.ElectricCents,
+			ServiceCents:    quote.Estimate.ServiceCents,
+			TotalCents:      quote.Estimate.TotalCents,
+			DiscountCents:   discount,
+			PayableCents:    payable,
+			CouponGrantID:   in.CouponGrantID,
+			ExpiresAt:       expiresAt,
+		}, nil
+	})
+}
 
 func (e fmtPrepayErr) Error() string { return e.err.Error() }
 func (e fmtPrepayErr) Unwrap() error { return e.err }

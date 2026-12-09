@@ -1,6 +1,13 @@
 package payment
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"wattharbor/internal/integration/paychannel"
+)
 
 func int64Ptr(v int64) *int64 { return &v }
 
@@ -32,5 +39,58 @@ func TestDiscountCentsAndPayableLeavesAtLeastOneCent(t *testing.T) {
 	}
 	if _, ok := PayableCents(1_000, 1_000); ok {
 		t.Fatal("全额抵扣实付为 0 时必须拒绝")
+	}
+}
+
+func TestNormalizePayMethodAndStartReplyJSON(t *testing.T) {
+	for _, tc := range []struct {
+		raw    string
+		want   string
+		wantOK bool
+	}{
+		{"", PayMethodWechat, true},
+		{"wechat", PayMethodWechat, true},
+		{" balance ", PayMethodBalance, true},
+		{"alipay", "", false},
+		{"mixed", "", false},
+	} {
+		got, ok := NormalizePayMethod(tc.raw)
+		if ok != tc.wantOK || got != tc.want {
+			t.Fatalf("NormalizePayMethod(%q) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.want, tc.wantOK)
+		}
+	}
+
+	balRaw, err := json.Marshal(StartReply{
+		IntentID:        "intent-1",
+		MerchantOrderNo: "P100",
+		PayMethod:       PayMethodBalance,
+		Paid:            true,
+		ChargeOrderNo:   "C202612090001",
+		ExpiresAt:       time.Unix(1700000000, 0).UTC(),
+	})
+	if err != nil {
+		t.Fatalf("序列化余额 StartReply 失败: %v", err)
+	}
+	balText := string(balRaw)
+	if !strings.Contains(balText, `"pay_method":"balance"`) || !strings.Contains(balText, `"paid":true`) || !strings.Contains(balText, `"charge_order_no":"C202612090001"`) {
+		t.Fatalf("余额 StartReply JSON 缺少字段: %s", balText)
+	}
+	if strings.Contains(balText, `"payment_params"`) {
+		t.Fatalf("余额 StartReply 不应包含 payment_params: %s", balText)
+	}
+
+	wxRaw, err := json.Marshal(StartReply{
+		IntentID:        "intent-2",
+		MerchantOrderNo: "P101",
+		PayMethod:       PayMethodWechat,
+		Paid:            false,
+		PaymentParams:   &paychannel.PrepayReply{Provider: "simulation", PrepayID: "SIMP101"},
+		ExpiresAt:       time.Unix(1700000000, 0).UTC(),
+	})
+	if err != nil {
+		t.Fatalf("序列化微信 StartReply 失败: %v", err)
+	}
+	if !strings.Contains(string(wxRaw), `"payment_params":{"provider":"simulation","prepay_id":"SIMP101"`) || !strings.Contains(string(wxRaw), `"paid":false`) {
+		t.Fatalf("微信 StartReply JSON 缺少 payment_params: %s", string(wxRaw))
 	}
 }

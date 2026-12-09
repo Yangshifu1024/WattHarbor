@@ -799,4 +799,26 @@ func TestUserOrderFeedbackAndList(t *testing.T) {
 	if listResp.Data.Total != 1 || len(listResp.Data.Items) != 1 || listResp.Data.Items[0]["id"] != "2" {
 		t.Fatalf("按 processed 筛选结果异常: %s", filteredRec.Body.String())
 	}
+
+	// 5) 扫码启动支付方式校验：非法 pay_method 返回 400/1005
+	badPayReq := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/user/scan/start",
+		bytes.NewBufferString(`{"client_request_id":"11111111-1111-4111-8111-111111111111","port_id":"DEV00001:1","offer_id":1,"pay_method":"alipay"}`),
+	)
+	badPayReq.Header.Set("Authorization", "Bearer "+userToken)
+	badPayRec := httptest.NewRecorder()
+	app.ServeHTTP(badPayRec, badPayReq)
+	if badPayRec.Code != http.StatusBadRequest {
+		t.Fatalf("非法 pay_method 期望 400，实际 %d: %s", badPayRec.Code, badPayRec.Body.String())
+	}
+	var badPayEnv struct {
+		Code int `json:"code"`
+	}
+	if err := json.Unmarshal(badPayRec.Body.Bytes(), &badPayEnv); err != nil {
+		t.Fatalf("解析非法 pay_method 响应失败: %v", err)
+	}
+	if badPayEnv.Code != 1005 {
+		t.Fatalf("非法 pay_method 期望 code=1005，实际 %d: %s", badPayEnv.Code, badPayRec.Body.String())
+	}
 }

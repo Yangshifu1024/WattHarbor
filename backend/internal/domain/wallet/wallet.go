@@ -180,6 +180,15 @@ func (w *LockedWallet) CreditRechargeCtx(ctx context.Context, cents int64, reque
 
 // DebitCardCtx 在 ctx 事务中扣除在线刷卡费用并写入流水。
 func (w *LockedWallet) DebitCardCtx(ctx context.Context, cents int64, reference, reason string) error {
+	return w.debitPayCtx(ctx, cents, reference, reason)
+}
+
+// DebitChargeCtx 在 ctx 事务中扣除扫码充电余额支付费用并写入流水。
+func (w *LockedWallet) DebitChargeCtx(ctx context.Context, cents int64, reference, reason string) error {
+	return w.debitPayCtx(ctx, cents, reference, reason)
+}
+
+func (w *LockedWallet) debitPayCtx(ctx context.Context, cents int64, reference, reason string) error {
 	if !w.Active() || cents <= 0 || cents > w.Available() {
 		return ErrInvalidBalance
 	}

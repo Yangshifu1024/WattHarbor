@@ -37,13 +37,14 @@ flowchart TD
     Kind -->|"设备"| Port["选择端口"]
     Kind -->|"端口"| Offers["匿名查询有效套餐"]
     Port --> Offers
-    Offers --> Select["选择金额、时长或电量套餐"]
+    Offers --> Select["选择金额、时长或电量套餐，并选钱包余额或在线支付"]
     Select --> Login{"已登录？"}
     Login -->|"否"| Auth["登录后继续原选择"]
-    Auth --> Checkout["重新校验端口与套餐，创建付款意图"]
+    Auth --> Checkout["校验端口与套餐，按支付方式创建意图/扣款"]
     Login -->|"是"| Checkout
-    Checkout --> Pay["发起支付，等待可信付款确认"]
-    Pay --> Start["创建已支付订单，异步派发启动"]
+    Checkout -->|"钱包余额"| Start["同事务扣钱包、核销优惠券并派发启动"]
+    Checkout -->|"在线支付"| Pay["发起支付，等待可信付款确认"]
+    Pay --> Start
     Start --> Result{"设备启动结果"}
     Result -->|"明确成功"| Charging["充电中：订单曲线与预估费用"]
     Result -->|"明确拒绝"| Refund["按原支付来源退款"]
@@ -58,7 +59,7 @@ flowchart TD
 
 ## 3. 支付确认与设备启动时序
 
-此图以微信支付的正常路径为例；开发模拟支付复用业务回调逻辑。`scan/start` 的响应是付款准备结果，客户端支付成功仍须等待服务端确认。
+此图以微信支付的正常路径为例；开发模拟支付复用业务回调逻辑。用户选择在线支付时，`scan/start` 返回付款准备结果，客户端支付成功仍须等待服务端确认；若选择钱包余额支付，`scan/start` 在事务内直接完成钱包扣款、优惠券核销与订单创建并进入设备启动，启动失败或结算差额按原支付来源退回钱包。
 
 ```mermaid
 sequenceDiagram

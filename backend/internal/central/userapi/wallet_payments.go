@@ -46,12 +46,16 @@ func (s *Service) handleScanStart(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	if s.paymentProvider == nil {
-		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5003, "payment provider unavailable"))
-	}
 	in, err := httpx.ValidateStrict[payment.CheckoutRequest](r, 16<<10, false)
 	if err != nil {
 		return web.Fail(err)
+	}
+	payMethod, ok := payment.NormalizePayMethod(in.PayMethod)
+	if !ok {
+		return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, "支付方式无效"))
+	}
+	if payMethod == payment.PayMethodWechat && s.paymentProvider == nil {
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5003, "payment provider unavailable"))
 	}
 	if len(in.ClientRequestID) > 36 || !device.CodeValid(in.PortID) {
 		return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, "invalid payment request"))
@@ -62,6 +66,7 @@ func (s *Service) handleScanStart(r *web.Request) *web.Response {
 	if in.OfferID == 0 {
 		return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, "请选择后台发布的充电方案"))
 	}
+	in.PayMethod = payMethod
 	reply, err := payment.StartCheckout(r.Context(), s.db, s.gateway, s.paymentProvider, userID, in)
 	if err != nil {
 		return web.Fail(mapCheckoutErr(err))
@@ -77,6 +82,9 @@ func (s *Service) handleScanCouponQuote(r *web.Request) *web.Response {
 	in, err := httpx.ValidateStrict[payment.CheckoutRequest](r, 16<<10, false)
 	if err != nil {
 		return web.Fail(err)
+	}
+	if _, ok := payment.NormalizePayMethod(in.PayMethod); !ok {
+		return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, "支付方式无效"))
 	}
 	if !device.CodeValid(in.PortID) {
 		return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, "invalid coupon quote"))
@@ -123,6 +131,12 @@ func mapCheckoutErr(err error) error {
 	case errors.Is(err, payment.ErrPrepayDisabled), payment.IsPrepayChannelError(err):
 		slog.Warn("充电预支付暂不可用", "error", err)
 		return httpx.NewError(http.StatusServiceUnavailable, 3001, "payment prepay unavailable")
+	case errors.Is(err, payment.ErrInsufficientBalance):
+		return httpx.NewError(http.StatusConflict, 2009, "钱包可用余额不足，请先充值或改用在线支付")
+	case errors.Is(err, payment.ErrWalletFrozen):
+		return httpx.NewError(http.StatusConflict, 2009, "钱包已冻结，暂不可使用余额支付")
+	case errors.Is(err, payment.ErrOrderNumber):
+		return httpx.NewError(http.StatusConflict, 2001, "订单号冲突，请稍后重试")
 	case errors.Is(err, payment.ErrConflict):
 		return httpx.NewError(http.StatusConflict, 2001, "payment intent unavailable")
 	default:
