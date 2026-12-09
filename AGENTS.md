@@ -10,7 +10,7 @@
 ## 规则与资料入口
 
 - 回复、注释和文档使用中文。
-- 实现以 Go 源码、Laravel Go 路由注册、迁移 SQL、Compose 和测试为准；Central 接口面按 `internal/central/{adminapi,userapi,internalapi}` 互不引用解耦，角色权限采用 `shipfastlabs/grant` 静态 Go 枚举（`internal/domain/identity/rbac/`）配合 `role_assignments`。启动、部署与数据维护见 [README](README.md#本地运行) 及对应脚本。
+- 实现以 Go 源码、Laravel Go 路由注册、Go 迁移（`backend/migrations/`）、Compose 和测试为准；Central 接口面按 `internal/central/{adminapi,userapi,internalapi}` 互不引用解耦，角色权限采用 `shipfastlabs/grant` 静态 Go 枚举（`internal/domain/identity/rbac/`）配合 `role_assignments`。本地运行见 [README](README.md#本地运行)，生产部署见 [部署指南](docs/deployment.md)，数据维护见 [运维脚本](scripts/README.md)。
 - 新增规则按本文件的主题归类，保持精简；行为、运行契约或链接变化时同步更新受影响文档，完成任务后更新对应 GitHub Issue 的状态与验证证据。
 - 依赖方向、数据归属等无法自动判定的约束由评审核对。
 
@@ -22,13 +22,13 @@
 - 充电的启动、停止和结束用例保持独立，共用计量转换和纯领域规则。用例定义所需的窄接口，由入口注入实现。服务间调用使用专用客户端，保留内部令牌校验。业务用例和前端不得持有服务令牌，后台任务经所属用例及既有内部接口执行业务操作。
 - 数据结构命名：请求与入参用 `Request` 后缀，响应与出参（含列表元素、视图）用 `Reply` 后缀，业务实体与表映射模型用 `Entity` 后缀，如 `LoginRequest`、`LoginReply`、`UserEntity`，未导出类型同理；禁用 `Input`、`Params`、`Result`、`Response`、`View`、`DTO`、`Row`、`Record` 等替代后缀，由 [架构守卫](backend/internal/archtest/arch_test.go) 断言。只改类型名，JSON 字段保持不变。
 - 变更接口时同步核对注册、调用方、鉴权、错误映射、JSON 字段、类型、单位和空值语义，并更新对应契约测试与受影响的文档。新增环境变量须核对加载、消费、Compose 注入及模板。
-- 新增和修改的代码使用简练准确的中文注释，不逐行复述语法；说明字段来源、单位、范围与空值语义，以及函数契约、错误和副作用。涉及事务、锁顺序、幂等、取消、资源生命周期与反直觉业务决策时，在代码附近说明约束和依据，并与 SQL `COMMENT` 及 DTO 保持一致。
+- 新增和修改的代码使用简练准确的中文注释，不逐行复述语法；说明字段来源、单位、范围与空值语义，以及函数契约、错误和副作用。涉及事务、锁顺序、幂等、取消、资源生命周期与反直觉业务决策时，在代码附近说明约束和依据，并与表/字段 `COMMENT` 及 `Request`/`Reply` 保持一致。
 - Go 工具链以 `backend/go.mod` 为准，Gateway TCP 网关使用 `gnet/v2`。`frontend/admin-web` 与 `frontend/user-h5` 为独立 React/Vite 前端，安装依赖使用 `npm ci` 与已提交锁文件；`frontend/miniprogram` 为零编译原生微信小程序，新增页面须同时更新 `frontend/miniprogram/miniprogram/app.json` 与 `frontend/user-h5` 路由。
 
 ## 数据与业务安全
 
-- 已发布的迁移 SQL 按版本保留。修改表结构时，为相应目录添加后续迁移，并同步登记在单库 `wattharbor` 迁移计划中。验证空库初始化及从上一发布版本升级。表和字段保留有效的 MySQL `COMMENT`，并核对分区、联合键和唯一索引。现有数据默认保留，涉及不兼容变更先备份并设计迁移。MySQL DDL 失败后核对实际结构，再继续迁移或恢复。
-- 枚举取值按迁移 SQL 和应用类型核对，保留 MySQL `ENUM` 声明顺序的语义；仓库内 Markdown 文档不得重述数据库枚举的完整取值列表。
+- 已发布的 Go 迁移（`backend/migrations/`，基于 `go.laravel.com/schema`）按版本保留。修改表结构时，在 `backend/migrations/` 添加后续迁移文件并同步登记到 `backend/migrations/migrations.go` 的 `All` 切片中。验证空库初始化及从上一发布版本升级。表和字段保留有效的 MySQL `COMMENT`，并核对分区、联合键和唯一索引。现有数据默认保留，涉及不兼容变更先备份并设计迁移。MySQL DDL 失败后核对实际结构，再继续迁移或恢复。
+- 枚举取值按 `backend/migrations/` 迁移定义和应用类型核对，保留 MySQL `ENUM` 声明顺序的语义；仓库内 Markdown 文档不得重述数据库枚举的完整取值列表。
 - 查询的 `IN` 列表逐值绑定。
 - 金额用整数分，费率沿用十进制规则。计量注明单位，缺失证据显式表示。数据库时间按 UTC 解析，业务日界和 DC589 本地时间用北京时间。公开接口、Redis 会话和前端的大整数用户 ID 使用十进制字符串。
 - 计费使用冻结资费与实际计量，缺少跨费率边界实测值时进入复核。资金、状态、幂等凭据、审计与 Outbox 保持既有事务边界和锁顺序。重试复用业务标识与已分配编号，未知外部结果保留查询和补偿路径。微信支付通知须先验签、解密并核对商户、应用、订单、渠道交易号及金额，再入账。
@@ -50,7 +50,7 @@
 - 修改 `deploy/composer/compose.prod.yaml` 或 `deploy/caddy/Caddyfile` 时核对服务端口与网络隔离（内网接口及指标不对外暴露）、数据库运行账号最小权限、非模板凭据（含 `JWT_SECRET` 与微信密钥长度），并运行 `docker compose ... config --quiet` 与 Caddy 语法校验。
 - 纯文档、注释和文案改动核对事实、引用、链接和差异。交付时报告实际执行的验证、剩余限制和未提交改动。
 - 修改 `.github/workflows/` 时保持发布与 CI 隔离：`publish-images.yml` 仅由 `tags: ['v*']` 触发（禁止 `branches:` 与 `queue:`）、并发组固定 `ghcr-publish` 且 `cancel-in-progress: false`，用 `docker buildx bake` 发布；其余 CI 工作流不得包含 `tags:` 或 `docker buildx bake`。
-- 各 CI 工作流按目录独立触发：`ci-backend.yml` 覆盖 `backend/**`、`Makefile`、`scripts/**` 并运行 `golangci/golangci-lint-action`、`make check`、`make test-contract`、`make vuln`、`make build-all`（不引用 `frontend/`）；`ci-admin-web.yml` 与 `ci-user-h5.yml` 分别只覆盖各自目录并运行 `npm test`、`npm run lint`、`npm run build`，互不引用其他前端目录；`ci-miniprogram.yml` 只覆盖 `frontend/miniprogram/**` 并运行 `npm test`、`npm run check`。
+- 各 CI 工作流按目录独立触发：`ci-backend.yml` 覆盖 `backend/**`、`Makefile`、`scripts/**` 并运行 `golangci/golangci-lint-action`、`make check`、`make test-contract`、`make vuln`、`make build-all` 及运维脚本语法检查（`bash -n`）与生产 Compose 校验（`compose.prod.yaml config --quiet`），不引用 `frontend/`；`ci-admin-web.yml` 与 `ci-user-h5.yml` 分别只覆盖各自目录并运行 `npm test`、`npm run lint`、`npm run build`，互不引用其他前端目录；`ci-miniprogram.yml` 只覆盖 `frontend/miniprogram/**` 并运行 `npm test`、`npm run check`。
 
 ## 技能与协作
 

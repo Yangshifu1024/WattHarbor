@@ -7,7 +7,7 @@
 | 脚本 | 用途 | 触发方 |
 | --- | --- | --- |
 | [db/backup.sh](db/backup.sh) | 将单库 `wattharbor` 导出为 `.sql.gz` 压缩归档并做 `gzip -t` 完整性校验 | 运维手工 / 定时备份 |
-| [db/restore.sh](db/restore.sh) | 强确认后重建 `wattharbor` 单库并导入备份，按需重放 Goose 迁移 | 运维恢复 / 演练 |
+| [db/restore.sh](db/restore.sh) | 强确认后重建 `wattharbor` 单库并导入备份，按需重放 `central migrate` 迁移 | 运维恢复 / 演练 |
 | [db/test-integration.sh](db/test-integration.sh) | 拉起隔离临时 MySQL（`tmpfs`）与 Redis，执行迁移并跑 Go 真库集成测试 | 本地 / 真库验收 |
 | [ops/smoke-images.sh](ops/smoke-images.sh) | 在隔离 Compose 中对五个即将发布的 `linux/amd64` 镜像做联调冒烟验证 | [publish-images.yml](../.github/workflows/publish-images.yml) |
 

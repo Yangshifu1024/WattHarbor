@@ -49,7 +49,7 @@ mysql_cmd -N -e 'DROP DATABASE IF EXISTS `wattharbor`; CREATE DATABASE `wattharb
 gzip -dc "$archive" | mysql_cmd
 
 if command -v go >/dev/null 2>&1 && [ -n "${DATABASE_URL:-}" ]; then
-    echo "正在重放未应用的 Goose 迁移..." >&2
+    echo "正在重放未应用的 central migrate 迁移..." >&2
     (cd "$root/backend" && go run ./cmd/central migrate)
 else
     echo "跳过迁移重放：重启 Gateway 与 Central 前请先执行 central migrate。" >&2
