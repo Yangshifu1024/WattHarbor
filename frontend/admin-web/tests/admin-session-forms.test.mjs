@@ -218,36 +218,51 @@ test('财务页只挂载当前有权限的页签，发票在打开该页签后�
   assert.equal(only.props.activeKey, 'refunds');
 });
 
-test('反馈报修只请求当前页签对应权限的列表', async () => {
+test('反馈报修只请求当前页签对应权限的列表，且首次加载不自取消请求信号', async () => {
   const code = await compile('../src/pages/Casework.tsx');
-  const gets = [];
-  permissions.current = new Set(['fault.read']);
-  const page = renderPage(code, ({ react, jsx }) => ({
-    require(name) {
-      if (name === 'react') return react;
-      if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'Fragment' };
-      if (name === 'antd') return {
-        App: { useApp: () => ({ message: { success() {}, error() {} }, modal: { confirm() {} } }) },
-        Button: 'Button', Form: Object.assign(() => {}, { Item: 'Form.Item', useForm: () => [{ resetFields() {}, setFieldsValue() {} }] }),
-        Image: 'Image', Input: Object.assign('Input', { TextArea: 'TextArea' }), Modal: Object.assign('Modal', { confirm() {} }),
-        Select: 'Select', Space: 'Space', Table: 'Table', Tabs: 'Tabs', Tag: 'Tag', Typography: { Text: 'Text' }, message: { success() {}, error() {} },
-      };
-      if (name === '@ant-design/icons') return {};
-      if (name === '../api/client') return { apiGet: async (path) => { gets.push(path); return { items: [], total: 0 }; }, apiPost: async () => ({}) };
-      if (name === '../api/errorMessage') return errorMessageStub;
-      if (name === '../context/AdminSessionContext') return sessionContextStub;
-      if (name === '../utils/time') return { formatTime: (value) => value };
-      if (name === '../components/LoadError') return { LoadError: 'LoadError' };
-      if (name === '../api/session') return sessionStub;
-      if (name === '../utils/adminPermissions') return permissionModule;
-      if (name === '../utils/tablePagination') return { DEFAULT_PAGE_SIZE: 20, TABLE_PAGINATION: {} };
-      throw Error(name);
-    },
-  }));
-  const tabs = page.find((node) => node.type === 'Tabs');
+  const renderWithPerm = (permSet) => {
+    const gets = [];
+    permissions.current = permSet;
+    const page = renderPage(code, ({ react, jsx }) => ({
+      require(name) {
+        if (name === 'react') return react;
+        if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'Fragment' };
+        if (name === 'antd') return {
+          App: { useApp: () => ({ message: { success() {}, error() {} }, modal: { confirm() {} } }) },
+          Button: 'Button', Form: Object.assign(() => {}, { Item: 'Form.Item', useForm: () => [{ resetFields() {}, setFieldsValue() {} }] }),
+          Image: 'Image', Input: Object.assign('Input', { TextArea: 'TextArea' }), Modal: Object.assign('Modal', { confirm() {} }),
+          Select: 'Select', Space: 'Space', Table: 'Table', Tabs: 'Tabs', Tag: 'Tag', Typography: { Text: 'Text' }, message: { success() {}, error() {} },
+        };
+        if (name === '@ant-design/icons') return {};
+        if (name === '../api/client') return {
+          apiGet: async (path, _params, signal) => { gets.push({ path, aborted: signal?.aborted, hasSignal: Boolean(signal) }); return { items: [], total: 0 }; },
+          apiPost: async () => ({}),
+        };
+        if (name === '../api/errorMessage') return errorMessageStub;
+        if (name === '../context/AdminSessionContext') return sessionContextStub;
+        if (name === '../utils/time') return { formatTime: (value) => value };
+        if (name === '../components/LoadError') return { LoadError: 'LoadError' };
+        if (name === '../api/session') return sessionStub;
+        if (name === '../utils/adminPermissions') return permissionModule;
+        if (name === '../utils/tablePagination') return { DEFAULT_PAGE_SIZE: 20, TABLE_PAGINATION: {} };
+        throw Error(name);
+      },
+    }));
+    return { page, gets };
+  };
+
+  const faultOnly = renderWithPerm(new Set(['fault.read']));
+  const tabs = faultOnly.page.find((node) => node.type === 'Tabs');
   assert.equal(JSON.stringify(tabs.props.items.map((item) => item.key)), JSON.stringify(['faults']));
-  assert.equal(gets.some((path) => String(path).includes('/feedback')), false);
-  assert.equal(gets.some((path) => String(path).includes('device-fault-reports')), true);
+  assert.equal(faultOnly.gets.some((item) => String(item.path).includes('/feedback')), false);
+  const faultReq = faultOnly.gets.find((item) => String(item.path).includes('device-fault-reports'));
+  assert.ok(faultReq && faultReq.hasSignal && faultReq.aborted === false);
+
+  const feedbackOnly = renderWithPerm(new Set(['feedback.read']));
+  const feedbackTabs = feedbackOnly.page.find((node) => node.type === 'Tabs');
+  assert.equal(JSON.stringify(feedbackTabs.props.items.map((item) => item.key)), JSON.stringify(['feedback']));
+  const fbReq = feedbackOnly.gets.find((item) => String(item.path).includes('/feedback'));
+  assert.ok(fbReq && fbReq.hasSignal && fbReq.aborted === false);
 });
 
 test('管理员校验失败不产生未处理拒绝，MFA 不预填验证码，且只有当前行转圈', async () => {

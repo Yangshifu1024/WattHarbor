@@ -100,50 +100,48 @@ export default function CaseworkPage() {
   const { profile, hasPermission } = useAdminSession();
   const currentAdminId = String(profile?.admin_user_id || '');
 
-  const loadFeedback = async (signal?: AbortSignal) => {
+  const loadFeedback = async () => {
     feedbackController.current?.abort();
-    const controller = signal ? null : new AbortController();
-    if (controller) feedbackController.current = controller;
-    const activeSignal = signal ?? controller?.signal;
+    const controller = new AbortController();
+    feedbackController.current = controller;
     setFeedbackLoading(true);
     try {
       const result = await apiGet<ListResult<Feedback>>(
         feedbackEndpoint,
         { page: feedbackPage, page_size: feedbackPageSize, ...(feedbackStatusFilter ? { status: feedbackStatusFilter } : {}) },
-        activeSignal,
+        controller.signal,
       );
-      if (activeSignal?.aborted) return;
+      if (controller.signal.aborted) return;
       setFeedback(Array.isArray(result?.items) ? result.items : []);
       setFeedbackTotal(result?.total || 0);
       setFeedbackError(null);
     } catch (error: unknown) {
-      if (isAbortError(error) || activeSignal?.aborted) return;
+      if (isAbortError(error) || controller.signal.aborted) return;
       setFeedback([]); setFeedbackTotal(0); setFeedbackError(errorText(error, '反馈队列读取失败'));
     }
-    finally { if (!activeSignal?.aborted) setFeedbackLoading(false); }
+    finally { if (!controller.signal.aborted) setFeedbackLoading(false); }
   };
 
-  const loadFaults = async (signal?: AbortSignal) => {
+  const loadFaults = async () => {
     faultController.current?.abort();
-    const controller = signal ? null : new AbortController();
-    if (controller) faultController.current = controller;
-    const activeSignal = signal ?? controller?.signal;
+    const controller = new AbortController();
+    faultController.current = controller;
     setFaultLoading(true);
     try {
       const result = await apiGet<ListResult<Fault>>(
         faultsEndpoint,
         { page: faultPage, page_size: faultPageSize, ...(faultStatusFilter ? { status: faultStatusFilter } : {}) },
-        activeSignal,
+        controller.signal,
       );
-      if (activeSignal?.aborted) return;
+      if (controller.signal.aborted) return;
       setFaults(Array.isArray(result?.items) ? result.items : []);
       setFaultTotal(result?.total || 0);
       setFaultError(null);
     } catch (error: unknown) {
-      if (isAbortError(error) || activeSignal?.aborted) return;
+      if (isAbortError(error) || controller.signal.aborted) return;
       setFaults([]); setFaultTotal(0); setFaultError(errorText(error, '报修队列读取失败'));
     }
-    finally { if (!activeSignal?.aborted) setFaultLoading(false); }
+    finally { if (!controller.signal.aborted) setFaultLoading(false); }
   };
 
   const canFeedback = hasPermission('feedback.read');
@@ -155,18 +153,14 @@ export default function CaseworkPage() {
   useEffect(() => {
     // 评价列表要求 feedback.read。未打开该页签时不请求，避免只有报修权限的账号收到 403。
     if (activeTab !== 'feedback') return;
-    const controller = new AbortController();
-    feedbackController.current = controller;
-    void loadFeedback(controller.signal);
-    return () => controller.abort();
+    void loadFeedback();
+    return () => { feedbackController.current?.abort(); };
   }, [activeTab, feedbackStatusFilter, feedbackPage, feedbackPageSize]);
   useEffect(() => {
     // 报修列表要求 fault.read。未打开该页签时不请求，避免只有评价权限的账号收到 403。
     if (activeTab !== 'faults') return;
-    const controller = new AbortController();
-    faultController.current = controller;
-    void loadFaults(controller.signal);
-    return () => controller.abort();
+    void loadFaults();
+    return () => { faultController.current?.abort(); };
   }, [activeTab, faultStatusFilter, faultPage, faultPageSize]);
   useEffect(() => () => historyController.current?.abort(), []);
 
