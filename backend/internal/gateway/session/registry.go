@@ -4,6 +4,7 @@ package session
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,9 +13,10 @@ import (
 )
 
 const (
-	writeQueueSize = 16
-	sendDeadline   = 5 * time.Second
-	maxOpEntries   = 8192
+	writeQueueSize       = 16
+	sendDeadline         = 5 * time.Second
+	maxOpEntries         = 8192
+	disconnectedKeepSpan = 24 * time.Hour
 )
 
 // Transmission 封装一条待发往设备 TCP 连接的协议帧及写入完成回执通道。
@@ -36,8 +38,11 @@ type opEntry struct {
 
 // Registry 管理当前在线设备会话映射、每块设备的串行操作锁以及待收敛的内部命令任务。
 type Registry struct {
-	sessMu   sync.Mutex
-	sessions map[string]*activeSession
+	sessMu       sync.Mutex
+	sessions     map[string]*activeSession
+	disconnected map[string]time.Time
+	startedAt    time.Time
+	now          func() time.Time
 
 	opMu       sync.Mutex
 	operations map[string]*opEntry
@@ -49,10 +54,28 @@ type Registry struct {
 
 // NewRegistry 创建空设备会话与操作注册表。
 func NewRegistry() *Registry {
-	return &Registry{
-		sessions:   make(map[string]*activeSession),
-		operations: make(map[string]*opEntry),
+	return NewRegistryWithClock(nil)
+}
+
+// NewRegistryWithClock 使用指定时钟创建设备会话与操作注册表（clock 为 nil 时回退 time.Now）。
+func NewRegistryWithClock(now func() time.Time) *Registry {
+	if now == nil {
+		now = time.Now
 	}
+	return &Registry{
+		sessions:     make(map[string]*activeSession),
+		disconnected: make(map[string]time.Time),
+		startedAt:    now().UTC(),
+		now:          now,
+		operations:   make(map[string]*opEntry),
+	}
+}
+
+func (r *Registry) nowUTC() time.Time {
+	if r.now != nil {
+		return r.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // Attach 登记或替换指定板号的活动会话，被替换的旧连接上下文会被立即取消。
@@ -70,6 +93,7 @@ func (r *Registry) Attach(parent context.Context, board string, id [6]byte) (con
 		cancel: cancel,
 		send:   ch,
 	}
+	delete(r.disconnected, board)
 	r.sessMu.Unlock()
 
 	if old != nil {
@@ -78,13 +102,26 @@ func (r *Registry) Attach(parent context.Context, board string, id [6]byte) (con
 	return ctx, ch
 }
 
-// Detach 仅当注册表当前仍指向指定会话号 id 时移除连接，避免误删已接入的新会话。
+// Detach 仅当注册表当前仍指向指定会话号 id 时移除连接并记录断连时刻，避免误删或误记已接入的新会话。
 func (r *Registry) Detach(board string, id [6]byte) {
 	r.sessMu.Lock()
 	defer r.sessMu.Unlock()
 	cur, ok := r.sessions[board]
 	if ok && cur.id == id {
 		delete(r.sessions, board)
+		if r.disconnected == nil {
+			r.disconnected = make(map[string]time.Time)
+		}
+		now := r.nowUTC()
+		if len(r.disconnected) >= maxOpEntries {
+			cutoff := now.Add(-disconnectedKeepSpan)
+			for k, ts := range r.disconnected {
+				if ts.Before(cutoff) {
+					delete(r.disconnected, k)
+				}
+			}
+		}
+		r.disconnected[board] = now
 	}
 }
 
@@ -128,7 +165,7 @@ func (r *Registry) Connected(board string) bool {
 	return ok
 }
 
-// OnlineDevices 返回当前存在活动会话的设备板号快照。
+// OnlineDevices 返回按设备板号升序排列的当前活动会话板号快照。
 func (r *Registry) OnlineDevices() []string {
 	r.sessMu.Lock()
 	defer r.sessMu.Unlock()
@@ -136,7 +173,26 @@ func (r *Registry) OnlineDevices() []string {
 	for board := range r.sessions {
 		out = append(out, board)
 	}
+	slices.Sort(out)
 	return out
+}
+
+// StartedAt 返回注册表初始化的 UTC 时刻。
+func (r *Registry) StartedAt() time.Time {
+	r.sessMu.Lock()
+	defer r.sessMu.Unlock()
+	if r.startedAt.IsZero() {
+		return r.nowUTC()
+	}
+	return r.startedAt
+}
+
+// DisconnectedAt 返回指定板号最近一次非替换断连的 UTC 时刻。
+func (r *Registry) DisconnectedAt(board string) (time.Time, bool) {
+	r.sessMu.Lock()
+	defer r.sessMu.Unlock()
+	ts, ok := r.disconnected[board]
+	return ts, ok
 }
 
 // Send 将下行帧投入设备有界写队列并最多等待 5 秒写入结果。

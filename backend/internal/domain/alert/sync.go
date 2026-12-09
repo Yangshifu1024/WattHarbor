@@ -24,7 +24,10 @@ import (
 	"wattharbor/internal/protocol/dc589"
 )
 
-const alertBatchLimit = 100
+const (
+	alertBatchLimit     = 100
+	metricDeviceOffline = "device_offline"
+)
 
 // Sync 封装设备告警拉取同步与自动恢复所需的中央库与网关客户端。
 type Sync struct {
@@ -58,6 +61,20 @@ type heartbeatReply struct {
 	AfterReceivedAt *time.Time `json:"after_received_at"`
 	ReceivedAt      *time.Time `json:"received_at"`
 	Payload         *string    `json:"payload"`
+}
+
+type offlineDeviceReply struct {
+	DeviceID     string    `json:"device_id"`
+	OfflineSince time.Time `json:"offline_since"`
+	OfflineSecs  int64     `json:"offline_secs"`
+}
+
+type offlineStatusReply struct {
+	CheckedAt       time.Time            `json:"checked_at"`
+	GraceSecs       int64                `json:"grace_secs"`
+	Ready           bool                 `json:"ready"`
+	OfflineDevices  []offlineDeviceReply `json:"offline_devices"`
+	OnlineDeviceIDs []string             `json:"online_device_ids"`
 }
 
 type portStatesReply struct {
@@ -214,6 +231,11 @@ func (s *Sync) sweep(ctx context.Context) (int, error) {
 	}
 	if recovErr := s.recover(ctx); recovErr != nil && firstErr == nil {
 		firstErr = recovErr
+	}
+	offRaised, offErr := s.syncOfflineAlerts(ctx)
+	raised += offRaised
+	if offErr != nil && firstErr == nil {
+		firstErr = offErr
 	}
 	return raised, firstErr
 }
@@ -396,8 +418,184 @@ func (s *Sync) recoverOne(ctx context.Context, a *alertEntity) error {
 	return nil
 }
 
+func (s *Sync) syncOfflineAlerts(ctx context.Context) (int, error) {
+	req, err := s.gateway.BuildRequest(ctx, http.MethodGet, []string{"api", "v1", "internal", "device-offline-status"}, nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := s.gateway.Send(req)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	st, err := serviceclient.BoundedJSON[offlineStatusReply](resp, http.StatusOK, 2<<20)
+	if err != nil {
+		return 0, err
+	}
+
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, s.central)
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	checkedAt := st.CheckedAt.UTC()
+	if checkedAt.IsZero() {
+		checkedAt = time.Now().UTC()
+	}
+	onlineSet := make(map[string]struct{}, len(st.OnlineDeviceIDs))
+	for _, id := range st.OnlineDeviceIDs {
+		if id != "" {
+			onlineSet[id] = struct{}{}
+		}
+	}
+
+	var raised int
+	var firstErr error
+	if st.Ready {
+		for _, c := range st.OfflineDevices {
+			if len(c.DeviceID) < 1 || len(c.DeviceID) > 64 || c.OfflineSince.IsZero() {
+				continue
+			}
+			if _, ok := onlineSet[c.DeviceID]; ok {
+				continue
+			}
+			created, recErr := recordOfflineAlert(ctx, c, st.GraceSecs, checkedAt)
+			if recErr != nil {
+				if firstErr == nil {
+					firstErr = recErr
+				}
+				continue
+			}
+			if created {
+				raised++
+			}
+		}
+	}
+
+	if recovErr := recoverOfflineAlerts(ctx, onlineSet, checkedAt); recovErr != nil && firstErr == nil {
+		firstErr = recovErr
+	}
+	return raised, firstErr
+}
+
+func recordOfflineAlert(ctx context.Context, c offlineDeviceReply, graceSecs int64, checkedAt time.Time) (bool, error) {
+	offlineSince := c.OfflineSince.UTC()
+	graceMins := max(graceSecs/60, 1)
+	return db.TransactionValue(ctx, func(ctx context.Context) (bool, error) {
+		_, err := db.Table("device_meta").
+			Select("id").
+			WhereEq("device_id", c.DeviceID).
+			WhereNull("deleted_at").
+			WhereEq("status", "enabled").
+			Limit(1).
+			First[uint64](ctx)
+		if db.IsNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+
+		prev, err := latestAlert(ctx, c.DeviceID, metricDeviceOffline)
+		if err != nil {
+			return false, err
+		}
+		if prev != nil {
+			if prev.Status == "active" || prev.Status == "acknowledged" {
+				return false, nil
+			}
+			if prev.ResolvedAt != nil && offlineSince.Before(*prev.ResolvedAt) {
+				return false, nil
+			}
+		}
+
+		if err := db.Table("alert_event").Insert(ctx, db.Values{
+			"device_id":  c.DeviceID,
+			"metric":     metricDeviceOffline,
+			"severity":   "warning",
+			"value":      c.OfflineSecs,
+			"threshold":  fmt.Sprintf("%ds", graceSecs),
+			"status":     "active",
+			"note":       fmt.Sprintf("设备持续离线超过 %d 分钟", graceMins),
+			"created_at": dbtime.FormatMySQLParam(checkedAt),
+		}); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+}
+
+func recoverOfflineAlerts(ctx context.Context, onlineSet map[string]struct{}, checkedAt time.Time) error {
+	list, err := db.Table("alert_event").
+		Select("id", "device_id", "metric", "event_id", "created_at", "resolved_at").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereNull("rule_id").
+		WhereEq("metric", metricDeviceOffline).
+		WhereIn("status", []string{"active", "acknowledged"}).
+		Get[alertEntity](ctx)
+	if err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		return nil
+	}
+
+	ids := make([]string, 0, len(list))
+	seen := make(map[string]struct{}, len(list))
+	for _, a := range list {
+		if _, ok := seen[a.DeviceID]; !ok {
+			seen[a.DeviceID] = struct{}{}
+			ids = append(ids, a.DeviceID)
+		}
+	}
+	enabledRows, err := db.Table("device_meta").
+		Select("device_id").
+		WhereIn("device_id", ids).
+		WhereNull("deleted_at").
+		WhereEq("status", "enabled").
+		Get[struct {
+		DeviceID string `db:"device_id"`
+	}](ctx)
+	if err != nil {
+		return err
+	}
+	enabledSet := make(map[string]struct{}, len(enabledRows))
+	for _, row := range enabledRows {
+		enabledSet[row.DeviceID] = struct{}{}
+	}
+
+	var firstErr error
+	for i := range list {
+		a := &list[i]
+		_, isOnline := onlineSet[a.DeviceID]
+		_, isEnabled := enabledSet[a.DeviceID]
+		if !isOnline && isEnabled {
+			continue
+		}
+		resolvedAt := checkedAt
+		createdUTC := a.CreatedAt.UTC()
+		if resolvedAt.Before(createdUTC) {
+			resolvedAt = createdUTC
+		}
+		if _, err := db.Table("alert_event").
+			WhereEq("id", a.ID).
+			WhereEq("metric", metricDeviceOffline).
+			WhereIn("status", []string{"active", "acknowledged"}).
+			Update(ctx, db.Values{
+				"status":      "auto_resolved",
+				"resolved_at": dbtime.FormatMySQLParam(resolvedAt),
+			}); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 func latestAlert(ctx context.Context, device, metric string) (*alertEntity, error) {
-	a, err := db.Table("alert_event").
+	q := db.Table("alert_event").
 		Select("id", "device_id", "metric", "event_id", "created_at", "resolved_at").
 		SelectRaw("CAST(status AS CHAR) AS status").
 		WhereEq("device_id", device).
@@ -405,9 +603,11 @@ func latestAlert(ctx context.Context, device, metric string) (*alertEntity, erro
 		WhereNull("rule_id").
 		OrderByDesc("created_at").
 		OrderByDesc("id").
-		Limit(1).
-		LockForUpdate().
-		First[alertEntity](ctx)
+		Limit(1)
+	if db.From(ctx).Dialect() != db.SQLite {
+		q = q.LockForUpdate()
+	}
+	a, err := q.First[alertEntity](ctx)
 	if db.IsNotFound(err) {
 		return nil, nil
 	}

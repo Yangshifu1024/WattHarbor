@@ -352,7 +352,6 @@ func buildRuntimeViews(ctx context.Context, gw *serviceclient.Client, devs []sta
 		ids[i] = d.DeviceID
 	}
 	known := device.ReadSummaries(ctx, gw, ids)
-	now := time.Now().UTC()
 	out := make([]Runtime, 0, len(devs))
 	for _, d := range devs {
 		sum, ok := known[d.DeviceID]
@@ -360,6 +359,7 @@ func buildRuntimeViews(ctx context.Context, gw *serviceclient.Client, devs []sta
 		var lastHB *time.Time
 		online := false
 		if ok {
+			online = sum.Online
 			if sum.Ports != nil {
 				tot := uint64(len(sum.Ports))
 				totalPtr = &tot
@@ -376,7 +376,6 @@ func buildRuntimeViews(ctx context.Context, gw *serviceclient.Client, devs []sta
 			if sum.LastHeartbeatAt != nil {
 				t := sum.LastHeartbeatAt.UTC()
 				lastHB = &t
-				online = now.Sub(t) < time.Hour
 			}
 		}
 		out = append(out, Runtime{

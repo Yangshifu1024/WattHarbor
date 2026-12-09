@@ -13,7 +13,7 @@ const sevColor: Record<string, string> = {
 const severityLabel: Record<string, string> = { warning: '警告', critical: '严重', fatal: '致命' };
 const statusLabel: Record<string, string> = { active: '待处理', acknowledged: '已确认', resolved: '已恢复', auto_resolved: '自动恢复' };
 const metricLabel: Record<string, string> = {
-  smoke: '烟雾告警', high_temperature: '高温告警', device_fault: '设备故障',
+  smoke: '烟雾告警', high_temperature: '高温告警', device_fault: '设备故障', device_offline: '设备离线',
   voltage_v: '电压', current_a: '电流', temperature_c: '温度', battery_soc: '电池电量', power_w: '功率', meter_kwh: '累计电量',
 };
 const displayMetric = (metric: string) => metricLabel[metric] || (metric.startsWith('port_fault_') ? `端口 ${metric.slice('port_fault_'.length)} 故障` : metric);

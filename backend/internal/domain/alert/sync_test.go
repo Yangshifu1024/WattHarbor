@@ -1,0 +1,226 @@
+package alert
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"go.laravel.com/db"
+	_ "modernc.org/sqlite"
+
+	"wattharbor/internal/platform/mysql"
+	"wattharbor/internal/platform/serviceclient"
+)
+
+func setupAlertSyncDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("打开 SQLite 失败: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	ddls := []string{
+		`CREATE TABLE device_meta (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			device_id TEXT NOT NULL,
+			status TEXT NOT NULL,
+			deleted_at DATETIME NULL
+		)`,
+		`CREATE TABLE alert_event (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			device_id TEXT NOT NULL,
+			rule_id INTEGER NULL,
+			severity TEXT NOT NULL,
+			metric TEXT NOT NULL,
+			value REAL NULL,
+			threshold TEXT NULL,
+			status TEXT NOT NULL,
+			acked_by INTEGER NULL,
+			acked_at DATETIME NULL,
+			resolved_at DATETIME NULL,
+			note TEXT NULL,
+			event_id TEXT NULL,
+			created_at DATETIME NOT NULL
+		)`,
+	}
+	for _, ddl := range ddls {
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatalf("建表失败: %v", err)
+		}
+	}
+	return db
+}
+
+type fakeAlertGateway struct {
+	mu      sync.Mutex
+	offline offlineStatusReply
+}
+
+func (f *fakeAlertGateway) server() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/internal/device-faults":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{"reports": []any{}},
+			})
+		case "/api/v1/internal/device-offline-status":
+			f.mu.Lock()
+			payload := f.offline
+			f.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": payload,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+func TestSyncOfflineAlertsLifecycle(t *testing.T) {
+	db := setupAlertSyncDB(t)
+	for _, stmt := range []string{
+		`INSERT INTO device_meta (device_id, status) VALUES ('DEV-1', 'enabled')`,
+		`INSERT INTO device_meta (device_id, status) VALUES ('DEV-2', 'disabled')`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("写入设备夹具失败: %v", err)
+		}
+	}
+
+	t0 := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	fg := &fakeAlertGateway{}
+	srv := fg.server()
+	defer srv.Close()
+
+	gw, err := serviceclient.New(srv.URL, "token")
+	if err != nil {
+		t.Fatalf("创建网关客户端失败: %v", err)
+	}
+	syncer := New(db, gw)
+	ldb, err := mysql.WrapLaravelDB(db, ldbDriver())
+	if err != nil {
+		t.Fatalf("WrapLaravelDB 失败: %v", err)
+	}
+	ctx := mysql.AttachContext(context.Background(), ldb)
+
+	// 1. Ready=false 时不创建离线告警，即便 offline_devices 中有内容
+	fg.mu.Lock()
+	fg.offline = offlineStatusReply{
+		CheckedAt:       t0,
+		GraceSecs:       180,
+		Ready:           false,
+		OfflineDevices:  []offlineDeviceReply{{DeviceID: "DEV-1", OfflineSince: t0.Add(-5 * time.Minute), OfflineSecs: 300}},
+		OnlineDeviceIDs: []string{},
+	}
+	fg.mu.Unlock()
+	if raised, err := syncer.Batch(ctx); err != nil || raised != 0 {
+		t.Fatalf("Ready=false 不应新建离线告警: raised=%d err=%v", raised, err)
+	}
+
+	// 2. Ready=true 时为已启用设备 DEV-1 建警，跳过 disabled 的 DEV-2 与未登记设备 DEV-UNKNOWN
+	fg.mu.Lock()
+	fg.offline = offlineStatusReply{
+		CheckedAt: t0.Add(time.Minute),
+		GraceSecs: 180,
+		Ready:     true,
+		OfflineDevices: []offlineDeviceReply{
+			{DeviceID: "DEV-1", OfflineSince: t0.Add(-4 * time.Minute), OfflineSecs: 300},
+			{DeviceID: "DEV-2", OfflineSince: t0.Add(-4 * time.Minute), OfflineSecs: 300},
+			{DeviceID: "DEV-UNKNOWN", OfflineSince: t0.Add(-4 * time.Minute), OfflineSecs: 300},
+		},
+		OnlineDeviceIDs: []string{},
+	}
+	fg.mu.Unlock()
+	if raised, err := syncer.Batch(ctx); err != nil || raised != 1 {
+		t.Fatalf("Ready=true 期望新建 1 条告警，实际 raised=%d err=%v", raised, err)
+	}
+
+	// 3. 幂等：重复同步或已确认（acknowledged）均不重复建警
+	if raised, err := syncer.Batch(ctx); err != nil || raised != 0 {
+		t.Fatalf("active 状态下不应重复建警: raised=%d err=%v", raised, err)
+	}
+	if _, err := db.Exec(`UPDATE alert_event SET status = 'acknowledged' WHERE device_id = 'DEV-1' AND metric = 'device_offline'`); err != nil {
+		t.Fatal(err)
+	}
+	if raised, err := syncer.Batch(ctx); err != nil || raised != 0 {
+		t.Fatalf("acknowledged 状态下不应重复建警: raised=%d err=%v", raised, err)
+	}
+
+	// 4. Ready=false 但设备在 online_device_ids 中时仍可自动销警恢复
+	recoverAt := t0.Add(2 * time.Minute)
+	fg.mu.Lock()
+	fg.offline = offlineStatusReply{
+		CheckedAt:       recoverAt,
+		GraceSecs:       180,
+		Ready:           false,
+		OfflineDevices:  []offlineDeviceReply{},
+		OnlineDeviceIDs: []string{"DEV-1"},
+	}
+	fg.mu.Unlock()
+	if raised, err := syncer.Batch(ctx); err != nil || raised != 0 {
+		t.Fatalf("恢复同步失败: raised=%d err=%v", raised, err)
+	}
+	var status string
+	if err := db.QueryRow(`SELECT status FROM alert_event WHERE device_id = 'DEV-1' AND metric = 'device_offline'`).Scan(&status); err != nil || status != "auto_resolved" {
+		t.Fatalf("重新上线后应变为 auto_resolved，实际 status=%q err=%v", status, err)
+	}
+
+	// 5. 若离线时间早于上次恢复时间，不重复建警；晚于/等于上次恢复时间再次断线则新建第二条告警
+	fg.mu.Lock()
+	fg.offline = offlineStatusReply{
+		CheckedAt:       t0.Add(3 * time.Minute),
+		GraceSecs:       180,
+		Ready:           true,
+		OfflineDevices:  []offlineDeviceReply{{DeviceID: "DEV-1", OfflineSince: recoverAt.Add(-time.Second), OfflineSecs: 200}},
+		OnlineDeviceIDs: []string{},
+	}
+	fg.mu.Unlock()
+	if raised, err := syncer.Batch(ctx); err != nil || raised != 0 {
+		t.Fatalf("早于上次恢复时间的旧离线事件不应建警: raised=%d err=%v", raised, err)
+	}
+
+	fg.mu.Lock()
+	fg.offline = offlineStatusReply{
+		CheckedAt:       t0.Add(6 * time.Minute),
+		GraceSecs:       180,
+		Ready:           true,
+		OfflineDevices:  []offlineDeviceReply{{DeviceID: "DEV-1", OfflineSince: recoverAt.Add(time.Minute), OfflineSecs: 180}},
+		OnlineDeviceIDs: []string{},
+	}
+	fg.mu.Unlock()
+	if raised, err := syncer.Batch(ctx); err != nil || raised != 1 {
+		t.Fatalf("再次断线应新建告警: raised=%d err=%v", raised, err)
+	}
+
+	// 6. 设备被禁用后，已有未恢复离线告警自动恢复
+	if _, err := db.Exec(`UPDATE device_meta SET status = 'disabled' WHERE device_id = 'DEV-1'`); err != nil {
+		t.Fatal(err)
+	}
+	fg.mu.Lock()
+	fg.offline = offlineStatusReply{
+		CheckedAt:       t0.Add(7 * time.Minute),
+		GraceSecs:       180,
+		Ready:           true,
+		OfflineDevices:  []offlineDeviceReply{},
+		OnlineDeviceIDs: []string{},
+	}
+	fg.mu.Unlock()
+	if raised, err := syncer.Batch(ctx); err != nil || raised != 0 {
+		t.Fatalf("禁用设备自动恢复同步失败: raised=%d err=%v", raised, err)
+	}
+	var activeCnt int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM alert_event WHERE device_id = 'DEV-1' AND metric = 'device_offline' AND status IN ('active', 'acknowledged')`).Scan(&activeCnt); err != nil || activeCnt != 0 {
+		t.Fatalf("禁用后未恢复离线告警应清零，实际 activeCnt=%d err=%v", activeCnt, err)
+	}
+}
+
+func ldbDriver() db.Dialect { return db.SQLite }

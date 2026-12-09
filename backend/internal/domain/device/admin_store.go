@@ -35,7 +35,7 @@ const (
 
 // AdminEntity 是管理端设备档案（device_meta 联查站点名），同时作为接口出参与审计快照。
 // 指针字段为 nil 表示库内为 NULL 或尚无运行态数据；时间均为 UTC 毫秒精度。
-// VendorName、心跳、信号、端口与能力字段由接口层按 Gateway 运行态补全，库内不存储。
+// VendorName、在线、心跳、信号、端口与能力字段由接口层按 Gateway 运行态补全，库内不存储。
 type AdminEntity struct {
 	ID                    uint64     `json:"id"`
 	DeviceID              string     `json:"device_id"`
@@ -43,6 +43,7 @@ type AdminEntity struct {
 	StationName           *string    `json:"station_name"`
 	VendorID              *uint64    `json:"vendor_id"`
 	VendorName            *string    `json:"vendor_name"`
+	Online                bool       `json:"online"`
 	LastHeartbeatAt       *time.Time `json:"last_heartbeat_at"`
 	SignalStrength        *uint8     `json:"signal_strength"`
 	SignalAt              *time.Time `json:"signal_at"`
@@ -60,14 +61,16 @@ type AdminEntity struct {
 	ReportsSegmentedPower bool       `json:"reports_segmented_power"`
 }
 
-// AdminListRequest 是管理端设备分页查询条件；StationID 为 nil、Status/Keyword 为空表示不过滤。
+// AdminListRequest 是管理端设备分页查询条件；StationID/OnlineFilter 为 nil、Status/Keyword 为空表示不过滤。
 type AdminListRequest struct {
-	Scope     scope.DataScope
-	StationID *uint64
-	Status    string
-	Keyword   string
-	Limit     uint32
-	Offset    uint32
+	Scope           scope.DataScope
+	StationID       *uint64
+	Status          string
+	Keyword         string
+	OnlineFilter    *bool
+	OnlineDeviceIDs []string
+	Limit           uint32
+	Offset          uint32
 }
 
 type adminDeviceEntity struct {
@@ -189,6 +192,22 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, req AdminListRequest) ([]Admi
 				OrWhereRaw("d.model LIKE ? ESCAPE '!'", pat).
 				OrWhereRaw("s.name LIKE ? ESCAPE '!'", pat)
 		})
+	}
+	if req.OnlineFilter != nil {
+		if *req.OnlineFilter {
+			if len(req.OnlineDeviceIDs) == 0 {
+				return []AdminEntity{}, 0, nil
+			}
+			q = q.WhereIn("d.device_id", req.OnlineDeviceIDs)
+		} else if len(req.OnlineDeviceIDs) > 0 {
+			placeholders := make([]string, len(req.OnlineDeviceIDs))
+			args := make([]any, len(req.OnlineDeviceIDs))
+			for i, id := range req.OnlineDeviceIDs {
+				placeholders[i] = "?"
+				args[i] = id
+			}
+			q = q.WhereRaw("d.device_id NOT IN ("+strings.Join(placeholders, ", ")+")", args...)
+		}
 	}
 
 	total, err := q.Count(ctx)

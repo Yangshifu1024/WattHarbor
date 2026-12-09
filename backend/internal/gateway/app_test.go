@@ -80,6 +80,14 @@ func TestGatewayLaravelInternalRoutesAndMetrics(t *testing.T) {
 		t.Fatalf("合法令牌期望 200，实际 %d", recAuth.Code)
 	}
 
+	reqOnline := httptest.NewRequest(http.MethodGet, "/api/v1/internal/online-devices", nil)
+	reqOnline.Header.Set("X-Service-Token", "gw-secret-token")
+	recOnline := httptest.NewRecorder()
+	app.ServeHTTP(recOnline, reqOnline)
+	if recOnline.Code != http.StatusOK || !strings.Contains(recOnline.Body.String(), `"device_ids":[]`) {
+		t.Fatalf("/api/v1/internal/online-devices 响应异常: code=%d body=%s", recOnline.Code, recOnline.Body.String())
+	}
+
 	// 已挂载网关内部路由（无数据库时也可验证路径参数解析与参数校验及响应信封）。
 	reqBad := httptest.NewRequest(http.MethodGet, "/api/v1/internal/diagnostics", nil)
 	reqBad.Header.Set("X-Service-Token", "gw-secret-token")

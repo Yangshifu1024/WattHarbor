@@ -62,3 +62,47 @@ func TestRegistryReplacementsPreserveCurrentAndBoundQueue(t *testing.T) {
 		t.Fatal("匹配新会话 ID Detach 后应离线")
 	}
 }
+
+func TestSessionReadTimeoutAndRegistryLifecycle(t *testing.T) {
+	if got := sessionReadTimeout(idleHeartbeatSecs); got != 135*time.Second {
+		t.Fatalf("空闲会话读超时 = %v, want 135s", got)
+	}
+	if got := sessionReadTimeout(chargingHeartbeatSecs); got != 45*time.Second {
+		t.Fatalf("充电会话读超时 = %v, want 45s", got)
+	}
+
+	now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	reg := NewRegistryWithClock(func() time.Time { return now })
+	if !reg.StartedAt().Equal(now) {
+		t.Fatalf("StartedAt = %v, want %v", reg.StartedAt(), now)
+	}
+
+	reg.Attach(context.Background(), "B-2", [6]byte{1})
+	reg.Attach(context.Background(), "B-1", [6]byte{2})
+	online := reg.OnlineDevices()
+	if len(online) != 2 || online[0] != "B-1" || online[1] != "B-2" {
+		t.Fatalf("OnlineDevices 排序异常: %v", online)
+	}
+
+	// 替换旧连接并误用旧会话 ID Detach，不得记录断连时间
+	now = now.Add(10 * time.Second)
+	reg.Attach(context.Background(), "B-1", [6]byte{3})
+	reg.Detach("B-1", [6]byte{2})
+	if _, ok := reg.DisconnectedAt("B-1"); ok {
+		t.Fatal("被替换的旧会话 Detach 不应记录断连时间")
+	}
+
+	// 正常断连后记录 DisconnectedAt，重新上线后清除
+	now = now.Add(20 * time.Second)
+	reg.Detach("B-1", [6]byte{3})
+	ts, ok := reg.DisconnectedAt("B-1")
+	if !ok || !ts.Equal(now) {
+		t.Fatalf("DisconnectedAt = (%v, %v), want (%v, true)", ts, ok, now)
+	}
+
+	now = now.Add(5 * time.Second)
+	reg.Attach(context.Background(), "B-1", [6]byte{4})
+	if _, ok := reg.DisconnectedAt("B-1"); ok {
+		t.Fatal("重新上线后应清除断连时间记录")
+	}
+}

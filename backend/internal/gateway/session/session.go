@@ -22,6 +22,8 @@ import (
 const (
 	idleHeartbeatSecs     uint16 = 60
 	chargingHeartbeatSecs uint16 = 15
+	heartbeatMissLimit           = 2
+	heartbeatGrace               = 15 * time.Second
 	registerTimeout              = 30 * time.Second
 	auditTimeout                 = 5 * time.Second
 )
@@ -128,7 +130,7 @@ func exchangeLoop(
 		return closeReasonFromCtx(parentCtx, sessCtx, "protocol_error")
 	}
 
-	readTimer := time.NewTimer(time.Duration(period) * 3 * time.Second)
+	readTimer := time.NewTimer(sessionReadTimeout(period))
 	defer readTimer.Stop()
 
 	for {
@@ -148,7 +150,7 @@ func exchangeLoop(
 			return closeReasonFromCtx(parentCtx, sessCtx, "protocol_error")
 		}
 		period = nextPeriod
-		readTimer.Reset(time.Duration(period) * 3 * time.Second)
+		readTimer.Reset(sessionReadTimeout(period))
 	}
 }
 
@@ -423,6 +425,11 @@ func heartbeatPeriodSecs(charging bool) uint16 {
 		return chargingHeartbeatSecs
 	}
 	return idleHeartbeatSecs
+}
+
+// sessionReadTimeout 计算设备会话的读超时：容忍连续丢失 heartbeatMissLimit 个心跳周期，外加 heartbeatGrace 缓冲。
+func sessionReadTimeout(period uint16) time.Duration {
+	return time.Duration(period)*heartbeatMissLimit*time.Second + heartbeatGrace
 }
 
 func closeReasonFromCtx(parentCtx, sessCtx context.Context, fallback string) string {

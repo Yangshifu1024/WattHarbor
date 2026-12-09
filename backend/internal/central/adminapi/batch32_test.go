@@ -151,3 +151,23 @@ func TestBatch32RoutesMountedWithoutAmbiguity(t *testing.T) {
 		}
 	}
 }
+
+func TestParseOptionalBoolQuery(t *testing.T) {
+	if val, ok := parseOptionalBoolQuery("page=1", "online"); !ok || val != nil {
+		t.Fatalf("缺失参数应返回 (nil, true)，实际 (%v, %v)", val, ok)
+	}
+	if val, ok := parseOptionalBoolQuery("online=", "online"); !ok || val != nil {
+		t.Fatalf("空参数应返回 (nil, true)，实际 (%v, %v)", val, ok)
+	}
+	if val, ok := parseOptionalBoolQuery("online=true", "online"); !ok || val == nil || !*val {
+		t.Fatalf("online=true 解析失败: (%v, %v)", val, ok)
+	}
+	if val, ok := parseOptionalBoolQuery("online=false", "online"); !ok || val == nil || *val {
+		t.Fatalf("online=false 解析失败: (%v, %v)", val, ok)
+	}
+	for _, bad := range []string{"online=1", "online=yes", "online=true&online=false"} {
+		if val, ok := parseOptionalBoolQuery(bad, "online"); ok || val != nil {
+			t.Fatalf("非法参数 %q 必须拒绝，实际 (%v, %v)", bad, val, ok)
+		}
+	}
+}

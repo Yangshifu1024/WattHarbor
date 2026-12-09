@@ -8,11 +8,11 @@ import DeviceCreate from './DeviceCreate';
 import DeviceEdit from './DeviceEdit';
 import { LoadError } from '../components/LoadError';
 import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
-import { lastOnlineText, portStatusText, signalStrengthText } from '../utils/deviceTelemetry';
+import { lastOnlineText, onlineStatusTag, portStatusText, signalStrengthText } from '../utils/deviceTelemetry';
 
 interface Device {
   id: number; device_id: string; station_id?: number; station_name?: string;
-  vendor_id?: number; vendor_name?: string; last_heartbeat_at?: string | null; runtime_available?: boolean; model?: string; status: string;
+  vendor_id?: number; vendor_name?: string; online?: boolean; last_heartbeat_at?: string | null; runtime_available?: boolean; model?: string; status: string;
   signal_strength?: number | null; signal_at?: string | null;
   ports?: { port_no: number; status_code: number | null; status_at: string | null }[] | null;
 }
@@ -25,6 +25,10 @@ const sampledAt = (value: string | null | undefined) => value ? `采样时间：
 const deviceSignal = (device: Device) => device.runtime_available === false ? '暂不可读取'
   : device.signal_strength == null ? '—'
     : <Tooltip title={sampledAt(device.signal_at)}><span>{signalStrengthText(device.signal_strength)}</span></Tooltip>;
+const deviceOnlineStatus = (device: Device) => {
+  const tag = onlineStatusTag(device.online, device.runtime_available);
+  return tag.color ? <Tag color={tag.color}>{tag.label}</Tag> : tag.label;
+};
 const deviceLastOnline = (device: Device, now: number) => {
   if (device.runtime_available === false) return '暂不可读取';
   const text = lastOnlineText(device.last_heartbeat_at, now);
@@ -59,7 +63,8 @@ export default function DevicesPage({ station, embedded = false, onConfigure }: 
   const [total,setTotal]=useState(0);
   const [keyword,setKeyword]=useState('');
   const [status,setStatus]=useState('');
-  const [query,setQuery]=useState({page:1,page_size:DEFAULT_PAGE_SIZE,keyword:'',status:''});
+  const [online,setOnline]=useState('');
+  const [query,setQuery]=useState({page:1,page_size:DEFAULT_PAGE_SIZE,keyword:'',status:'',online:''});
   const generation=useRef(0);
   const loadController=useRef<AbortController|null>(null);
   const [operating,setOperating]=useState<string>();
@@ -85,7 +90,15 @@ export default function DevicesPage({ station, embedded = false, onConfigure }: 
     setError('');
     if (!background) { setLoading(true);setData([]);setTotal(0);setPermissions([]); }
     try {
-      const result=await apiGet<{items:Device[];total:number;permissions:string[]}>('/api/v1/admin/devices',{...query, station_id:station?.id},controller.signal);
+      const params: Record<string, unknown> = {
+        page: query.page,
+        page_size: query.page_size,
+        keyword: query.keyword,
+        status: query.status,
+        station_id: station?.id,
+      };
+      if (query.online) params.online = query.online;
+      const result=await apiGet<{items:Device[];total:number;permissions:string[]}>('/api/v1/admin/devices',params,controller.signal);
       if(current===generation.current && !controller.signal.aborted){setData(result.items);setTotal(result.total);setPermissions(result.permissions);setNow(Date.now());}
     } catch(e: unknown){
       if(isAbortError(e) || controller.signal.aborted) return;
@@ -101,7 +114,7 @@ export default function DevicesPage({ station, embedded = false, onConfigure }: 
     }, 60_000);
     return()=>{generation.current++;loadController.current?.abort();window.clearInterval(timer);};
   },[query,station?.id]);
-  const search=()=>setQuery({...query,page:1,keyword,status});
+  const search=()=>setQuery({...query,page:1,keyword,status,online});
   const openStation = (device: Device, configure = false) => {
     if (!device.station_id) return;
     const params = new URLSearchParams({ station_id: String(device.station_id) });
@@ -116,8 +129,9 @@ export default function DevicesPage({ station, embedded = false, onConfigure }: 
     <div className="list-search-row"><Space wrap>
       <Input aria-label="设备关键词" placeholder={station ? '设备编号或型号' : '设备编号、型号或站点名称'} style={{width:320,maxWidth:'100%'}} maxLength={128} value={keyword} onChange={e=>setKeyword(e.target.value)} onPressEnter={search} allowClear/>
       <Select aria-label="设备状态" style={{width:140}} value={status} onChange={setStatus} options={[{value:'',label:'全部状态'},...Object.entries(statuses).map(([value,s])=>({value,label:s.label}))]}/>
+      <Select aria-label="在线状态" style={{width:140}} value={online} onChange={setOnline} options={[{value:'',label:'全部在线状态'},{value:'true',label:'在线'},{value:'false',label:'离线'}]}/>
       <Button onClick={search}>查询</Button>
-      <Button onClick={()=>{setKeyword('');setStatus('');setQuery({...query,page:1,keyword:'',status:''});}}>重置</Button>
+      <Button onClick={()=>{setKeyword('');setStatus('');setOnline('');setQuery({...query,page:1,keyword:'',status:'',online:''});}}>重置</Button>
     </Space><Space wrap>{createActions}</Space></div>
     {error && <LoadError title="设备列表加载失败" detail={error} onRetry={() => void load()} />}
     {!loading&&data.some(d=>d.runtime_available===false)&&<Alert type="warning" showIcon style={{marginBottom:12}} message="部分设备的厂商及心跳信息暂不可读取，请刷新重试。"/>}
@@ -131,9 +145,10 @@ export default function DevicesPage({ station, embedded = false, onConfigure }: 
           : d.station_name || (d.station_id ? `站点 #${d.station_id}` : '未分配')}] : []),
         {title:'厂商',key:'vendor',render:(_:unknown,d:Device)=>d.runtime_available===false?'暂不可读取':d.vendor_name||'未登记'},
         {title:'运营状态',dataIndex:'status',render:(s:string)=><Tag color={statuses[s]?.color || 'default'}>{statuses[s]?.label || s}</Tag>},
+        {title:'在线状态',key:'online',render:(_:unknown,d:Device)=>deviceOnlineStatus(d)},
         {title:'信号强度',key:'signal',render:(_:unknown,d:Device)=>deviceSignal(d)},
         {title:'端口状态',key:'ports',width:348,render:(_:unknown,d:Device)=>devicePorts(d)},
-        {title:'最后在线时间',key:'heartbeat',render:(_:unknown,d:Device)=>deviceLastOnline(d,now)},
+        {title:'最后心跳',key:'heartbeat',render:(_:unknown,d:Device)=>deviceLastOnline(d,now)},
         ...(permissions.includes('device.operate') || permissions.includes('pricing.read') && (onConfigure || permissions.includes('station.read')) ? [{title:'操作',key:'configuration',render:(_:unknown,d:Device)=><Space>
           {permissions.includes('device.operate')&&<Button type="link" onClick={() => setEditing(d.device_id)}>编辑</Button>}
           {permissions.includes('pricing.read')&&(onConfigure||permissions.includes('station.read'))&&<Button type="link" disabled={!d.station_id}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 )
 
 const scanPortSelectSQL = `SELECT p.port_code, p.device_id, p.port_no, CAST(p.status AS CHAR) AS port_status,
@@ -125,7 +126,7 @@ func ListDevicePortStatuses(ctx context.Context, db *sql.DB, ids []string) ([]De
 	q := fmt.Sprintf(
 		`SELECT p.device_id, p.port_no, p.reported_status, p.reported_status_at,
 		 CAST(p.status AS CHAR) AS port_status, p.current_order_id, d.last_seen_at,
-		 IF(d.status = 'enabled' AND v.status = 'enabled', 1, 0) AS enabled
+		 CASE WHEN d.status = 'enabled' AND v.status = 'enabled' THEN 1 ELSE 0 END AS enabled
 		 FROM device_port p JOIN device d ON d.device_id = p.device_id AND d.deleted_at IS NULL
 		 LEFT JOIN vendor v ON v.id = d.vendor_id AND v.deleted_at IS NULL
 		 WHERE p.deleted_at IS NULL AND p.device_id IN (%s) ORDER BY p.device_id, p.port_no`,
@@ -146,6 +147,45 @@ func ListDevicePortStatuses(ctx context.Context, db *sql.DB, ids []string) ([]De
 			return nil, err
 		}
 		e.Enabled = enabled != 0
+		items = append(items, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// ActiveSeenDeviceEntity 表示已启用且曾上报过注册或心跳的设备及其最近在线时间（UTC）。
+type ActiveSeenDeviceEntity struct {
+	DeviceID   string
+	LastSeenAt time.Time
+}
+
+// ListActiveSeenDevices 列出已启用且曾上线过的设备及最近在线时间，用于离线告警判定。
+func ListActiveSeenDevices(ctx context.Context, db *sql.DB) ([]ActiveSeenDeviceEntity, error) {
+	rows, err := db.QueryContext(
+		ctx,
+		`SELECT d.device_id, d.last_seen_at
+		 FROM device d
+		 JOIN vendor v ON v.id = d.vendor_id
+		 WHERE d.deleted_at IS NULL AND d.status = 'enabled'
+		   AND v.deleted_at IS NULL AND v.status = 'enabled'
+		   AND d.last_seen_at IS NOT NULL
+		 ORDER BY d.device_id`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := make([]ActiveSeenDeviceEntity, 0)
+	for rows.Next() {
+		var e ActiveSeenDeviceEntity
+		var seenAt time.Time
+		if err := rows.Scan(&e.DeviceID, &seenAt); err != nil {
+			return nil, err
+		}
+		e.LastSeenAt = seenAt.UTC()
 		items = append(items, e)
 	}
 	if err := rows.Err(); err != nil {

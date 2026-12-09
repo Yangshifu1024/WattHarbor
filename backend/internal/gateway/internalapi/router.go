@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
@@ -27,11 +28,13 @@ const defaultBodyLimit int64 = 2 << 20
 
 // Deps 汇总 Gateway 内部 HTTP 路由依赖的核心组件。
 type Deps struct {
-	DB       *sql.DB
-	Latest   *store.LatestSamples
-	Registry *session.Registry
-	Central  *centralclient.Client
-	Scanners *diagnostics.Scanners
+	DB           *sql.DB
+	Latest       *store.LatestSamples
+	Registry     *session.Registry
+	Central      *centralclient.Client
+	Scanners     *diagnostics.Scanners
+	OfflineGrace time.Duration
+	Now          func() time.Time
 }
 
 // RegisterRoutes 在受 X-Service-Token 中间件保护的路由器上挂载 Gateway 全部内部接口。
@@ -64,6 +67,8 @@ func RegisterRoutes(internal *routing.Router, deps Deps) {
 	internal.Get("/devices/{device_id}/meter-samples", h.endEventsMeter)
 	internal.Get("/scan/resolve", h.statusScan)
 	internal.Get("/device-summaries", h.statusSummaries)
+	internal.Get("/online-devices", h.onlineDevices)
+	internal.Get("/device-offline-status", h.offlineStatus)
 	internal.Post("/devices/provision", h.provisionRequest).
 		Limits(web.Limits{Body: 64 << 10})
 	internal.Get("/vendors", h.vendorsList)

@@ -3,6 +3,7 @@ package device
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"time"
@@ -21,6 +22,7 @@ type Port struct {
 type Summary struct {
 	DeviceID           string     `json:"device_id"`
 	VendorName         *string    `json:"vendor_name"`
+	Online             bool       `json:"online"`
 	LastHeartbeatAt    *time.Time `json:"last_heartbeat_at,omitempty"`
 	SignalStrength     *uint8     `json:"signal_strength"`
 	SignalAt           *time.Time `json:"signal_at,omitempty"`
@@ -30,6 +32,32 @@ type Summary struct {
 
 type summariesReply struct {
 	Items []Summary `json:"items"`
+}
+
+type onlineDevicesReply struct {
+	DeviceIDs []string `json:"device_ids"`
+}
+
+// ReadOnlineDeviceIDs 从 Gateway 读取当前存在活动 TCP 会话的设备编号快照（5 秒超时）。
+func ReadOnlineDeviceIDs(ctx context.Context, gw *serviceclient.Client) ([]string, error) {
+	if gw == nil {
+		return nil, errors.New("gateway 未配置")
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	reply, err := serviceclient.DoJSON[onlineDevicesReply](
+		reqCtx, gw, http.MethodGet,
+		[]string{"api", "v1", "internal", "online-devices"},
+		nil, nil,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if reply.DeviceIDs == nil {
+		return []string{}, nil
+	}
+	return reply.DeviceIDs, nil
 }
 
 // ReadSummaries 分批（每批最多 100 台，整体 5s 超时）从 Gateway 读取已授权设备摘要。

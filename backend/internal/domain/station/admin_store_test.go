@@ -3,14 +3,19 @@ package station
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"go.laravel.com/db"
 	_ "modernc.org/sqlite"
 
 	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/platform/mysql"
+	"wattharbor/internal/platform/serviceclient"
 )
 
 func TestAdminStoreCRUDAndScope(t *testing.T) {
@@ -126,5 +131,59 @@ func TestAdminStoreCRUDAndScope(t *testing.T) {
 	nearby, err := ListNearby(context.Background(), sqlDB, nil, "page=1&page_size=10")
 	if err != nil || len(nearby.Items) != 1 || nearby.Items[0].ID != id1 {
 		t.Fatalf("ListNearby 失败: nearby=%+v err=%v", nearby, err)
+	}
+}
+
+func TestBuildRuntimeViewsUsesGatewayOnlineFlag(t *testing.T) {
+	recent := time.Now().UTC().Add(-10 * time.Second)
+	gwSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/internal/device-summaries" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"items": []map[string]any{
+					{
+						"device_id":            "DEV-RECENT-OFF",
+						"online":               false,
+						"last_heartbeat_at":    recent.Format(time.RFC3339),
+						"available_port_count": 0,
+						"ports":                []map[string]any{{"port_no": 1, "status_code": 0}},
+					},
+					{
+						"device_id":            "DEV-NOHB-ON",
+						"online":               true,
+						"available_port_count": 2,
+						"ports":                []map[string]any{{"port_no": 1, "status_code": 0}, {"port_no": 2, "status_code": 0}},
+					},
+				},
+			},
+		})
+	}))
+	defer gwSrv.Close()
+
+	gw, err := serviceclient.New(gwSrv.URL, "token")
+	if err != nil {
+		t.Fatalf("创建网关客户端失败: %v", err)
+	}
+	views := buildRuntimeViews(context.Background(), gw, []stationDeviceEntity{
+		{StationID: 1, DeviceID: "DEV-RECENT-OFF", Status: "enabled"},
+		{StationID: 1, DeviceID: "DEV-NOHB-ON", Status: "enabled"},
+		{StationID: 1, DeviceID: "DEV-MISSING", Status: "enabled"},
+	})
+	if len(views) != 3 {
+		t.Fatalf("views 长度 = %d, want 3", len(views))
+	}
+	if views[0].Online || !views[0].RuntimeAvailable || views[0].LastHeartbeatAt == nil {
+		t.Fatalf("有近期心跳但网关判离线时必须离线: %+v", views[0])
+	}
+	if !views[1].Online || !views[1].RuntimeAvailable || views[1].LastHeartbeatAt != nil {
+		t.Fatalf("无心跳记录但网关判在线时必须在线: %+v", views[1])
+	}
+	if views[2].Online || views[2].RuntimeAvailable {
+		t.Fatalf("网关未返回摘要时必须未知且离线: %+v", views[2])
 	}
 }

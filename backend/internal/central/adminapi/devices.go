@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -137,6 +138,7 @@ func (s *Service) enrichDevices(ctx context.Context, items []device.AdminEntity)
 		}
 		if sum, ok := summaries[items[i].DeviceID]; ok {
 			items[i].VendorName = sum.VendorName
+			items[i].Online = sum.Online
 			if sum.LastHeartbeatAt != nil {
 				t := sum.LastHeartbeatAt.UTC()
 				items[i].LastHeartbeatAt = &t
@@ -186,6 +188,28 @@ func rValuesFromRaw(rawQuery, target string) []string {
 	return out
 }
 
+func parseOptionalBoolQuery(rawQuery, key string) (*bool, bool) {
+	vals := rValuesFromRaw(rawQuery, key)
+	if len(vals) == 0 {
+		return nil, true
+	}
+	if len(vals) > 1 {
+		return nil, false
+	}
+	switch vals[0] {
+	case "":
+		return nil, true
+	case "true":
+		v := true
+		return &v, true
+	case "false":
+		v := false
+		return &v, true
+	default:
+		return nil, false
+	}
+}
+
 func parsePositiveUint64Str(s string) (uint64, bool) {
 	if s == "" {
 		return 0, false
@@ -223,6 +247,10 @@ func (s *Service) handleDevicesList(r *web.Request) *web.Response {
 	if !ok {
 		return failInvalid("station_id 必须为正整数")
 	}
+	onlineFilter, ok := parseOptionalBoolQuery(raw, "online")
+	if !ok {
+		return failInvalid("online 必须为 true 或 false")
+	}
 	ds, err := scope.Read(r.Context(), s.db, profile.ID)
 	if err != nil {
 		return respondDeviceError(r, err)
@@ -231,13 +259,24 @@ func (s *Service) handleDevicesList(r *web.Request) *web.Response {
 		return failAPI(http.StatusForbidden, 1003, "该站点不在您的数据范围内")
 	}
 
+	var onlineIDs []string
+	if onlineFilter != nil {
+		onlineIDs, err = device.ReadOnlineDeviceIDs(r.Context(), s.gateway)
+		if err != nil {
+			slog.Warn("读取在线设备快照失败", "error", err)
+			return failAPI(http.StatusServiceUnavailable, 5003, "设备在线状态暂不可读取，请稍后重试")
+		}
+	}
+
 	items, total, err := device.ListAdmin(r.Context(), s.db, device.AdminListRequest{
-		Scope:     ds,
-		StationID: stationID,
-		Status:    status,
-		Keyword:   keyword,
-		Limit:     page.Size,
-		Offset:    page.Offset(),
+		Scope:           ds,
+		StationID:       stationID,
+		Status:          status,
+		Keyword:         keyword,
+		OnlineFilter:    onlineFilter,
+		OnlineDeviceIDs: onlineIDs,
+		Limit:           page.Size,
+		Offset:          page.Offset(),
 	})
 	if err != nil {
 		return respondDeviceError(r, err)

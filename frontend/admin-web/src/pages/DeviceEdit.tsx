@@ -12,6 +12,7 @@ type DeviceDetails = {
   station_name?: string;
   vendor_id?: number;
   vendor_name?: string;
+  online?: boolean;
   protocol_adapter: string;
   runtime_available?: boolean;
   model?: string | null;
@@ -152,6 +153,7 @@ export default function DeviceEdit({ deviceID, onClose, onComplete }: {
         { key: 'device_id', label: '设备编号', children: device.device_id },
         { key: 'station', label: '所属站点', children: device.station_name || (device.station_id ? `站点 #${device.station_id}` : '未分配') },
         { key: 'vendor', label: '厂商', children: device.runtime_available === false ? '暂不可读取' : device.vendor_name || '未登记' },
+        { key: 'online', label: '在线状态', children: device.runtime_available === false ? '暂不可读取' : device.online ? '在线' : '离线' },
         { key: 'protocol', label: '通信协议', children: device.protocol_adapter === 'dc589' ? 'DC589' : device.protocol_adapter || '未登记' },
       ]} />}
     <Form form={form} name="device_edit" layout="vertical" disabled={saving || conflict || loading || !device}
