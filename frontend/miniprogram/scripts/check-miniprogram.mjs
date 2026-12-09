@@ -31,7 +31,7 @@ assert.equal(pkg.dependencies, undefined, '原生小程序不得包含运行期 
 assert.equal(pkg.devDependencies, undefined, '原生小程序不得包含编译期 npm devDependencies');
 
 const appJson = readJson(path.join(MP_ROOT, 'app.json'));
-assert.ok(Array.isArray(appJson.pages) && appJson.pages.length === 23, 'app.json 必须声明全部 23 个原生页面');
+assert.ok(Array.isArray(appJson.pages) && appJson.pages.length === 24, 'app.json 必须声明全部 24 个原生页面');
 
 for (const page of appJson.pages) {
   const base = path.join(MP_ROOT, page);

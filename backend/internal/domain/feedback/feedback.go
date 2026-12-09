@@ -60,6 +60,20 @@ type Stored struct {
 	DeletedAt    *time.Time      `json:"deleted_at"`
 }
 
+// UserFeedbackReply 描述用户端可见的订单评价与处理回复摘要。
+type UserFeedbackReply struct {
+	ID           string     `json:"id"`
+	OrderNo      string     `json:"order_no,omitempty"`
+	DeviceID     *string    `json:"device_id,omitempty"`
+	Rating       *uint8     `json:"rating"`
+	Category     string     `json:"category"`
+	Content      *string    `json:"content"`
+	Status       string     `json:"status"`
+	ReplyContent *string    `json:"reply_content"`
+	RepliedAt    *time.Time `json:"replied_at"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
 type feedbackOrderEntity struct {
 	DeviceID       string `db:"device_id"`
 	BusinessStatus string `db:"business_status"`
@@ -85,6 +99,59 @@ type feedbackStoredEntity struct {
 }
 
 func (feedbackStoredEntity) TableName() string { return "feedback" }
+
+type userOrderFeedbackEntity struct {
+	ID           uint64     `db:"id"`
+	DeviceID     *string    `db:"device_id"`
+	Rating       *int64     `db:"rating"`
+	Category     string     `db:"category"`
+	Content      *string    `db:"content"`
+	Status       string     `db:"status"`
+	RepliedAt    *time.Time `db:"replied_at"`
+	ReplyContent *string    `db:"reply_content"`
+	CreatedAt    time.Time  `db:"created_at"`
+}
+
+func (userOrderFeedbackEntity) TableName() string { return "feedback" }
+
+type userFeedbackListEntity struct {
+	ID           uint64     `db:"id"`
+	OrderNo      *string    `db:"order_no"`
+	DeviceID     *string    `db:"device_id"`
+	Rating       *int64     `db:"rating"`
+	Category     string     `db:"category"`
+	Content      *string    `db:"content"`
+	Status       string     `db:"status"`
+	RepliedAt    *time.Time `db:"replied_at"`
+	ReplyContent *string    `db:"reply_content"`
+	CreatedAt    time.Time  `db:"created_at"`
+}
+
+func (userFeedbackListEntity) TableName() string { return "feedback" }
+
+func toUserFeedbackReply(id uint64, orderNo, deviceID *string, rating *int64, category string, content *string, status string, replyContent *string, repliedAt *time.Time, createdAt time.Time) UserFeedbackReply {
+	out := UserFeedbackReply{
+		ID:           strconv.FormatUint(id, 10),
+		DeviceID:     deviceID,
+		Category:     category,
+		Content:      content,
+		Status:       status,
+		ReplyContent: replyContent,
+		CreatedAt:    createdAt.UTC(),
+	}
+	if orderNo != nil {
+		out.OrderNo = *orderNo
+	}
+	if rating != nil {
+		v := uint8(*rating)
+		out.Rating = &v
+	}
+	if repliedAt != nil {
+		t := repliedAt.UTC()
+		out.RepliedAt = &t
+	}
+	return out
+}
 
 // ResolveUserOrderID 支持按数值主键或 `order_no` 解析用户本人订单 ID。
 func ResolveUserOrderID(ctx context.Context, sqlDB *sql.DB, userID uint64, rawOrderID string) (uint64, error) {
@@ -196,6 +263,85 @@ func SaveUserFeedback(ctx context.Context, sqlDB *sql.DB, userID, orderID uint64
 		}
 		return uint64(fid), nil
 	})
+}
+
+// GetUserOrderFeedback 读取当前用户指定订单最新一条未删除的评价与回复摘要；未评价时返回 nil, nil。
+func GetUserOrderFeedback(ctx context.Context, sqlDB *sql.DB, userID, orderID uint64) (*UserFeedbackReply, error) {
+	if userID == 0 || orderID == 0 {
+		return nil, nil
+	}
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, err
+		}
+	}
+	row, err := db.Table("feedback").
+		Select("id", "device_id", "rating", "content", "replied_at", "reply_content", "created_at").
+		SelectRaw("CAST(category AS CHAR) AS category").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("order_id", orderID).
+		WhereEq("user_id", userID).
+		WhereNull("deleted_at").
+		OrderByDesc("id").
+		Limit(1).
+		First[userOrderFeedbackEntity](ctx)
+	if db.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	item := toUserFeedbackReply(row.ID, nil, row.DeviceID, row.Rating, row.Category, row.Content, row.Status, row.ReplyContent, row.RepliedAt, row.CreatedAt)
+	return &item, nil
+}
+
+// ListUser 分页查询当前用户提交的未删除评价反馈列表（关联订单号供跳转详情）。
+func ListUser(ctx context.Context, sqlDB *sql.DB, userID uint64, page paging.Page, status string) ([]UserFeedbackReply, int64, error) {
+	if !mysql.HasDB(ctx) {
+		var err error
+		ctx, err = mysql.EnsureContext(ctx, sqlDB)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	countQ := db.Table("feedback").
+		WhereEq("user_id", userID).
+		WhereNull("deleted_at")
+	if status != "" {
+		countQ = countQ.WhereEq("status", status)
+	}
+	total, err := countQ.Count(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	q := db.Table("feedback as f").
+		LeftJoinOn("charge_order as c", func(j *db.Query) *db.Query {
+			return j.WhereColumn("c.id", "=", "f.order_id").WhereNull("c.deleted_at")
+		}).
+		WhereEq("f.user_id", userID).
+		WhereNull("f.deleted_at")
+	if status != "" {
+		q = q.WhereEq("f.status", status)
+	}
+	rows, err := q.Select("f.id", "c.order_no", "f.device_id", "f.rating", "f.content", "f.replied_at", "f.reply_content", "f.created_at").
+		SelectRaw("CAST(f.category AS CHAR) AS category").
+		SelectRaw("CAST(f.status AS CHAR) AS status").
+		OrderByDesc("f.id").
+		Limit(int(page.Size)).
+		Offset(int(page.Offset())).
+		Get[userFeedbackListEntity](ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	items := make([]UserFeedbackReply, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, toUserFeedbackReply(r.ID, r.OrderNo, r.DeviceID, r.Rating, r.Category, r.Content, r.Status, r.ReplyContent, r.RepliedAt, r.CreatedAt))
+	}
+	return items, int64(total), nil
 }
 
 // ListAdmin 分页查询未删除的反馈评价列表。

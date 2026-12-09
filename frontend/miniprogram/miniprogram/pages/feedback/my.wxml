@@ -1,0 +1,48 @@
+<view class="container account-page">
+  <page-header title="我的反馈" />
+  <segments-bar labels="{{statusNames}}" selected="{{statusIndex}}" bind:select="onStatus" />
+  <view wx:if="{{needsLogin}}" class="card">
+    <view>登录后查看我的评价与反馈</view>
+    <button class="account-action" type="primary" bindtap="login">登录查看反馈</button>
+  </view>
+  <view wx:for="{{items}}" wx:key="id" class="card feedback-summary-card">
+    <view class="feedback-summary-head">
+      <view class="heading">
+        {{item.ratingText ? item.ratingText + ' · ' : ''}}{{item.categoryText}}
+      </view>
+      <view class="tag {{item.status === 'processed' ? 'tag-blue' : ''}}">{{item.statusText}}</view>
+    </view>
+    <view class="feedback-meta text-secondary">
+      {{item.order_no ? '订单 ' + item.order_no : (item.device_id ? '设备 ' + item.device_id : '订单反馈')}}{{item.createdText ? ' · ' + item.createdText : ''}}
+    </view>
+    <view wx:if="{{item.content}}" class="feedback-user-content">{{item.content}}</view>
+    <view class="feedback-reply-box">
+      <block wx:if="{{item.reply_content}}">
+        <view class="feedback-reply-head">
+          <text>官方回复</text>
+          <text wx:if="{{item.repliedText}}" class="text-secondary">{{item.repliedText}}</text>
+        </view>
+        <view class="feedback-reply-content">{{item.reply_content}}</view>
+      </block>
+      <view wx:else class="text-secondary">
+        {{item.status === 'closed' ? '该反馈已关闭处理。' : '运营方处理中，回复后会展示在这里。'}}
+      </view>
+    </view>
+    <button
+      wx:if="{{item.order_no}}"
+      class="account-action"
+      size="mini"
+      data-order-no="{{item.order_no}}"
+      bindtap="openOrder"
+    >
+      查看订单详情
+    </button>
+  </view>
+  <view wx:if="{{loading}}" class="card">正在读取反馈记录…</view>
+  <view wx:if="{{error}}" class="card error">
+    <view>{{error}}</view>
+    <button class="account-action" bindtap="load" disabled="{{loading}}">重试</button>
+  </view>
+  <view wx:if="{{!loading && !error && !needsLogin && !items.length}}" class="card">暂无评价或反馈记录</view>
+  <button wx:if="{{items.length < total && !loading}}" class="account-action" bindtap="loadMore">加载更多</button>
+</view>

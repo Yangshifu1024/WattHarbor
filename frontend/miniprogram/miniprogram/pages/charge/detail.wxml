@@ -87,7 +87,32 @@
       <view wx:if="{{feedbackNotice}}" class="success">{{feedbackNotice}}</view>
       <button class="account-action" type="primary" bindtap="submitFeedback" loading="{{feedbackBusy}}" disabled="{{feedbackBusy}}">提交反馈</button>
     </view>
-    <view wx:if="{{order.feedback_submitted}}" class="card success">已收到本订单反馈，谢谢。</view>
+    <view wx:if="{{order.feedback_submitted}}" class="card">
+      <block wx:if="{{order.feedback}}">
+        <view class="feedback-summary-head">
+          <view class="heading">我的评价与反馈</view>
+          <view class="tag {{order.feedback.status === 'processed' ? 'tag-blue' : ''}}">{{order.feedback.statusText}}</view>
+        </view>
+        <view class="feedback-meta text-secondary">
+          {{order.feedback.ratingText ? order.feedback.ratingText + ' · ' : ''}}{{order.feedback.categoryText}}{{order.feedback.createdText ? ' · ' + order.feedback.createdText : ''}}
+        </view>
+        <view wx:if="{{order.feedback.content}}" class="feedback-user-content">{{order.feedback.content}}</view>
+        <view wx:else class="text-secondary">未填写文字说明</view>
+        <view class="feedback-reply-box">
+          <block wx:if="{{order.feedback.reply_content}}">
+            <view class="feedback-reply-head">
+              <text>官方回复</text>
+              <text wx:if="{{order.feedback.repliedText}}" class="text-secondary">{{order.feedback.repliedText}}</text>
+            </view>
+            <view class="feedback-reply-content">{{order.feedback.reply_content}}</view>
+          </block>
+          <view wx:else class="text-secondary">
+            {{order.feedback.status === 'closed' ? '该反馈已关闭处理。' : '已收到本订单反馈，运营方回复后会展示在这里。'}}
+          </view>
+        </view>
+      </block>
+      <view wx:else class="success">已收到本订单反馈，谢谢。</view>
+    </view>
     <view wx:if="{{order.device_id}}" class="card">
       <button class="account-action" bindtap="reportFault">设备报修</button>
     </view>

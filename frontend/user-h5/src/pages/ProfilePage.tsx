@@ -17,6 +17,7 @@ const services: [string, IconName, string][] = [
   ['我的发票', 'file-generic', '/invoice/my'],
   ['优惠券', 'tags', '/coupons/my'],
   ['绑定手机号', 'phone', '/profile/phone'],
+  ['我的反馈', 'message-square', '/feedback'],
   ['设备报修', 'settings', '/fault'],
   ['公告', 'volume-plus', '/announcements'],
 ];

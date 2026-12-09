@@ -21,6 +21,8 @@ import (
 	"go.laravel.com/routing"
 	_ "modernc.org/sqlite"
 
+	"wattharbor/internal/domain/charging"
+	"wattharbor/internal/domain/feedback"
 	"wattharbor/internal/domain/identity/token"
 	"wattharbor/internal/integration/paychannel"
 	"wattharbor/internal/integration/wechat"
@@ -593,5 +595,208 @@ func TestUserScanOffersMissingPricing(t *testing.T) {
 	}
 	if out.Code != 2004 || out.Message != "当前站点暂未发布充电方案" {
 		t.Fatalf("未发布方案期望 code=2004 msg=%q，实际 code=%d msg=%q", "当前站点暂未发布充电方案", out.Code, out.Message)
+	}
+}
+
+func TestUserOrderFeedbackAndList(t *testing.T) {
+	ctx := t.Context()
+	sqlDB, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("打开 SQLite 失败: %v", err)
+	}
+	defer func() { _ = sqlDB.Close() }()
+
+	for _, stmt := range []string{
+		`CREATE TABLE user (id INTEGER PRIMARY KEY, status TEXT NOT NULL, deleted_at TEXT NULL)`,
+		`CREATE TABLE charge_order (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, order_no TEXT NOT NULL, deleted_at TEXT NULL)`,
+		`CREATE TABLE feedback (
+			id INTEGER PRIMARY KEY,
+			user_id INTEGER NOT NULL,
+			order_id INTEGER NOT NULL,
+			device_id TEXT NULL,
+			rating INTEGER NULL,
+			category TEXT NOT NULL,
+			content TEXT NULL,
+			status TEXT NOT NULL,
+			replied_by INTEGER NULL,
+			replied_at DATETIME NULL,
+			reply_content TEXT NULL,
+			created_at DATETIME NOT NULL,
+			deleted_at TEXT NULL
+		)`,
+		`INSERT INTO user (id, status) VALUES (1001, 'active'), (1002, 'active')`,
+		`INSERT INTO charge_order (id, user_id, order_no, deleted_at) VALUES (42, 1001, 'C202612090042', NULL), (43, 1001, 'C202612090043', NULL), (44, 1002, 'C202612090044', NULL)`,
+		// 订单 42：一条软删除记录 + 一条已回复的有效记录；订单 43：待处理记录；订单 44：他人记录（应隔离）
+		`INSERT INTO feedback (id, user_id, order_id, device_id, rating, category, content, status, replied_by, replied_at, reply_content, created_at, deleted_at) VALUES
+			(1, 1001, 42, 'DEV-1', 4, 'rating', '已删除反馈', 'pending', NULL, NULL, NULL, '2026-12-09 08:00:00', '2026-12-09 09:00:00'),
+			(2, 1001, 42, 'DEV-1', 5, 'suggestion', '希望夜间灯再亮一点', 'processed', 9, '2026-12-09 11:30:00', '已安排运维巡检照明，感谢建议。', '2026-12-09 10:00:00', NULL),
+			(3, 1001, 43, 'DEV-2', 3, 'complaint', '端口松动', 'pending', NULL, NULL, NULL, '2026-12-09 12:00:00', NULL),
+			(4, 1002, 44, 'DEV-3', 5, 'rating', '他人评价', 'processed', 9, '2026-12-09 13:00:00', '他人回复', '2026-12-09 12:30:00', NULL)`,
+	} {
+		if _, err := sqlDB.Exec(stmt); err != nil {
+			t.Fatalf("初始化测试数据失败: %v (%s)", err, stmt)
+		}
+	}
+
+	if got, err := feedback.GetUserOrderFeedback(ctx, sqlDB, 0, 42); err != nil || got != nil {
+		t.Fatalf("userID=0 期望 nil/nil，实际 got=%v err=%v", got, err)
+	}
+	if got, err := feedback.GetUserOrderFeedback(ctx, sqlDB, 1001, 0); err != nil || got != nil {
+		t.Fatalf("orderID=0 期望 nil/nil，实际 got=%v err=%v", got, err)
+	}
+	if got, err := feedback.GetUserOrderFeedback(ctx, sqlDB, 1001, 44); err != nil || got != nil {
+		t.Fatalf("他人订单期望 nil/nil，实际 got=%v err=%v", got, err)
+	}
+
+	fb, err := feedback.GetUserOrderFeedback(ctx, sqlDB, 1001, 42)
+	if err != nil || fb == nil {
+		t.Fatalf("已评价订单期望返回摘要，实际 fb=%v err=%v", fb, err)
+	}
+	if fb.Status != "processed" || fb.ReplyContent == nil || *fb.ReplyContent != "已安排运维巡检照明，感谢建议。" || fb.RepliedAt == nil {
+		t.Fatalf("订单评价回复摘要异常: %+v", fb)
+	}
+
+	// 验证 UserOrderDetailReply JSON 序列化（未评价 vs 已回复）
+	emptyRaw, err := json.Marshal(charging.UserOrderDetailReply{OrderID: 42, FeedbackSubmitted: false})
+	if err != nil {
+		t.Fatalf("序列化未评价订单失败: %v", err)
+	}
+	var emptyPayload map[string]any
+	if err := json.Unmarshal(emptyRaw, &emptyPayload); err != nil {
+		t.Fatalf("反序列化失败: %v", err)
+	}
+	if _, hasFeedback := emptyPayload["feedback"]; hasFeedback || emptyPayload["feedback_submitted"] != false {
+		t.Fatalf("未评价订单不应返回 feedback 字段: %s", emptyRaw)
+	}
+
+	detailRaw, err := json.Marshal(charging.UserOrderDetailReply{
+		OrderID:           42,
+		FeedbackSubmitted: true,
+		Feedback: &charging.UserFeedbackReply{
+			ID:           fb.ID,
+			Rating:       fb.Rating,
+			Category:     fb.Category,
+			Content:      fb.Content,
+			Status:       fb.Status,
+			ReplyContent: fb.ReplyContent,
+			RepliedAt:    fb.RepliedAt,
+			CreatedAt:    fb.CreatedAt,
+		},
+	})
+	if err != nil {
+		t.Fatalf("序列化 UserOrderDetailReply 失败: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(detailRaw, &payload); err != nil {
+		t.Fatalf("反序列化 JSON 失败: %v", err)
+	}
+	if payload["feedback_submitted"] != true {
+		t.Fatalf("期望 feedback_submitted=true，实际 %v", payload["feedback_submitted"])
+	}
+	fbJSON, ok := payload["feedback"].(map[string]any)
+	if !ok || fbJSON["reply_content"] != "已安排运维巡检照明，感谢建议。" || fbJSON["status"] != "processed" || fbJSON["replied_at"] == nil {
+		t.Fatalf("订单详情 feedback 字段异常: %s", detailRaw)
+	}
+	if _, leaked := payload["OrderID"]; leaked {
+		t.Fatalf("内部 OrderID 不应暴露在 JSON 响应中: %s", detailRaw)
+	}
+
+	// 端到端验证 GET /api/v1/user/feedback 鉴权、状态校验、数据隔离与分页。
+	var sessionExists atomic.Bool
+	sessionExists.Store(true)
+	redisCli := startStubRedis(t, &sessionExists)
+	jwtSvc, err := token.New("0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatalf("JWT 初始化失败: %v", err)
+	}
+	userToken, err := jwtSvc.SignUser(1001, "oid-1001", "sid-1001")
+	if err != nil {
+		t.Fatalf("签发用户 JWT 失败: %v", err)
+	}
+	svc, err := NewService(Dependencies{DB: sqlDB, Cache: redisCli, JWT: jwtSvc})
+	if err != nil {
+		t.Fatalf("NewService 失败: %v", err)
+	}
+	env := config.NewEnv(map[string]string{
+		"APP_ENV":     "testing",
+		"APP_KEY":     "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+		"LOG_CHANNEL": "stderr",
+	})
+	app, err := laravel.New(laravel.Options{
+		Env:    env,
+		Errors: httpx.LaravelErrorHandler(),
+		Routes: laravel.Routes{
+			Bare: func(route *routing.Router, _ *config.Config) {
+				RegisterRoutes(route, svc)
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("创建 Laravel App 失败: %v", err)
+	}
+	defer func() { _ = app.Close() }()
+
+	// 1) 未登录 401
+	unauthRec := httptest.NewRecorder()
+	app.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodGet, "/api/v1/user/feedback", nil))
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("未登录期望 401，实际 %d: %s", unauthRec.Code, unauthRec.Body.String())
+	}
+
+	// 2) 非法 status 400
+	badReq := httptest.NewRequest(http.MethodGet, "/api/v1/user/feedback?status=invalid", nil)
+	badReq.Header.Set("Authorization", "Bearer "+userToken)
+	badRec := httptest.NewRecorder()
+	app.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("非法 status 期望 400，实际 %d: %s", badRec.Code, badRec.Body.String())
+	}
+
+	// 3) 默认全量列表：仅本人未删除两条，按 id 倒序，含 order_no 与 reply_content，不泄露他人或 replied_by
+	allReq := httptest.NewRequest(http.MethodGet, "/api/v1/user/feedback?page=1&page_size=20", nil)
+	allReq.Header.Set("Authorization", "Bearer "+userToken)
+	allRec := httptest.NewRecorder()
+	app.ServeHTTP(allRec, allReq)
+	if allRec.Code != http.StatusOK {
+		t.Fatalf("查询全部反馈期望 200，实际 %d: %s", allRec.Code, allRec.Body.String())
+	}
+	var listResp struct {
+		Code int `json:"code"`
+		Data struct {
+			Items    []map[string]any `json:"items"`
+			Total    int64            `json:"total"`
+			Page     uint             `json:"page"`
+			PageSize uint             `json:"page_size"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(allRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("解析列表响应失败: %v", err)
+	}
+	if listResp.Code != 0 || listResp.Data.Total != 2 || len(listResp.Data.Items) != 2 || listResp.Data.Page != 1 || listResp.Data.PageSize != 20 {
+		t.Fatalf("全部反馈列表统计异常: %s", allRec.Body.String())
+	}
+	if listResp.Data.Items[0]["order_no"] != "C202612090043" || listResp.Data.Items[1]["order_no"] != "C202612090042" {
+		t.Fatalf("排序或关联订单号异常: %+v", listResp.Data.Items)
+	}
+	if _, leaked := listResp.Data.Items[1]["replied_by"]; leaked {
+		t.Fatalf("不应向用户端暴露 replied_by: %s", allRec.Body.String())
+	}
+	if listResp.Data.Items[1]["reply_content"] != "已安排运维巡检照明，感谢建议。" {
+		t.Fatalf("官方回复字段缺失: %+v", listResp.Data.Items[1])
+	}
+
+	// 4) 按 status=processed 过滤仅返回已回复记录
+	filteredReq := httptest.NewRequest(http.MethodGet, "/api/v1/user/feedback?status=processed&page=1&page_size=10", nil)
+	filteredReq.Header.Set("Authorization", "Bearer "+userToken)
+	filteredRec := httptest.NewRecorder()
+	app.ServeHTTP(filteredRec, filteredReq)
+	if filteredRec.Code != http.StatusOK {
+		t.Fatalf("按状态筛选期望 200，实际 %d: %s", filteredRec.Code, filteredRec.Body.String())
+	}
+	if err := json.Unmarshal(filteredRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("解析筛选响应失败: %v", err)
+	}
+	if listResp.Data.Total != 1 || len(listResp.Data.Items) != 1 || listResp.Data.Items[0]["id"] != "2" {
+		t.Fatalf("按 processed 筛选结果异常: %s", filteredRec.Body.String())
 	}
 }

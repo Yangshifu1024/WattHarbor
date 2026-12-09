@@ -203,8 +203,21 @@ type userOrderRefundRowEntity struct {
 	CreatedAt   time.Time      `db:"created_at"`
 }
 
+// UserFeedbackReply 描述订单详情内嵌的当前用户评价及官方回复摘要。
+type UserFeedbackReply struct {
+	ID           string     `json:"id"`
+	Rating       *uint8     `json:"rating"`
+	Category     string     `json:"category"`
+	Content      *string    `json:"content"`
+	Status       string     `json:"status"`
+	ReplyContent *string    `json:"reply_content"`
+	RepliedAt    *time.Time `json:"replied_at"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
 // UserOrderDetailReply 描述用户充电订单详情及轮询快照基础结构。
 type UserOrderDetailReply struct {
+	OrderID uint64 `json:"-"`
 	UserOrderSummary
 	ChargedKWh               any                      `json:"charged_kwh"`
 	ChargedSeconds           *uint32                  `json:"charged_seconds"`
@@ -224,6 +237,8 @@ type UserOrderDetailReply struct {
 	BillingCutoff            UserCutoffReply          `json:"billing_cutoff"`
 	Payment                  *UserPaymentReply        `json:"payment,omitempty"`
 	Refunds                  *[]UserRefundReply       `json:"refunds,omitempty"`
+	FeedbackSubmitted        bool                     `json:"feedback_submitted"`
+	Feedback                 *UserFeedbackReply       `json:"feedback,omitempty"`
 }
 
 // UserOrderSnapshotReply 描述小程序轮询进行中订单快照。
@@ -515,6 +530,7 @@ func buildUserBaseViewCtx(ctx context.Context, o *ownedUserOrder) (*UserOrderDet
 		kwhAny = *o.chargedKWh
 	}
 	view := &UserOrderDetailReply{
+		OrderID:                  o.id,
 		UserOrderSummary:         o.summary,
 		ChargedKWh:               kwhAny,
 		ChargedSeconds:           o.chargedSeconds,

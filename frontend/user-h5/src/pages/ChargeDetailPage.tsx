@@ -5,6 +5,7 @@ import { useSession } from '../api/SessionContext';
 import { PageHeader } from '../components/Header';
 import { Icon } from '../components/Icon';
 import { PowerCurve } from '../components/PowerCurve';
+import { feedbackCategoryLabel, feedbackStatusLabel, formatFeedbackTime } from '../utils/feedback';
 import { formatOrder } from '../utils/order';
 import { useAsyncOperation } from '../utils/useAsyncOperation';
 
@@ -148,7 +149,17 @@ export function ChargeDetailPage() {
       });
       if (!feedbackOp.isVisible(operation)) return;
       if (!result || result.submitted !== true) throw new Error('反馈结果未确认，请刷新订单详情');
-      setOrder((prev: any) => (prev ? { ...prev, feedback_submitted: true } : prev));
+      const localFeedback = {
+        id: result.feedback_id != null ? String(result.feedback_id) : '',
+        rating: feedbackRatingIndex + 1,
+        category: feedbackCategoryValues[feedbackCategoryIndex],
+        content: content || null,
+        status: 'pending',
+        reply_content: null,
+        replied_at: null,
+        created_at: new Date().toISOString(),
+      };
+      setOrder((prev: any) => (prev ? { ...prev, feedback_submitted: true, feedback: localFeedback } : prev));
       setFeedbackContent('');
       setFeedbackNotice('感谢反馈，运营方会按流程处理。');
     } catch (err) {
@@ -337,7 +348,51 @@ export function ChargeDetailPage() {
               </button>
             </div>
           )}
-          {order.feedback_submitted && <div className="card success">已收到本订单反馈，谢谢。</div>}
+          {order.feedback_submitted && (
+            <div className="card feedback-summary-card">
+              {order.feedback ? (
+                <>
+                  <div className="feedback-summary-head">
+                    <div className="heading">我的评价与反馈</div>
+                    <span className={`tag${order.feedback.status === 'processed' ? ' tag-blue' : ''}`}>
+                      {feedbackStatusLabel(order.feedback.status)}
+                    </span>
+                  </div>
+                  <div className="feedback-meta text-secondary">
+                    {order.feedback.rating ? `${order.feedback.rating} 星 · ` : ''}
+                    {feedbackCategoryLabel(order.feedback.category)}
+                    {order.feedback.created_at ? ` · ${formatFeedbackTime(order.feedback.created_at)}` : ''}
+                  </div>
+                  {order.feedback.content ? (
+                    <div className="feedback-user-content">{order.feedback.content}</div>
+                  ) : (
+                    <div className="text-secondary">未填写文字说明</div>
+                  )}
+                  <div className="feedback-reply-box">
+                    {order.feedback.reply_content ? (
+                      <>
+                        <div className="feedback-reply-head">
+                          <span>官方回复</span>
+                          {order.feedback.replied_at && (
+                            <span className="text-secondary">{formatFeedbackTime(order.feedback.replied_at)}</span>
+                          )}
+                        </div>
+                        <div className="feedback-reply-content">{order.feedback.reply_content}</div>
+                      </>
+                    ) : (
+                      <div className="text-secondary">
+                        {order.feedback.status === 'closed'
+                          ? '该反馈已关闭处理。'
+                          : '已收到本订单反馈，运营方回复后会展示在这里。'}
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div className="success">已收到本订单反馈，谢谢。</div>
+              )}
+            </div>
+          )}
           {(order.business_status === 'completed' || order.device_id) && (
             <div className="card order-actions-card">
               <div className="heading">订单服务</div>

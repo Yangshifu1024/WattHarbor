@@ -12,6 +12,7 @@ import { FaultPage } from './pages/FaultPage';
 import { HomePage } from './pages/HomePage';
 import { InvoiceApplyPage } from './pages/InvoiceApplyPage';
 import { MyCouponsPage } from './pages/MyCouponsPage';
+import { MyFeedbackPage } from './pages/MyFeedbackPage';
 import { MyInvoicesPage } from './pages/MyInvoicesPage';
 import { NearbyStationsPage } from './pages/NearbyStationsPage';
 import { PhonePage } from './pages/PhonePage';
@@ -49,6 +50,7 @@ const LEGACY_REDIRECTS: Record<string, string> = {
   '/pages/profile/phone': '/profile/phone',
   '/pages/announcement/list': '/announcements',
   '/pages/dev/fault': '/fault',
+  '/pages/feedback/my': '/feedback',
 };
 
 function LegacyRedirect({ to }: { to: string }) {
@@ -103,6 +105,7 @@ export function AppRoutes() {
         <Route path="/profile/phone" element={<PhonePage />} />
         <Route path="/announcements" element={<AnnouncementListPage />} />
         <Route path="/fault" element={<FaultPage />} />
+        <Route path="/feedback" element={<MyFeedbackPage />} />
         {Object.entries(LEGACY_REDIRECTS).map(([legacy, target]) => (
           <Route key={legacy} path={legacy} element={<LegacyRedirect to={target} />} />
         ))}

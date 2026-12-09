@@ -1116,6 +1116,51 @@ input, textarea, select {
   margin: 0;
 }
 
+.account-page .feedback-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.account-page .feedback-summary-head .heading {
+  margin: 0;
+}
+
+.account-page .feedback-meta {
+  margin-top: 4px;
+}
+
+.account-page .feedback-user-content {
+  margin-top: 8px;
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+
+.account-page .feedback-reply-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: #f7f9fa;
+  border-radius: 8px;
+  border-left: 3px solid #62818f;
+}
+
+.account-page .feedback-reply-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #225567;
+}
+
+.account-page .feedback-reply-content {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+
 .account-page .order-actions-card {
   padding: 14px 16px;
 }

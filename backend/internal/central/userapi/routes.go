@@ -68,6 +68,7 @@ func RegisterRoutes(route *routing.Router, svcs ...*Service) {
 	auth.Post("/device/report-fault", svc.handleFaultReport).Limits(web.Limits{Body: 64 << 10})
 	auth.Get("/device/fault-reports", svc.handleFaultsList)
 	auth.Get("/device/fault-reports/{id}/history", svc.handleFaultHistory)
+	auth.Get("/feedback", svc.handleFeedbackList)
 	auth.Post("/charge/{order_id}/feedback", svc.handleFeedbackSubmit).Limits(web.Limits{Body: 32 << 10})
 
 	// 扫码预支付下单、充值与钱包账单发票。

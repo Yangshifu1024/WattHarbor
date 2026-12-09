@@ -422,6 +422,168 @@ describe('H5 路由与核心页面交互', () => {
       expect(feedbackPosts.length).toBe(1);
     });
     expect(feedbackPosts[0]).toEqual({ rating: 4, category: 'suggestion', content: '充电速度稳定' });
-    expect(await screen.findByText('已收到本订单反馈，谢谢。')).toBeInTheDocument();
+    expect(await screen.findByText('我的评价与反馈')).toBeInTheDocument();
+    expect(screen.getByText('待处理')).toBeInTheDocument();
+    expect(screen.getByText('充电速度稳定')).toBeInTheDocument();
+    expect(screen.getByText('已收到本订单反馈，运营方回复后会展示在这里。')).toBeInTheDocument();
+  });
+
+  it('已完成订单详情页展示管理员回复内容与状态', async () => {
+    session.saveSession({ token: 'tok', refresh_token: 'ref' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.endsWith('/user/charge/C202612090002')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              order_no: 'C202612090002',
+              device_id: '5348240514082652',
+              port_no: 1,
+              station_name: '测试电站',
+              business_status: 'completed',
+              billing_status: 'done',
+              refund_status: 'none',
+              total_cents: 200,
+              paid_cents: 200,
+              refunded_cents: 0,
+              feedback_submitted: true,
+              feedback: {
+                id: '12',
+                rating: 5,
+                category: 'suggestion',
+                content: '车棚灯光可以更亮些',
+                status: 'processed',
+                reply_content: '感谢建议，已安排站点夜间补光巡检。',
+                replied_at: '2026-12-09T12:00:00Z',
+                created_at: '2026-12-09T10:00:00Z',
+              },
+            },
+          });
+        }
+        return jsonResponse(200, { code: 0, data: {} });
+      }),
+    );
+
+    renderAt('/charge/detail?order_id=C202612090002');
+    expect(await screen.findByText('我的评价与反馈')).toBeInTheDocument();
+    expect(screen.getByText('已回复')).toBeInTheDocument();
+    expect(screen.getByText('车棚灯光可以更亮些')).toBeInTheDocument();
+    expect(screen.getByText('官方回复')).toBeInTheDocument();
+    expect(screen.getByText('感谢建议，已安排站点夜间补光巡检。')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '提交反馈' })).not.toBeInTheDocument();
+  });
+
+  it('我的反馈页支持旧路径重定向、状态筛选、展示官方回复及跳转订单详情', async () => {
+    const user = userEvent.setup();
+    session.saveSession({ token: 'tok', refresh_token: 'ref' });
+    const queries: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.includes('/user/feedback')) {
+          queries.push(url);
+          if (url.includes('status=processed')) {
+            return jsonResponse(200, {
+              code: 0,
+              data: {
+                items: [
+                  {
+                    id: '2',
+                    order_no: 'C202612090042',
+                    device_id: 'DEV-1',
+                    rating: 5,
+                    category: 'suggestion',
+                    content: '增加防雨棚',
+                    status: 'processed',
+                    reply_content: '已列入本月改造计划。',
+                    replied_at: '2026-12-09T12:00:00Z',
+                    created_at: '2026-12-09T09:00:00Z',
+                  },
+                ],
+                total: 1,
+                page: 1,
+                page_size: 20,
+              },
+            });
+          }
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              items: [
+                {
+                  id: '3',
+                  order_no: 'C202612090043',
+                  device_id: 'DEV-2',
+                  rating: 4,
+                  category: 'rating',
+                  content: '整体不错',
+                  status: 'pending',
+                  reply_content: null,
+                  replied_at: null,
+                  created_at: '2026-12-09T11:00:00Z',
+                },
+                {
+                  id: '2',
+                  order_no: 'C202612090042',
+                  device_id: 'DEV-1',
+                  rating: 5,
+                  category: 'suggestion',
+                  content: '增加防雨棚',
+                  status: 'processed',
+                  reply_content: '已列入本月改造计划。',
+                  replied_at: '2026-12-09T12:00:00Z',
+                  created_at: '2026-12-09T09:00:00Z',
+                },
+              ],
+              total: 2,
+              page: 1,
+              page_size: 20,
+            },
+          });
+        }
+        if (url.endsWith('/user/charge/C202612090042')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              order_no: 'C202612090042',
+              device_id: 'DEV-1',
+              port_no: 1,
+              business_status: 'completed',
+              billing_status: 'done',
+              refund_status: 'none',
+              feedback_submitted: true,
+              feedback: {
+                id: '2',
+                rating: 5,
+                category: 'suggestion',
+                content: '增加防雨棚',
+                status: 'processed',
+                reply_content: '已列入本月改造计划。',
+                replied_at: '2026-12-09T12:00:00Z',
+                created_at: '2026-12-09T09:00:00Z',
+              },
+            },
+          });
+        }
+        return jsonResponse(200, { code: 0, data: {} });
+      }),
+    );
+
+    renderAt('/pages/feedback/my');
+    expect(await screen.findByText('增加防雨棚')).toBeInTheDocument();
+    expect(screen.getByText('已列入本月改造计划。')).toBeInTheDocument();
+    expect(screen.getByText('运营方处理中，回复后会展示在这里。')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: '已回复' }));
+    await waitFor(() => {
+      expect(queries.some((u) => u.includes('status=processed'))).toBe(true);
+    });
+    expect(screen.queryByText('整体不错')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '查看订单详情' }));
+    expect(await screen.findByText('订单详情')).toBeInTheDocument();
+    expect(await screen.findByText('已列入本月改造计划。')).toBeInTheDocument();
   });
 });

@@ -22,7 +22,8 @@
     "pages/profile/profile",
     "pages/profile/phone",
     "pages/announcement/list",
-    "pages/dev/fault"
+    "pages/dev/fault",
+    "pages/feedback/my"
   ],
   "window": {
     "backgroundTextStyle": "light",

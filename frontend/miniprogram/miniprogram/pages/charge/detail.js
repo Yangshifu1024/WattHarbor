@@ -1,5 +1,6 @@
 const detailApp = getApp();
 const { beginOperation, operationVisible, finishOperation, syncOperations } = require('../../utils/page-operation');
+const { formatFeedback } = require('../../utils/feedback');
 const { formatOrder } = require('../../utils/order');
 
 Page({
@@ -60,7 +61,11 @@ Page({
     this.setData({ loading: true, error: '', order: null, needsLogin: false });
     try {
       const order = await detailApp.request('GET', `/user/charge/${encodeURIComponent(this._orderId)}`);
-      if (!this._gone && generation === this._generation) this.setData({ order: formatOrder(order) });
+      if (!this._gone && generation === this._generation) {
+        const formatted = formatOrder(order);
+        if (formatted.feedback) formatted.feedback = formatFeedback(formatted.feedback);
+        this.setData({ order: formatted });
+      }
     } catch (e) {
       if (!this._gone && generation === this._generation) {
         this.setData({ error: e.message || '订单详情加载失败', needsLogin: !detailApp.globalData.token });
@@ -119,8 +124,18 @@ Page({
       });
       if (!operationVisible(this, detailApp, operation)) return;
       if (!result || result.submitted !== true) throw new Error('反馈结果未确认，请刷新订单详情');
+      const localFeedback = formatFeedback({
+        id: result.feedback_id != null ? String(result.feedback_id) : '',
+        rating: this.data.feedbackRatingIndex + 1,
+        category: this.data.feedbackCategoryValues[this.data.feedbackCategoryIndex],
+        content: content || null,
+        status: 'pending',
+        reply_content: null,
+        replied_at: null,
+        created_at: new Date().toISOString(),
+      });
       this.setData({
-        order: { ...order, feedback_submitted: true },
+        order: { ...order, feedback_submitted: true, feedback: localFeedback },
         feedbackContent: '',
         feedbackNotice: '感谢反馈，运营方会按流程处理。',
       });

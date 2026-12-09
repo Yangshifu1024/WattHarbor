@@ -223,6 +223,39 @@ func (s *Service) handleFaultHistory(r *web.Request) *web.Response {
 
 // ==================== 订单评价 ====================
 
+func (s *Service) handleFeedbackList(r *web.Request) *web.Response {
+	userID, err := s.currentUserID(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	raw := r.Request.URL.RawQuery
+	page, err := paging.Read(raw, 20)
+	if err != nil {
+		return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, err.Error()))
+	}
+	statusRaw, _ := paging.QueryFirst(raw, "status")
+	status := strings.TrimSpace(statusRaw)
+	switch status {
+	case "", "pending", "processed", "closed":
+	default:
+		return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, "反馈状态无效"))
+	}
+	if s.db == nil {
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5003, "反馈记录暂时无法读取"))
+	}
+	items, total, err := feedback.ListUser(r.Context(), s.db, userID, page, status)
+	if err != nil {
+		slog.Warn("用户反馈列表查询失败", "error", err)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5003, "反馈记录暂时无法读取"))
+	}
+	return httpx.OK(r, map[string]any{
+		"items":     items,
+		"total":     total,
+		"page":      page.Number,
+		"page_size": page.Size,
+	})
+}
+
 func (s *Service) handleFeedbackSubmit(r *web.Request) *web.Response {
 	userID, err := s.currentUserID(r)
 	if err != nil {

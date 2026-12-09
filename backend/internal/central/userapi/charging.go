@@ -11,6 +11,7 @@ import (
 	"go.laravel.com/web"
 
 	"wattharbor/internal/domain/charging"
+	"wattharbor/internal/domain/feedback"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/httpx"
 )
@@ -145,6 +146,24 @@ func (s *Service) handleChargeDetail(r *web.Request) *web.Response {
 	view, err := charging.GetUserOrderDetail(r.Context(), s.db, userID, r.PathValue("order_no"))
 	if err != nil {
 		return web.Fail(mapUserOrderErr(err))
+	}
+	fb, err := feedback.GetUserOrderFeedback(r.Context(), s.db, userID, view.OrderID)
+	if err != nil {
+		slog.Warn("读取订单评价状态失败", "order_no", view.OrderNo, "error", err)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5003, "订单暂时无法读取"))
+	}
+	if fb != nil {
+		view.FeedbackSubmitted = true
+		view.Feedback = &charging.UserFeedbackReply{
+			ID:           fb.ID,
+			Rating:       fb.Rating,
+			Category:     fb.Category,
+			Content:      fb.Content,
+			Status:       fb.Status,
+			ReplyContent: fb.ReplyContent,
+			RepliedAt:    fb.RepliedAt,
+			CreatedAt:    fb.CreatedAt,
+		}
 	}
 	return httpx.OK(r, view)
 }

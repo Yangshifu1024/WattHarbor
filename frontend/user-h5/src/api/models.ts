@@ -53,3 +53,16 @@ export interface RedeemableCoupon {
   min_charge_cents: number;
   expires_at: string | null;
 }
+
+export interface OrderFeedback {
+  id: string;
+  order_no?: string;
+  device_id?: string | null;
+  rating: number | null;
+  category: 'rating' | 'complaint' | 'suggestion' | string;
+  content: string | null;
+  status: 'pending' | 'processed' | 'closed' | string;
+  reply_content: string | null;
+  replied_at: string | null;
+  created_at: string;
+}

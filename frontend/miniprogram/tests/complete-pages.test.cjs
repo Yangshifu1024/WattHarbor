@@ -362,3 +362,107 @@ test('announcement onShow after hide restarts an in-flight load instead of stick
   assert.equal(page.data.hasMore, false);
 });
 
+test('my feedback page loads replies, filters by status, paginates, and navigates to order detail', async () => {
+  const calls = [];
+  const navigated = [];
+  const app = {
+    globalData: { token: 'token' },
+    request: async (method, url, query) => {
+      calls.push({ method, url, query });
+      if (query.status === 'processed') {
+        return {
+          items: [
+            {
+              id: '2',
+              order_no: 'ORD-42',
+              rating: 5,
+              category: 'suggestion',
+              content: '增加雨棚',
+              status: 'processed',
+              reply_content: '已安排站场评估改造',
+              replied_at: '2026-12-09T12:00:00Z',
+              created_at: '2026-12-09T09:00:00Z',
+            },
+          ],
+          total: 1,
+        };
+      }
+      return {
+        items: [
+          {
+            id: String(query.page),
+            order_no: 'ORD-' + query.page,
+            rating: 4,
+            category: 'rating',
+            content: '不错',
+            status: 'pending',
+            reply_content: null,
+            replied_at: null,
+            created_at: '2026-12-09T08:00:00Z',
+          },
+        ],
+        total: 2,
+      };
+    },
+  };
+  const page = loadPage('pages/feedback/my.js', app, { navigateTo: (opts) => navigated.push(opts.url) });
+  await page.load(true);
+  assert.equal(page.data.items.length, 1);
+  assert.equal(page.data.items[0].statusText, '待处理');
+  await page.loadMore();
+  assert.equal(page.data.items.length, 2);
+
+  await page.onStatus({ detail: { value: 2 } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.at(-1).query.status, 'processed');
+  assert.equal(page.data.items.length, 1);
+  assert.equal(page.data.items[0].statusText, '已回复');
+  assert.equal(page.data.items[0].reply_content, '已安排站场评估改造');
+
+  page.openOrder({ currentTarget: { dataset: { orderNo: 'ORD-42' } } });
+  assert.equal(navigated[0], '/pages/charge/detail?order_id=ORD-42');
+});
+
+test('charge detail formats order feedback and updates local feedback summary after submit', async () => {
+  const app = {
+    globalData: { token: 'token' },
+    _generation: 1,
+    request: async (method) => {
+      if (method === 'GET') {
+        return {
+          order_no: 'ORD-90',
+          business_status: 'completed',
+          payment_status: 'paid',
+          feedback_submitted: true,
+          feedback: {
+            id: '9',
+            rating: 5,
+            category: 'complaint',
+            content: '枪头略紧',
+            status: 'processed',
+            reply_content: '已更换端口插头',
+            replied_at: '2026-12-09T13:00:00Z',
+            created_at: '2026-12-09T10:00:00Z',
+          },
+        };
+      }
+      return { submitted: true, feedback_id: 10 };
+    },
+  };
+  const detailPage = loadPage('pages/charge/detail.js', app);
+  detailPage._orderId = 'ORD-90';
+  await detailPage.load();
+  assert.equal(detailPage.data.order.feedback.statusText, '已回复');
+  assert.equal(detailPage.data.order.feedback.categoryText, '投诉');
+  assert.equal(detailPage.data.order.feedback.reply_content, '已更换端口插头');
+
+  detailPage.setData({
+    order: { order_no: 'ORD-91', business_status: 'completed', feedback_submitted: false },
+    feedbackContent: '速度很快',
+  });
+  await detailPage.submitFeedback();
+  assert.equal(detailPage.data.order.feedback_submitted, true);
+  assert.equal(detailPage.data.order.feedback.statusText, '待处理');
+  assert.equal(detailPage.data.order.feedback.content, '速度很快');
+});
+
