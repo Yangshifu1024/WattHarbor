@@ -1,0 +1,2 @@
+.account-page .invoice-record .row { align-items: flex-start; }
+.account-page .invoice-record .tag { flex: none; margin: 0; }

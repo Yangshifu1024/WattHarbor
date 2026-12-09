@@ -1,0 +1,12 @@
+<view>
+  <block wx:if="{{hasPoints}}">
+    <text class="text-secondary">功率{{hideUnit ? '' : '（W）'}}</text>
+    <text wx:if="{{drawError}}" class="text-secondary">曲线暂时无法绘制，请刷新重试</text>
+    <canvas
+      id="power-canvas"
+      type="2d"
+      style="width: {{width}}px; height: {{height}}px; max-width: 100%;"
+    />
+  </block>
+  <view wx:else class="text-secondary">暂无可绘制的功率采样</view>
+</view>

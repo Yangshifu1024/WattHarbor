@@ -1,0 +1,32 @@
+<view class="container account-page">
+  <page-header title="手机号" />
+  <view wx:if="{{needsLogin}}" class="card">
+    <view>登录后可管理手机号绑定</view>
+    <button class="account-action" type="primary" bindtap="login">微信登录</button>
+  </view>
+  <view wx:if="{{!needsLogin && loading}}" class="card">正在读取绑定状态…</view>
+  <view wx:if="{{!needsLogin && !loading}}" class="card">
+    <view class="heading">手机号绑定</view>
+    <view class="text-secondary">{{developmentLogin ? '开发环境可填写测试手机号。' : '通过微信授权绑定手机号。'}}</view>
+    <view class="phone-status">{{bound ? '当前账号已绑定手机号' : '当前账号尚未绑定手机号'}}</view>
+    <block wx:if="{{!bound && developmentLogin}}">
+      <input placeholder="测试手机号" type="number" maxlength="11" value="{{phone}}" bindinput="inputPhone" />
+      <button class="account-action" type="primary" bindtap="bindDevelopment" loading="{{busy}}" disabled="{{busy}}">绑定测试手机号</button>
+    </block>
+    <button
+      wx:if="{{!bound && !developmentLogin}}"
+      class="account-action"
+      type="primary"
+      open-type="getPhoneNumber"
+      bindgetphonenumber="onGetPhoneNumber"
+      loading="{{busy}}"
+      disabled="{{busy}}"
+    >授权并绑定手机号</button>
+    <button wx:if="{{bound}}" class="account-action" bindtap="unbind" loading="{{busy}}" disabled="{{busy}}">解除绑定</button>
+  </view>
+  <view wx:if="{{notice}}" class="card success">{{notice}}</view>
+  <view wx:if="{{error}}" class="card error">
+    <view>{{error}}</view>
+    <button wx:if="{{!needsLogin}}" class="account-action" bindtap="load" disabled="{{busy}}">刷新状态</button>
+  </view>
+</view>

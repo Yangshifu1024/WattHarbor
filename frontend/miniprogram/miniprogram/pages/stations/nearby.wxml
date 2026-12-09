@@ -1,0 +1,29 @@
+<view class="container">
+  <page-header title="附近电站" />
+  <button bindtap="locate" disabled="{{loading}}">获取当前位置</button>
+  <view wx:if="{{locationNotice}}" class="card text-secondary">{{locationNotice}}</view>
+  <picker range="{{radii}}" value="{{radiusIndex}}" bindchange="onRadius">
+    <view class="card">搜索半径：{{radii[radiusIndex]}} 公里 ▾</view>
+  </picker>
+  <view wx:if="{{error}}" class="card">
+    {{error}}
+    <button bindtap="load" disabled="{{loading}}">重试</button>
+  </view>
+  <view wx:if="{{loading}}" class="card">正在查询…</view>
+  <view
+    wx:for="{{items}}"
+    wx:key="id"
+    class="card"
+    data-id="{{item.id}}"
+    bindtap="open"
+  >
+    <view class="row">
+      <view>{{item.name}} · {{item.distanceText}}</view>
+      <view class="text-secondary">查看设备 ›</view>
+    </view>
+    <view class="text-secondary">{{item.address || '地址未填写'}}</view>
+  </view>
+  <view wx:if="{{!loading && !error && !items.length}}" class="card">
+    暂无可显示的电站，可重新定位或扩大搜索范围。
+  </view>
+</view>

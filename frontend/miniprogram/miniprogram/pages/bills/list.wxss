@@ -1,0 +1,5 @@
+.bill-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.bill-no { font-size: 14px; color: #526068; }
+.bill-unread-tag { flex: none; padding: 2px 6px; border-radius: 4px; }
+.bill-amount { margin: 6px 0 4px; font-size: 22px; font-weight: 650; }
+.bill-more { padding: 8px 0; text-align: center; }

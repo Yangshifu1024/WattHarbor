@@ -1,0 +1,9 @@
+.account-switch { width: auto; flex: none; min-height: 44px; margin: 0; padding: 0 14px; border-radius: 22px; font-size: 13px; line-height: 42px; border: 1px solid #dbe1e3; background: white; }
+.account-switch::after { border: none; }
+.account-picker { flex-basis: 100%; min-width: 0; box-sizing: border-box; margin-top: 10px; padding: 16px; background: #f4f6f7; border-radius: 12px; }
+.picker-title { display: block; margin-bottom: 4px; font-size: 17px; font-weight: 650; }
+.account-picker .muted { display: block; font-size: 13px; color: #526068; }
+.account-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.account-choices > button { width: auto; margin: 0; min-height: 44px; padding: 0 10px; line-height: 42px; font-size: 13px; border-radius: 8px; overflow-wrap: anywhere; }
+.account-choices .picked { border-color: #49727c; background: #e8f8fb; }
+.account-picker .error { display: block; margin-top: 8px; font-size: 13px; color: #d94747; }

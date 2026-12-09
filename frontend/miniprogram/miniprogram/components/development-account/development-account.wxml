@@ -1,0 +1,39 @@
+<button class="account-switch" disabled="{{disabled || busy}}" bindtap="toggle">
+  {{open ? '取消' : '切换账号'}}
+</button>
+<view wx:if="{{open}}" class="account-picker">
+  <text class="picker-title">选择测试账号</text>
+  <text class="muted">钱包与订单按账号独立，支付使用模拟环境。</text>
+  <view class="account-choices">
+    <button
+      wx:for="{{accounts}}"
+      wx:key="*this"
+      disabled="{{busy}}"
+      class="{{choice === item ? 'picked' : ''}}"
+      data-value="{{item}}"
+      bindtap="pickChoice"
+    >{{item}}{{signedIn && item === current ? ' · 当前' : ''}}</button>
+    <button
+      disabled="{{busy}}"
+      class="{{choice === '' ? 'picked' : ''}}"
+      data-value=""
+      bindtap="pickChoice"
+    >其他账号</button>
+  </view>
+  <input
+    wx:if="{{!choice}}"
+    placeholder="输入测试账号名称"
+    focus="{{true}}"
+    maxlength="64"
+    value="{{custom}}"
+    disabled="{{busy}}"
+    bindinput="onCustomInput"
+    bindconfirm="select"
+  />
+  <text wx:if="{{notice}}" class="error">{{notice}}</text>
+  <button
+    type="primary"
+    disabled="{{busy || (!choice && !custom) || (signedIn && (choice || custom) === current)}}"
+    bindtap="select"
+  >{{busy ? '正在切换…' : signedIn ? '确认切换' : '登录此账号'}}</button>
+</view>

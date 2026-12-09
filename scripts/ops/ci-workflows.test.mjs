@@ -38,18 +38,29 @@ test('拉取请求和 main 按目录运行对应项目的测试与编译', () =>
   assert.match(admin, /npm test/);
   assert.match(admin, /npm run lint/);
   assert.match(admin, /npm run build/);
+  assert.equal(admin.includes('frontend/user-h5'), false);
   assert.equal(admin.includes('frontend/miniprogram'), false);
   assert.equal(admin.includes('docker buildx bake'), false);
+
+  const userH5 = workflow('ci-user-h5.yml');
+  assert.match(userH5, /branches: \[main\]/);
+  assert.equal(userH5.includes('tags:'), false);
+  assert.match(userH5, /- 'frontend\/user-h5\/\*\*'/);
+  assert.match(userH5, /npm test/);
+  assert.match(userH5, /npm run lint/);
+  assert.match(userH5, /npm run build/);
+  assert.equal(userH5.includes('frontend/admin-web'), false);
+  assert.equal(userH5.includes('frontend/miniprogram'), false);
+  assert.equal(userH5.includes('docker buildx bake'), false);
 
   const mini = workflow('ci-miniprogram.yml');
   assert.match(mini, /branches: \[main\]/);
   assert.equal(mini.includes('tags:'), false);
   assert.match(mini, /- 'frontend\/miniprogram\/\*\*'/);
   assert.match(mini, /npm test/);
-  assert.match(mini, /npm run typecheck/);
-  assert.match(mini, /npm run build:h5/);
-  assert.match(mini, /npm run build:weapp/);
+  assert.match(mini, /npm run check/);
   assert.equal(mini.includes('frontend/admin-web'), false);
+  assert.equal(mini.includes('frontend/user-h5'), false);
   assert.equal(mini.includes('docker buildx bake'), false);
 });
 

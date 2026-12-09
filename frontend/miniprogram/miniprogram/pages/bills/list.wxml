@@ -1,0 +1,29 @@
+<view class="container account-page">
+  <page-header title="我的账单" />
+  <view wx:if="{{needsLogin}}" class="card">
+    <text>登录后查看结算账单</text>
+    <button class="account-action" type="primary" bindtap="login" loading="{{loading}}">微信登录</button>
+  </view>
+  <view
+    wx:for="{{items}}"
+    wx:key="id"
+    class="card bill-card {{item.unread ? 'bill-card-unread' : ''}}"
+    data-id="{{item.id}}"
+    bindtap="open"
+  >
+    <view class="bill-head">
+      <text class="bill-no">{{item.bill_no}}</text>
+      <text wx:if="{{item.unread}}" class="bill-unread-tag">未读</text>
+    </view>
+    <view class="bill-amount">{{item.totalText}}</view>
+    <view class="text-secondary">{{item.order_no}}{{item.device_id ? ' · ' + item.device_id : ''}}</view>
+    <view class="text-secondary">出账 {{item.issuedText}}</view>
+  </view>
+  <view wx:if="{{loading && !items.length}}" class="card">正在读取账单…</view>
+  <view wx:if="{{error}}" class="card error">
+    <view>{{error}}</view>
+    <button class="account-action" bindtap="load" disabled="{{loading}}">重试</button>
+  </view>
+  <view wx:if="{{!loading && !error && !items.length && !needsLogin}}" class="card">暂无结算账单</view>
+  <view wx:if="{{items.length > 0 && items.length < total && !loading}}" class="text-secondary bill-more">上拉加载更多</view>
+</view>

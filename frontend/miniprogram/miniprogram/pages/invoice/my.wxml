@@ -1,0 +1,22 @@
+<view class="container account-page">
+  <page-header title="我的发票" />
+  <button wx:if="{{needsLogin}}" class="account-action" type="primary" bindtap="login">登录查看发票</button>
+  <button wx:if="{{!needsLogin}}" class="account-action" type="primary" bindtap="apply">申请发票</button>
+  <view wx:for="{{items}}" wx:key="invoice_no" class="card invoice-record">
+    <view class="row">
+      <view class="title">{{item.title}}</view>
+      <view class="tag">{{item.statusText}}</view>
+    </view>
+    <view>金额 ¥{{item.amountText}} · {{item.biz_type === 'charge' ? '充电订单' : item.biz_type}}</view>
+    <view class="text-secondary">{{item.invoice_no}} · {{item.createdText}}</view>
+    <view wx:if="{{item.reject_reason}}" class="error">拒绝原因：{{item.reject_reason}}</view>
+    <button wx:if="{{item.invoice_url}}" class="account-action" size="mini" data-url="{{item.invoice_url}}" bindtap="openInvoice">复制发票链接</button>
+  </view>
+  <view wx:if="{{loading}}" class="card">正在读取发票记录…</view>
+  <view wx:if="{{error}}" class="card error">
+    <view>{{error}}</view>
+    <button class="account-action" bindtap="load" disabled="{{loading}}">重试</button>
+  </view>
+  <view wx:if="{{!loading && !items.length && !needsLogin && !error}}" class="card">暂无发票申请记录</view>
+  <view wx:if="{{items.length > 0 && items.length === page * pageSize && !loading}}" class="text-secondary">继续上滑加载更多</view>
+</view>

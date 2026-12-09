@@ -1,0 +1,21 @@
+<view class="container account-page">
+  <page-header title="公告" />
+  <view wx:for="{{items}}" wx:key="id" class="card">
+    <view class="title">{{item.title}}</view>
+    <view class="text-secondary">{{item.timeText}}</view>
+    <view class="announcement-content">{{item.content}}</view>
+  </view>
+  <view wx:if="{{loading}}" class="card">正在读取公告…</view>
+  <view wx:if="{{error}}" class="card error">
+    <view>{{error}}</view>
+    <button class="account-action" bindtap="reload" disabled="{{loading}}">重试</button>
+  </view>
+  <view wx:if="{{loadingMore}}" class="card">正在加载更多公告…</view>
+  <view wx:if="{{loadMoreError}}" class="card error">
+    <view>{{loadMoreError}}</view>
+    <button class="account-action" bindtap="loadMore" disabled="{{loadingMore}}">重试加载更多</button>
+  </view>
+  <button wx:if="{{!loading && !loadingMore && !error && !loadMoreError && hasMore}}" class="account-action" bindtap="loadMore">加载更多</button>
+  <view wx:if="{{!loading && !loadingMore && !error && !loadMoreError && items.length > 0 && !hasMore}}" class="text-secondary" style="text-align: center; padding: 8px 0;">已显示全部公告</view>
+  <view wx:if="{{!loading && !error && !items.length && !needsLogin}}" class="card">暂无生效公告</view>
+</view>

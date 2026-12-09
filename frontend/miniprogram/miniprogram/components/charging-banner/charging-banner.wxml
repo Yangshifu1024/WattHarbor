@@ -1,0 +1,8 @@
+<view class="{{compact ? 'charging-banner compact' : 'charging-banner'}}">
+  <image class="banner-image" src="/assets/charging-banner.jpg" mode="aspectFill" />
+  <text class="ad-label">广告</text>
+  <view class="banner-copy">
+    <text class="banner-title">为城市骑行充电</text>
+    <text>电港两轮车充电服务</text>
+  </view>
+</view>

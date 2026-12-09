@@ -1,0 +1,27 @@
+<view class="container account-page">
+  <page-header title="我的订单" />
+  <button wx:if="{{needsLogin}}" class="account-action" bindtap="login">登录查看订单</button>
+  <segments-bar wx:if="{{!needsLogin}}" labels="{{statusNames}}" selected="{{statusIndex}}" bind:select="onStatus" />
+  <view
+    wx:for="{{items}}"
+    wx:key="order_no"
+    class="card order-entry"
+    data-id="{{item.order_no}}"
+    bindtap="openDetail"
+  >
+    <view>{{item.order_no}}</view>
+    <view class="tag tag-blue">{{item.statusLabel}}</view>
+    <view wx:if="{{item.paymentLabel}}" class="tag">{{item.paymentLabel}}</view>
+    <view>{{item.station_name || item.device_id}} · 端口 {{item.port_no}}</view>
+    <view>总费用 {{item.totalText}}</view>
+    <view class="text-secondary">{{item.startedText}}</view>
+  </view>
+  <view wx:if="{{error}}" class="card">
+    <text>{{error}}</text>
+    <button class="account-action" bindtap="retry" disabled="{{loading}}">重试</button>
+  </view>
+  <view wx:if="{{!error && !loading && !needsLogin && !items.length}}" class="card">暂无符合条件的订单</view>
+  <view wx:if="{{loading}}" class="card">正在加载…</view>
+  <view wx:if="{{!loading && items.length < total}}" class="text-secondary">继续上滑加载更多</view>
+  <view wx:if="{{!loading && items.length >= total && items.length}}" class="text-secondary">共 {{total}} 笔，已全部加载</view>
+</view>

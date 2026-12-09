@@ -1,0 +1,148 @@
+/* 原生微信小程序全局样式，视觉尺寸基于 750rpx 与固定 px 布局。 */
+page {
+  --primary: #13191c; --success: #13191c; --warning: #b87812; --danger: #d94747;
+  --text: #13191c; --text-secondary: #526068; --bg: #f6f7f8;
+  background: var(--bg); color: var(--text); font-size: 32rpx;
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif;
+  line-height: 1.55;
+}
+.container, .home, .station-detail { padding: 24rpx 32rpx 40rpx; box-sizing: border-box; }
+.card { background: #fff; border: 2rpx solid #dbe1e3; border-radius: 32rpx; padding: 32rpx; margin-bottom: 24rpx; overflow-wrap: anywhere; }
+.heading, .section-heading { font-size: 34rpx; font-weight: 600; margin-bottom: 20rpx; }
+.row, .money-row { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; }
+.money-row { padding: 14rpx 0; }
+.money-row > :first-child { color: var(--text-secondary); }
+.text-secondary, .page-footnote { color: var(--text-secondary); font-size: 26rpx; }
+.page-footnote { margin: 20rpx 0; }
+.money-large { font-size: 72rpx; font-weight: 650; line-height: 1.2; margin: 16rpx 0 24rpx; }
+.tag { display: inline-block; padding: 6rpx 16rpx; border-radius: 12rpx; font-size: 24rpx; margin-right: 12rpx; background: #eef3f0; color: #53665d; }
+.tag-blue, .tag-green { background: #ecf8fb; color: #13191c; }
+.tag-orange { background: #fff5e5; color: #a3690a; }
+.tag-red { background: #fff0ef; color: #c83d3d; }
+.tag-grey { background: #f0f2f1; color: #526068; }
+.field { padding: 24rpx 0; border-bottom: 2rpx solid #edf1ee; }
+.error { color: var(--danger); }
+.success { color: var(--primary); }
+.notice { font-size: 28rpx; }
+button { box-sizing: border-box; margin-top: 20rpx; border-radius: 24rpx; background: #fff; color: var(--text); font-size: 30rpx; min-height: 96rpx; border: 2rpx solid #dde7e1; }
+button::after { border: none; }
+button[type='primary'], .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+button[size='mini'] { min-height: 72rpx; font-size: 26rpx; }
+button[disabled] { background: #eef1ef; color: #9aa69f; border-color: #e4e9e6; }
+input, textarea { box-sizing: border-box; background: #f7f9f8; border: 2rpx solid #e3ebe6; border-radius: 16rpx; padding: 24rpx; margin: 20rpx 0; font-size: 30rpx; min-height: 92rpx; }
+textarea { width: 100%; min-height: 180rpx; }
+.service-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20rpx; }
+.service-grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.service-button { border: 0; margin: 0; min-width: 0; padding: 12rpx 0; line-height: 1.4; font-size: 26rpx; }
+.service-button text { display: block; margin-top: 12rpx; }
+.metric-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16rpx; }
+.metric-value { display: block; font-size: 36rpx; font-weight: 600; margin-top: 8rpx; overflow-wrap: anywhere; }
+.charging-hero { text-align: center; padding: 24rpx 0 36rpx; }
+.charging-ring { width: 204rpx; height: 204rpx; margin: 28rpx auto; border: 8rpx solid #b9dce6; border-top-color: #13191c; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #13191c; }
+.danger-button { border-color: #d94747; color: #d94747; }
+.curve-row { padding: 20rpx 0; border-bottom: 2rpx solid #edf1ee; font-size: 26rpx; }
+.quick-amounts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16rpx; }
+.quick-amounts button { margin: 0; }
+
+/* 固定数量的状态等分可用宽度，整格可点，短线与字重共同标记选中态。 */
+.filter-tabs { display: flex; border-bottom: 1px solid #dbe1e3; margin: 8px 0 16px; }
+.filter-tabs .filter-tab { position: relative; flex: 1 1 0; width: 0; min-width: 0; min-height: 48px; margin: 0; padding: 0; line-height: 48px; border: 0; border-radius: 0; background: transparent; color: #526068; font-size: 15px; text-align: center; white-space: nowrap; }
+.filter-tabs .filter-tab.current { color: #13191c; font-weight: 650; }
+.filter-tabs .filter-tab.current::before { content: ''; position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); width: 26px; height: 3px; border-radius: 2px; background: #13191c; }
+
+/* 首页业务和账户共用四页布局。 */
+.mobile-shell { background: #fff; min-height: 100vh; color: #13191c; --primary: #13191c; --text: #13191c; --text-secondary: #526068; }
+.mobile-page { box-sizing: border-box; max-width: 960px; margin: 0 auto; padding: 0 17px 18px; }
+.account-head, .section-line, .list-entry { display: flex; align-items: center; }
+.section-line { justify-content: space-between; gap: 8px; margin-bottom: 11px; }
+.section-title, .section-subtitle, .entry-title, .muted { display: block; }
+.section-title { font-size: 25px; font-weight: 720; line-height: 30px; letter-spacing: -.045em; }
+.section-subtitle { font-size: 20px; font-weight: 650; }
+.spaced { margin-top: 17px; margin-bottom: 8px; }
+.spaced-small { margin-top: 6px; }
+.muted, .entry-tail { font-size: 14px; color: #526068; line-height: 1.5; }
+.small { font-size: 12px; }
+.mobile-page .list-entry, .mobile-page .plain-action, .mobile-page .metal-modes button { margin: 0; min-height: 46px; border: 0; border-radius: 0; background: transparent; line-height: 1.4; }
+.mobile-page .list-entry { width: 100%; padding: 13px 0; gap: 10px; border-bottom: 1px solid #dbe1e3; text-align: left; justify-content: space-between; }
+.station-cover { flex: none; width: 70px; height: 64px; border-radius: 7px; overflow: hidden; position: relative; }
+.station-cover .cover-strip { position: absolute; top: 0; left: 0; width: 300%; height: 100%; }
+.station-cover .cover-1 { left: -100%; }
+.station-cover .cover-2 { left: -200%; }
+.entry-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.entry-title { font-size: 17px; font-weight: 650; }
+.entry-tail { flex-shrink: 0; max-width: 30%; text-align: right; }
+.mobile-page .plain-action { width: auto; flex: none; padding: 0; font-size: 14px; color: #13566a; line-height: 1.4; min-height: 46px; }
+.device-symbol { display: flex; align-items: center; justify-content: center; width: 44px; height: 52px; box-sizing: border-box; flex: none; background: linear-gradient(120deg, #fbfcfc, #c9d1d5); border: 1px solid #b6c2c7; border-radius: 5px; }
+.device-symbol > view { width: 18px; height: 8px; background: #44535a; border-bottom: 2px solid #a5d7e0; }
+.serial { overflow-wrap: anywhere; }
+.metal-ports, .metal-offers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.mobile-page .metal-ports { gap: 8px; }
+.coupon-choices { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.coupon-choices .metal-option { text-align: left; }
+.mobile-page .metal-option { width: 100%; min-width: 0; min-height: 57px; position: relative; margin: 0; padding: 5px 3px; border: 1px solid #c7d0d4; border-radius: 7px; font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; }
+.mobile-page .metal-ports .metal-option, .mobile-page .metal-offers .metal-option { border-radius: 6px; }
+.mobile-page .metal-ports .metal-option { min-height: 63px; }
+.mobile-page .metal-option[disabled] { background: #f1f3f4; color: #667278; border-color: transparent; }
+.mobile-page .metal-option.chosen { border-color: #2a505d; background: #ecf8fb; box-shadow: inset 0 0 0 1px #2a505d; }
+.metal-option.chosen::before { content: '✓'; position: absolute; right: 4px; top: 2px; font-size: 11px; color: #13566a; }
+.port-number, .offer-value { display: block; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.metal-modes { display: flex; margin: 4px 0 8px; border-bottom: 1px solid #dbe1e3; }
+.mobile-page .metal-modes button { width: auto; flex: none; padding: 0 12px; line-height: 46px; font-size: 14px; }
+.mobile-page .metal-modes .mode-current { box-shadow: inset 0 -2px #13191c; font-weight: 700; }
+.account-head { gap: 13px; margin: 0 0 15px; padding: 10px 0 8px; flex-wrap: wrap; }
+.avatar { display: flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 50%; background: #e8eff1; }
+.mobile-page .wallet-panel { display: block; width: 100%; margin: 0 0 24px; padding: 18px; min-height: 170px; text-align: left; border: none; border-radius: 12px; color: white; background: linear-gradient(115deg, #151b1e, #344046); font-size: 14px; line-height: 1.5; }
+.wallet-panel text { display: block; }
+.wallet-panel .section-line { min-height: 44px; }
+.wallet-panel .section-line > :last-child { text-decoration: underline; }
+.wallet-amount { font: 650 37px/1.3 Arial, sans-serif; margin: 2px 0; }
+.mobile-page .service-entry { min-height: 56px; font-size: 16px; }
+.mobile-page .list-entry[disabled] { background: #fff; color: #526068; }
+.entry-numbers { flex: none; text-align: right; font-size: 20px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.entry-numbers .muted { font-weight: 400; font-size: 12px; }
+.chevron { color: #748188; font-size: 19px; }
+.mobile-page .section-line + .list-entry { box-shadow: inset 0 1px #dbe1e3; }
+.home-page .section-line { margin-bottom: 12px; }
+.home-page .section-title-group { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.station-page .section-line.spaced { margin-bottom: 16px; }
+.device-page .section-line.spaced { margin-bottom: 12px; }
+.home-page .station-loading { padding: 12px 0; text-align: center; font-size: 13px; }
+.mobile-page .section-line .section-subtitle { line-height: 27px; font-size: 21px; }
+.mobile-page .account-logout { margin-top: 18px; border: 1px solid #dbe1e3; background: #fff; font-size: 15px; }
+
+/* 个人中心及其详情页固定尺寸。 */
+.container.account-page { box-sizing: border-box; width: 100%; max-width: 960px; min-height: 100vh; margin: 0 auto; padding: 0 17px calc(32px + env(safe-area-inset-bottom)); background: #fff; color: #13191c; font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
+.account-page .card { box-sizing: border-box; margin: 0 0 12px; padding: 16px; border: 1px solid #dbe1e3; border-radius: 12px; background: #fff; }
+.account-page .heading, .account-page .section-heading, .account-page .title { font-size: 18px; font-weight: 650; color: #13191c; margin: 0 0 10px; }
+.account-page .section-heading { margin: 22px 0 10px; }
+.account-page .text-secondary, .account-page .page-footnote { font-size: 13px; line-height: 1.55; color: #526068; }
+.account-page .page-footnote { margin: 12px 0; }
+.account-page .account-action, .account-page .notice > button { box-sizing: border-box; width: 100%; min-height: 46px; margin: 12px 0 0; padding: 11px 14px; border: 1px solid #c7d0d4; border-radius: 9px; background: #fff; color: #13191c; font-size: 15px; line-height: 22px; font-weight: 550; white-space: normal; }
+.account-page .account-action[type='primary'] { color: white; background: #13191c; border-color: #13191c; }
+.account-page .account-action[disabled] { background: #f1f3f4; border-color: #dbe1e3; color: #69767b; }
+.account-page .account-action[size='mini'] { width: auto; min-height: 44px; padding: 10px 12px; font-size: 14px; }
+.account-page .account-action:active, .account-page .service-button:active, .account-page .filter-choice:active { opacity: .75; }
+.account-page .card + .account-action, .account-page .account-action + .card { margin-top: 12px; }
+.account-page .field, .account-page input, .account-page textarea { box-sizing: border-box; width: 100%; min-width: 0; min-height: 46px; margin: 10px 0; padding: 10px 12px; border: 1px solid #cbd3d6; border-radius: 8px; background: #f7f9fa; color: #13191c; font-size: 15px; line-height: 24px; }
+.account-page .tag, .account-page .bill-unread-tag { background: #ecf8fb; color: #225567; font-size: 12px; }
+.account-page .coupon { border-left: 3px solid #62818f; }
+.account-page .coupon .discount, .account-page .invoice-amount, .account-page .report-head .status { color: #273e48; }
+.account-page .bill-card-unread { border-left: 3px solid #62818f; }
+.account-page .money-large, .account-page .bill-amount { font-variant-numeric: tabular-nums; }
+.account-page .balance-summary { padding: 20px; background: linear-gradient(115deg, #151b1e, #344046); border: 0; color: white; }
+.account-page .balance-summary .text-secondary { color: #d6e0e4; }
+.account-page .balance-summary .money-large { font-size: 40px; font-weight: 650; line-height: 1.2; margin: 7px 0; }
+.account-page .balance-summary .account-action[type='primary'] { color: #13191c; background: #c3f1fb; border: 0; }
+.account-page .service-grid { gap: 6px; }
+.account-page .service-button { min-height: 48px; padding: 6px 0; font-size: 14px; line-height: 1.4; border: 0; }
+.account-page .service-button text { display: block; margin-top: 5px; }
+.account-page .quick-amounts { gap: 8px; margin: 10px 0; }
+.account-page .quick-amounts .account-action { min-width: 0; margin: 0; padding: 10px 4px; }
+.account-page .quick-amounts .amount-selected { background: #ecf8fb; border-color: #557885; }
+.account-page .filter-caret { margin-left: 3px; font-size: 10px; }
+.account-page .filter-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 0 0 16px; }
+.account-page .filter-choice { box-sizing: border-box; width: 100%; margin: 0; min-height: 44px; padding: 0 4px; border: 1px solid #dbe1e3; border-radius: 8px; line-height: 42px; background: #fff; font-size: 14px; }
+.account-page .filter-choice.current { background: #ecf8fb; border-color: #557885; }
+.account-page .coupon .name { font-weight: 600; }
+.account-page .coupon .row { display: flex; align-items: center; justify-content: space-between; }
+.account-page .account-description { display: block; height: 92px; }

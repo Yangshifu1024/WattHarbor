@@ -159,16 +159,17 @@ services:
   user-h5:
     image: node:24-bookworm-slim
     init: true
-    working_dir: /workspace/frontend/miniprogram
-    command: ["sh", "-c", "npm ci --no-audit --no-fund --registry=https://registry.npmjs.org/ --replace-registry-host=always && exec npm run dev:h5"]
+    working_dir: /workspace/frontend/user-h5
+    command: ["sh", "-c", "npm ci --no-audit --no-fund --registry=https://registry.npmjs.org/ --replace-registry-host=always && exec npm run dev -- --host 0.0.0.0"]
     environment:
       DEV_API_PROXY_TARGET: http://central:8080
-      TARO_APP_API_BASE: /api/v1
-      TARO_APP_LOGIN_MODE: development
+      DEV_USE_POLLING: "true"
+      VITE_API_BASE: /api/v1
+      VITE_LOGIN_MODE: development
     ports: ["127.0.0.1:5174:5174"]
     volumes:
-      - ../../frontend/miniprogram:/workspace/frontend/miniprogram
-      - user-node-modules:/workspace/frontend/miniprogram/node_modules
+      - ../../frontend/user-h5:/workspace/frontend/user-h5
+      - user-node-modules:/workspace/frontend/user-h5/node_modules
       - npm-cache:/root/.npm
     depends_on:
       central: { condition: service_healthy }

@@ -1,6 +1,6 @@
 # WattHarbor · 电港
 
-WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，支持扫码充电、钱包与在线卡、计费退款及运营管理。后端使用 Go（Laravel Go、shipfastlabs/grant、gnet/v2），后台使用 React，用户端使用 Taro 构建 H5 和微信小程序，设备通过 DC589/TCP 接入。
+WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，支持扫码充电、钱包与在线卡、计费退款及运营管理。后端使用 Go（Laravel Go、shipfastlabs/grant、gnet/v2），运营后台与用户 H5 使用 React，微信小程序使用纯原生代码，设备通过 DC589/TCP 接入。
 
 ## 功能概览
 
@@ -21,7 +21,7 @@ WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，�
 ## 仓库结构
 
 - `backend/`：Go 工作区交付 Gateway、Central 与 Simulator。迁移 SQL 在 `backend/migrations/`，发布镜像定义见 [Dockerfile](deploy/docker/Dockerfile)。
-- `frontend/admin-web/`、`frontend/miniprogram/`：运营后台与用户端前端。
+- `frontend/admin-web/`、`frontend/user-h5/`、`frontend/miniprogram/`：运营后台（React）、用户端 H5（React）与原生微信小程序。
 - `deploy/`：Compose 编排（`composer/compose.dev.yaml`、`composer/compose.prod.yaml`）、镜像构建定义（`docker/Dockerfile`、`docker/docker-bake.hcl`）及 `caddy/`、`mysql/` 配置。
 - 仓库根：`scripts/`（跨平台 Node 脚本）、`docs/`（`protocols/` 协议规范）与根 [Makefile](Makefile)。
 
@@ -53,8 +53,6 @@ node scripts/dev/prepare.mjs
 ```sh
 docker compose -f deploy/composer/compose.dev.yaml up -d --build --wait gateway central
 ```
-
-修改用户端 `app.config.ts` 后，须重启 `user-h5` 容器才能重建路由表：`docker compose -f deploy/composer/compose.dev.yaml restart user-h5`。
 
 ### 模拟器
 
@@ -403,7 +401,7 @@ node scripts/db/test-integration.mjs
 
 默认门禁依次执行规则检查、Go 格式检查（`gofmt`）、静态分析（`go vet`）与竞态测试（`go test -race`）。可选的 Git 钩子调用同一入口。构建产物为 `bin/gateway`、`bin/central`、`bin/simulator`。Windows 产物带 `.exe`。可运行 `make build SERVICE=central` 单独构建。
 
-拉取请求和推送到 `main` 只运行持续集成，不发布镜像。只改 `frontend/admin-web` 时运行运营后台的测试、类型检查和编译；只改 `frontend/miniprogram` 时运行小程序的测试、类型检查、H5 与微信小程序编译；只改 `backend`、`Makefile` 或 `scripts/` 时运行后端门禁、契约测试和三个发布程序的编译。模拟器、DC589 协议或模拟器启动脚本的改动另在 Windows 上验收模拟器。文档等其余改动不启动这些工作流。[后端持续集成](.github/workflows/ci-backend.yml) · [运营后台持续集成](.github/workflows/ci-admin-web.yml) · [小程序持续集成](.github/workflows/ci-miniprogram.yml) · [Windows 模拟器验收](.github/workflows/simulator-windows.yml)
+拉取请求和推送到 `main` 只运行持续集成，不发布镜像。只改 `frontend/admin-web` 时运行运营后台的测试、类型检查和编译；只改 `frontend/user-h5` 时运行用户 H5 的测试、类型检查和编译；只改 `frontend/miniprogram` 时运行原生小程序的测试和完整性校验；只改 `backend`、`Makefile` 或 `scripts/` 时运行后端门禁、契约测试和三个发布程序的编译。模拟器、DC589 协议或模拟器启动脚本的改动另在 Windows 上验收模拟器。文档等其余改动不启动这些工作流。[后端持续集成](.github/workflows/ci-backend.yml) · [运营后台持续集成](.github/workflows/ci-admin-web.yml) · [用户 H5 持续集成](.github/workflows/ci-user-h5.yml) · [小程序持续集成](.github/workflows/ci-miniprogram.yml) · [Windows 模拟器验收](.github/workflows/simulator-windows.yml)
 
 查看全部任务可运行 `make help`。`clean` 清理 `bin/`，`dev-down` 停止容器并保留开发数据卷。
 
@@ -414,11 +412,12 @@ node scripts/db/test-integration.mjs
 | 目录 | 安装 / 开发 | 检查 / 构建 |
 | --- | --- | --- |
 | `frontend/admin-web` | `npm ci`、`npm run dev` | `npm test`、`npm run lint`、`npm run build` |
-| `frontend/miniprogram` | `npm ci`、`npm run dev:h5` 或 `npm run dev:weapp` | `npm run typecheck`、`npm test`、`npm run build:h5`、`npm run build:weapp` |
+| `frontend/user-h5` | `npm ci`、`npm run dev` | `npm test`、`npm run lint`、`npm run build` |
+| `frontend/miniprogram` | 零依赖，微信开发者工具直接打开 | `npm test`、`npm run check` |
 
-产物为 `frontend/admin-web/dist`、`frontend/miniprogram/dist/h5` 和 `frontend/miniprogram/dist/weapp`。微信开发工具导入 `dist/weapp` 并配置真实 AppID。按改动范围执行默认门禁、真库测试和前端验证。
+产物为 `frontend/admin-web/dist`、`frontend/user-h5/dist`；微信小程序为纯原生代码，微信开发者工具直接导入 `frontend/miniprogram`（按 `project.config.json` 的 `miniprogramRoot: "miniprogram/"` 加载）并配置真实 AppID，本地覆盖可复制 `frontend/miniprogram/miniprogram/config.local.example.js` 为 `config.local.js`。按改动范围执行默认门禁、真库测试和前端验证。
 
-Dependabot 每周检查 Go 模块（`go.mod`）、两个前端的 npm 依赖、GitHub Actions 和部署镜像。Taro 框架与配套构建包放在同一个更新 PR 中。Go 版本和 Node.js 大版本升级时同步调整对应的构建配置。 [Dependabot 配置](.github/dependabot.yml)
+Dependabot 每周检查 Go 模块（`go.mod`）、`admin-web` 与 `user-h5` 的 npm 依赖、GitHub Actions 和部署镜像。Go 版本和 Node.js 大版本升级时同步调整对应的构建配置。 [Dependabot 配置](.github/dependabot.yml)
 
 ## 镜像与版本发布
 

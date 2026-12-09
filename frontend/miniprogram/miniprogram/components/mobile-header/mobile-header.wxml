@@ -1,0 +1,10 @@
+<view wx:if="{{parent}}" class="native-head-gap" />
+<view wx:else class="brand-bar">
+  <view class="brand-mark">
+    <view />
+    <view />
+    <view />
+  </view>
+  <text>电港充电</text>
+  <text class="brand-en">WattHarbor</text>
+</view>

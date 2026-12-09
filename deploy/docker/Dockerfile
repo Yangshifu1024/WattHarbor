@@ -56,14 +56,14 @@ RUN --mount=type=bind,source=frontend/admin-web,target=/src \
 
 FROM node:24-bookworm-slim AS h5-build
 WORKDIR /app
-RUN --mount=type=bind,source=frontend/miniprogram,target=/src \
+RUN --mount=type=bind,source=frontend/user-h5,target=/src \
     --mount=type=cache,target=/root/.npm \
     --mount=type=secret,id=registry_ca \
     cp -r /src/. /app \
     && if [ -s /run/secrets/registry_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/registry_ca; fi \
     && npm ci --no-audit --no-fund --registry=https://registry.npmjs.org/ --replace-registry-host=always \
     && npm test \
-    && H5_BASE_PATH=/h5/ npm run build:h5 \
+    && H5_BASE_PATH=/h5/ npm run build \
     && rm -rf node_modules
 
 # 前端容器静态运行底座（由边缘 Caddy 按前缀反代到内部 :8080）。
@@ -79,4 +79,4 @@ COPY --from=admin-build /app/dist/ /srv/admin/
 
 FROM frontend-runtime AS user-h5
 ENV FRONTEND_PREFIX=/h5
-COPY --from=h5-build /app/dist/h5/ /srv/h5/
+COPY --from=h5-build /app/dist/ /srv/h5/

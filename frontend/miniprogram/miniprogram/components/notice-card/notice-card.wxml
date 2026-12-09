@@ -1,0 +1,4 @@
+<view class="card notice {{tone}}">
+  <view><slot /></view>
+  <button wx:if="{{showRetry}}" class="retry-btn" size="mini" disabled="{{busy}}" bindtap="onRetry">重试</button>
+</view>

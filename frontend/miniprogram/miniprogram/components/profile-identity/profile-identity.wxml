@@ -1,0 +1,25 @@
+<view class="identity-copy">
+  <form wx:if="{{editing}}" bindsubmit="onSubmit">
+    <input
+      type="nickname"
+      name="nickname"
+      maxlength="64"
+      focus="{{true}}"
+      value="{{draft}}"
+      bindinput="onInput"
+      placeholder="填写微信昵称"
+    />
+    <text wx:if="{{notice}}" class="error">{{notice}}</text>
+    <view class="nickname-actions">
+      <button disabled="{{busy}}" bindtap="cancelEdit">取消</button>
+      <button form-type="submit" disabled="{{busy}}">{{busy ? '保存中…' : '保存'}}</button>
+    </view>
+  </form>
+  <block wx:else>
+    <button class="identity-name" bindtap="startEdit">{{profile.nickname || '填写微信昵称'}}</button>
+  </block>
+  <text wx:if="{{profile.phone_bound && profile.phone}}" class="identity-phone">{{profile.phone}}</text>
+  <button wx:else class="identity-phone" bindtap="onBindPhone">
+    {{profile.phone_bound ? '查看手机号' : '绑定手机号'}}
+  </button>
+</view>

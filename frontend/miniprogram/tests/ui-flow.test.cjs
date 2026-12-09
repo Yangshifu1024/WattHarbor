@@ -99,7 +99,7 @@ test('wallet ledger failure preserves balance and late ledger cannot cross lifec
  assert.equal(p.data.txns.length, 0);
 });
 test('power samples retain real zero and break missing values instead of fabricating a trace', () => {
- const { powerSegments } = require('../src/utils/curve');
+ const { powerSegments } = require('../miniprogram/utils/curve');
  const groups = powerSegments([{ ts: '2026-10-08T00:00:00Z', power_w: 0 }, { ts: '2026-10-08T00:00:10Z', power_w: null }, { ts: '2026-10-08T00:00:20Z', power_w: '120' }, { ts: 'bad', power_w: 20 }]);
  assert.equal(groups.length, 2); assert.equal(groups[0][0].value, 0); assert.equal(groups[1][0].value, 120);
 });
@@ -117,7 +117,7 @@ test('automatic curve reads stop at page hide and do not suppress a trusted snap
 });
 
 test('payment recovery uses an exact payment match instead of treating merchant number as charge number', async () => {
- const { findPaymentOrder } = require('../src/utils/payment-order');
+ const { findPaymentOrder } = require('../miniprogram/utils/payment-order');
  const app = { request: async (_method, url) => {
   if (url.endsWith('/ongoing')) return { order_no: 'C-other', device_id: 'DEV001', port_no: 1 };
   if (url.endsWith('/history')) return { items: [{ order_no: 'C-paid', device_id: 'DEV001', port_no: 1 }] };
@@ -194,9 +194,9 @@ test('首页提供按定位找桩入口跳转附近电站，且源码不再残�
  p.goNearby();
  assert.deepEqual(routes, ['/pages/stations/nearby']);
 
- const srcRoot = path.join(__dirname, '..', 'src');
- const indexView = fs.readFileSync(path.join(srcRoot, 'pages', 'index', 'index.tsx'), 'utf8');
- assert.match(indexView, /event\('goNearby'\)/);
+ const srcRoot = path.join(__dirname, '..', 'miniprogram');
+ const indexView = fs.readFileSync(path.join(srcRoot, 'pages', 'index', 'index.wxml'), 'utf8');
+ assert.match(indexView, /bindtap="goNearby"/);
  assert.equal(fs.existsSync(path.join(srcRoot, 'runtime', 'components.tsx')), false);
 
  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -204,13 +204,14 @@ test('首页提供按定位找桩入口跳转附近电站，且源码不再残�
   return entry.isDirectory() ? walk(full) : [full];
  });
  for (const file of walk(srcRoot)) {
+  if (!/\.(js|wxml|wxss|json)$/.test(file)) continue;
   const text = fs.readFileSync(file, 'utf8');
   assert.equal(/StationMap|runtime\/components/.test(text), false, `残留未使用引用: ${file}`);
  }
 });
 
 test('历史聚合曲线按采样步长识别断线，兼容 bucket_start 与 power_w_avg 并保留真实零值', () => {
- const { curveMaxGapMs, powerSegments } = require('../src/utils/curve');
+ const { curveMaxGapMs, powerSegments } = require('../miniprogram/utils/curve');
  assert.equal(curveMaxGapMs(undefined), 180000);
  assert.equal(curveMaxGapMs(900), 2250000);
 

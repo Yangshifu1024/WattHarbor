@@ -18,12 +18,12 @@ function page(name, app, wxOverride={}) {
 const item = id => ({ order_id: id, order_no: 'ORDER_'+id, business_status: 'completed', payment_status: 'paid', total_fee_cents: 55, refund_status: 'none' });
 test('order detail stays read-only with no prepay entry and separates business and payment labels',()=>{
  const controller=fs.readFileSync(controllerPath('pages/charge/detail.js'),'utf8');
- const view=fs.readFileSync(path.join(path.dirname(controllerPath('pages/charge/detail.js')),'detail.tsx'),'utf8');
+ const view=fs.readFileSync(path.join(path.dirname(controllerPath('pages/charge/detail.js')),'detail.wxml'),'utf8');
  assert.equal(controller.includes('/prepay'),false);
  assert.equal(typeof page('detail',{globalData:{token:'test'},request(){throw new Error('unexpected');}}).pay,'undefined');
  assert.equal(view.includes('/prepay'),false);
- assert.equal(view.includes('event("pay"'),false);
- assert.equal(view.includes('{"继续付款"}'),false);
+ assert.equal(view.includes('bindtap="pay"'),false);
+ assert.equal(view.includes('继续付款'),false);
  assert.match(view,/paymentLabel/);
  const urls=[];
  const p=page('detail',{globalData:{token:'test'},request(){throw new Error('unexpected');}},{navigateTo:o=>urls.push(o.url)});
@@ -76,9 +76,8 @@ test('detail clears old data on errors and ignores results after unload', async 
 });
 
 test('detail loads historical curve series and renders PowerCurve component', async () => {
-  const view = fs.readFileSync(path.join(path.dirname(controllerPath('pages/charge/detail.js')), 'detail.tsx'), 'utf8');
-  assert.match(view, /import \{ PowerCurve \} from "\.\.\/\.\.\/runtime\/PowerCurve"/);
-  assert.match(view, /<PowerCurve\b[^>]*samplingIntervalSeconds=\{curve\?\.sampling_interval_seconds\}/);
+  const view = fs.readFileSync(path.join(path.dirname(controllerPath('pages/charge/detail.js')), 'detail.wxml'), 'utf8');
+  assert.match(view, /<power-curve\b[^>]*sampling-interval-seconds="\{\{curve\.sampling_interval_seconds \|\| 0\}\}"/);
 
   const p = page('detail', {
     globalData: { token: 'test' },

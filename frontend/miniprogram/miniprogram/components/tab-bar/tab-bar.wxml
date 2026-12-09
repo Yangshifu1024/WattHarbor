@@ -1,0 +1,34 @@
+<view wx:if="{{manual}}" class="scan-overlay">
+  <view class="scan-dialog">
+    <text class="section-subtitle">扫码充电</text>
+    <text class="muted">粘贴二维码内容，或输入桩身设备编号、插座码。</text>
+    <input
+      focus="{{true}}"
+      maxlength="2048"
+      placeholder="设备编号或插座码"
+      value="{{code}}"
+      bindinput="onCodeInput"
+      bindconfirm="submitCode"
+    />
+    <text wx:if="{{error}}" class="error">{{error}}</text>
+    <button type="primary" disabled="{{!code}}" bindtap="submitCode">查找设备</button>
+    <button bindtap="closeManual">取消</button>
+  </view>
+</view>
+<view class="tab-bar-spacer" />
+<view class="tab-bar">
+  <button
+    wx:for="{{tabs}}"
+    wx:key="key"
+    disabled="{{disabled}}"
+    class="tab-item {{active === item.key ? 'tab-item-active' : ''}} {{item.key === 'scan' ? 'tab-scan' : ''}}"
+    data-key="{{item.key}}"
+    bindtap="onSelect"
+  >
+    <view class="tab-icon-wrap">
+      <view wx:if="{{item.key === 'scan'}}" class="scan-frame"><view /></view>
+      <ui-icon wx:else name="{{item.icon}}" size="{{19}}" color="{{active === item.key ? '#13191c' : '#526068'}}" />
+    </view>
+    <text class="tab-label">{{item.label}}</text>
+  </button>
+</view>

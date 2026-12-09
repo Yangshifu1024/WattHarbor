@@ -1,0 +1,7 @@
+.charging-banner { position: relative; overflow: hidden; border-radius: 11px; background: #151b20; height: 151px; margin-bottom: 22px; color: #fff; }
+.charging-banner.compact { height: 105px; margin-bottom: 18px; }
+.banner-image { display: block; width: 100%; height: 100%; }
+.banner-copy { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 17px; background: linear-gradient(90deg, rgba(8, 12, 15, .72), transparent 75%); font-size: 12px; }
+.banner-title { display: block; font-size: 24px; font-weight: 720; margin-bottom: 2px; }
+.compact .banner-title { font-size: 21px; }
+.ad-label { position: absolute; z-index: 1; top: 7px; right: 8px; color: white; background: #283137; border: 1px solid #8f9ba0; border-radius: 3px; padding: 0 3px; font-size: 10px; }

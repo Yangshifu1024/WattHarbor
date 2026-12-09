@@ -1,0 +1,52 @@
+<view class="mobile-shell">
+  <view class="mobile-page home-page">
+    <mobile-header />
+    <charging-banner />
+    <view class="section-line">
+      <view class="section-title-group">
+        <text class="section-title">充电站</text>
+        <text class="muted">{{moreStations ? '已加载' : '共'}} {{stations.length}} 个站点</text>
+      </view>
+      <button class="plain-action" bindtap="goNearby">按定位找桩 ›</button>
+    </view>
+    <button
+      wx:for="{{stations}}"
+      wx:key="id"
+      class="list-entry"
+      data-id="{{item.id}}"
+      bindtap="goStation"
+    >
+      <view class="station-cover">
+        <image class="cover-strip cover-{{item.coverIndex}}" src="/assets/station-cover.jpg" mode="scaleToFill" />
+      </view>
+      <view class="entry-copy">
+        <text class="entry-title">{{item.name || '未命名电站'}}</text>
+        <text class="muted">{{item.address || '地址未填写'}}</text>
+      </view>
+      <view class="entry-numbers">
+        <text>{{item.available_port_count != null ? item.available_port_count : '—'}}</text>
+        <text class="muted">空闲端口</text>
+      </view>
+      <text class="chevron">›</text>
+    </button>
+    <view wx:if="{{stationLoading}}" class="station-loading muted">
+      {{stations.length ? '正在加载更多站点…' : '正在读取充电站…'}}
+    </view>
+    <notice-card wx:if="{{stationError}}" tone="error" show-retry="{{true}}" bind:retry="retryStations">
+      {{stationError}}
+    </notice-card>
+    <notice-card wx:if="{{!stationError && !stationLoading && !stations.length}}">暂无可显示的充电站</notice-card>
+    <button wx:if="{{ongoing}}" class="list-entry" bindtap="goOngoing">
+      <view class="entry-copy">
+        <text class="entry-title">{{ongoing.statusLabel}}</text>
+        <text class="muted">设备 {{ongoing.device_id}} · 端口 {{ongoing.port_no != null ? ongoing.port_no : '—'}}</text>
+      </view>
+      <text class="entry-tail">查看状态 ›</text>
+    </button>
+    <button wx:if="{{announcements.length > 0}}" class="list-entry" bindtap="goAnnouncements">
+      <text>公告 · {{announcements[0].title}}</text>
+      <text>›</text>
+    </button>
+  </view>
+  <tab-bar active="home" />
+</view>

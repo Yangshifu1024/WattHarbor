@@ -1,0 +1,10 @@
+.filter-tabs { display: flex; border-bottom: 1px solid #dbe1e3; margin: 8px 0 16px; }
+.filter-tabs .filter-tab { position: relative; flex: 1 1 0; width: 0; min-width: 0; min-height: 48px; margin: 0; padding: 0; line-height: 48px; border: 0; border-radius: 0; background: transparent; color: #526068; font-size: 15px; text-align: center; white-space: nowrap; }
+.filter-tabs .filter-tab::after { border: none; }
+.filter-tabs .filter-tab.current { color: #13191c; font-weight: 650; }
+.filter-tabs .filter-tab.current::before { content: ''; position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); width: 26px; height: 3px; border-radius: 2px; background: #13191c; }
+.filter-caret { margin-left: 3px; font-size: 10px; }
+.filter-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 0 0 16px; }
+.filter-choice { box-sizing: border-box; width: 100%; margin: 0; min-height: 44px; padding: 0 4px; border: 1px solid #dbe1e3; border-radius: 8px; line-height: 42px; background: #fff; font-size: 14px; color: #13191c; }
+.filter-choice::after { border: none; }
+.filter-choice.current { background: #ecf8fb; border-color: #557885; }

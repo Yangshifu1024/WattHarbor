@@ -1,0 +1,29 @@
+<view class="container account-page">
+  <page-header title="账单详情" />
+  <view wx:if="{{needsLogin}}" class="card">
+    <text>登录后查看结算账单</text>
+    <button class="account-action" type="primary" bindtap="login" loading="{{loading}}">微信登录</button>
+  </view>
+  <view wx:if="{{loading && !bill}}" class="card">正在读取账单…</view>
+  <view wx:if="{{error}}" class="card error">
+    <view>{{error}}</view>
+    <button class="account-action" bindtap="load" disabled="{{loading}}">重试</button>
+  </view>
+  <block wx:if="{{bill}}">
+    <view class="card">
+      <text class="text-secondary">账单号 {{bill.bill_no}}</text>
+      <view class="bill-amount">{{bill.totalText}}</view>
+      <view>电费 {{bill.electricText}} · 服务费 {{bill.serviceText}}</view>
+    </view>
+    <view class="card">
+      <view>来源订单 {{bill.order_no || '—'}}</view>
+      <view>设备 {{bill.device_id || '—'}}</view>
+      <view>出账时间 {{bill.issuedText}}</view>
+      <view>已读状态 {{bill.unread ? '未读' : (bill.readText || '已读')}}</view>
+      <view wx:if="{{readSaving}}" class="text-secondary">正在保存已读状态…</view>
+      <view wx:if="{{readNotice}}" class="success">{{readNotice}}</view>
+      <view wx:if="{{readError}}" class="error">{{readError}}</view>
+    </view>
+    <button class="account-action" bindtap="orderDetail" disabled="{{!bill.order_no}}">查看来源订单</button>
+  </block>
+</view>

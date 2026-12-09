@@ -1,0 +1,61 @@
+<view class="mobile-shell">
+  <view class="mobile-page">
+    <mobile-header />
+    <view class="account-head">
+      <image wx:if="{{profile && profile.avatar_url}}" class="avatar" src="{{profile.avatar_url}}" />
+      <view wx:else class="avatar"><ui-icon name="user" size="{{23}}" color="#13191c" /></view>
+      <profile-identity
+        wx:if="{{profile}}"
+        profile="{{profile}}"
+        bind:refresh="refresh"
+        bind:bindphone="goPhoneBind"
+      />
+      <text wx:else class="section-title identity-copy">{{needsLogin ? '未登录' : '我的账户'}}</text>
+      <development-account wx:if="{{developmentLogin}}" disabled="{{loggingIn || loading}}" bind:refresh="refresh" />
+    </view>
+    <button wx:if="{{needsLogin}}" type="primary" loading="{{loggingIn}}" disabled="{{loggingIn}}" bindtap="login">
+      {{developmentLogin ? '开发账号登录' : '微信登录'}}
+    </button>
+    <notice-card wx:if="{{loading}}">正在读取个人资料…</notice-card>
+    <notice-card wx:if="{{error}}" tone="error" show-retry="{{true}}" bind:retry="{{needsLogin ? 'login' : 'refresh'}}">
+      {{error}}
+    </notice-card>
+    <block wx:if="{{profile}}">
+      <button class="wallet-panel" bindtap="goWallet">
+        <view class="section-line"><text>我的钱包</text><text>查看钱包 ›</text></view>
+        <text>可用余额</text>
+        <text class="wallet-amount">¥ {{profile.balanceText}}</text>
+        <text wx:if="{{profile.hasFrozen}}">冻结金额 ¥{{profile.frozenText}}</text>
+        <text wx:if="{{profile.wallet && profile.wallet.status === 'frozen'}}">钱包已冻结，请联系客服</text>
+      </button>
+      <view class="section-line">
+        <text class="section-subtitle">充电订单</text>
+        <button class="plain-action" bindtap="goOrders">全部订单 ›</button>
+      </view>
+      <button wx:if="{{recentOrderView}}" class="list-entry" bindtap="openRecentOrder">
+        <view class="entry-copy">
+          <text class="entry-title">{{recentOrderView.station_name || recentOrderView.device_id}} · {{recentOrderView.port_no != null ? recentOrderView.port_no : '—'}} 号端口</text>
+          <text class="muted">{{recentOrderView.statusLabel}} · {{recentOrderView.totalText}}</text>
+        </view>
+        <text>›</text>
+      </button>
+      <text wx:else class="muted">
+        {{orderLoading ? '正在读取订单…' : orderError ? '最近订单读取失败，可查看全部订单。' : '暂无充电订单'}}
+      </text>
+    </block>
+    <view class="section-subtitle spaced">账户服务</view>
+    <button
+      wx:for="{{services}}"
+      wx:key="action"
+      class="list-entry service-entry"
+      data-action="{{item.action}}"
+      bindtap="onService"
+    >
+      <ui-icon name="{{item.icon}}" size="{{20}}" color="#13191c" />
+      <text class="entry-copy">{{item.title}}</text>
+      <text>›</text>
+    </button>
+    <button wx:if="{{profile}}" class="account-logout" bindtap="onLogout">退出登录</button>
+  </view>
+  <tab-bar active="profile" />
+</view>

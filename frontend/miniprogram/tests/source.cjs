@@ -1,22 +1,20 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { stripTypeScriptTypes } = require('node:module');
+
 const root = path.resolve(__dirname, '..');
+const miniprogramRoot = path.join(root, 'miniprogram');
 
 function controllerPath(relative) {
-  return path.join(root, 'src', relative.replace(/\.(js|ts)$/, '.controller.js'));
+  return path.join(miniprogramRoot, relative.replace(/\.ts$/, '.js'));
 }
+
 function controllerSource(filename) {
-  return fs.readFileSync(filename, 'utf8')
-    .replace(/^import \{ defineController, getApp, wx \} from .*;\s*/m, '')
-    .replace(/^import (\{[^}]+\}) from ([^;]+);/gm, 'const $1 = require($2);')
-    .replace('export default defineController(', 'Page(');
+  return fs.readFileSync(filename, 'utf8');
 }
+
 function sessionSource() {
-  return stripTypeScriptTypes(fs.readFileSync(path.join(root, 'src/runtime/session.js'), 'utf8')
-    .replace(/^import .*;\s*/m, '')
-    .replace('export const application = {', 'App({')
-    .replace(/};\s*export function getApp\(\) \{ return application; \}\s*$/, '});')
-    .replace("process.env.TARO_APP_API_BASE || '/api/v1'", "'/api/v1'"));
+  // app.js 顶部会 require('./config')，沙箱求值时通过传入的 require 或直接内联 config 逻辑提供。
+  return fs.readFileSync(path.join(miniprogramRoot, 'app.js'), 'utf8');
 }
-module.exports = { controllerPath, controllerSource, sessionSource };
+
+module.exports = { controllerPath, controllerSource, sessionSource, miniprogramRoot };

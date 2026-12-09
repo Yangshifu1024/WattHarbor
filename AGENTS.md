@@ -25,7 +25,7 @@
 - 数据结构命名：请求与入参用 `Request` 后缀，响应与出参（含列表元素、视图）用 `Reply` 后缀，业务实体与表映射模型用 `Entity` 后缀，如 `LoginRequest`、`LoginReply`、`UserEntity`，未导出类型同理；禁用 `Input`、`Params`、`Result`、`Response`、`View`、`DTO`、`Row`、`Record` 等替代后缀，由 [架构守卫](backend/internal/archtest/arch_test.go) 断言。只改类型名，JSON 字段保持不变。（检查：check）
 - 变更接口时同步核对注册、调用方、鉴权、错误映射、JSON 字段、类型、单位和空值语义，并更新对应契约测试与受影响的文档。新增环境变量须核对加载、消费、Compose 注入及模板。（本条无对应检查）
 - 新增和修改的代码使用简练准确的中文注释，不逐行复述语法；说明字段来源、单位、范围与空值语义，以及函数契约、错误和副作用。涉及事务、锁顺序、幂等、取消、资源生命周期与反直觉业务决策时，在代码附近说明约束和依据，并与 SQL `COMMENT` 及 DTO 保持一致。（本条无对应检查）
-- Go 工具链以 `backend/go.mod` 为准，Gateway TCP 网关使用 `gnet/v2`。前端用 `npm ci` 与已提交的锁文件，保留小程序的 `.npmrc`。新增 Taro 页面只登记 `frontend/miniprogram/src/app.config.ts`，修改后重启 `user-h5` 以重建路由表。（本条无对应检查）
+- Go 工具链以 `backend/go.mod` 为准，Gateway TCP 网关使用 `gnet/v2`。`frontend/admin-web` 与 `frontend/user-h5` 为独立 React/Vite 前端，安装依赖使用 `npm ci` 与已提交锁文件；`frontend/miniprogram` 为零编译原生微信小程序，新增页面须同时更新 `frontend/miniprogram/miniprogram/app.json` 与 `frontend/user-h5` 路由。（本条无对应检查）
 
 ## 数据与业务安全
 

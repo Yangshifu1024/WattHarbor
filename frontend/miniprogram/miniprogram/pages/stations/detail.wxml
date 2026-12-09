@@ -1,0 +1,43 @@
+<view class="mobile-shell">
+  <view class="mobile-page station-page">
+    <mobile-header parent="首页" />
+    <charging-banner compact="{{true}}" />
+    <notice-card wx:if="{{loading}}">正在读取电站…</notice-card>
+    <notice-card wx:if="{{error}}" tone="error" show-retry="{{true}}" busy="{{loading}}" bind:retry="load">
+      {{error}}
+    </notice-card>
+    <block wx:if="{{station}}">
+      <view class="section-title">{{station.name || '未命名电站'}}</view>
+      <text class="muted">{{station.address || '地址未填写'}}</text>
+      <view class="section-line spaced">
+        <text class="section-subtitle">设备列表</text>
+        <text class="muted">{{devices.length}} 台设备</text>
+      </view>
+      <button
+        wx:for="{{devices}}"
+        wx:key="device_id"
+        class="list-entry"
+        disabled="{{!item.clickable}}"
+        data-id="{{item.device_id}}"
+        bindtap="openDevice"
+      >
+        <view class="device-symbol"><view /></view>
+        <view class="entry-copy">
+          <text class="entry-title">{{item.number}} 号设备</text>
+          <text class="muted serial">{{item.device_id}}</text>
+        </view>
+        <view class="entry-numbers">
+          <text>{{item.available != null ? item.available : '—'}} / {{item.total != null ? item.total : '—'}}</text>
+          <text class="muted">{{item.clickable ? '空闲 / 总端口' : item.online ? '暂停服务' : item.statusText}}</text>
+        </view>
+        <text class="chevron">›</text>
+      </button>
+      <notice-card wx:if="{{!devices.length}}">该站点暂无设备记录</notice-card>
+      <view wx:for="{{announcements}}" wx:key="id" class="card">
+        <text class="entry-title">{{item.title || '站内公告'}}</text>
+        <text class="muted">{{item.content}}</text>
+      </view>
+    </block>
+  </view>
+  <tab-bar active="home" />
+</view>

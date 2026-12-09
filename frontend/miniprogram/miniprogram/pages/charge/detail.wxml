@@ -1,0 +1,99 @@
+<view class="container account-page">
+  <page-header title="订单详情" />
+  <button wx:if="{{needsLogin}}" class="account-action" bindtap="login">登录查看订单</button>
+  <view wx:if="{{loading}}" class="card">正在加载…</view>
+  <view wx:if="{{error}}" class="card">
+    <text>{{error}}</text>
+    <button class="account-action" bindtap="load" disabled="{{loading}}">重试</button>
+  </view>
+  <block wx:if="{{order}}">
+    <view class="card">
+      <view class="text-secondary">{{order.order_no}}</view>
+      <view class="tag tag-blue">{{order.statusLabel}}</view>
+      <view wx:if="{{order.paymentLabel}}" class="tag">{{order.paymentLabel}}</view>
+      <view>{{order.station_name || order.device_id}} · 端口 {{order.port_no}}</view>
+      <view>开始：{{order.startedText}}</view>
+      <view>结束：{{order.endedText}}</view>
+      <view wx:if="{{order.display.show_energy}}">
+        电量：{{order.meter_kwh != null ? order.meter_kwh : '暂无数据'}} {{order.display.hide_unit ? '' : 'kWh'}}
+      </view>
+    </view>
+    <view class="card">
+      <view wx:if="{{order.display.show_fee_split}}">电费：{{order.electricText}}</view>
+      <view wx:if="{{order.display.show_fee_split}}">服务费：{{order.serviceText}}</view>
+      <view class="text-secondary">结算费用</view>
+      <view class="money-large">{{order.totalText}}</view>
+      <view class="tag">{{order.billing_status === 'manual_review' ? '待人工核对' : order.billing_status === 'done' ? '已结算' : '结算状态待确认'}}</view>
+      <view>预付金额：{{order.paidText}}</view>
+    </view>
+    <view class="card">
+      <view class="heading">退款状态：{{order.refundLabel}}</view>
+      <view>已退款金额：{{order.refundedText}}</view>
+      <view>支付单号：{{order.payment_order_no || '—'}}</view>
+    </view>
+    <view wx:if="{{order.billing_status === 'manual_review'}}" class="card">待核对：缺少可靠计量，管理员核对后结算退款。</view>
+    <view wx:if="{{order.display.show_method && order.offer}}" class="card">
+      {{order.offer.mode === 'amount' ? '金额' : order.offer.mode === 'duration' ? '时长' : '电量'}} · {{order.offer.name}}
+    </view>
+    <view wx:for="{{order.tariff_lines}}" wx:key="*this" class="card">{{item}}</view>
+    <view wx:if="{{order.rule_description}}" class="card">{{order.rule_description}}</view>
+    <view wx:for="{{order.card_operations}}" wx:key="operation_id" class="card">
+      {{item.kind === 'extend' ? '加时' : '刷卡启动'}} {{item.minutes}} 分钟 · {{item.status === 'confirming' ? '确认中' : item.status === 'confirmed' ? '已确认' : '明确失败，已补偿退款'}}
+    </view>
+    <view wx:if="{{order.failure_reason}}" class="card">异常原因：{{order.failure_reason}}</view>
+    <view wx:if="{{order.business_status === 'completed'}}" class="card">
+      <button class="account-action" bindtap="loadCurve" loading="{{curveLoading}}" disabled="{{curveLoading}}">
+        {{curve ? '刷新历史曲线' : '查看历史曲线'}}
+      </button>
+      <view wx:if="{{curveError}}" class="error">{{curveError}}</view>
+      <view wx:if="{{curve}}">
+        <view wx:if="{{!curve.series.length}}" class="text-secondary">没有可显示的聚合遥测。</view>
+        <power-curve
+          wx:if="{{order.display.show_power && curve.series.length}}"
+          series="{{curve.series}}"
+          hide-unit="{{!!order.display.hide_unit}}"
+          sampling-interval-seconds="{{curve.sampling_interval_seconds || 0}}"
+        />
+        <view wx:if="{{curve.sampling_interval_seconds}}" class="text-secondary">采样间隔 {{curve.sampling_interval_seconds}} 秒</view>
+        <view wx:for="{{curve.series}}" wx:key="bucketText" class="curve-row">
+          <view>{{item.bucketText}}</view>
+          <view>
+            <text wx:if="{{order.display.show_power}}">功率 {{item.power_w_avg != null ? item.power_w_avg : '暂无数据'}} {{order.display.hide_unit ? '' : 'W'}} · </text>
+            温度 {{item.temperature_c_avg != null ? item.temperature_c_avg : '暂无数据'}} °C
+          </view>
+          <view>电压 {{item.voltage_v_avg != null ? item.voltage_v_avg : '暂无数据'}} V · 电流 {{item.current_a_avg != null ? item.current_a_avg : '暂无数据'}} A</view>
+        </view>
+        <view wx:if="{{order.display.show_energy && curve.summary && curve.summary.total_kwh != null}}">
+          总电量：{{curve.summary.total_kwh}}{{order.display.hide_unit ? '' : ' kWh'}}
+        </view>
+      </view>
+    </view>
+    <view wx:if="{{order.business_status === 'completed' && !order.feedback_submitted}}" class="card">
+      <view>订单评价与反馈</view>
+      <picker range="{{feedbackRatings}}" value="{{feedbackRatingIndex}}" bindchange="onFeedbackRating">
+        <view class="field">评分：{{feedbackRatings[feedbackRatingIndex]}} ▾</view>
+      </picker>
+      <picker range="{{feedbackCategories}}" value="{{feedbackCategoryIndex}}" bindchange="onFeedbackCategory">
+        <view class="field">类型：{{feedbackCategories[feedbackCategoryIndex]}} ▾</view>
+      </picker>
+      <textarea
+        class="account-description"
+        placeholder="说说充电体验或需要跟进的问题（选填）"
+        maxlength="2000"
+        value="{{feedbackContent}}"
+        bindinput="onFeedbackContent"
+      />
+      <view wx:if="{{feedbackError}}" class="error">{{feedbackError}}</view>
+      <view wx:if="{{feedbackNotice}}" class="success">{{feedbackNotice}}</view>
+      <button class="account-action" type="primary" bindtap="submitFeedback" loading="{{feedbackBusy}}" disabled="{{feedbackBusy}}">提交反馈</button>
+    </view>
+    <view wx:if="{{order.feedback_submitted}}" class="card success">已收到本订单反馈，谢谢。</view>
+    <view wx:if="{{order.device_id}}" class="card">
+      <button class="account-action" bindtap="reportFault">设备报修</button>
+    </view>
+    <view wx:if="{{order.business_status === 'completed'}}" class="card">
+      <button class="account-action" bindtap="invoice">申请发票</button>
+      <button class="account-action" bindtap="goBill">查看账单列表</button>
+    </view>
+  </block>
+</view>

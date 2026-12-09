@@ -1,0 +1,46 @@
+name: 用户端 H5 持续集成
+
+on:
+  pull_request:
+    paths:
+      - 'frontend/user-h5/**'
+      - '.github/workflows/ci-user-h5.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/user-h5/**'
+      - '.github/workflows/ci-user-h5.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-user-h5-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  user-h5:
+    name: 测试并编译用户端 H5
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/user-h5/package-lock.json
+      - name: 安装依赖
+        working-directory: frontend/user-h5
+        run: npm ci
+      - name: 测试
+        working-directory: frontend/user-h5
+        run: npm test
+      - name: 类型检查
+        working-directory: frontend/user-h5
+        run: npm run lint
+      - name: 编译
+        working-directory: frontend/user-h5
+        env:
+          H5_BASE_PATH: /h5/
+        run: npm run build

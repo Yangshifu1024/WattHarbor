@@ -7,7 +7,7 @@ const {stripTypeScriptTypes}=require('node:module');
 function setup(handler) {
   let app; const storage=new Map();
   const wx={getStorageSync:k=>storage.get(k),setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:k=>storage.delete(k),request:handler,login:({success})=>success({code:'test-code'})};
-  vm.runInNewContext(sessionSource(),{wx,App:value=>{app=value;}});
+  vm.runInNewContext(sessionSource(),{wx,require:(id)=>id==='./config'?{resolveConfig:()=>({envVersion:'develop',apiBase:'/api/v1',developmentLogin:false})}:require(id),App:value=>{app=value;}});
   app.saveSession({token:'old-access',refresh_token:'old-refresh'});
   return {app,storage};
 }

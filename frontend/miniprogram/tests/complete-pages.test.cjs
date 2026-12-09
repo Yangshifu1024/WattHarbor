@@ -20,53 +20,27 @@ function loadPage(relativePath, app, wx = {}) {
   return page;
 }
 
-// 从 app.config.ts 读取页面清单；测试将 defineAppConfig 替换为原样返回参数的函数。
+// 从 miniprogram/app.json 读取页面清单。
 function registeredPages(root) {
-  const filename = path.join(root, 'src', 'app.config.ts');
-  // 该文件是纯配置字面量，去掉 ESM 导出后即可在 vm 中以 defineAppConfig 求值。
-  const source = fs.readFileSync(filename, 'utf8').replace(/^export default /m, '');
-  let config;
-  vm.runInNewContext(source, { defineAppConfig: value => { config = value; } }, { filename });
-  assert.ok(Array.isArray(config?.pages) && config.pages.length > 0, 'app.config.ts 未声明任何页面');
+  const filename = path.join(root, 'miniprogram', 'app.json');
+  const config = JSON.parse(fs.readFileSync(filename, 'utf8'));
+  assert.ok(Array.isArray(config?.pages) && config.pages.length > 0, 'app.json 未声明任何页面');
   return config.pages;
 }
 
-test('every registered Taro page has a React view, controller, and configuration', () => {
+test('every registered native page has JS, WXML, and JSON files', () => {
   const root = path.join(__dirname, '..');
   for (const name of registeredPages(root)) {
-    const base = path.join(root, 'src', name);
-    assert.ok(fs.existsSync(`${base}.tsx`), `${name} React page missing`);
-    assert.ok(fs.existsSync(`${base}.config.ts`), `${name} page config missing`);
-    assert.ok(fs.existsSync(`${base}.controller.js`) || fs.existsSync(`${base}.controller.js`), `${name} script missing`);
+    const base = path.join(root, 'miniprogram', name);
+    assert.ok(fs.existsSync(`${base}.wxml`), `${name} WXML missing`);
+    assert.ok(fs.existsSync(`${base}.json`), `${name} JSON missing`);
+    assert.ok(fs.existsSync(`${base}.js`), `${name} JS missing`);
   }
 });
 
-test('the page list has no second copy that can drift from app.config.ts', () => {
+test('the page list has no second copy that can drift from app.json', () => {
   const root = path.join(__dirname, '..');
-  assert.ok(!fs.existsSync(path.join(root, 'src', 'app-manifest.json')), 'app-manifest.json 应已删除，页面清单只以 app.config.ts 为准');
-});
-
-test('H5 首页在根路径和生产子路径都能匹配', async () => {
-  const UniversalRouter = require('universal-router');
-  const root = path.join(__dirname, '..');
-  const filename = path.join(root, 'config', 'index.ts');
-  const source = fs.readFileSync(filename, 'utf8');
-  const home = `/${registeredPages(root)[0]}`;
-  for (const [env, publicPath, homePath] of [
-    [{}, '/', home],
-    [{ H5_BASE_PATH: '/h5/' }, '/h5/', `/h5${home}`],
-  ]) {
-    let config;
-    vm.runInNewContext(source.replace(/^import .*\n/m, '').replace(/^export default /m, ''), {
-      defineConfig: value => { config = value; },
-      process: { env },
-    }, { filename });
-    assert.equal(config.h5.publicPath, publicPath);
-    const router = new UniversalRouter([{ path: home, action: () => home }], {
-      baseUrl: config.h5.router.basename,
-    });
-    assert.equal(await router.resolve(homePath), home);
-  }
+  assert.ok(!fs.existsSync(path.join(root, 'miniprogram', 'app-manifest.json')), 'app-manifest.json 不应存在，页面清单只以 app.json 为准');
 });
 
 test('coupon list requests the selected status and paginates without dropping prior rows', async () => {
@@ -243,9 +217,9 @@ test('invoice apply distinguishes empty page with more pages from truly empty or
   await page.onLoad({});
   assert.equal(page.data.orders.length, 0);
   assert.equal(page.data.hasMore, true);
-  const view = fs.readFileSync(path.join(path.dirname(controllerPath('pages/invoice/apply.js')), 'apply.tsx'), 'utf8');
-  assert.match(view, /!orders\?\.length\s*&&\s*!hasMore/);
-  assert.match(view, /!orders\?\.length\s*&&\s*hasMore/);
+  const view = fs.readFileSync(path.join(path.dirname(controllerPath('pages/invoice/apply.js')), 'apply.wxml'), 'utf8');
+  assert.match(view, /!orders\.length\s*&&\s*!hasMore/);
+  assert.match(view, /!orders\.length\s*&&\s*hasMore/);
   assert.match(view, /当前页暂无可申请开票的订单，可点击“加载更多”继续查找/);
   await page.loadMore();
   assert.equal(page.data.orders.map(order => order.order_no).join(','), 'ORD-21');

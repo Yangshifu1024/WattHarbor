@@ -1,0 +1,21 @@
+<view class="container account-page">
+  <page-header title="余额流水" />
+  <view wx:if="{{needsLogin}}" class="card">
+    <button class="account-action" type="primary" bindtap="login">登录查看流水</button>
+  </view>
+  <segments-bar labels="{{statusNames}}" selected="{{statusIndex}}" bind:select="onStatus" />
+  <view wx:for="{{items}}" wx:key="txn_no" class="card">
+    <view>{{item.typeText}}　{{item.amountText}} 元</view>
+    <view>变动后余额 ¥{{item.balanceText}}</view>
+    <view>{{item.remark}}</view>
+    <view class="text-secondary">{{item.timeText}}</view>
+    <view class="text-secondary">流水号 {{item.txn_no}}</view>
+  </view>
+  <view wx:if="{{loading}}" class="card">正在读取流水…</view>
+  <view wx:if="{{error}}" class="card">
+    <text>{{error}}</text>
+    <button class="account-action" bindtap="retry">重试</button>
+  </view>
+  <view wx:if="{{!loading && !error && !needsLogin && total === 0}}" class="card">暂无资金流水</view>
+  <view wx:if="{{items.length < total && !loading}}" class="text-secondary">继续上滑加载更多</view>
+</view>

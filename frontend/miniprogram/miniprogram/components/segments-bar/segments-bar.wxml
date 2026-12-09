@@ -1,0 +1,26 @@
+<view class="filter-tabs">
+  <button
+    wx:for="{{primaryLabels}}"
+    wx:key="*this"
+    class="filter-tab {{selected === index ? 'current' : ''}}"
+    data-index="{{index}}"
+    bindtap="onPick"
+  >{{item}}</button>
+  <button
+    wx:if="{{hasExtra}}"
+    class="filter-tab filter-more {{selected >= 3 ? 'current' : ''}}"
+    bindtap="toggleMore"
+  >
+    {{selected >= 3 ? labels[selected] : '更多状态'}}
+    <text class="filter-caret">{{expanded ? '▴' : '▾'}}</text>
+  </button>
+</view>
+<view wx:if="{{expanded}}" class="filter-options">
+  <button
+    wx:for="{{extraLabels}}"
+    wx:key="*this"
+    class="filter-choice {{selected === index + 3 ? 'current' : ''}}"
+    data-index="{{index + 3}}"
+    bindtap="onPick"
+  >{{item}}</button>
+</view>

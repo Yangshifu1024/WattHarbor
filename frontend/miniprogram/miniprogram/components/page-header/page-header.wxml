@@ -1,0 +1,6 @@
+<view class="page-header">
+  <view>
+    <text class="page-title">{{title}}</text>
+    <text wx:if="{{subtitle}}" class="page-subtitle">{{subtitle}}</text>
+  </view>
+</view>

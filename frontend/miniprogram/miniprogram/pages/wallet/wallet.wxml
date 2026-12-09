@@ -1,0 +1,42 @@
+<view class="container account-page">
+  <page-header title="我的钱包" />
+  <view wx:if="{{needsLogin}}" class="card">
+    <view>登录后查看钱包</view>
+    <button class="account-action" type="primary" bindtap="login">微信登录</button>
+  </view>
+  <notice-card wx:if="{{loading}}">正在读取钱包…</notice-card>
+  <notice-card wx:if="{{error}}" tone="error" show-retry="{{true}}" bind:retry="load">{{error}}</notice-card>
+  <block wx:if="{{wallet}}">
+    <view class="card balance-summary">
+      <view class="text-secondary">可用余额</view>
+      <view class="money-large">¥{{wallet.availableText}}</view>
+      <view class="text-secondary">冻结金额 ¥{{wallet.frozenText}}</view>
+      <notice-card wx:if="{{wallet.status === 'frozen'}}" tone="error">钱包已冻结，请联系客服</notice-card>
+      <button class="account-action" type="primary" bindtap="goRecharge">充值</button>
+    </view>
+    <view class="card service-grid">
+      <button
+        wx:for="{{entries}}"
+        wx:key="title"
+        class="service-button"
+        data-action="{{item.action}}"
+        bindtap="onEntry"
+      >
+        <ui-icon name="{{item.icon}}" size="{{24}}" color="#13191c" />
+        <text>{{item.title}}</text>
+      </button>
+    </view>
+    <view class="section-heading">最近流水</view>
+    <notice-card wx:if="{{txnsLoading}}">正在读取流水…</notice-card>
+    <notice-card wx:if="{{txnsError}}" tone="error" show-retry="{{true}}" bind:retry="loadTxns">{{txnsError}}</notice-card>
+    <view wx:for="{{txns}}" wx:key="txn_no" class="card">
+      <view class="row">
+        <text>{{item.typeText}}</text>
+        <text class="{{item.amount_cents > 0 ? 'success' : ''}}">{{item.amountText}}</text>
+      </view>
+      <view class="text-secondary">{{item.timeText}}</view>
+    </view>
+    <notice-card wx:if="{{!txnsLoading && !txnsError && !txns.length}}">暂无资金流水</notice-card>
+    <view class="page-footnote">充电订单退款请在订单详情查看</view>
+  </block>
+</view>

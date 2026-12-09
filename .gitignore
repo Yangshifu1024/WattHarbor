@@ -6,9 +6,9 @@ node_modules/
 .tmp/
 bin/
 frontend/admin-web/dist/
-frontend/miniprogram/dist/
-frontend/miniprogram/.taro/
-frontend/miniprogram/.swc/
+frontend/user-h5/dist/
+frontend/miniprogram/miniprogram/config.local.js
+frontend/miniprogram/project.private.config.json
 
 # macOS
 .DS_Store

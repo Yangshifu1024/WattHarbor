@@ -1,0 +1,129 @@
+const { curveMaxGapMs, powerSegments } = require('../../utils/curve');
+
+Component({
+  properties: {
+    series: { type: Array, value: [] },
+    hideUnit: { type: Boolean, value: false },
+    samplingIntervalSeconds: { type: Number, value: 0 },
+  },
+  data: {
+    hasPoints: false,
+    drawError: false,
+    width: 300,
+    height: 150,
+  },
+  observers: {
+    'series,samplingIntervalSeconds'() {
+      this.scheduleDraw();
+    },
+  },
+  lifetimes: {
+    attached() {
+      let winWidth = 360;
+      try {
+        const info = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
+        if (info && info.windowWidth) winWidth = info.windowWidth;
+      } catch (_) {
+        // 使用默认宽度。
+      }
+      this.setData({ width: Math.max(160, Math.min(640, winWidth - 64)) });
+      this.scheduleDraw();
+    },
+    detached() {
+      this._detached = true;
+    },
+  },
+  methods: {
+    scheduleDraw() {
+      const maxGapMs = curveMaxGapMs(this.data.samplingIntervalSeconds || undefined);
+      const groups = powerSegments(this.data.series, maxGapMs);
+      const points = groups.flat();
+      this.setData({ hasPoints: points.length > 0, drawError: false });
+      if (!points.length) return;
+      wx.nextTick(() => {
+        if (this._detached) return;
+        this.draw2d(groups, points);
+      });
+    },
+    draw2d(groups, points) {
+      const width = this.data.width;
+      const height = this.data.height;
+      const query = this.createSelectorQuery();
+      query
+        .select('#power-canvas')
+        .fields({ node: true, size: true })
+        .exec((res) => {
+          if (this._detached) return;
+          try {
+            const target = res && res[0];
+            if (!target || !target.node) {
+              this.setData({ drawError: true });
+              return;
+            }
+            const canvas = target.node;
+            const ctx = canvas.getContext('2d');
+            let dpr = 1;
+            try {
+              const info = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
+              dpr = (info && info.pixelRatio) || 1;
+            } catch (_) {
+              dpr = 1;
+            }
+            canvas.width = width * dpr;
+            canvas.height = height * dpr;
+            ctx.scale(dpr, dpr);
+
+            const left = 34;
+            const right = width - 12;
+            const top = 16;
+            const bottom = height - 24;
+            const first = Math.min(...points.map((p) => p.at));
+            const last = Math.max(...points.map((p) => p.at));
+            const max = Math.max(1, ...points.map((p) => p.value)) * 1.15;
+            const x = (at) => left + (last === first ? 0.5 : (at - first) / (last - first)) * (right - left);
+            const y = (value) => bottom - (value / max) * (bottom - top);
+
+            ctx.clearRect(0, 0, width, height);
+            ctx.font = '10px sans-serif';
+            for (let i = 0; i < 3; i++) {
+              const v = (max * i) / 2;
+              ctx.strokeStyle = '#e7eee9';
+              ctx.lineWidth = 1;
+              ctx.beginPath();
+              ctx.moveTo(left, y(v));
+              ctx.lineTo(right, y(v));
+              ctx.stroke();
+              ctx.fillStyle = '#718078';
+              ctx.fillText(String(Math.round(v)), 0, y(v) + 3);
+            }
+            ctx.strokeStyle = '#168665';
+            ctx.lineWidth = 2;
+            for (const group of groups) {
+              ctx.beginPath();
+              group.forEach((p, i) => (i ? ctx.lineTo(x(p.at), y(p.value)) : ctx.moveTo(x(p.at), y(p.value))));
+              ctx.stroke();
+              for (const p of group) {
+                ctx.beginPath();
+                ctx.fillStyle = '#168665';
+                ctx.arc(x(p.at), y(p.value), 2, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+            ctx.fillStyle = '#718078';
+            const crossDay = last - first >= 86400000;
+            const time = (at) =>
+              crossDay
+                ? new Date(at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+                : new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+            ctx.fillText(time(first), left, height - 6);
+            if (last !== first) {
+              const endOffset = crossDay ? 72 : 34;
+              ctx.fillText(time(last), Math.max(left + 56, right - endOffset), height - 6);
+            }
+          } catch (_) {
+            this.setData({ drawError: true });
+          }
+        });
+    },
+  },
+});

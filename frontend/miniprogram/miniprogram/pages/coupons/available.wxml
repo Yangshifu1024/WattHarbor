@@ -1,0 +1,25 @@
+<view class="container account-page">
+  <page-header title="可用券查询" />
+  <view wx:if="{{needsLogin}}" class="card">
+    <text>登录后查询优惠券</text>
+    <button class="account-action" type="primary" bindtap="login" loading="{{loading}}">微信登录</button>
+  </view>
+  <view wx:if="{{loading && !items.length}}" class="card">正在读取可用券…</view>
+  <view wx:if="{{error}}" class="card error">
+    <view>{{error}}</view>
+    <button class="account-action" bindtap="load" disabled="{{loading}}">重试</button>
+  </view>
+  <view wx:for="{{items}}" wx:key="grant_id" class="coupon card">
+    <view class="row">
+      <view class="name">{{item.name}}</view>
+      <text class="tag tag-green">可用</text>
+    </view>
+    <view>{{item.typeText}} · 满 ¥{{item.minimumText}} 可用</view>
+    <view class="text-secondary">有效期至 {{item.expiresText}}</view>
+  </view>
+  <view wx:if="{{!loading && !error && !items.length && !needsLogin}}" class="card">当前没有符合查询条件的优惠券</view>
+  <view class="card">
+    <button class="account-action" bindtap="goMine">查看我的全部优惠券</button>
+    <button class="account-action" bindtap="goScan">去扫码充电</button>
+  </view>
+</view>

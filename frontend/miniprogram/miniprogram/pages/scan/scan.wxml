@@ -1,0 +1,25 @@
+<view class="container">
+  <page-header title="{{reportFault ? '识别报修设备' : '扫码充电'}}" />
+  <view wx:if="{{reportFault}}" class="page-footnote">扫描设备或插座二维码，识别后进入设备报修</view>
+  <view class="card">
+    <view>请扫描充电设备或端口上的二维码</view>
+    <button type="primary" bindtap="scan" loading="{{busy}}" disabled="{{busy}}">打开相机扫码</button>
+  </view>
+  <view class="card">
+    <view>也可以输入设备编号或端口码</view>
+    <input
+      placeholder="请输入设备编号或端口码"
+      maxlength="64"
+      value="{{manualCode}}"
+      bindinput="inputCode"
+      bindconfirm="manual"
+    />
+    <button type="primary" bindtap="manual" disabled="{{busy || !manualCode}}">查询</button>
+  </view>
+  <view wx:if="{{developmentLogin}}" class="card">
+    <view>双模拟器快捷入口（先在后台创建对应设备）</view>
+    <button data-id="5348240514082652" disabled="{{busy}}" bindtap="quickSimulator">模拟器 1 · 5348240514082652</button>
+    <button data-id="5348240514082653" disabled="{{busy}}" bindtap="quickSimulator">模拟器 2 · 5348240514082653</button>
+  </view>
+  <view wx:if="{{error}}" class="card">{{error}}</view>
+</view>

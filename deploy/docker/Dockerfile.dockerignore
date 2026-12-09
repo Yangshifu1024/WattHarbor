@@ -2,8 +2,6 @@
 .git
 **/node_modules
 **/dist
-**/.taro
-**/.swc
 **/.env
 **/.env.*
 **/.tmp

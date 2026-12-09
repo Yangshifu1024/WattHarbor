@@ -1,0 +1,372 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import { describe, expect, it, vi } from 'vitest';
+import { AppRoutes } from '../src/App';
+import { SessionProvider } from '../src/api/SessionContext';
+import { session } from '../src/api/session';
+
+function jsonResponse(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function renderAt(initialEntry: string) {
+  return render(
+    <SessionProvider>
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <AppRoutes />
+      </MemoryRouter>
+    </SessionProvider>,
+  );
+}
+
+describe('H5 路由与核心页面交互', () => {
+  it('首页加载公开站点与公告，并在已登录时展示进行中订单横幅', async () => {
+    session.saveSession({ token: 'tok', refresh_token: 'ref' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.includes('/user/announcement/list')) {
+          return jsonResponse(200, { code: 0, data: { items: [{ id: 1, title: '系统维护通知' }] } });
+        }
+        if (url.includes('/user/charge/ongoing')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: { order_no: 'ORD-100', business_status: 'charging', device_id: 'DEV001', port_no: 2 },
+          });
+        }
+        if (url.includes('/user/station/nearby')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              items: [
+                {
+                  id_text: '9223372036854775807',
+                  name: '东区车棚',
+                  address: '1 号楼西侧',
+                  available_port_count: 6,
+                },
+              ],
+            },
+          });
+        }
+        return jsonResponse(404, { code: 404, message: 'not found' });
+      }),
+    );
+
+    renderAt('/');
+    expect(await screen.findByText('东区车棚')).toBeInTheDocument();
+    expect(await screen.findByText('正在充电')).toBeInTheDocument();
+    expect(await screen.findByText('公告 · 系统维护通知')).toBeInTheDocument();
+  });
+
+  it('入口 ?q= 参数与旧 /pages/... 路径均自动重定向到新路由', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.endsWith('/user/scan/resolve')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              kind: 'port',
+              device_id: 'DEV00001',
+              device_status: 'enabled',
+              port: {
+                port_id: 'DEV00001:1',
+                device_id: 'DEV00001',
+                port_no: 1,
+                port_status: 'idle',
+                device_status: 'enabled',
+                online: true,
+                available: true,
+              },
+            },
+          });
+        }
+        if (url.endsWith('/user/scan/offers')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              port_id: 'DEV00001:1',
+              items: [{ id: 7, name: '60 分钟', mode: 'duration', price_cents: 600, duration_minutes: 60 }],
+            },
+          });
+        }
+        return jsonResponse(200, { code: 0, data: { items: [] } });
+      }),
+    );
+
+    renderAt('/?q=DEV00001%3A1');
+    expect(await screen.findByText('充电设备')).toBeInTheDocument();
+    expect(await screen.findByText('按时长')).toBeInTheDocument();
+  });
+
+  it('旧 /pages/announcement/list 路径重定向到公告页', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse(200, {
+          code: 0,
+          data: { items: [{ id: '1', title: '春节服务公告', content: '正常运行', start_at: '2026-10-01T00:00:00Z' }], total: 1 },
+        }),
+      ),
+    );
+    renderAt('/pages/announcement/list');
+    expect(await screen.findByText('春节服务公告')).toBeInTheDocument();
+  });
+
+  it('扫码结果页：选套餐、优惠券报价、确认并完成模拟支付后跳转充电页', async () => {
+    const user = userEvent.setup();
+    session.saveSession({ token: 'tok', refresh_token: 'ref' });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    const calls: { url: string; body?: any }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+        calls.push({ url, body });
+        if (url.endsWith('/user/scan/resolve')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              kind: 'port',
+              device_id: 'DEV00001',
+              device_status: 'enabled',
+              port: {
+                port_id: 'DEV00001:1',
+                device_id: 'DEV00001',
+                port_no: 1,
+                port_status: 'idle',
+                device_status: 'enabled',
+                online: true,
+                available: true,
+              },
+            },
+          });
+        }
+        if (url.endsWith('/user/scan/offers')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              port_id: 'DEV00001:1',
+              items: [{ id: 7, name: '60 分钟套餐', mode: 'duration', price_cents: 600, duration_minutes: 60 }],
+            },
+          });
+        }
+        if (url.endsWith('/user/scan/coupon-quote')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              total_cents: 600,
+              discount_cents: body?.coupon_grant_id === 5 ? 100 : 0,
+              payable_cents: body?.coupon_grant_id === 5 ? 500 : 600,
+              coupon_grant_id: body?.coupon_grant_id || 0,
+              selection_reason: '',
+              items: [
+                {
+                  grant_id: 5,
+                  name: '立减 1 元',
+                  discount_type: 'amount',
+                  discount_cents: 100,
+                  payable_cents: 500,
+                  usable: true,
+                  reason: '',
+                },
+              ],
+            },
+          });
+        }
+        if (url.endsWith('/user/scan/start')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              merchant_order_no: 'P12345',
+              payable_cents: 500,
+              expires_at: new Date(Date.now() + 60000).toISOString(),
+              payment_params: { provider: 'simulation', prepay_id: 'SIMP12345' },
+            },
+          });
+        }
+        if (url.endsWith('/user/development/payments/confirm')) {
+          return jsonResponse(200, { code: 0, data: { confirmed: true } });
+        }
+        if (url.includes('/user/charge/ongoing/snapshot')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              order_no: 'ORD-NEW',
+              business_status: 'charging',
+              device_id: 'DEV00001',
+              port_no: 1,
+              poll_continue: false,
+              display: { show_power: true, show_energy: true },
+            },
+          });
+        }
+        if (url.includes('/user/charge/ongoing')) {
+          return jsonResponse(200, { code: 0, data: { order_no: 'ORD-NEW', device_id: 'DEV00001', port_no: 1 } });
+        }
+        if (url.includes('/user/charge/history')) {
+          return jsonResponse(200, { code: 0, data: { items: [] } });
+        }
+        if (url.includes('/user/charge/ORD-NEW')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: { order_no: 'ORD-NEW', payment: { order_no: 'P12345' } },
+          });
+        }
+        return jsonResponse(200, { code: 0, data: { series: [] } });
+      }),
+    );
+
+    renderAt('/scan-result?code=DEV00001%3A1');
+    const offerBtn = await screen.findByRole('button', { name: /60 分钟套餐/ });
+    await user.click(offerBtn);
+
+    const couponBtn = await screen.findByRole('button', { name: /立减 1 元/ });
+    await user.click(couponBtn);
+
+    const payBtn = await screen.findByRole('button', { name: '预付 ¥5.00 并充电' });
+    await user.click(payBtn);
+
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.endsWith('/user/development/payments/confirm'))).toBe(true);
+    });
+    const startCall = calls.find((c) => c.url.endsWith('/user/scan/start'));
+    expect(startCall?.body.offer_id).toBe(7);
+    expect(startCall?.body.coupon_grant_id).toBe(5);
+    expect(await screen.findByText('充电状态')).toBeInTheDocument();
+  });
+
+  it('发票申请页使用订单详情中的实付金额，不提交客户端总额', async () => {
+    const user = userEvent.setup();
+    session.saveSession({ token: 'tok', refresh_token: 'ref' });
+    vi.spyOn(window, 'alert').mockImplementation(() => {});
+
+    const posts: any[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body));
+          posts.push({ url, body });
+          return jsonResponse(200, { code: 0, data: { invoice_no: 'INV-1' } });
+        }
+        if (url.includes('/user/charge/history')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              items: [
+                {
+                  order_id: 19,
+                  order_no: 'ORD-19',
+                  device_id: 'D-1',
+                  business_status: 'completed',
+                  total_fee_cents: 700,
+                },
+              ],
+              total: 1,
+            },
+          });
+        }
+        if (url.includes('/user/charge/ORD-19')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              order_no: 'ORD-19',
+              business_status: 'completed',
+              total_cents: 650,
+            },
+          });
+        }
+        return jsonResponse(200, { code: 0, data: {} });
+      }),
+    );
+
+    renderAt('/invoice/apply');
+    const select = await screen.findByLabelText('选择已完成的充电订单');
+    await waitFor(() => {
+      expect(select.querySelectorAll('option').length).toBeGreaterThan(1);
+    });
+    await user.selectOptions(select, '0');
+    expect(await screen.findByText('订单实付金额：¥6.50')).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText('发票抬头'), '张三');
+    await user.click(screen.getByRole('button', { name: '提交申请' }));
+
+    await waitFor(() => {
+      expect(posts.length).toBe(1);
+    });
+    expect(posts[0].body.order_no).toBe('ORD-19');
+    expect(posts[0].body.total_cents).toBeUndefined();
+    expect(posts[0].body.request_id).toMatch(/^[a-f0-9-]{36}$/);
+  });
+
+  it('设备报修页识别设备、提交报修并展开处理记录', async () => {
+    const user = userEvent.setup();
+    session.saveSession({ token: 'tok', refresh_token: 'ref' });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/user/scan/resolve')) {
+          return jsonResponse(200, { code: 0, data: { kind: 'device', device_id: 'DEV-88' } });
+        }
+        if (url.endsWith('/user/device/report-fault') && init?.method === 'POST') {
+          return jsonResponse(200, { code: 0, data: { id: '101', status: 'open' } });
+        }
+        if (url.includes('/user/device/fault-reports/101/history')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              items: [
+                {
+                  event_id: 1,
+                  event_type: 'reported',
+                  from_status: '',
+                  to_status: 'open',
+                  created_at: '2026-10-01T08:00:00Z',
+                  note: '用户提交',
+                },
+              ],
+            },
+          });
+        }
+        if (url.includes('/user/device/fault-reports')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              items: [
+                {
+                  id: '101',
+                  device_id: 'DEV-88',
+                  status: 'open',
+                  description: '插座松动',
+                  created_at: '2026-10-01T08:00:00Z',
+                },
+              ],
+              total: 1,
+            },
+          });
+        }
+        return jsonResponse(200, { code: 0, data: {} });
+      }),
+    );
+
+    renderAt('/fault');
+    await user.type(screen.getByLabelText('报修设备编号或端口码'), 'DEV-88');
+    await user.click(screen.getByRole('button', { name: '识别报修设备' }));
+    expect(await screen.findByText('设备编号 · DEV-88')).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText('描述故障现象、发生时间和已尝试的处理方式'), '插座松动');
+    await user.click(screen.getByRole('button', { name: '提交报修' }));
+    expect(await screen.findByText(/报修已收到（101）/)).toBeInTheDocument();
+
+    await user.click(await screen.findByRole('button', { name: '查看处理记录' }));
+    expect(await screen.findByText(/已提交报修/)).toBeInTheDocument();
+  });
+});

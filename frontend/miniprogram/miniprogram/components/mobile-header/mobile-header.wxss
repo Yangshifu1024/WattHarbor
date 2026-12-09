@@ -1,0 +1,7 @@
+.brand-bar { display: flex; align-items: center; gap: 6px; font-size: 21px; font-weight: 750; height: 54px; margin: 0 -17px 14px; padding: 0 17px; border-bottom: 1px solid #dbe1e3; }
+.brand-en { font: 600 12px/1.2 Arial, sans-serif; color: #526068; }
+.brand-mark { display: flex; align-items: center; gap: 2px; height: 25px; margin: 0 3px; transform: skewX(-21deg); }
+.brand-mark > view { width: 5px; height: 16px; background: #13191c; }
+.brand-mark > view:first-child { height: 10px; align-self: flex-start; }
+.brand-mark > view:last-child { height: 19px; align-self: flex-end; background: #50717c; }
+.native-head-gap { height: 14px; }

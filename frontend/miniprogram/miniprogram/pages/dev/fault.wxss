@@ -1,0 +1,9 @@
+.fault-device-line { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+.fault-device-line .device { min-width: 0; overflow-wrap: anywhere; }
+.account-page .fault-device-line .account-action { flex: none; width: auto; margin: 0; }
+.report-row { padding: 12px 0; border-bottom: 1px solid #dbe1e3; }
+.report-head { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; }
+.report-description, .history-note { white-space: pre-wrap; margin-top: 4px; }
+.history-box { margin-top: 8px; padding: 10px; background: #f7f9fa; border-radius: 8px; }
+.history-row { padding: 8px 0; border-bottom: 1px solid #dbe1e3; }
+.history-row:last-child { border-bottom: 0; }

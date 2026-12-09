@@ -78,7 +78,7 @@ test('operation change when selecting a port disables all device ports',async()=
  assert.equal(p.data.deviceStatusLabel,'已禁用');assert.ok(p.data.ports.every(p=>!p.selectable));assert.equal(p.data.offers.length,0);
 });
 test('offline ports show offline even if physical status is idle',()=>{
- const {portView}=require('../src/utils/scan');const p=portView({...port(1),device_status:'enabled',online:false,available:true});
+ const {portView}=require('../miniprogram/utils/scan');const p=portView({...port(1),device_status:'enabled',online:false,available:true});
  assert.equal(p.statusLabel,'离线');assert.equal(p.selectable,false);
 });
 test('missing or inconsistent operating status cannot default to enabled',async()=>{
@@ -111,7 +111,7 @@ test('selected coupon submits the server grant and shows the server payable',asy
 });
 
 test('simulation payment parameters preserve new P Snowflake numbers and historical PAY numbers',()=>{
- const {paymentParams}=require('../src/utils/payment');
+ const {paymentParams}=require('../miniprogram/utils/payment');
  for(const merchantOrderNo of ['P9223372036854775807','P12345','PAYabcdef0123456789','PAYWABCDEF0123456789']){
   const parsed=paymentParams({provider:'simulation',prepay_id:'SIM'+merchantOrderNo});
   assert.deepEqual(parsed,{provider:'simulation',merchantOrderNo});
@@ -138,7 +138,7 @@ test('non-finite payment expiry is treated as expired and does not call WeChat p
 });
 
 test('simulation payment parameters reject malformed P numbers rather than returning a different order',()=>{
- const {paymentParams}=require('../src/utils/payment');
+ const {paymentParams}=require('../miniprogram/utils/payment');
  for(const prepay_id of ['SIMP0','SIMP1234','SIMP012345','SIMP12345suffix','SIMP12345678901234567890','SIMP1e19']){
   assert.throws(()=>paymentParams({provider:'simulation',prepay_id}),/支付参数异常/);
  }
