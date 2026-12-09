@@ -74,7 +74,7 @@ node scripts/dev/simulator.mjs --number 2
 | 应用 | 职责 |
 | --- | --- |
 | [Gateway](backend/cmd/gateway/) | DC589/TCP 设备接入、会话、控制指令、计量、设备回执与设备事件发布 |
-| [Central](backend/cmd/central/) | 用户和后台 API（`management` / `user` / `central` 三装配面解耦）、设备授权、方案、充电业务、资金、审计、导出及后台任务 |
+| [Central](backend/cmd/central/) | 用户和后台 API（`adminapi` / `userapi` / `internalapi` 三个接口面互不引用）、设备授权、方案、充电业务、资金、审计、导出及后台任务 |
 | [Simulator](backend/cmd/simulator/) | 通过真实 TCP 帧模拟 DC589，提供 TUI、HTTP 控制和状态恢复 |
 
 Central 与 Gateway 通过内网 HTTP 交换命令及事件。两个应用均有健康检查和 Prometheus 指标。开发与生产统一使用 `wattharbor` 单库。
@@ -94,7 +94,21 @@ flowchart LR
     Gateway --> Stream
 ```
 
-应用装配、业务用例和 HTTP 接口位于 `backend/` 各装配面目录。共享 DC589 编解码位于 `backend/internal/protocol/dc589/`，连接、迁移、事件投递及诊断基础设施位于 `backend/internal/platform/`。维护规则见 [AGENTS.md](AGENTS.md)。
+后端按“进程即组合根 + 业务模块”组织，依赖方向由 [架构守卫测试](backend/internal/archtest/arch_test.go) 在 `make check` 中断言：
+
+| 目录 | 职责 |
+| --- | --- |
+| `backend/cmd/` | 三个入口，只解析参数并调用进程包 |
+| `backend/internal/central/` | Central 组合根，及 `adminapi`（`/api/v1/admin/*`）、`userapi`（`/api/v1/user/*`）、`internalapi`（供 Gateway 调用）三个接口面 |
+| `backend/internal/gateway/` | Gateway 组合根，及 `tcp`、`session`、`command`、`store`、`eventout`、`ops`、`internalapi`、`centralclient` |
+| `backend/internal/domain/` | Central 业务模块（身份、站点设备、计费、充电、在线卡、支付、退款、钱包、发票、营销、工单、告警、公告、评价、审计、导出） |
+| `backend/internal/integration/` | 外部系统适配器：微信小程序登录、支付渠道（微信支付与模拟） |
+| `backend/internal/platform/` | 无业务语义的基础设施：MySQL、Redis、迁移、指标、HTTP 信封与服务启动、Outbox、调度、ID 生成 |
+| `backend/internal/kit/` | 零 I/O 纯工具 |
+| `backend/internal/protocol/`、`backend/internal/simulator/` | DC589 协议编解码与模拟器 |
+| `backend/internal/devtools/` | 仅开发与验收使用的示例数据 |
+
+维护规则见 [AGENTS.md](AGENTS.md)。
 
 ## 核心业务流程
 
@@ -121,7 +135,7 @@ flowchart TD
     Snapshot --> History["订单结算使用原快照"]
 ```
 
-实现入口：[方案发布](backend/internal/app/management/pricing.go)、[扫码支付准备](backend/internal/core/payments/checkout.go)。发布方案不下发充电指令；设备禁用阻止新购买和加时，已有订单仍可停止、结算及退款。
+实现入口：[方案发布](backend/internal/central/adminapi/pricing.go)、[扫码支付准备](backend/internal/domain/payment/checkout.go)。发布方案不下发充电指令；设备禁用阻止新购买和加时，已有订单仍可停止、结算及退款。
 
 ### 2. 用户扫码到完成
 
@@ -197,7 +211,7 @@ sequenceDiagram
     end
 ```
 
-实现入口：[付款回调](backend/internal/app/user/wallet_payments.go)、[付款后启动派发](backend/internal/core/charging/start.go)、[网关启动](backend/internal/gateway/httpapi/start_stop.go)、[启动结果](backend/internal/core/charging/sync.go)。启动受理及 TCP 写入成功均不代表设备已开始充电。
+实现入口：[付款回调](backend/internal/central/userapi/wallet_payments.go)、[付款后启动派发](backend/internal/domain/charging/start.go)、[网关启动](backend/internal/gateway/internalapi/start_stop.go)、[启动结果](backend/internal/domain/charging/sync.go)。启动受理及 TCP 写入成功均不代表设备已开始充电。
 
 ### 4. 停止、结束同步与计费
 
@@ -243,7 +257,7 @@ sequenceDiagram
     Note over U,C: 用户查询订单，分别展示确认费用与退款进度
 ```
 
-实现入口：[自动停止](backend/internal/core/charging/stop.go)、[结束同步](backend/internal/core/charging/sync.go)、[计费调度](backend/internal/core/charging/billing.go)。持续零功率须至少 1 分钟且最新观测在 30 秒内，离线和缺失读数不作为停止证据。结束同步失败保留事件与占用；账单生成失败由补发任务恢复，已确认费用不重复入账。
+实现入口：[自动停止](backend/internal/domain/charging/stop.go)、[结束同步](backend/internal/domain/charging/sync.go)、[计费调度](backend/internal/domain/charging/billing.go)。持续零功率须至少 1 分钟且最新观测在 30 秒内，离线和缺失读数不作为停止证据。结束同步失败保留事件与占用；账单生成失败由补发任务恢复，已确认费用不重复入账。
 
 ### 5. 差额退款与人工退款
 
@@ -273,7 +287,7 @@ flowchart TD
     Balance --> Done
 ```
 
-实现入口：[结算资金入账](backend/internal/core/charging/billing.go)、[余额退款](backend/internal/core/refunds/refunds.go)、[人工审核](backend/internal/app/management/billing.go)、[渠道退款执行](backend/internal/core/refunds/refunds.go)。在途预留和已成功退款共同占用可退额度；请求受理、审核通过、`processing` 均不表示款项已退。渠道创建请求超时也进入未知结果恢复，继续查询同一退款号。
+实现入口：[结算资金入账](backend/internal/domain/charging/billing.go)、[余额退款](backend/internal/domain/refund/refunds.go)、[人工审核](backend/internal/central/adminapi/billing.go)、[渠道退款执行](backend/internal/domain/refund/refunds.go)。在途预留和已成功退款共同占用可退额度；请求受理、审核通过、`processing` 均不表示款项已退。渠道创建请求超时也进入未知结果恢复，继续查询同一退款号。
 
 ### 6. 在线卡刷卡与加时泳道
 
@@ -309,7 +323,7 @@ flowchart TB
     Session -->|"不满足"| Refuse --> Denied
 ```
 
-实现入口：[刷卡投递](backend/internal/core/cardswipe/cardswipe.go)、[刷卡用例](backend/internal/app/central/handlers.go)、[加时判断](backend/internal/core/cardswipe/cardswipe.go)。新事件超过 30 秒不再扣款，已处理事件可重放原结果。加时不下发新的 B7；原生报文无事件序号，实机须保证一次放卡只上报一次，移开重刷才产生新事件。
+实现入口：[刷卡投递](backend/internal/domain/cardswipe/cardswipe.go)、[刷卡用例](backend/internal/central/internalapi/handlers.go)、[加时判断](backend/internal/domain/cardswipe/cardswipe.go)。新事件超过 30 秒不再扣款，已处理事件可重放原结果。加时不下发新的 B7；原生报文无事件序号，实机须保证一次放卡只上报一次，移开重刷才产生新事件。
 
 ### 7. 钱包充值与原路退款
 
@@ -340,7 +354,7 @@ flowchart TD
     Keep --> Execute
 ```
 
-实现入口：[充值回调入账](backend/internal/core/payments/recharge.go)、[钱包退款](backend/internal/core/wallet/refund.go)、[风控审核与解冻](backend/internal/app/management/billing.go)。可用余额为 `balance_cents - frozen_cents`；风控审核批准不自动解除钱包冻结，解除一项冻结不自动解除其他冻结。
+实现入口：[充值回调入账](backend/internal/domain/payment/recharge.go)、[钱包退款](backend/internal/domain/wallet/refund.go)、[风控审核与解冻](backend/internal/central/adminapi/billing.go)。可用余额为 `balance_cents - frozen_cents`；风控审核批准不自动解除钱包冻结，解除一项冻结不自动解除其他冻结。
 
 ### 8. 持久任务、Outbox 与故障恢复
 
@@ -364,11 +378,11 @@ flowchart TD
     Mark -->|"提交成功"| Done["发布完成"]
 ```
 
-Central 按业务用例处理刷卡、待启动、启动与结束回执、自动停机、计费和退款。Central 与 Gateway 分别发布各自的 Outbox，按稳定事件 ID 重放与去重。调度器登记表为空，Webhook、通用 DLQ 和监管投递为预留能力。[Central 装配](backend/bootstrap/central.go) · [Gateway 装配](backend/bootstrap/gateway.go) · [Outbox 发布](backend/internal/platform/outbox/outbox.go)
+Central 按业务用例处理刷卡、待启动、启动与结束回执、自动停机、计费和退款。Central 与 Gateway 分别发布各自的 Outbox，按稳定事件 ID 重放与去重。调度器登记表为空，Webhook、通用 DLQ 和监管投递为预留能力。[Central 装配](backend/internal/central/app.go) · [Gateway 装配](backend/internal/gateway/app.go) · [Outbox 发布](backend/internal/platform/outbox/outbox.go)
 
 ## 接口与业务约定
 
-- 接口以 Central 的实际注册和契约测试为准。[用户路由](backend/internal/app/user/routes.go) · [后台路由](backend/internal/app/management/routes.go) · [Central 装配](backend/bootstrap/central.go)
+- 接口以 Central 的实际注册和契约测试为准。[用户路由](backend/internal/central/userapi/routes.go) · [后台路由](backend/internal/central/adminapi/routes.go) · [Central 装配](backend/internal/central/app.go)
 - 普通 JSON 响应成功时返回 `code=0`。微信通知、文件和指标使用各自格式。用户与后台会话分开，内部接口使用 `X-Service-Token`。
 - 金额使用整数分；用户 Snowflake ID 为十进制字符串，前端须保留精度。数据库时间按 UTC，计费日界及 DC589 本地时间按北京时间。
 - 下单冻结方案与价格；启动受理、设备启动、充电结束、结算及退款到账分别确认。未知设备结果保留占用，渠道结果未知复用原退款号查询。

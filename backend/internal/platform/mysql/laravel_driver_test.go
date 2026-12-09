@@ -10,7 +10,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	grant "github.com/shipfastlabs/grant/src/go"
-	"wattharbor/roles"
+	"wattharbor/internal/domain/identity/rbac"
 )
 
 func TestWrapLaravelDBWorksWithGrant(t *testing.T) {
@@ -39,7 +39,7 @@ func TestWrapLaravelDBWorksWithGrant(t *testing.T) {
 
 	app, err := laravel.New(laravel.Options{
 		DB:       laraDB,
-		Packages: []laravel.Package{grant.New(grant.Config{Roles: roles.All()})},
+		Packages: []laravel.Package{grant.New(grant.Config{Roles: rbac.All()})},
 	})
 	if err != nil {
 		t.Fatalf("初始化 Laravel App 失败: %v", err)
@@ -47,10 +47,10 @@ func TestWrapLaravelDBWorksWithGrant(t *testing.T) {
 	defer func() { _ = app.Close() }()
 
 	ctx := AttachContext(app.Context(context.Background()), laraDB)
-	if err := grant.For(ctx, 101).SyncRoles(roles.CustomerAdmin); err != nil {
+	if err := grant.For(ctx, 101).SyncRoles(rbac.CustomerAdmin); err != nil {
 		t.Fatalf("SyncRoles 失败: %v", err)
 	}
-	ok, err := grant.For(ctx, 101).Can(roles.PermAdminUserCreate)
+	ok, err := grant.For(ctx, 101).Can(rbac.PermAdminUserCreate)
 	if err != nil || !ok {
 		t.Fatalf("期望拥有 admin_user.create 权限，ok=%v err=%v", ok, err)
 	}

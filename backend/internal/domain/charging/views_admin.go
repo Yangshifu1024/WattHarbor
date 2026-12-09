@@ -1,0 +1,740 @@
+package charging
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"wattharbor/internal/domain/pricing"
+	"wattharbor/internal/kit/dbtime"
+	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/platform/serviceclient"
+)
+
+const (
+	adminOrdersBase = ` FROM charge_order c
+		LEFT JOIN payment_order p ON p.id=c.payment_order_id AND p.user_id=c.user_id AND p.deleted_at IS NULL
+		LEFT JOIN charge_payment_intent i ON i.charge_order_id=c.id`
+	adminStartSource = `(CASE
+		WHEN EXISTS (SELECT 1 FROM card_charge cc WHERE cc.charge_order_id=c.id) THEN 'card'
+		WHEN p.pay_method='balance' THEN 'balance'
+		WHEN p.pay_method='wechat' THEN 'payment' ELSE NULL END)`
+	adminStationJoin = ` LEFT JOIN station s ON s.id=i.station_id AND s.deleted_at IS NULL`
+)
+
+// AdminOrderFilters 描述管理端充电订单列表的过滤参数。
+type AdminOrderFilters struct {
+	BusinessStatus string
+	PaymentStatus  string
+	StartSource    string
+	OrderNo        string
+	DeviceID       string
+	StationID      *uint64
+	StartedFrom    *time.Time
+	StartedTo      *time.Time
+}
+
+// AdminOrderBilling 描述订单详情关联的计费单号摘要。
+type AdminOrderBilling struct {
+	CalculationNo string `json:"calculation_no"`
+}
+
+// AdminOrderCardPurchase 描述刷卡订单累加购买记录。
+type AdminOrderCardPurchase struct {
+	PaidCents        int64  `json:"paid_cents"`
+	PurchasedMinutes uint16 `json:"purchased_minutes"`
+	MaxMinutes       uint16 `json:"max_minutes"`
+}
+
+// AdminOrderSelectedPackage 描述订单下单时冻结的套餐及展示方案视图。
+type AdminOrderSelectedPackage struct {
+	Offer       pricing.Offer           `json:"offer"`
+	Scheme      json.RawMessage         `json:"scheme,omitempty"`
+	BillingMode string                  `json:"billing_mode"`
+	RuleVersion uint32                  `json:"rule_version"`
+	Card        *AdminOrderCardPurchase `json:"card,omitempty"`
+}
+
+// AdminOrder 描述后台订单列表与详情实体。
+type AdminOrder struct {
+	Live                *Live                      `json:"live,omitempty"`
+	LiveUnavailable     string                     `json:"live_unavailable,omitempty"`
+	OrderID             uint64                     `json:"order_id"`
+	OrderNo             string                     `json:"order_no"`
+	UserID              string                     `json:"user_id"`
+	DeviceID            string                     `json:"device_id"`
+	PortNo              uint8                      `json:"port_no"`
+	StationID           *uint64                    `json:"station_id"`
+	StationName         *string                    `json:"station_name"`
+	BusinessStatus      string                     `json:"business_status"`
+	PaymentStatus       string                     `json:"payment_status"`
+	StartSource         *string                    `json:"start_source"`
+	SelectedSchemeName  *string                    `json:"selected_scheme_name"`
+	SelectedPackageName *string                    `json:"selected_package_name"`
+	CreatedAt           time.Time                  `json:"created_at"`
+	StartedAt           *time.Time                 `json:"started_at"`
+	EndedAt             *time.Time                 `json:"ended_at"`
+	DurationSeconds     *uint32                    `json:"duration_seconds"`
+	MeterKWh            *string                    `json:"meter_kwh"`
+	ElectricFeeCents    *int64                     `json:"electric_fee_cents"`
+	ServiceFeeCents     *int64                     `json:"service_fee_cents"`
+	TotalFeeCents       *int64                     `json:"total_fee_cents"`
+	RefundStatus        string                     `json:"refund_status"`
+	PaymentOrderID      *uint64                    `json:"payment_order_id"`
+	PaymentOrderNo      *string                    `json:"payment_order_no"`
+	PaymentOrderStatus  *string                    `json:"payment_order_status"`
+	PaidCents           *int64                     `json:"paid_cents"`
+	RefundedCents       *int64                     `json:"refunded_cents"`
+	FailureReason       *string                    `json:"failure_reason"`
+	RefundApplicantID   *string                    `json:"refund_applicant_id"`
+	Billing             *AdminOrderBilling         `json:"billing"`
+	SelectedPackage     *AdminOrderSelectedPackage `json:"selected_package"`
+}
+
+// AdminOrderEvent 描述充电订单状态流转时间线事件。
+type AdminOrderEvent struct {
+	EventID string    `json:"event_id"`
+	At      time.Time `json:"at"`
+	Event   string    `json:"event"`
+	Actor   string    `json:"actor"`
+	Detail  string    `json:"detail"`
+}
+
+// AdminProcessPoint 描述充电过程采样点。
+type AdminProcessPoint struct {
+	ID               uint64    `json:"id"`
+	TS               time.Time `json:"ts"`
+	PowerW           float64   `json:"power_w"`
+	ChargedKWh       float64   `json:"charged_kwh"`
+	RemainingKWh     float64   `json:"remaining_kwh"`
+	ChargedSeconds   uint32    `json:"charged_seconds"`
+	RemainingSeconds uint32    `json:"remaining_seconds"`
+	SignalStrength   uint8     `json:"signal_strength"`
+	PortStatus       *uint8    `json:"port_status"`
+	VoltageV         *uint16   `json:"voltage_v"`
+	TemperatureC     *int16    `json:"temperature_c"`
+	DeviceStatus     *uint8    `json:"device_status"`
+}
+
+// AdminProcessReply 描述订单充电过程分页响应。
+type AdminProcessReply struct {
+	Items       []AdminProcessPoint `json:"items"`
+	NextAfterID *uint64             `json:"next_after_id"`
+}
+
+// DashboardDay 描述按北京时间统计的单日订单量与已结算金额（分）。
+type DashboardDay struct {
+	Day             string `json:"day"`
+	CompletedOrders int64  `json:"completed_orders"`
+	SettledCents    int64  `json:"settled_cents"`
+}
+
+// DashboardMetrics 描述管理后台经营看板汇总统计。
+type DashboardMetrics struct {
+	ChargingOrders       int64          `json:"charging_orders"`
+	TodayOrders          int64          `json:"today_orders"`
+	TotalUsers           int64          `json:"total_users"`
+	NewUsers             int64          `json:"new_users"`
+	TodayChargingUsers   int64          `json:"today_charging_users"`
+	StationCount         int64          `json:"station_count"`
+	DeviceCount          int64          `json:"device_count"`
+	TodayOrderUsers      int64          `json:"today_order_users"`
+	TodayCompletedOrders int64          `json:"today_completed_orders"`
+	TodaySettledCents    int64          `json:"today_settled_cents"`
+	ActiveAlerts         int64          `json:"active_alerts"`
+	DailyTrend           []DashboardDay `json:"daily_trend"`
+	UpdatedAt            time.Time      `json:"updated_at"`
+}
+
+func (f AdminOrderFilters) buildWhere() (string, []any) {
+	var b strings.Builder
+	var args []any
+	for _, pair := range []struct {
+		col string
+		val string
+	}{
+		{" AND c.business_status=", f.BusinessStatus},
+		{" AND c.payment_status=", f.PaymentStatus},
+		{" AND c.order_no=", f.OrderNo},
+		{" AND c.device_id=", f.DeviceID},
+	} {
+		if pair.val != "" {
+			b.WriteString(pair.col)
+			b.WriteString("?")
+			args = append(args, pair.val)
+		}
+	}
+	if f.StartSource != "" {
+		b.WriteString(" AND ")
+		b.WriteString(adminStartSource)
+		b.WriteString("=?")
+		args = append(args, f.StartSource)
+	}
+	if f.StationID != nil {
+		b.WriteString(" AND i.station_id=?")
+		args = append(args, *f.StationID)
+	}
+	if f.StartedFrom != nil || f.StartedTo != nil {
+		b.WriteString(" AND ((c.started_at IS NOT NULL")
+		appendBounds(&b, &args, "c.started_at", f.StartedFrom, f.StartedTo)
+		b.WriteString(") OR (c.started_at IS NULL")
+		appendBounds(&b, &args, "c.created_at", f.StartedFrom, f.StartedTo)
+		b.WriteString("))")
+	}
+	return b.String(), args
+}
+
+func appendBounds(b *strings.Builder, args *[]any, col string, from, to *time.Time) {
+	if from != nil {
+		b.WriteString(" AND ")
+		b.WriteString(col)
+		b.WriteString(">=?")
+		*args = append(*args, dbtime.FormatMySQLParam(*from))
+	}
+	if to != nil {
+		b.WriteString(" AND ")
+		b.WriteString(col)
+		b.WriteString("<=?")
+		*args = append(*args, dbtime.FormatMySQLParam(*to))
+	}
+}
+
+func adminOrderRowsSQL(where string) string {
+	return `SELECT c.id AS order_id,c.order_no,c.user_id,c.device_id,c.port_no,i.station_id,s.name AS station_name,
+		CAST(c.business_status AS CHAR) AS business_status,
+		CAST(c.payment_status AS CHAR) AS payment_status,` +
+		adminStartSource + ` AS start_source,c.created_at,c.started_at,c.ended_at,c.charged_seconds AS duration_seconds,
+		CAST(c.charged_kwh AS CHAR) AS meter_kwh,c.electric_cents AS electric_fee_cents,
+		c.service_cents AS service_fee_cents,c.total_cents AS total_fee_cents,c.payment_order_id,
+		p.order_no AS payment_order_no,CAST(p.status AS CHAR) AS payment_order_status,p.paid_cents,
+		p.refunded_cents,c.failure_reason,
+		CASE WHEN EXISTS (SELECT 1 FROM refund_record r WHERE r.payment_order_id=p.id
+			AND r.status IN ('pending','processing') AND r.deleted_at IS NULL) THEN 'processing'
+		WHEN c.payment_status='refunded' THEN 'refunded'
+		WHEN p.refunded_cents>0 OR c.payment_status='partial_refunded' THEN 'partial_refunded'
+		ELSE 'none' END AS refund_status` +
+		adminOrdersBase + adminStationJoin + ` WHERE c.deleted_at IS NULL` + where
+}
+
+func scanAdminOrder(s interface{ Scan(...any) error }) (AdminOrder, error) {
+	var o AdminOrder
+	var uid uint64
+	var stID, payID, durSecs, elec, svc, tot, paid, refunded sql.NullInt64
+	var stName, src, kwh, payNo, paySt, failReason sql.NullString
+	var started, ended sql.NullTime
+	if err := s.Scan(
+		&o.OrderID, &o.OrderNo, &uid, &o.DeviceID, &o.PortNo,
+		&stID, &stName, &o.BusinessStatus, &o.PaymentStatus, &src,
+		&o.CreatedAt, &started, &ended, &durSecs, &kwh,
+		&elec, &svc, &tot, &payID, &payNo, &paySt,
+		&paid, &refunded, &failReason, &o.RefundStatus,
+	); err != nil {
+		return AdminOrder{}, err
+	}
+	o.UserID = strconv.FormatUint(uid, 10)
+	o.CreatedAt = o.CreatedAt.UTC()
+	if stID.Valid {
+		v := uint64(stID.Int64)
+		o.StationID = &v
+	}
+	if stName.Valid {
+		v := stName.String
+		o.StationName = &v
+	}
+	if src.Valid {
+		v := src.String
+		o.StartSource = &v
+	}
+	if started.Valid {
+		t := started.Time.UTC()
+		o.StartedAt = &t
+	}
+	if ended.Valid {
+		t := ended.Time.UTC()
+		o.EndedAt = &t
+	}
+	if durSecs.Valid {
+		v := uint32(durSecs.Int64)
+		o.DurationSeconds = &v
+	}
+	if kwh.Valid {
+		v := kwh.String
+		o.MeterKWh = &v
+	}
+	if elec.Valid {
+		v := elec.Int64
+		o.ElectricFeeCents = &v
+	}
+	if svc.Valid {
+		v := svc.Int64
+		o.ServiceFeeCents = &v
+	}
+	if tot.Valid {
+		v := tot.Int64
+		o.TotalFeeCents = &v
+	}
+	if payID.Valid {
+		v := uint64(payID.Int64)
+		o.PaymentOrderID = &v
+	}
+	if payNo.Valid {
+		v := payNo.String
+		o.PaymentOrderNo = &v
+	}
+	if paySt.Valid {
+		v := paySt.String
+		o.PaymentOrderStatus = &v
+	}
+	if paid.Valid {
+		v := paid.Int64
+		o.PaidCents = &v
+	}
+	if refunded.Valid {
+		v := refunded.Int64
+		o.RefundedCents = &v
+	}
+	if failReason.Valid {
+		v := failReason.String
+		o.FailureReason = &v
+	}
+	return o, nil
+}
+
+// ListAdminOrders 分页查询管理端充电订单并为进行中订单填充实时估算费用。
+func ListAdminOrders(ctx context.Context, db *sql.DB, gw *serviceclient.Client, page paging.Page, filters AdminOrderFilters) ([]AdminOrder, int64, error) {
+	where, args := filters.buildWhere()
+	var total int64
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+adminOrdersBase+" WHERE c.deleted_at IS NULL"+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	qArgs := append(append([]any{}, args...), page.Size, page.Offset())
+	rows, err := db.QueryContext(ctx, adminOrderRowsSQL(where)+" ORDER BY c.created_at DESC,c.id DESC LIMIT ? OFFSET ?", qArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := make([]AdminOrder, 0)
+	orderIDs := make([]uint64, 0)
+	for rows.Next() {
+		o, err := scanAdminOrder(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		items = append(items, o)
+		orderIDs = append(orderIDs, o.OrderID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	selected, err := loadSelectedPackages(ctx, db, orderIDs)
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range items {
+		if sel, ok := selected[items[i].OrderID]; ok {
+			fillSelectedNames(&items[i], &sel)
+		}
+	}
+	fillAdminLive(ctx, db, gw, items)
+	return items, total, nil
+}
+
+// GetAdminOrderDetail 查询单个管理端充电订单详情（含冻结套餐、刷卡摘要、计费单号及实时估费）。
+func GetAdminOrderDetail(ctx context.Context, db *sql.DB, gw *serviceclient.Client, orderID uint64, refundApplicantID *uint64) (*AdminOrder, error) {
+	row := db.QueryRowContext(ctx, adminOrderRowsSQL(" AND c.id=?")+" LIMIT 1", orderID)
+	o, err := scanAdminOrder(row)
+	if err != nil {
+		return nil, err
+	}
+	selectedMap, err := loadSelectedPackages(ctx, db, []uint64{orderID})
+	if err != nil {
+		return nil, err
+	}
+	if sel, ok := selectedMap[orderID]; ok {
+		var card AdminOrderCardPurchase
+		cErr := db.QueryRowContext(
+			ctx,
+			"SELECT paid_cents, purchased_minutes, max_minutes FROM card_charge WHERE charge_order_id = ?",
+			orderID,
+		).Scan(&card.PaidCents, &card.PurchasedMinutes, &card.MaxMinutes)
+		if cErr != nil && !errors.Is(cErr, sql.ErrNoRows) {
+			return nil, cErr
+		}
+		if cErr == nil {
+			sel.Card = &card
+		}
+		fillSelectedNames(&o, &sel)
+		o.SelectedPackage = &sel
+	}
+	if refundApplicantID != nil {
+		s := strconv.FormatUint(*refundApplicantID, 10)
+		o.RefundApplicantID = &s
+	}
+	var calcNo sql.NullString
+	bErr := db.QueryRowContext(ctx, "SELECT calculation_no FROM charge_fee_receipt WHERE charge_order_id = ? LIMIT 1", orderID).Scan(&calcNo)
+	if bErr != nil && !errors.Is(bErr, sql.ErrNoRows) {
+		return nil, bErr
+	}
+	if bErr == nil && strings.TrimSpace(calcNo.String) != "" {
+		o.Billing = &AdminOrderBilling{CalculationNo: strings.TrimSpace(calcNo.String)}
+	}
+
+	slice := []AdminOrder{o}
+	fillAdminLive(ctx, db, gw, slice)
+	return &slice[0], nil
+}
+
+func fillAdminLive(ctx context.Context, db *sql.DB, gw *serviceclient.Client, orders []AdminOrder) {
+	var indices []int
+	var targets []TargetOrder
+	for i := range orders {
+		if orders[i].BusinessStatus == "charging" && orders[i].StartedAt != nil {
+			indices = append(indices, i)
+			targets = append(targets, TargetOrder{
+				ID:        orders[i].OrderID,
+				DeviceID:  orders[i].DeviceID,
+				PortNo:    orders[i].PortNo,
+				StartedAt: *orders[i].StartedAt,
+			})
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+	res := ReadLiveBatch(ctx, db, gw, targets)
+	for i, idx := range indices {
+		orders[idx].Live = res[i].View
+		orders[idx].LiveUnavailable = res[i].Unavailable
+	}
+}
+
+func loadSelectedPackages(ctx context.Context, db *sql.DB, ids []uint64) (map[uint64]AdminOrderSelectedPackage, error) {
+	out := make(map[uint64]AdminOrderSelectedPackage)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	placeholders := strings.Repeat("?,", len(ids))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := db.QueryContext(
+		ctx,
+		fmt.Sprintf("SELECT charge_order_id, pricing_snapshot FROM charge_order_pricing WHERE charge_order_id IN (%s)", placeholders),
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var id uint64
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		if sel, ok := decodeSelectedPackage(raw); ok {
+			out[id] = sel
+		}
+	}
+	return out, rows.Err()
+}
+
+func decodeSelectedPackage(raw []byte) (AdminOrderSelectedPackage, bool) {
+	var snap struct {
+		Rule struct {
+			Version uint32 `json:"version"`
+			Spec    struct {
+				Mode   string          `json:"mode"`
+				Scheme json.RawMessage `json:"scheme"`
+			} `json:"spec"`
+		} `json:"rule"`
+		Offer *pricing.Offer `json:"offer"`
+	}
+	if err := json.Unmarshal(raw, &snap); err != nil || snap.Offer == nil || !snap.Offer.Valid() {
+		return AdminOrderSelectedPackage{}, false
+	}
+	var schemeOut json.RawMessage
+	if len(snap.Rule.Spec.Scheme) > 0 && string(snap.Rule.Spec.Scheme) != "null" {
+		if view, ok := normalizeOrderSchemeView(snap.Rule.Spec.Scheme); ok {
+			schemeOut = view
+		} else {
+			return AdminOrderSelectedPackage{}, false
+		}
+	}
+	return AdminOrderSelectedPackage{
+		Offer:       *snap.Offer,
+		Scheme:      schemeOut,
+		BillingMode: snap.Rule.Spec.Mode,
+		RuleVersion: snap.Rule.Version,
+	}, true
+}
+
+func normalizeOrderSchemeView(raw json.RawMessage) (json.RawMessage, bool) {
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return nil, false
+	}
+	noPackages := m["packages"] == nil
+	if noPackages {
+		m["packages"] = []any{}
+	}
+	noPeriods := false
+	if amount, ok := m["amount"].(map[string]any); ok {
+		if amount["periods"] == nil {
+			noPeriods = true
+			amount["periods"] = []any{}
+		}
+		if periods, ok := amount["periods"].([]any); ok {
+			for _, p := range periods {
+				if pm, ok := p.(map[string]any); ok && pm["tiers"] == nil {
+					delete(pm, "tiers")
+				}
+			}
+		}
+	}
+	patched, err := json.Marshal(m)
+	if err != nil {
+		return nil, false
+	}
+	var scheme pricing.Scheme
+	if err := json.Unmarshal(patched, &scheme); err != nil {
+		return nil, false
+	}
+	dispBytes, err := json.Marshal(scheme)
+	if err != nil {
+		return nil, false
+	}
+	var dispMap map[string]any
+	if err := json.Unmarshal(dispBytes, &dispMap); err != nil {
+		return nil, false
+	}
+	if noPackages {
+		dispMap["packages"] = nil
+	}
+	if noPeriods {
+		if am, ok := dispMap["amount"].(map[string]any); ok {
+			am["periods"] = nil
+		}
+	}
+	finalRaw, err := json.Marshal(dispMap)
+	if err != nil {
+		return nil, false
+	}
+	return json.RawMessage(finalRaw), true
+}
+
+func fillSelectedNames(o *AdminOrder, sel *AdminOrderSelectedPackage) {
+	if sel == nil {
+		return
+	}
+	if len(sel.Scheme) > 0 {
+		var s struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(sel.Scheme, &s) == nil {
+			if name := strings.TrimSpace(s.Name); name != "" {
+				o.SelectedSchemeName = &name
+			}
+		}
+	}
+	if name := strings.TrimSpace(sel.Offer.Name); name != "" {
+		o.SelectedPackageName = &name
+	}
+}
+
+// GetAdminOrderTimeline 查询订单事件时间线；订单不存在返回 sql.ErrNoRows。
+func GetAdminOrderTimeline(ctx context.Context, db *sql.DB, orderID uint64) ([]AdminOrderEvent, error) {
+	var orderNo string
+	if err := db.QueryRowContext(
+		ctx,
+		"SELECT order_no FROM charge_order WHERE id = ? AND deleted_at IS NULL",
+		orderID,
+	).Scan(&orderNo); err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(
+		ctx,
+		"SELECT event_id, occurred_at, event, actor, detail FROM charge_event_log WHERE charge_order_id = ? ORDER BY occurred_at, id",
+		orderID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := make([]AdminOrderEvent, 0)
+	for rows.Next() {
+		var ev AdminOrderEvent
+		if err := rows.Scan(&ev.EventID, &ev.At, &ev.Event, &ev.Actor, &ev.Detail); err != nil {
+			return nil, err
+		}
+		ev.At = ev.At.UTC()
+		items = append(items, ev)
+	}
+	return items, rows.Err()
+}
+
+// GetAdminOrderProcess 从 Gateway 读取管理端完整计量采样过程。
+func GetAdminOrderProcess(ctx context.Context, db *sql.DB, gw *serviceclient.Client, orderID uint64, afterID uint64, limit uint16) (*AdminProcessReply, error) {
+	var orderNo, deviceID string
+	var portNo uint8
+	if err := db.QueryRowContext(
+		ctx,
+		"SELECT order_no, device_id, port_no FROM charge_order WHERE id = ? AND deleted_at IS NULL",
+		orderID,
+	).Scan(&orderNo, &deviceID, &portNo); err != nil {
+		return nil, err
+	}
+	if gw == nil {
+		return nil, errors.New("gateway 未配置")
+	}
+	if len(orderNo) < 1 || len(orderNo) > 64 || strings.TrimSpace(orderNo) != orderNo ||
+		len(deviceID) < 1 || len(deviceID) > 64 || strings.TrimSpace(deviceID) != deviceID || portNo == 0 {
+		return nil, errors.New("订单过程身份无效")
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	q := url.Values{}
+	q.Set("charge_order_id", strconv.FormatUint(orderID, 10))
+	q.Set("device_id", deviceID)
+	q.Set("port_no", strconv.FormatUint(uint64(portNo), 10))
+	q.Set("after_id", strconv.FormatUint(afterID, 10))
+	q.Set("limit", strconv.FormatUint(uint64(limit), 10))
+
+	req, err := gw.BuildRequest(
+		reqCtx, http.MethodGet,
+		[]string{"api", "v1", "internal", "charge-orders", orderNo, "process"},
+		q, nil,
+	)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := gw.Send(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	reply, err := serviceclient.BoundedJSON[AdminProcessReply](resp, http.StatusOK, 4<<20)
+	if err != nil {
+		return nil, err
+	}
+	if len(reply.Items) > int(limit) {
+		return nil, errors.New("过程采样超过页长")
+	}
+	zero := pricing.GoZeroTime()
+	last := afterID
+	for i := range reply.Items {
+		reply.Items[i].TS = reply.Items[i].TS.UTC()
+		if reply.Items[i].ID <= last || reply.Items[i].TS.Equal(zero) {
+			return nil, errors.New("过程采样顺序或时间无效")
+		}
+		last = reply.Items[i].ID
+	}
+	if reply.NextAfterID != nil && (len(reply.Items) == 0 || *reply.NextAfterID != last) {
+		return nil, errors.New("过程采样游标无效")
+	}
+	if reply.Items == nil {
+		reply.Items = make([]AdminProcessPoint, 0)
+	}
+	return &reply, nil
+}
+
+// GetDashboardMetrics 按北京时间日界归集运营看板核心指标与近 7 日成交趋势。
+func GetDashboardMetrics(ctx context.Context, db *sql.DB, nowUTC time.Time) (*DashboardMetrics, error) {
+	beijing := time.FixedZone("Asia/Shanghai", 8*3600)
+	local := nowUTC.UTC().In(beijing)
+	localMidnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, beijing)
+	startUTC := localMidnight.UTC()
+	endUTC := startUTC.Add(24 * time.Hour)
+	firstUTC := startUTC.Add(-6 * 24 * time.Hour)
+
+	startStr := dbtime.FormatMySQLParam(startUTC)
+	endStr := dbtime.FormatMySQLParam(endUTC)
+	firstStr := dbtime.FormatMySQLParam(firstUTC)
+
+	var out DashboardMetrics
+	if err := db.QueryRowContext(
+		ctx,
+		`SELECT
+		 (SELECT COUNT(*) FROM charge_order WHERE deleted_at IS NULL AND business_status='charging') AS charging_orders,
+		 (SELECT COUNT(*) FROM charge_order WHERE deleted_at IS NULL AND created_at>=? AND created_at<?) AS today_orders,
+		 (SELECT COUNT(DISTINCT user_id) FROM charge_order WHERE deleted_at IS NULL AND created_at>=? AND created_at<?) AS today_order_users,
+		 (SELECT COUNT(DISTINCT user_id) FROM charge_order WHERE deleted_at IS NULL AND started_at>=? AND started_at<?) AS today_charging_users,
+		 (SELECT COUNT(*) FROM user WHERE deleted_at IS NULL) AS total_users,
+		 (SELECT COUNT(*) FROM user WHERE deleted_at IS NULL AND created_at>=? AND created_at<?) AS new_users,
+		 (SELECT COUNT(*) FROM station WHERE deleted_at IS NULL) AS station_count,
+		 (SELECT COUNT(*) FROM device_meta WHERE deleted_at IS NULL) AS device_count,
+		 (SELECT COUNT(*) FROM alert_event WHERE status IN ('active','acknowledged')) AS active_alerts`,
+		startStr, endStr, startStr, endStr, startStr, endStr, startStr, endStr,
+	).Scan(
+		&out.ChargingOrders, &out.TodayOrders, &out.TodayOrderUsers, &out.TodayChargingUsers,
+		&out.TotalUsers, &out.NewUsers, &out.StationCount, &out.DeviceCount, &out.ActiveAlerts,
+	); err != nil {
+		return nil, err
+	}
+
+	rows, err := db.QueryContext(
+		ctx,
+		`SELECT DATE_FORMAT(DATE_ADD(ended_at, INTERVAL 8 HOUR), '%Y-%m-%d') AS day,
+		 COUNT(*), CAST(SUM(total_cents) AS CHAR) FROM charge_order
+		 WHERE deleted_at IS NULL AND ended_at>=? AND ended_at<? AND total_cents IS NOT NULL
+		 GROUP BY day`,
+		firstStr, endStr,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	type dayAgg struct {
+		orders int64
+		cents  int64
+	}
+	saved := make(map[string]dayAgg, 7)
+	for rows.Next() {
+		var day, centsStr string
+		var cnt int64
+		if err := rows.Scan(&day, &cnt, &centsStr); err != nil {
+			return nil, err
+		}
+		cents, pErr := strconv.ParseInt(centsStr, 10, 64)
+		if pErr != nil {
+			return nil, pErr
+		}
+		saved[day] = dayAgg{orders: cnt, cents: cents}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	trend := make([]DashboardDay, 0, 7)
+	for offset := 6; offset >= 0; offset-- {
+		d := localMidnight.AddDate(0, 0, -offset).Format("2006-01-02")
+		agg := saved[d]
+		trend = append(trend, DashboardDay{
+			Day:             d,
+			CompletedOrders: agg.orders,
+			SettledCents:    agg.cents,
+		})
+	}
+	out.DailyTrend = trend
+	todayItem := trend[len(trend)-1]
+	out.TodayCompletedOrders = todayItem.CompletedOrders
+	out.TodaySettledCents = todayItem.SettledCents
+	out.UpdatedAt = nowUTC.UTC()
+	return &out, nil
+}

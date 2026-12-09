@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"time"
 
-	"wattharbor/bootstrap"
-	"wattharbor/internal/core/devseed"
+	"wattharbor/internal/central"
+	"wattharbor/internal/devtools/seed"
 	"wattharbor/internal/platform/migrations"
 )
 
@@ -40,7 +40,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		return bootstrap.RunCentral(context.Background(), cfg)
+		return central.Run(context.Background(), cfg)
 	case "migrate":
 		fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
 		caPath := fs.String("mysql-ca", os.Getenv("MYSQL_CA_PATH"), "可选的 MySQL 服务端 CA 证书路径")
@@ -54,16 +54,16 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		return devseed.Run(context.Background(), opts)
+		return seed.Run(context.Background(), opts)
 	default:
 		printUsage()
 		return fmt.Errorf("未知子命令: %s", args[0])
 	}
 }
 
-func parseServeConfig(args []string) (bootstrap.CentralConfig, error) {
+func parseServeConfig(args []string) (central.Config, error) {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	cfg := bootstrap.DefaultCentralConfigFromEnv(version)
+	cfg := central.ConfigFromEnv(version)
 	fs.StringVar(&cfg.PublicAddr, "http-addr", cfg.PublicAddr, "公开 HTTP 监听地址")
 	fs.StringVar(&cfg.InternalAddr, "internal-addr", cfg.InternalAddr, "受控内网 HTTP 监听地址")
 	fs.StringVar(&cfg.DatabaseURL, "database-url", cfg.DatabaseURL, "Central 数据库连接串")
@@ -89,12 +89,12 @@ func parseServeConfig(args []string) (bootstrap.CentralConfig, error) {
 	fs.StringVar(&cfg.AdminBootstrapUser, "admin-bootstrap-user", cfg.AdminBootstrapUser, "空库初始化管理员用户名")
 	fs.StringVar(&cfg.AdminBootstrapPassword, "admin-bootstrap-password", cfg.AdminBootstrapPassword, "空库初始化管理员密码")
 	if err := fs.Parse(args); err != nil {
-		return bootstrap.CentralConfig{}, err
+		return central.Config{}, err
 	}
 	if raw := os.Getenv("TEST_LONG_ORDER_SCAN_UNIX"); raw != "" {
 		ts, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
-			return bootstrap.CentralConfig{}, fmt.Errorf("TEST_LONG_ORDER_SCAN_UNIX 无效: %w", err)
+			return central.Config{}, fmt.Errorf("TEST_LONG_ORDER_SCAN_UNIX 无效: %w", err)
 		}
 		fixedAt := time.Unix(ts, 0).UTC()
 		cfg.AutoStopClock = func() time.Time { return fixedAt }
@@ -102,9 +102,9 @@ func parseServeConfig(args []string) (bootstrap.CentralConfig, error) {
 	return cfg, nil
 }
 
-func parseDevSeedOptions(args []string) (devseed.Options, error) {
+func parseDevSeedOptions(args []string) (seed.Options, error) {
 	fs := flag.NewFlagSet("dev-seed", flag.ContinueOnError)
-	opts := devseed.Options{
+	opts := seed.Options{
 		DatabaseURL: os.Getenv("DATABASE_URL"),
 		MySQLCAPath: os.Getenv("MYSQL_CA_PATH"),
 		BaselineNow: os.Getenv("BASELINE_NOW"),
@@ -114,7 +114,7 @@ func parseDevSeedOptions(args []string) (devseed.Options, error) {
 	fs.BoolVar(&opts.Clean, "clean", false, "仅移除已有开发示例数据")
 	fs.StringVar(&opts.BaselineNow, "baseline-now", opts.BaselineNow, "固定造数参考时刻（RFC3339）")
 	if err := fs.Parse(args); err != nil {
-		return devseed.Options{}, err
+		return seed.Options{}, err
 	}
 	return opts, nil
 }

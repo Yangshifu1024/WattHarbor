@@ -42,7 +42,7 @@ test:
 	cd $(BACKEND_GO) && go test -race ./...
 
 test-contract:
-	cd $(BACKEND_GO) && go test -race ./bootstrap ./internal/app/... ./internal/protocol/dc589 ./internal/gateway/httpapi
+	cd $(BACKEND_GO) && go test -race ./internal/central/... ./internal/gateway ./internal/gateway/internalapi ./internal/protocol/dc589
 
 test-integration:
 	@for var in $(INTEGRATION_VARS); do \

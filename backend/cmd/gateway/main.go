@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"wattharbor/bootstrap"
+	"wattharbor/internal/gateway"
 )
 
 const version = "0.1.0-go"
@@ -28,13 +28,13 @@ func run(args []string) error {
 		fmt.Printf("gateway %s\n", version)
 		return nil
 	}
-	return bootstrap.RunGateway(context.Background(), cfg)
+	return gateway.Run(context.Background(), cfg)
 }
 
-func parseGatewayFlags(args []string) (bootstrap.GatewayConfig, bool, error) {
+func parseGatewayFlags(args []string) (gateway.Config, bool, error) {
 	fs := flag.NewFlagSet("gateway", flag.ContinueOnError)
 	showVer := fs.Bool("version", false, "输出版本信息")
-	cfg := bootstrap.DefaultGatewayConfigFromEnv(version)
+	cfg := gateway.ConfigFromEnv(version)
 	fs.StringVar(&cfg.DC589Addr, "dc589-addr", cfg.DC589Addr, "DC589 设备 TCP 监听地址")
 	fs.StringVar(&cfg.InternalAddr, "http-addr", cfg.InternalAddr, "受控内网 HTTP 监听地址")
 	fs.IntVar(&cfg.DeviceMaxConnections, "device-max-connections", cfg.DeviceMaxConnections, "设备 TCP 并发连接数上限")
@@ -45,7 +45,7 @@ func parseGatewayFlags(args []string) (bootstrap.GatewayConfig, bool, error) {
 	fs.StringVar(&cfg.ServiceToken, "service-token", cfg.ServiceToken, "受控内网服务令牌")
 	fs.StringVar(&cfg.CentralInternalURL, "central-internal-url", cfg.CentralInternalURL, "Central 授权接口受控内网根地址")
 	if err := fs.Parse(args); err != nil {
-		return bootstrap.GatewayConfig{}, false, err
+		return gateway.Config{}, false, err
 	}
 	return cfg, *showVer, nil
 }

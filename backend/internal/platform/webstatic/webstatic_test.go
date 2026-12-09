@@ -11,7 +11,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/routing"
 
-	"wattharbor/internal/platform/httpapi"
+	"wattharbor/internal/platform/httpx"
 )
 
 func TestValidateRootAndSPAServing(t *testing.T) {
@@ -57,7 +57,7 @@ func TestValidateRootAndSPAServing(t *testing.T) {
 			},
 		},
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
-			m.Global.Append(httpapi.LaravelRequestIDMiddleware{})
+			m.Global.Append(httpx.LaravelRequestIDMiddleware{})
 		},
 	})
 	if err != nil {
