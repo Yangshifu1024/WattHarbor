@@ -3,6 +3,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
 import { PageHeader } from '../components/Header';
+import { Icon } from '../components/Icon';
 import { PowerCurve } from '../components/PowerCurve';
 import { formatOrder } from '../utils/order';
 import { useAsyncOperation } from '../utils/useAsyncOperation';
@@ -284,36 +285,38 @@ export function ChargeDetailPage() {
             </div>
           )}
           {order.business_status === 'completed' && !order.feedback_submitted && (
-            <div className="card">
-              <div>订单评价与反馈</div>
-              <label className="field">
-                评分：
-                <select
-                  aria-label="评分"
-                  value={feedbackRatingIndex}
-                  onChange={(e) => setFeedbackRatingIndex(Number(e.target.value))}
-                >
-                  {feedbackRatings.map((label, idx) => (
-                    <option key={label} value={idx}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                类型：
-                <select
-                  aria-label="类型"
-                  value={feedbackCategoryIndex}
-                  onChange={(e) => setFeedbackCategoryIndex(Number(e.target.value))}
-                >
-                  {feedbackCategories.map((label, idx) => (
-                    <option key={label} value={idx}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+            <div className="card feedback-card">
+              <div className="heading">订单评价与反馈</div>
+              <div className="feedback-fields">
+                <label className="field">
+                  <span>评分</span>
+                  <select
+                    aria-label="评分"
+                    value={feedbackRatingIndex}
+                    onChange={(e) => setFeedbackRatingIndex(Number(e.target.value))}
+                  >
+                    {feedbackRatings.map((label, idx) => (
+                      <option key={label} value={idx}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>类型</span>
+                  <select
+                    aria-label="类型"
+                    value={feedbackCategoryIndex}
+                    onChange={(e) => setFeedbackCategoryIndex(Number(e.target.value))}
+                  >
+                    {feedbackCategories.map((label, idx) => (
+                      <option key={label} value={idx}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
               <textarea
                 className="account-description"
                 placeholder="说说充电体验或需要跟进的问题（选填）"
@@ -335,29 +338,37 @@ export function ChargeDetailPage() {
             </div>
           )}
           {order.feedback_submitted && <div className="card success">已收到本订单反馈，谢谢。</div>}
-          {order.device_id && (
-            <div className="card">
-              <button
-                type="button"
-                className="account-action"
-                onClick={() => navigate('/fault?device_id=' + encodeURIComponent(order.device_id))}
-              >
-                设备报修
-              </button>
-            </div>
-          )}
-          {order.business_status === 'completed' && (
-            <div className="card">
-              <button
-                type="button"
-                className="account-action"
-                onClick={() => navigate('/invoice/apply?order_no=' + encodeURIComponent(order.order_no))}
-              >
-                申请发票
-              </button>
-              <button type="button" className="account-action" onClick={() => navigate('/bills')}>
-                查看账单列表
-              </button>
+          {(order.business_status === 'completed' || order.device_id) && (
+            <div className="card order-actions-card">
+              <div className="heading">订单服务</div>
+              <div className="order-action-grid">
+                {order.business_status === 'completed' && (
+                  <>
+                    <button
+                      type="button"
+                      className="order-action-tile"
+                      onClick={() => navigate('/invoice/apply?order_no=' + encodeURIComponent(order.order_no))}
+                    >
+                      <Icon name="file-generic" size={20} />
+                      <span>申请发票</span>
+                    </button>
+                    <button type="button" className="order-action-tile" onClick={() => navigate('/bills')}>
+                      <Icon name="list" size={20} />
+                      <span>账单列表</span>
+                    </button>
+                  </>
+                )}
+                {order.device_id && (
+                  <button
+                    type="button"
+                    className="order-action-tile"
+                    onClick={() => navigate('/fault?device_id=' + encodeURIComponent(order.device_id))}
+                  >
+                    <Icon name="settings" size={20} />
+                    <span>设备报修</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </>

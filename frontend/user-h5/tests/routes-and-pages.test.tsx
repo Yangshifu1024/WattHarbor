@@ -369,4 +369,59 @@ describe('H5 路由与核心页面交互', () => {
     await user.click(await screen.findByRole('button', { name: '查看处理记录' }));
     expect(await screen.findByText(/已提交报修/)).toBeInTheDocument();
   });
+
+  it('已完成订单详情页展示评价表单与订单服务操作网格，并可提交反馈', async () => {
+    const user = userEvent.setup();
+    session.saveSession({ token: 'tok', refresh_token: 'ref' });
+
+    const feedbackPosts: any[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/user/charge/C202612090001/feedback') && init?.method === 'POST') {
+          feedbackPosts.push(JSON.parse(String(init.body)));
+          return jsonResponse(200, { code: 0, data: { submitted: true } });
+        }
+        if (url.endsWith('/user/charge/C202612090001')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              order_no: 'C202612090001',
+              device_id: '5348240514082652',
+              port_no: 1,
+              station_name: '测试电站',
+              business_status: 'completed',
+              billing_status: 'done',
+              refund_status: 'none',
+              total_cents: 200,
+              paid_cents: 200,
+              refunded_cents: 0,
+              feedback_submitted: false,
+            },
+          });
+        }
+        return jsonResponse(200, { code: 0, data: {} });
+      }),
+    );
+
+    renderAt('/charge/detail?order_id=C202612090001');
+    expect(await screen.findByText('订单评价与反馈')).toBeInTheDocument();
+    expect(screen.getByLabelText('评分')).toBeInTheDocument();
+    expect(screen.getByLabelText('类型')).toBeInTheDocument();
+    expect(screen.getByText('订单服务')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '申请发票' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '账单列表' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '设备报修' })).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('评分'), '3');
+    await user.selectOptions(screen.getByLabelText('类型'), '2');
+    await user.type(screen.getByPlaceholderText('说说充电体验或需要跟进的问题（选填）'), '充电速度稳定');
+    await user.click(screen.getByRole('button', { name: '提交反馈' }));
+
+    await waitFor(() => {
+      expect(feedbackPosts.length).toBe(1);
+    });
+    expect(feedbackPosts[0]).toEqual({ rating: 4, category: 'suggestion', content: '充电速度稳定' });
+    expect(await screen.findByText('已收到本订单反馈，谢谢。')).toBeInTheDocument();
+  });
 });
