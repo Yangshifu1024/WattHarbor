@@ -134,3 +134,13 @@ test('账单来源跳转使用业务订单号，不使用账单或支付编号',
   assert.deepEqual(routes, ['/pages/charge/detail?order_id=C%2FSOURCE%201']);
   delete p.data.bill.order_no; p.orderDetail(); assert.equal(routes.length, 1);
 });
+
+test('账单详情正确格式化优惠券抵扣与折后应付', async () => {
+  const app = { globalData: { token: 't' }, request: async (method) => method === 'POST' ? { read: true } : { ...bill(10, true), total_cents: 30, discount_cents: 50 } };
+  const p = page('detail', app);
+  p.onLoad({ id: '10' });
+  await p.load();
+  assert.equal(p.data.bill.totalText, '¥0.30');
+  assert.equal(p.data.bill.discountText, '-¥0.50');
+  assert.equal(p.data.bill.payableText, '¥0.00');
+});

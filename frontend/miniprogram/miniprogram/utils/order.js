@@ -9,15 +9,20 @@ function dateText(value, empty) {
   return Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', { hour12: false }) : '时间无效';
 }
 function formatOrder(order) {
+  const rawTotal = order.total_fee_cents != null ? order.total_fee_cents : order.total_cents;
+  const discountCents = typeof order.discount_cents === 'number' && Number.isFinite(order.discount_cents) && order.discount_cents > 0 ? order.discount_cents : 0;
   return {
     ...order,
     display: order.display || {},
     meter_kwh: order.meter_kwh != null ? order.meter_kwh : order.charged_kwh,
     payment_order_no: order.payment_order_no != null ? order.payment_order_no : (order.payment && order.payment.order_no),
+    discount_cents: discountCents,
     statusLabel: confirmationLabel(order) || businessStatuses[order.business_status] || order.business_status || '',
     paymentLabel: order.refund_status === 'processing' ? '退款处理中' : (paymentStatuses[order.payment_status] || order.payment_status || ''),
     refundLabel: refunds[order.refund_status || (order.payment && order.payment.status)] || order.refund_status || '无退款',
-    totalText: money(order.total_fee_cents != null ? order.total_fee_cents : order.total_cents),
+    totalText: money(rawTotal),
+    discountText: discountCents > 0 ? `-¥${(discountCents / 100).toFixed(2)}` : '',
+    payableText: money(rawTotal == null ? null : Math.max(rawTotal - discountCents, 0)),
     electricText: money(order.electric_fee_cents != null ? order.electric_fee_cents : order.electric_cents),
     serviceText: money(order.service_fee_cents != null ? order.service_fee_cents : order.service_cents),
     paidText: money(order.paid_fee_cents != null ? order.paid_fee_cents : (order.payment && order.payment.paid_cents)),

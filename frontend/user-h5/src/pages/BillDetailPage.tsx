@@ -152,6 +152,12 @@ export function BillDetailPage() {
             </div>
             <div className="card">
               <div className="kv-row"><span>来源订单</span><span className="order-no">{bill.order_no || '—'}</span></div>
+              {bill.discount_cents > 0 && (
+                <>
+                  <div className="kv-row"><span>优惠券抵扣</span><span>{bill.discountText}</span></div>
+                  <div className="kv-row"><span>折后应付</span><span>{bill.payableText}</span></div>
+                </>
+              )}
               <div className="kv-row"><span>设备编号</span><span className="order-no">{bill.device_id || '—'}</span></div>
               <div className="kv-row"><span>出账时间</span><span>{bill.issuedText}</span></div>
               <div className="kv-row"><span>已读状态</span><span className="success">{bill.unread ? '未读' : bill.readText || '已读'}</span></div>

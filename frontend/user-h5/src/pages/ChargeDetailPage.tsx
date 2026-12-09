@@ -247,13 +247,22 @@ export function ChargeDetailPage() {
           <div className="card">
             <div className="detail-money-head">
               <span className="text-secondary">实付结算金额</span>
-              <div className="detail-money-value">{order.totalText}</div>
+              <div className="detail-money-value">{order.payableText}</div>
             </div>
             <div className="detail-divider">
               {order.display?.show_fee_split && (
                 <>
                   <div className="kv-row"><span>电费</span><span>{order.electricText}</span></div>
                   <div className="kv-row"><span>服务费</span><span>{order.serviceText}</span></div>
+                </>
+              )}
+              {order.discount_cents > 0 && (
+                <>
+                  <div className="kv-row"><span>费用合计</span><span>{order.totalText}</span></div>
+                  <div className="kv-row">
+                    <span>优惠券抵扣{order.coupon_name ? `（${order.coupon_name}）` : ''}</span>
+                    <span>{order.discountText}</span>
+                  </div>
                 </>
               )}
               <div className="kv-row"><span>预付金额</span><span>{order.paidText}</span></div>

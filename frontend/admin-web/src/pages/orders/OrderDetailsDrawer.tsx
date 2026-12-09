@@ -13,7 +13,7 @@ import type { StationRecord } from '../stations/StationWorkspace';
 import OrderPackageDetails, { type SelectedPackage } from './OrderPackageDetails';
 import OrderPowerCurve from './OrderPowerCurve';
 import OrderRefunds from './OrderRefunds';
-import { businessStatusInfo, paymentStatusInfo, paymentStatusColors, chargingDuration, refundedAmount } from './presentation';
+import { businessStatusInfo, paymentStatusInfo, paymentStatusColors, chargingDuration, refundedAmount, actualPayableCents, discountAmount } from './presentation';
 
 export interface Order {
   live?: { at: string; stale: boolean; kwh: number; seconds: number; fee?: { electric_cents: number; service_cents: number; total_cents: number }; fee_unavailable?: string };
@@ -39,6 +39,8 @@ export interface Order {
   electric_fee_cents: number | null;
   service_fee_cents: number | null;
   total_fee_cents: number | null;
+  discount_cents?: number;
+  coupon_name?: string | null;
   refund_status: string;
   refunded_cents: number | null;
   failure_reason?: string | null;
@@ -239,7 +241,21 @@ function OrderDetailsContent({ orderID, onClose, onChanged, onUserSelect, childr
           { key: 'electric', label: '电费', children: orderFee(detail, 'electric') },
           { key: 'service', label: '服务费', children: orderFee(detail, 'service') },
           { key: 'total', label: '总费用', children: orderFee(detail, 'total') },
-          { key: 'paid', label: '实付', children: detail.paid_cents == null ? '—' : money(detail.paid_cents) },
+          {
+            key: 'discount',
+            label: '优惠券抵扣',
+            children: detail.discount_cents && detail.discount_cents > 0
+              ? `${discountAmount(detail.discount_cents)}${detail.coupon_name ? `（${detail.coupon_name}）` : ''}`
+              : '未使用',
+          },
+          {
+            key: 'payable',
+            label: '折后应付',
+            children: detail.business_status === 'charging'
+              ? '待结算'
+              : money(actualPayableCents(detail.total_fee_cents, detail.discount_cents)),
+          },
+          { key: 'paid', label: '预付实付', children: detail.paid_cents == null ? '—' : money(detail.paid_cents) },
           { key: 'payment', label: '支付单号', children: detail.payment_order_no || '—', span: 'filled' },
           { key: 'payment-status', label: '支付状态', children: statusTag(detail, 'payment') },
           { key: 'receipt', label: '计费单号', children: detail.billing?.calculation_no || '尚未生成' },

@@ -222,6 +222,7 @@ type UserOrderDetailReply struct {
 	ChargedKWh               any                      `json:"charged_kwh"`
 	ChargedSeconds           *uint32                  `json:"charged_seconds"`
 	DiscountCents            int64                    `json:"discount_cents"`
+	CouponName               *string                  `json:"coupon_name,omitempty"`
 	ElectricCents            *int64                   `json:"electric_cents,omitempty"`
 	ServiceCents             *int64                   `json:"service_cents,omitempty"`
 	TotalCents               *int64                   `json:"total_cents,omitempty"`
@@ -592,6 +593,13 @@ func GetUserOrderDetail(ctx context.Context, sqlDB *sql.DB, userID uint64, order
 		}
 		if err == nil {
 			view.Payment = &p
+		}
+		if o.discountCents > 0 {
+			couponName, cErr := loadOrderCouponNameCtx(ctx, *o.paymentID)
+			if cErr != nil {
+				return nil, cErr
+			}
+			view.CouponName = couponName
 		}
 	}
 	refRows, err := db.Table("refund_record").

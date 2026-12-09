@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   businessStatusInfo, paymentStatusInfo, chargingDuration, formatDuration, refundedAmount,
+  actualPayableCents, discountAmount,
   refundRecordStatuses, refundRecordStatusLabel,
 } from '../src/pages/orders/presentation.ts';
 
@@ -89,5 +90,15 @@ test('refund record status labels match refund_record.status enum without typos'
   assert.equal(refundRecordStatusLabel('rejected'), '审核已拒绝');
   assert.equal(refundRecordStatusLabel('succeeded'), 'succeeded');
   assert.equal(refundRecordStatusLabel('unknown'), 'unknown');
+});
+
+test('coupon discount and actual payable cents handle zero clamping and unsettled orders', () => {
+  assert.equal(actualPayableCents(null, 50), null);
+  assert.equal(actualPayableCents(30, 50), 0);
+  assert.equal(actualPayableCents(200, 50), 150);
+  assert.equal(actualPayableCents(200, 0), 200);
+  assert.equal(discountAmount(50), '-¥0.50');
+  assert.equal(discountAmount(0), '¥0.00');
+  assert.equal(discountAmount(null), '¥0.00');
 });
 

@@ -26,6 +26,10 @@
     </view>
     <view class="card">
       <view class="kv-row"><text>来源订单</text><text class="order-no">{{bill.order_no || '—'}}</text></view>
+      <block wx:if="{{bill.discount_cents > 0}}">
+        <view class="kv-row"><text>优惠券抵扣</text><text>{{bill.discountText}}</text></view>
+        <view class="kv-row"><text>折后应付</text><text>{{bill.payableText}}</text></view>
+      </block>
       <view class="kv-row"><text>设备编号</text><text class="order-no">{{bill.device_id || '—'}}</text></view>
       <view class="kv-row"><text>出账时间</text><text>{{bill.issuedText}}</text></view>
       <view class="kv-row"><text>已读状态</text><text class="success">{{bill.unread ? '未读' : (bill.readText || '已读')}}</text></view>

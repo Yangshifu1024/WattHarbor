@@ -117,6 +117,19 @@ export function refundedAmount(cents: number | null | undefined): string {
   return cents == null || !Number.isFinite(cents) ? '—' : `¥${(cents / 100).toFixed(2)}`;
 }
 
+// 折后应付：总费用扣减优惠券抵扣（最低 0 分），未结算保留 null。
+export function actualPayableCents(totalFeeCents: number | null | undefined, discountCents: number | null | undefined): number | null {
+  if (totalFeeCents == null || !Number.isFinite(totalFeeCents)) return null;
+  const discount = discountCents != null && Number.isFinite(discountCents) ? Math.max(discountCents, 0) : 0;
+  return Math.max(totalFeeCents - discount, 0);
+}
+
+export function discountAmount(discountCents: number | null | undefined): string {
+  return discountCents != null && Number.isFinite(discountCents) && discountCents > 0
+    ? `-¥${(discountCents / 100).toFixed(2)}`
+    : '¥0.00';
+}
+
 // 退款记录状态文案，键与 refund_record.status 枚举保持一致。
 export const refundRecordStatuses: Record<string, string> = {
   pending: '待处理',

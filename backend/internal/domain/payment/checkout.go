@@ -387,26 +387,28 @@ func reserveCheckoutIntentCtx(ctx context.Context, userID uint64, in CheckoutReq
 			return checkoutIntentEntity{}, ErrConflict
 		}
 
+		var couponParam any
+		if in.CouponGrantID > 0 {
+			couponParam = in.CouponGrantID
+		}
 		expParam := dbtime.FormatMySQLParam(expiresAt)
 		payID64, err := db.Table("payment_order").InsertGetID(ctx, db.Values{
-			"order_no":    merchantNo,
-			"biz_type":    "charge",
-			"biz_id":      0,
-			"user_id":     userID,
-			"pay_method":  "wechat",
-			"total_cents": payable,
-			"status":      "initiated",
-			"expired_at":  expParam,
+			"order_no":        merchantNo,
+			"biz_type":        "charge",
+			"biz_id":          0,
+			"user_id":         userID,
+			"pay_method":      "wechat",
+			"total_cents":     payable,
+			"discount_cents":  discount,
+			"coupon_grant_id": couponParam,
+			"status":          "initiated",
+			"expired_at":      expParam,
 		})
 		if err != nil {
 			return checkoutIntentEntity{}, err
 		}
 		payID := uint64(payID64)
 
-		var couponParam any
-		if in.CouponGrantID > 0 {
-			couponParam = in.CouponGrantID
-		}
 		if err := db.Table("charge_payment_intent").Insert(ctx, db.Values{
 			"intent_id":            intentID,
 			"client_request_id":    in.ClientRequestID,
@@ -643,27 +645,29 @@ func reserveBalanceCheckoutCtx(ctx context.Context, userID uint64, in CheckoutRe
 			return StartReply{}, ErrOrderNumber
 		}
 
+		var couponParam any
+		if in.CouponGrantID > 0 {
+			couponParam = in.CouponGrantID
+		}
 		payID64, err := db.Table("payment_order").InsertGetID(ctx, db.Values{
-			"order_no":    merchantNo,
-			"biz_type":    "charge",
-			"biz_id":      0,
-			"user_id":     userID,
-			"pay_method":  PayMethodBalance,
-			"total_cents": payable,
-			"paid_cents":  payable,
-			"status":      "paid",
-			"paid_at":     nowParam,
-			"expired_at":  expParam,
+			"order_no":        merchantNo,
+			"biz_type":        "charge",
+			"biz_id":          0,
+			"user_id":         userID,
+			"pay_method":      PayMethodBalance,
+			"total_cents":     payable,
+			"paid_cents":      payable,
+			"discount_cents":  discount,
+			"coupon_grant_id": couponParam,
+			"status":          "paid",
+			"paid_at":         nowParam,
+			"expired_at":      expParam,
 		})
 		if err != nil {
 			return StartReply{}, err
 		}
 		payID := uint64(payID64)
 
-		var couponParam any
-		if in.CouponGrantID > 0 {
-			couponParam = in.CouponGrantID
-		}
 		if err := db.Table("charge_payment_intent").Insert(ctx, db.Values{
 			"intent_id":            intentID,
 			"client_request_id":    in.ClientRequestID,

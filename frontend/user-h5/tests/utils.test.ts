@@ -29,6 +29,11 @@ describe('纯业务计算工具', () => {
     const read = formatBill({ id: '1', total_cents: 550, read: true, issued_at: '2026-10-01T00:00:00Z' });
     expect(read.totalText).toBe('¥5.50');
     expect(read.unread).toBe(false);
+
+    const discounted = formatBill({ id: '2', total_cents: 30, discount_cents: 50, read: true, issued_at: '2026-10-01T00:00:00Z' });
+    expect(discounted.totalText).toBe('¥0.30');
+    expect(discounted.discountText).toBe('-¥0.50');
+    expect(discounted.payableText).toBe('¥0.00');
   });
 
   it('curve: 缺失值与超阈值空档断开，不补零', () => {
@@ -50,12 +55,17 @@ describe('纯业务计算工具', () => {
     expect(groups[2].length).toBe(1);
   });
 
-  it('order: 区分未结算与零元消费', () => {
+  it('order: 区分未结算与零元消费并计算优惠折后应付', () => {
     const pending = formatOrder({ business_status: 'completed', total_cents: null, electric_cents: null });
     expect(pending.totalText).toBe('待结算');
+    expect(pending.payableText).toBe('待结算');
     expect(pending.electricText).toBe('待结算');
     const free = formatOrder({ business_status: 'completed', total_cents: 0, electric_cents: 0 });
     expect(free.totalText).toBe('¥0.00');
+    const discounted = formatOrder({ business_status: 'completed', total_cents: 30, discount_cents: 50 });
+    expect(discounted.totalText).toBe('¥0.30');
+    expect(discounted.discountText).toBe('-¥0.50');
+    expect(discounted.payableText).toBe('¥0.00');
   });
 
   it('scheme: 三种套餐规则说明与确认状态标签', () => {
@@ -130,5 +140,15 @@ describe('纯业务计算工具', () => {
     expect(txn.amountCurrency).toBe('+¥10.00');
     expect(txn.balanceText).toBe('25.00');
     expect(txn.remark).toBe('充值已到账');
+
+    const scanPay = formatWalletTxn({
+      biz_type: 'pay',
+      direction: 'out',
+      amount_cents: 19950,
+      balance_after_cents: 1050,
+      created_at: '2026-12-09T18:51:57Z',
+      note: 'scan balance charge',
+    });
+    expect(scanPay.remark).toBe('扫码余额支付');
   });
 });

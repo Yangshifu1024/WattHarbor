@@ -6,10 +6,13 @@ export interface BillView {
   total_cents: number | null;
   electric_cents: number | null;
   service_cents: number | null;
+  discount_cents: number;
   issued_at: string;
   read_at: string | null;
   read?: boolean;
   totalText: string;
+  discountText: string;
+  payableText: string;
   electricText: string;
   serviceText: string;
   issuedText: string;
@@ -30,9 +33,16 @@ function timeText(value: string | null | undefined, empty: string): string {
 
 // 当前接口使用 read 布尔凭据；兼容已有 read_at，时间只用于展示。
 export function formatBill(bill: any): BillView {
+  const discountCents =
+    typeof bill.discount_cents === 'number' && Number.isFinite(bill.discount_cents) && bill.discount_cents > 0
+      ? bill.discount_cents
+      : 0;
   return {
     ...bill,
+    discount_cents: discountCents,
     totalText: money(bill.total_cents),
+    discountText: discountCents > 0 ? `-¥${(discountCents / 100).toFixed(2)}` : '',
+    payableText: money(bill.total_cents == null ? null : Math.max(bill.total_cents - discountCents, 0)),
     electricText: money(bill.electric_cents),
     serviceText: money(bill.service_cents),
     issuedText: timeText(bill.issued_at, '出账时间未知'),

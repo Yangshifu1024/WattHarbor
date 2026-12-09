@@ -8,6 +8,7 @@ const labels: Record<string, string> = {
 const notes: Record<string, string> = {
   'provider refund succeeded': '原路退款已完成',
   'wechat recharge settled': '充值已到账',
+  'scan balance charge': '扫码余额支付',
 };
 
 export function formatWalletTxn(item: any) {

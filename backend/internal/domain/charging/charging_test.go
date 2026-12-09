@@ -39,6 +39,17 @@ func TestCalculationNumberAndCashRefund(t *testing.T) {
 	}
 }
 
+func TestBillingRefundMeta(t *testing.T) {
+	no, reason := billingRefundMeta(3, true)
+	if no != "CARD-R00000000000000000003" || reason != "刷卡累计付款未使用部分退款" {
+		t.Fatalf("刷卡退款元信息异常: no=%q reason=%q", no, reason)
+	}
+	no, reason = billingRefundMeta(3, false)
+	if no != "FEE-R00000000000000000003" || reason != "实际计费后的预付差额" {
+		t.Fatalf("扫码退款元信息异常: no=%q reason=%q", no, reason)
+	}
+}
+
 func TestNoPowerSixtySecondsFreshWindow(t *testing.T) {
 	base := time.Unix(1_792_000_000, 0).UTC()
 	at := func(sec int64) time.Time { return base.Add(time.Duration(sec) * time.Second) }

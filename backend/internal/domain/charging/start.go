@@ -393,6 +393,14 @@ func rejectStartCtx(ctx context.Context, res *StartReply, payID, payUser uint64,
 				Update(ctx, db.Values{"discount_cents": 0}); err != nil {
 				return err
 			}
+			if _, err := db.Table("payment_order").
+				WhereEq("id", payID).
+				Update(ctx, db.Values{
+					"discount_cents":  0,
+					"coupon_grant_id": nil,
+				}); err != nil {
+				return err
+			}
 		}
 	}
 

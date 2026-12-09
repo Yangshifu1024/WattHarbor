@@ -669,8 +669,11 @@ func TestUserOrderFeedbackAndList(t *testing.T) {
 		t.Fatalf("未评价订单不应返回 feedback 字段: %s", emptyRaw)
 	}
 
+	couponName := "满 1 元减 5 毛"
 	detailRaw, err := json.Marshal(charging.UserOrderDetailReply{
 		OrderID:           42,
+		DiscountCents:     50,
+		CouponName:        &couponName,
 		FeedbackSubmitted: true,
 		Feedback: &charging.UserFeedbackReply{
 			ID:           fb.ID,
@@ -690,8 +693,8 @@ func TestUserOrderFeedbackAndList(t *testing.T) {
 	if err := json.Unmarshal(detailRaw, &payload); err != nil {
 		t.Fatalf("反序列化 JSON 失败: %v", err)
 	}
-	if payload["feedback_submitted"] != true {
-		t.Fatalf("期望 feedback_submitted=true，实际 %v", payload["feedback_submitted"])
+	if payload["feedback_submitted"] != true || payload["discount_cents"] != float64(50) || payload["coupon_name"] != couponName {
+		t.Fatalf("期望 feedback_submitted=true 及优惠券字段，实际 %v", payload)
 	}
 	fbJSON, ok := payload["feedback"].(map[string]any)
 	if !ok || fbJSON["reply_content"] != "已安排运维巡检照明，感谢建议。" || fbJSON["status"] != "processed" || fbJSON["replied_at"] == nil {

@@ -18,6 +18,7 @@ var ErrUserBillNotFound = errors.New("用户账单不存在")
 
 const userBillFields = `SELECT id, bill_no,
  (SELECT c.order_no FROM charge_order c WHERE c.id = charge_bill.charge_order_id LIMIT 1) AS order_no,
+ COALESCE((SELECT c.discount_cents FROM charge_order c WHERE c.id = charge_bill.charge_order_id LIMIT 1), 0) AS discount_cents,
  charge_order_id, payment_order_id, user_id, device_id, port_no, electric_cents, service_cents,
  total_cents, prepaid_cents, refund_cents, shortfall_cents, CAST(charged_kwh AS CHAR) AS charged_kwh,
  charged_seconds, CAST(status AS CHAR) AS status, issued_at, settled_at FROM charge_bill`
@@ -35,6 +36,7 @@ type UserBillReply struct {
 	ElectricCents  int64      `json:"electric_cents"`
 	ServiceCents   int64      `json:"service_cents"`
 	TotalCents     int64      `json:"total_cents"`
+	DiscountCents  int64      `json:"discount_cents"`
 	PrepaidCents   int64      `json:"prepaid_cents"`
 	RefundCents    int64      `json:"refund_cents"`
 	ShortfallCents int64      `json:"shortfall_cents"`
@@ -50,6 +52,7 @@ type userBillRowEntity struct {
 	ID             uint64         `db:"id"`
 	BillNo         string         `db:"bill_no"`
 	OrderNo        sql.NullString `db:"order_no"`
+	DiscountCents  int64          `db:"discount_cents"`
 	ChargeOrderID  uint64         `db:"charge_order_id"`
 	PaymentOrderID sql.NullInt64  `db:"payment_order_id"`
 	UserID         uint64         `db:"user_id"`
@@ -80,6 +83,7 @@ func (r userBillRowEntity) toReply() (uint64, UserBillReply) {
 		ElectricCents:  r.ElectricCents,
 		ServiceCents:   r.ServiceCents,
 		TotalCents:     r.TotalCents,
+		DiscountCents:  r.DiscountCents,
 		PrepaidCents:   r.PrepaidCents,
 		RefundCents:    r.RefundCents,
 		ShortfallCents: r.ShortfallCents,

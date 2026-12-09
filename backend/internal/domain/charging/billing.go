@@ -574,6 +574,13 @@ func CashRefundCents(paid, refunded, fee, discount int64) (int64, error) {
 	return remaining - due, nil
 }
 
+func billingRefundMeta(orderID uint64, isCard bool) (refundNo, reason string) {
+	if isCard {
+		return fmt.Sprintf("CARD-R%020d", orderID), "刷卡累计付款未使用部分退款"
+	}
+	return fmt.Sprintf("FEE-R%020d", orderID), "实际计费后的预付差额"
+}
+
 func refundSurplusCtx(ctx context.Context, src *Source, calcNo string, pay billingPayment, surplus int64, lockedWallet *wallet.LockedWallet) error {
 	amounts, err := db.Table("refund_record").
 		WhereEq("payment_order_id", pay.id).
@@ -600,12 +607,16 @@ func refundSurplusCtx(ctx context.Context, src *Source, calcNo string, pay billi
 	}
 	cents := surplus - reserved
 	id := src.ChargeOrderID
-	reason := "实际计费后的预付差额"
-	refundNo := fmt.Sprintf("FEE-R%020d", id)
+	isCard := false
 	if pay.balance {
-		reason = "刷卡累计付款未使用部分退款"
-		refundNo = fmt.Sprintf("CARD-R%020d", id)
+		var cErr error
+		// 扫码余额支付与在线卡刷卡均写 pay_method='balance'，必须按 card_charge 区分退款单号与原因。
+		isCard, cErr = db.Table("card_charge").WhereEq("charge_order_id", id).Exists(ctx)
+		if cErr != nil {
+			return cErr
+		}
 	}
+	refundNo, reason := billingRefundMeta(id, isCard)
 
 	status := "pending"
 	if lockedWallet != nil {

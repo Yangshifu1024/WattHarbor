@@ -1,5 +1,5 @@
 const labels = { recharge: '充值', pay: '充电消费', refund: '退款', admin_adjust: '人工调整', gift: '赠送' };
-const notes = { 'provider refund succeeded': '原路退款已完成', 'wechat recharge settled': '充值已到账' };
+const notes = { 'provider refund succeeded': '原路退款已完成', 'wechat recharge settled': '充值已到账', 'scan balance charge': '扫码余额支付' };
 function formatWalletTxn(item) {
   const direction = item.direction === 'in' ? '收入' : item.direction === 'out' ? '支出' : '';
   const sign = item.direction === 'out' ? '-' : item.direction === 'in' ? '+' : item.amount_cents < 0 ? '-' : '';

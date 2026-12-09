@@ -10,7 +10,7 @@ import OrderStationSelect from './orders/OrderStationSelect';
 import ChargeUserProfileDrawer from './chargeUsers/ChargeUserProfileDrawer';
 import StationDetailsDrawer, { type StationReference } from './stations/StationDetailsDrawer';
 import type { StationRecord } from './stations/StationWorkspace';
-import { businessStatuses, paymentStatuses, refundedAmount } from './orders/presentation';
+import { businessStatuses, paymentStatuses, refundedAmount, discountAmount } from './orders/presentation';
 import OrderDetailsDrawer, { type Order, cachedPermissions, time, statusTag, orderDuration, orderMeter, orderFee, errorMessage, startSources, startSourceTag } from './orders/OrderDetailsDrawer';
 import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
 
@@ -164,6 +164,7 @@ export default function OrdersPage() {
         { title: '电费', width: 120, render: (_, row) => orderFee(row, 'electric') },
         { title: '服务费', width: 120, render: (_, row) => orderFee(row, 'service') },
         { title: '总费用', width: 120, render: (_, row) => orderFee(row, 'total') },
+        { title: '优惠抵扣', dataIndex: 'discount_cents', width: 120, render: (value?: number) => value && value > 0 ? discountAmount(value) : '—' },
         { title: '退款金额', dataIndex: 'refunded_cents', width: 120, render: refundedAmount },
         { title: '开始时间', dataIndex: 'started_at', width: 180, render: time },
         { title: '结束时间', dataIndex: 'ended_at', width: 180, render: time },

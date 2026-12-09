@@ -88,6 +88,8 @@ type AdminOrder struct {
 	ElectricFeeCents    *int64                     `json:"electric_fee_cents"`
 	ServiceFeeCents     *int64                     `json:"service_fee_cents"`
 	TotalFeeCents       *int64                     `json:"total_fee_cents"`
+	DiscountCents       int64                      `json:"discount_cents"`
+	CouponName          *string                    `json:"coupon_name,omitempty"`
 	RefundStatus        string                     `json:"refund_status"`
 	PaymentOrderID      *uint64                    `json:"payment_order_id"`
 	PaymentOrderNo      *string                    `json:"payment_order_no"`
@@ -174,6 +176,7 @@ type adminOrderRowEntity struct {
 	ElectricFeeCents   sql.NullInt64  `db:"electric_fee_cents"`
 	ServiceFeeCents    sql.NullInt64  `db:"service_fee_cents"`
 	TotalFeeCents      sql.NullInt64  `db:"total_fee_cents"`
+	DiscountCents      int64          `db:"discount_cents"`
 	PaymentOrderID     sql.NullInt64  `db:"payment_order_id"`
 	PaymentOrderNo     sql.NullString `db:"payment_order_no"`
 	PaymentOrderStatus sql.NullString `db:"payment_order_status"`
@@ -221,6 +224,7 @@ func (r adminOrderRowEntity) toAdminOrder() AdminOrder {
 		PortNo:         r.PortNo,
 		BusinessStatus: r.BusinessStatus,
 		PaymentStatus:  r.PaymentStatus,
+		DiscountCents:  r.DiscountCents,
 		CreatedAt:      r.CreatedAt.UTC(),
 		RefundStatus:   r.RefundStatus,
 	}
@@ -350,7 +354,7 @@ func adminOrderRowsSQL(where string) string {
 		CAST(c.payment_status AS CHAR) AS payment_status,` +
 		adminStartSource + ` AS start_source,c.created_at,c.started_at,c.ended_at,c.charged_seconds AS duration_seconds,
 		CAST(c.charged_kwh AS CHAR) AS meter_kwh,c.electric_cents AS electric_fee_cents,
-		c.service_cents AS service_fee_cents,c.total_cents AS total_fee_cents,c.payment_order_id,
+		c.service_cents AS service_fee_cents,c.total_cents AS total_fee_cents,c.discount_cents,c.payment_order_id,
 		p.order_no AS payment_order_no,CAST(p.status AS CHAR) AS payment_order_status,p.paid_cents,
 		p.refunded_cents,c.failure_reason,
 		CASE WHEN EXISTS (SELECT 1 FROM refund_record r WHERE r.payment_order_id=p.id
@@ -439,10 +443,41 @@ func GetAdminOrderDetail(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.C
 	if bErr == nil && strings.TrimSpace(calcNo.String) != "" {
 		o.Billing = &AdminOrderBilling{CalculationNo: strings.TrimSpace(calcNo.String)}
 	}
+	if o.PaymentOrderID != nil && o.DiscountCents > 0 {
+		couponName, cErr := loadOrderCouponNameCtx(ctx, *o.PaymentOrderID)
+		if cErr != nil {
+			return nil, cErr
+		}
+		o.CouponName = couponName
+	}
 
 	slice := []AdminOrder{o}
 	fillAdminLive(ctx, sqlDB, gw, slice)
 	return &slice[0], nil
+}
+
+func loadOrderCouponNameCtx(ctx context.Context, paymentOrderID uint64) (*string, error) {
+	name, err := db.SelectOne[sql.NullString](
+		ctx,
+		`SELECT cp.name FROM coupon_redemption cr
+		 JOIN coupon cp ON cp.id = cr.coupon_id
+		 WHERE cr.biz_type = 'charge' AND cr.biz_id = ? LIMIT 1`,
+		paymentOrderID,
+	)
+	if db.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !name.Valid {
+		return nil, nil
+	}
+	trimmed := strings.TrimSpace(name.String)
+	if trimmed == "" {
+		return nil, nil
+	}
+	return &trimmed, nil
 }
 
 func fillAdminLive(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, orders []AdminOrder) {
