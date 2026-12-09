@@ -18,7 +18,7 @@ x-runtime-env: &runtime-env
 
 services:
   mysql:
-    image: mysql:8.4
+    image: mysql:26.7
     environment:
       MYSQL_ROOT_HOST: localhost
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?required}
