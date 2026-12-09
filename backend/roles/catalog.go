@@ -2,7 +2,7 @@ package roles
 
 import "sort"
 
-// PermissionMeta 描述单条现役权限的字典元数据（对应历史 permission 表展示字段）。
+// PermissionMeta 描述单条现役权限的字典元数据。
 type PermissionMeta struct {
 	ID          uint64 `json:"id"`
 	Code        string `json:"code"`
@@ -45,9 +45,6 @@ var permissionCatalog = []PermissionMeta{
 	{ID: 27, Code: string(PermAdminUserUpdate), Name: "编辑后台账号", Module: "admin_user", Description: "修改账号资料、角色归属与状态"},
 	{ID: 28, Code: string(PermAdminUserDelete), Name: "删除后台账号", Module: "admin_user", Description: "软删除后台管理员账号"},
 	{ID: 29, Code: string(PermAdminUserResetPassword), Name: "重置后台账号密码", Module: "admin_user", Description: "重置指定后台账号的登录密码"},
-	{ID: 30, Code: string(PermRoleCreate), Name: "创建角色", Module: "role", Description: "静态角色模型仅保留历史兼容标识"},
-	{ID: 31, Code: string(PermRoleUpdate), Name: "编辑角色权限", Module: "role", Description: "静态角色模型仅保留历史兼容标识"},
-	{ID: 32, Code: string(PermRoleDelete), Name: "删除角色", Module: "role", Description: "静态角色模型仅保留历史兼容标识"},
 	{ID: 33, Code: string(PermPricingRuleCreate), Name: "创建计费规则", Module: "pricing", Description: "创建计费规则(直接改变计费输入)"},
 	{ID: 39, Code: string(PermAlertAck), Name: "确认告警", Module: "alert", Description: "确认/忽略告警事件"},
 	{ID: 51, Code: string(PermAnnouncementCreate), Name: "创建公告", Module: "announcement", Description: "创建公告"},

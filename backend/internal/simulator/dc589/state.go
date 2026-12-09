@@ -1,7 +1,6 @@
 package dc589
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -293,8 +291,8 @@ func (sf *StateFile) Close() error {
 	return err
 }
 
-// Load 优先读取正式状态文件；不存在时可从旧 Go 快照单向导入（只读）。
-func (sf *StateFile) Load(importPath string) (*SavedBoard, error) {
+// Load 读取正式状态文件；文件不存在时返回 nil。
+func (sf *StateFile) Load() (*SavedBoard, error) {
 	raw, err := os.ReadFile(sf.path)
 	if err == nil {
 		var saved SavedBoard
@@ -306,10 +304,7 @@ func (sf *StateFile) Load(importPath string) (*SavedBoard, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("打开模拟器状态文件失败: %w", err)
 	}
-	if importPath == "" {
-		return nil, nil
-	}
-	return ImportGoSnapshot(importPath)
+	return nil, nil
 }
 
 // Save 将状态通过同目录临时文件刷盘后原子替换正式状态路径。
@@ -700,231 +695,4 @@ func endIdentity(frame dc589.Frame) (uint8, [8]uint8, error) {
 		return 0, [8]uint8{}, errors.New("BB 端口或订单号无效")
 	}
 	return port, order, nil
-}
-
-// ImportGoSnapshot 从旧版 Go Snapshot 文件单向转换订单、传感器、端口及待确认帧（源文件只读）。
-func ImportGoSnapshot(path string) (*SavedBoard, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("打开 Go 模拟器状态文件失败: %w", err)
-	}
-	type legacyPort struct {
-		Connected      bool   `json:"connected"`
-		PowerDeciwatts uint16 `json:"power_deciwatts"`
-		Fault          uint8  `json:"fault"`
-		PresentCard    uint32 `json:"present_card"`
-	}
-	type legacyCharge struct {
-		Port           uint8      `json:"Port"`
-		Order          [8]uint8   `json:"Order"`
-		Mode           uint8      `json:"Mode"`
-		Started        time.Time  `json:"Started"`
-		Energy         uint64     `json:"Energy"`
-		Target         uint32     `json:"Target"`
-		Remaining      int64      `json:"Remaining"`
-		Consumer       uint8      `json:"Consumer"`
-		Card           uint32     `json:"Card"`
-		Peak           uint16     `json:"Peak"`
-		Band           uint8      `json:"Band"`
-		FloatSeconds   uint32     `json:"FloatSeconds"`
-		RemovedSeconds uint32     `json:"RemovedSeconds"`
-		NotBeforeEnd   *time.Time `json:"NotBeforeEnd"`
-	}
-	type legacyFrame struct {
-		Command uint8    `json:"Command"`
-		Session [6]uint8 `json:"Session"`
-		Data    string   `json:"Data"`
-	}
-	type legacyDoc struct {
-		Identity             Identity              `json:"identity"`
-		SavedAt              time.Time             `json:"saved_at"`
-		VoltageV             uint16                `json:"voltage_v"`
-		TemperatureC         int16                 `json:"temperature_c"`
-		Smoke                bool                  `json:"smoke"`
-		TemperatureGuard     uint8                 `json:"temperature_guard"`
-		Config               *dc589.ConfigTable    `json:"config"`
-		RawConfig            string                `json:"raw_config"`
-		RemovePowerDeciwatts uint16                `json:"remove_power_deciwatts"`
-		Cards                map[uint32]CardStatus `json:"cards"`
-		Ports                map[string]legacyPort `json:"ports"`
-		Charging             []legacyCharge        `json:"charging"`
-		CompletedOrders      map[string]bool       `json:"completed_orders"`
-		PendingReports       []legacyFrame         `json:"pending_reports"`
-	}
-
-	doc := legacyDoc{
-		VoltageV:         DefaultSensors().VoltageV,
-		TemperatureC:     DefaultSensors().TemperatureC,
-		TemperatureGuard: DefaultSensors().TemperatureGuard,
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("解析 Go 模拟器状态文件失败: %w", err)
-	}
-	if doc.Cards == nil {
-		doc.Cards = make(map[uint32]CardStatus)
-	}
-	cards := Cards{DebitTenths: 10, Statuses: doc.Cards}
-
-	var rawConfigPtr *wireFrameBytes
-	if doc.RawConfig != "" {
-		dec, err := base64.StdEncoding.DecodeString(doc.RawConfig)
-		if err != nil {
-			return nil, fmt.Errorf("Go 原始参数表不是有效的 Base64: %w", err)
-		}
-		w := wireFrameBytes(dec)
-		rawConfigPtr = &w
-	} else if doc.Config != nil {
-		params, err := dc589.ParametersFromTable(*doc.Config)
-		if err != nil {
-			return nil, err
-		}
-		pBytes := params.Bytes()
-		w := wireFrameBytes(pBytes[:])
-		rawConfigPtr = &w
-	}
-
-	type portPair struct {
-		num int
-		pv  legacyPort
-	}
-	sortedPorts := make([]portPair, 0, len(doc.Ports))
-	for k, v := range doc.Ports {
-		n, err := strconv.Atoi(k)
-		if err != nil {
-			return nil, fmt.Errorf("Go 端口号无效: %w", err)
-		}
-		sortedPorts = append(sortedPorts, portPair{num: n, pv: v})
-	}
-	sort.Slice(sortedPorts, func(i, j int) bool { return sortedPorts[i].num < sortedPorts[j].num })
-	ports := make([]PortView, 0, len(sortedPorts))
-	for idx, item := range sortedPorts {
-		if item.num != idx+1 {
-			return nil, errors.New("Go 状态文件的端口编号不连续")
-		}
-		ports = append(ports, PortView{
-			Connected:      item.pv.Connected,
-			PowerDeciwatts: item.pv.PowerDeciwatts,
-			Fault:          item.pv.Fault,
-			PresentCard:    item.pv.PresentCard,
-		})
-	}
-
-	active := make([]SavedCharge, 0, len(doc.Charging))
-	for _, old := range doc.Charging {
-		elapsed := doc.SavedAt.Sub(old.Started)
-		if elapsed < 0 {
-			elapsed = 0
-		}
-		auth := Authorization{
-			Port:     old.Port,
-			Number:   old.Order,
-			Mode:     old.Mode,
-			Consumer: old.Consumer,
-			Card:     old.Card,
-		}
-		var quota savedQuota
-		if auth.byEnergy() {
-			t := old.Target
-			quota.EnergyMwh = &t
-		} else {
-			rem := time.Duration(0)
-			if old.Remaining > 0 {
-				rem = time.Duration(old.Remaining)
-			}
-			total := elapsed + rem
-			if old.NotBeforeEnd != nil && !old.NotBeforeEnd.IsZero() {
-				earliest := old.NotBeforeEnd.Sub(old.Started)
-				if earliest > total {
-					total = earliest
-				}
-			}
-			sd := toSavedDuration(total)
-			quota.Duration = &sd
-		}
-		band := old.Band
-		if band == 0 {
-			band = 1
-		}
-		var remFor, fltFor *savedDuration
-		if old.RemovedSeconds > 0 {
-			sd := toSavedDuration(time.Duration(old.RemovedSeconds) * time.Second)
-			remFor = &sd
-		}
-		if old.FloatSeconds > 0 {
-			sd := toSavedDuration(time.Duration(old.FloatSeconds) * time.Second)
-			fltFor = &sd
-		}
-		energyNs := new(big.Int).Mul(big.NewInt(int64(old.Energy)), bigNanosPerSecond)
-		active = append(active, SavedCharge{
-			Authorization: auth,
-			Quota:         quota,
-			StartedAt:     old.Started,
-			Elapsed:       toSavedDuration(elapsed),
-			Energy:        energyNs.String(),
-			Peak:          old.Peak,
-			Band:          band,
-			RemovedFor:    remFor,
-			FloatingFor:   fltFor,
-		})
-	}
-
-	completed := make([]completedTuple, 0, len(doc.CompletedOrders))
-	for k, done := range doc.CompletedOrders {
-		if !done {
-			continue
-		}
-		portStr, orderStr, ok := strings.Cut(k, ":")
-		if !ok || len(orderStr) != 16 {
-			return nil, errors.New("无效的 Go 已完成订单键")
-		}
-		portNum, err := strconv.ParseUint(portStr, 10, 8)
-		if err != nil {
-			return nil, fmt.Errorf("Go 已完成订单的端口号无效: %w", err)
-		}
-		var order [8]uint8
-		for i := 0; i < 8; i++ {
-			hi, lo := orderStr[2*i], orderStr[2*i+1]
-			if hi < '0' || hi > '9' || lo < '0' || lo > '9' {
-				return nil, errors.New("Go 已完成订单 BCD 格式错误")
-			}
-			order[i] = ((hi - '0') << 4) | (lo - '0')
-		}
-		completed = append(completed, completedTuple{Port: uint8(portNum), Order: order})
-	}
-
-	pending := make([]wireFrameBytes, 0, len(doc.PendingReports))
-	for _, saved := range doc.PendingReports {
-		data, err := base64.StdEncoding.DecodeString(saved.Data)
-		if err != nil {
-			return nil, fmt.Errorf("Go 待确认报文不是有效的 Base64: %w", err)
-		}
-		encoded, err := dc589.Encode(dc589.Frame{
-			Command: saved.Command,
-			Session: saved.Session,
-			Data:    data,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("Go 待确认报告超出报文长度: %w", err)
-		}
-		pending = append(pending, wireFrameBytes(encoded))
-	}
-
-	return &SavedBoard{
-		Version:   1,
-		Identity:  doc.Identity,
-		SavedAt:   doc.SavedAt.UTC(),
-		Ports:     ports,
-		Active:    active,
-		Completed: completed,
-		Sensors: Sensors{
-			VoltageV:         doc.VoltageV,
-			TemperatureC:     doc.TemperatureC,
-			Smoke:            doc.Smoke,
-			TemperatureGuard: doc.TemperatureGuard,
-		},
-		Cards:                cards,
-		RawConfig:            rawConfigPtr,
-		RemovePowerDeciwatts: doc.RemovePowerDeciwatts,
-		Pending:              pending,
-	}, nil
 }

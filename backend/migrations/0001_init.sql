@@ -620,8 +620,6 @@ CREATE TABLE `payment_order` (
  PARTITION p_max VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */;
 
 
-
-
 -- refund_record：退款记录
 CREATE TABLE `refund_record` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '记录主键 ID',
@@ -871,7 +869,7 @@ CREATE TABLE `wallet_txn` (
  PARTITION p_2027q4 VALUES LESS THAN (740712) ENGINE = InnoDB,
  PARTITION p_max VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */;
 
--- 初始化数据：内置权限、角色及系统默认配置。业务与演示数据另行创建。
+-- 初始化数据：内置角色及系统默认配置。业务与演示数据另行创建。
 
 -- 后台账号与运营配置表
 -- admin_data_scope：后台账号数据范围
@@ -1099,22 +1097,6 @@ CREATE TABLE `export_task` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='导出任务';
 
 
-
-
--- permission：权限码
--- 权限由后端路由守卫执行；角色授权以初始化种子为准。
-CREATE TABLE `permission` (
-  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '记录主键 ID',
-  `code` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '如 orders.read / orders.refund.approve',
-  `name` varchar(128) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '业务名称',
-  `module` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'orders / devices / billing / ...',
-  `description` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '业务说明',
-  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_code` (`code`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='权限码';
-
-
 -- pricing_publication：计费规则发布版本和请求幂等摘要
 CREATE TABLE `pricing_publication` (
   `request_id` char(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '幂等请求 ID',
@@ -1152,7 +1134,6 @@ CREATE TABLE `pricing_rule` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='计费规则';
 
 
-
 -- pricing_template：计费模板
 CREATE TABLE `pricing_template` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '记录主键 ID',
@@ -1168,8 +1149,6 @@ CREATE TABLE `pricing_template` (
   PRIMARY KEY (`id`),
   KEY `idx_status` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='计费模板';
-
-
 
 
 -- role：角色
@@ -1188,13 +1167,6 @@ CREATE TABLE `role` (
   UNIQUE KEY `uk_active_code` (`active_code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='角色';
 
--- role_permission：角色-权限映射
--- 权限由后端路由守卫执行；角色授权以初始化种子为准。
-CREATE TABLE `role_permission` (
-  `role_id` bigint unsigned NOT NULL COMMENT '管理员角色 ID',
-  `permission_id` bigint unsigned NOT NULL COMMENT '权限 ID',
-  PRIMARY KEY (`role_id`,`permission_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='角色-权限映射';
 
 -- role_assignments：shipfastlabs/grant 角色分配表。
 -- 仅用于同步及查询管理员账号与内置枚举角色（role.code）的绑定关系；管理员主键来自 admin_user(id)。
@@ -1210,10 +1182,6 @@ CREATE TABLE `role_assignments` (
   KEY `idx_grant_scope` (`scopeable_type`,`scopeable_id`),
   CONSTRAINT `fk_grant_admin_user` FOREIGN KEY (`user_id`) REFERENCES `admin_user` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='shipfastlabs/grant 管理员角色分配关系';
-
-
-
-
 
 
 -- station：充电站点
@@ -1237,63 +1205,8 @@ CREATE TABLE `station` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='充电站点';
 
 
+-- 初始化数据：内置角色及系统默认配置。业务与演示数据另行创建。
 
-
-
-
--- 初始化数据：内置权限、角色及系统默认配置。业务与演示数据另行创建。
-
--- permission 默认记录
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (1,'device.operate','编辑资料及启停设备','device','编辑设备型号、序列号、保修截止时间和标签，或切换运营状态；不停止已有订单','2026-09-30 19:22:11.260');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (2,'station.read','查看站点','station',NULL,'2026-09-30 19:22:11.651');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (3,'station.create','新增站点','station',NULL,'2026-09-30 19:22:11.651');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (4,'station.update','编辑站点','station',NULL,'2026-09-30 19:22:11.651');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (6,'device.read','查看设备','device',NULL,'2026-09-30 19:22:11.655');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (7,'finance.refund.read','查看退款记录','finance',NULL,'2026-09-30 19:22:11.672');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (8,'finance.refund.retry','重试异常退款任务','finance',NULL,'2026-09-30 19:22:11.676');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (9,'order.refund.review','双签审核退款','refund',NULL,'2026-09-30 19:22:11.680');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (10,'order.refund.create','发起人工退款申请','refund',NULL,'2026-09-30 19:22:11.683');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (11,'finance.wallet_risk.review','钱包退款风控审核','refund',NULL,'2026-09-30 19:22:11.688');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (12,'finance.wallet_risk.release','解除钱包退款风控冻结','finance',NULL,'2026-09-30 19:22:11.692');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (13,'invoice.review','审核发票','finance',NULL,'2026-09-30 19:22:11.713');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (14,'feedback.read','查看用户评价与投诉','feedback','查看用户提交的评价、投诉和建议','2026-09-30 19:22:11.718');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (15,'feedback.reply','回复与关闭用户反馈','feedback','回复或关闭用户反馈','2026-09-30 19:22:11.718');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (16,'fault.read','查看设备报修','fault','查看用户和巡检提交的设备报修','2026-09-30 19:22:11.718');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (17,'fault.dispatch','派单与处理设备报修','fault','指派巡检人员并更新报修处理状态','2026-09-30 19:22:11.718');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (20,'dashboard.read','查看运营仪表盘','dashboard','查看充电订单、结算金额与待处理告警汇总','2026-09-30 19:22:11.729');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (21,'coupon.read','查看优惠券','coupon','查询优惠券模板和发放统计','2026-09-30 19:22:11.763');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (22,'coupon.create','创建优惠券','coupon','创建优惠券模板','2026-09-30 19:22:11.763');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (23,'coupon.update','编辑优惠券','coupon','修改优惠券名称、状态和结束时间','2026-09-30 19:22:11.763');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (25,'coupon.grant','发放优惠券','coupon','向指定用户发放优惠券','2026-09-30 19:22:11.763');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (26,'admin_user.create','创建后台账号','admin_user','创建后台管理员账号','2026-09-30 19:22:11.768');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (27,'admin_user.update','编辑后台账号','admin_user','修改账号资料、角色归属与状态','2026-09-30 19:22:11.768');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (28,'admin_user.delete','删除后台账号','admin_user','软删除后台管理员账号','2026-09-30 19:22:11.768');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (29,'admin_user.reset_password','重置后台账号密码','admin_user','重置指定后台账号的登录密码','2026-09-30 19:22:11.768');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (30,'role.create','创建角色','role','创建角色','2026-09-30 19:22:11.768');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (31,'role.update','编辑角色权限','role','修改角色信息与权限集合','2026-09-30 19:22:11.768');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (32,'role.delete','删除角色','role','软删除角色','2026-09-30 19:22:11.768');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (33,'pricing.rule.create','创建计费规则','pricing','创建计费规则(直接改变计费输入)','2026-09-30 19:22:11.768');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (39,'alert.ack','确认告警','alert','确认/忽略告警事件','2026-09-30 19:22:11.768');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (51,'announcement.create','创建公告','announcement','创建公告','2026-09-30 19:22:11.768');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (57,'fault.resolve','处理设备故障','fault','标记设备故障已处理','2026-09-30 19:22:11.768');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (61,'export.create','创建导出任务','export','创建数据导出任务','2026-09-30 19:22:11.768');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (62,'order.read','查看充电订单','order',NULL,'2026-09-30 19:22:11.886');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (63,'admin_user.read','查看管理员','admin_user',NULL,'2026-09-30 19:22:11.892');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (64,'alert.read','查看告警','alert',NULL,'2026-09-30 19:22:11.892');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (65,'announcement.read','查看公告','announcement',NULL,'2026-09-30 19:22:11.892');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (69,'pricing.read','查看计费规则','pricing',NULL,'2026-09-30 19:22:11.892');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (70,'finance.read','查看财务记录','finance',NULL,'2026-09-30 19:22:11.892');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (71,'device.import','导入设备','device',NULL,'2026-09-30 19:22:11.892');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (76,'pricing.rule.update','停用计费规则','pricing',NULL,'2026-09-30 19:22:11.915');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (77,'billing.meter.review','实际计量双人核实','billing',NULL,'2026-09-30 19:22:11.922');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (78,'coupon.activity.read','查看活动规则','coupon','查看优惠券活动规则与发放统计','2026-09-30 19:22:12.008');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (79,'coupon.activity.manage','管理活动规则','coupon','创建、调整与停用优惠券活动规则','2026-09-30 19:22:12.008');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (80,'audit.read','查看审计日志','audit','查看操作审计日志与操作前后快照','2026-09-30 19:22:12.041');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (81,'user.read','查看充电用户','user','查看充电用户列表与档案,含完整手机号——持有本权限等同于持有全部充电用户手机号,授权需谨慎','2026-09-30 19:22:12.553');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (82,'vendor.read','查看厂商','vendor',NULL,'2026-09-30 19:22:12.560');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (83,'vendor.create','新建厂商','vendor',NULL,'2026-09-30 19:22:12.560');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (84,'vendor.update','编辑及启停厂商','vendor',NULL,'2026-09-30 19:22:12.560');
-INSERT INTO `permission` (`id`,`code`,`name`,`module`,`description`,`created_at`) VALUES (85,'online_card.manage','管理在线卡绑定与状态','user',NULL,'2026-09-30 19:22:12.567');
 
 -- role 默认记录
 INSERT INTO `role` (`id`,`code`,`name`,`description`,`is_builtin`,`created_at`,`updated_at`,`deleted_at`) VALUES (1,'customer_admin','客户管理员',NULL,1,'2026-09-30 19:22:11.854','2026-09-30 19:22:11.854',NULL);
@@ -1301,99 +1214,6 @@ INSERT INTO `role` (`id`,`code`,`name`,`description`,`is_builtin`,`created_at`,`
 INSERT INTO `role` (`id`,`code`,`name`,`description`,`is_builtin`,`created_at`,`updated_at`,`deleted_at`) VALUES (3,'customer_cs','客服',NULL,1,'2026-09-30 19:22:11.894','2026-09-30 19:22:11.894',NULL);
 INSERT INTO `role` (`id`,`code`,`name`,`description`,`is_builtin`,`created_at`,`updated_at`,`deleted_at`) VALUES (4,'customer_finance','财务',NULL,1,'2026-09-30 19:22:11.894','2026-09-30 19:22:11.894',NULL);
 
--- role_permission 默认记录
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,1);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,2);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,3);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,4);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,6);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,7);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,8);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,9);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,10);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,11);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,12);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,13);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,14);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,15);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,16);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,17);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,20);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,21);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,22);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,23);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,25);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,26);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,27);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,28);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,29);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,30);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,31);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,32);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,33);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,39);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,51);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,57);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,61);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,62);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,63);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,64);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,65);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,69);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,70);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,71);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,76);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,77);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,78);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,79);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,80);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,81);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,82);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,83);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,84);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (1,85);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,1);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,2);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,3);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,4);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,6);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,14);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,15);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,20);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,21);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,22);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,23);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,25);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,39);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,51);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,64);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,65);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,71);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,78);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,80);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,82);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,83);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (2,84);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (3,14);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (3,15);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (3,16);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (3,17);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (3,20);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (3,57);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (3,62);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (3,63);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (3,81);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (4,7);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (4,8);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (4,9);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (4,10);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (4,11);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (4,12);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (4,13);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (4,20);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (4,62);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (4,70);
-INSERT INTO `role_permission` (`role_id`,`permission_id`) VALUES (4,77);
 
 -- 计费计算与结果投递表
 -- fee_calculation：计费明细
@@ -1469,13 +1289,7 @@ CREATE TABLE `manual_fee_review` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='人工定价兜底单(D16)';
 
 
-
-
-
-
-
-
--- 初始化数据：内置权限、角色及系统默认配置。业务与演示数据另行创建。
+-- 初始化数据：内置角色及系统默认配置。业务与演示数据另行创建。
 
 -- ---- 设备网关表 ----
 
@@ -1821,12 +1635,10 @@ DROP TABLE IF EXISTS `fee_receipt`;
 DROP TABLE IF EXISTS `fee_delivery`;
 DROP TABLE IF EXISTS `fee_calculation`;
 DROP TABLE IF EXISTS `station`;
-DROP TABLE IF EXISTS `role_permission`;
 DROP TABLE IF EXISTS `role`;
 DROP TABLE IF EXISTS `pricing_template`;
 DROP TABLE IF EXISTS `pricing_rule`;
 DROP TABLE IF EXISTS `pricing_publication`;
-DROP TABLE IF EXISTS `permission`;
 DROP TABLE IF EXISTS `export_task`;
 DROP TABLE IF EXISTS `admin_event_outbox`;
 DROP TABLE IF EXISTS `device_meta`;

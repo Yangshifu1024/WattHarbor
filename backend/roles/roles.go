@@ -1,5 +1,5 @@
 // Package roles 定义 WattHarbor 后台基于 shipfastlabs/grant 的静态权限枚举与内置角色映射。
-// 权限码与四个内置角色对齐 backend/migrations/0001_init.sql 种子配置，并过滤已退役权限。
+// 角色与全部现役权限码以本包 Go 静态枚举为唯一真相源。
 package roles
 
 import (
@@ -88,13 +88,6 @@ const (
 	// PermAdminUserResetPassword 允许重置后台账号密码。
 	PermAdminUserResetPassword Permission = "admin_user.reset_password"
 
-	// PermRoleCreate 为历史角色创建权限码，在静态枚举方案下仅保留只读兼容标识。
-	PermRoleCreate Permission = "role.create"
-	// PermRoleUpdate 为历史角色编辑权限码，在静态枚举方案下仅保留只读兼容标识。
-	PermRoleUpdate Permission = "role.update"
-	// PermRoleDelete 为历史角色删除权限码，在静态枚举方案下仅保留只读兼容标识。
-	PermRoleDelete Permission = "role.delete"
-
 	// PermPricingRead 允许查看计费规则与模板。
 	PermPricingRead Permission = "pricing.read"
 	// PermPricingRuleCreate 允许创建或发布计费规则。
@@ -158,9 +151,6 @@ func AllPermissions() []Permission {
 		PermAdminUserUpdate,
 		PermAdminUserDelete,
 		PermAdminUserResetPassword,
-		PermRoleCreate,
-		PermRoleUpdate,
-		PermRoleDelete,
 		PermPricingRuleCreate,
 		PermAlertAck,
 		PermAnnouncementCreate,

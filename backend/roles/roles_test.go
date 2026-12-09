@@ -22,8 +22,8 @@ func TestRolePermissionMatrixIntegrity(t *testing.T) {
 		}
 		seen[p] = struct{}{}
 	}
-	if len(allPerms) != 50 {
-		t.Fatalf("期望 50 项现役权限码（核对 0001_init.sql），实际 %d", len(allPerms))
+	if len(allPerms) != 47 {
+		t.Fatalf("期望 47 项现役权限码，实际 %d", len(allPerms))
 	}
 
 	for _, role := range All() {
@@ -42,7 +42,7 @@ func TestRolePermissionMatrixIntegrity(t *testing.T) {
 
 	// 核对四个内置角色的精确权限计数与财务权限分离。
 	wantCounts := map[Role]int{
-		CustomerAdmin:   50,
+		CustomerAdmin:   47,
 		CustomerOps:     22,
 		CustomerCS:      9,
 		CustomerFinance: 11,

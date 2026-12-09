@@ -35,7 +35,7 @@ import {
   priceEnergy,
   switchAmountAlgorithm,
 } from './model';
-import PeriodTimeInput from '../pricing/PeriodTimeInput';
+import PeriodTimeInput from './PeriodTimeInput';
 
 export default function SchemeEditor({
   value: initial,

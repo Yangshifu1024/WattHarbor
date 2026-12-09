@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Button, Input, Popover, type InputRef } from 'antd';
 import { ClockCircleOutlined } from '@ant-design/icons';
-import { clockToMinute, minuteToClock, validatePeriodEndMinute } from './model';
+import { clockToMinute, minuteToClock, validatePeriodEndMinute } from './periodTime';
 
 type PeriodTimeInputProps = {
   value?: number;

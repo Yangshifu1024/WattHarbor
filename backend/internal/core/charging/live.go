@@ -124,13 +124,8 @@ func ReadLiveBatch(ctx context.Context, db *sql.DB, gw *serviceclient.Client, or
 
 		for i, page := range pages {
 			item := batch[i]
-			target := targets[i]
 			if !page.Complete && !page.LatestOnly {
-				latestPage, lErr := legacyLatestEvidence(budgetCtx, gw, target, page, now)
-				if lErr != nil {
-					continue
-				}
-				page = latestPage
+				continue
 			}
 			obs, ok := Observe(item.order.StartedAt, now, item.order.DeviceID, item.order.PortNo, page.Samples)
 			if !ok {
@@ -190,46 +185,6 @@ func ReadLiveBatch(ctx context.Context, db *sql.DB, gw *serviceclient.Client, or
 		applyLivePrice(results[p.index].View, p.meter, snapPtr, cardPtr)
 	}
 	return results
-}
-
-func legacyLatestEvidence(ctx context.Context, gw *serviceclient.Client, target EvidenceTarget, page EvidencePage, now time.Time) (EvidencePage, error) {
-	var latest *Event
-	pageSize := 4032
-	for {
-		for i := range page.Samples {
-			s := &page.Samples[i]
-			at, ok := s.HeartbeatAt()
-			if !ok || s.DeviceID != target.DeviceID || at.Before(target.StartedAt) || at.After(now) {
-				continue
-			}
-			if _, has := s.HasPower(target.PortNo); !has {
-				continue
-			}
-			if latest == nil || !s.ReceivedAt.UTC().Before(latest.ReceivedAt.UTC()) {
-				cp := *s
-				latest = &cp
-			}
-		}
-		if page.Complete {
-			var out []Event
-			if latest != nil {
-				out = []Event{*latest}
-			}
-			page.Samples = out
-			page.Complete = false
-			page.LatestOnly = true
-			return page, nil
-		}
-		target.AfterID = page.NextAfterID
-		pages, err := ReadEvidencePages(ctx, gw, []EvidenceTarget{target}, &pageSize)
-		if err != nil || len(pages) == 0 {
-			if err == nil {
-				err = errors.New("缺少心跳响应页")
-			}
-			return EvidencePage{}, err
-		}
-		page = pages[0]
-	}
 }
 
 func applyLivePrice(live *Live, meter pricing.Meter, frozen *frozenOrderRule, card *cardPurchase) {

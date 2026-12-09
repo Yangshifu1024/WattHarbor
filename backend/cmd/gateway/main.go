@@ -37,7 +37,6 @@ func parseGatewayFlags(args []string) (bootstrap.GatewayConfig, bool, error) {
 	cfg := bootstrap.DefaultGatewayConfigFromEnv(version)
 	fs.StringVar(&cfg.DC589Addr, "dc589-addr", cfg.DC589Addr, "DC589 设备 TCP 监听地址")
 	fs.StringVar(&cfg.InternalAddr, "http-addr", cfg.InternalAddr, "受控内网 HTTP 监听地址")
-	fs.StringVar(&cfg.InternalAddr, "internal-addr", cfg.InternalAddr, "受控内网 HTTP 监听地址（兼容别名）")
 	fs.IntVar(&cfg.DeviceMaxConnections, "device-max-connections", cfg.DeviceMaxConnections, "设备 TCP 并发连接数上限")
 	fs.StringVar(&cfg.DatabaseURL, "database-url", cfg.DatabaseURL, "Gateway 数据库连接串")
 	fs.StringVar(&cfg.MySQLCAPath, "mysql-ca", cfg.MySQLCAPath, "可选的 MySQL 服务端 CA 证书路径")

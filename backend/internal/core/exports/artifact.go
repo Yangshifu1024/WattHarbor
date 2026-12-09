@@ -40,7 +40,7 @@ func (d *Directory) Path() string {
 	return d.root
 }
 
-// ScopeProof 记录导出产物签发时有效的数据范围凭据（兼容旧 Go/Rust `.scope.json` 结构）。
+// ScopeProof 记录导出产物签发时有效的数据范围凭据。
 type ScopeProof struct {
 	AdminUserID  uint64   `json:"AdminUserID"`
 	ScopeType    string   `json:"ScopeType"`
@@ -408,17 +408,12 @@ func OpenVerified(ctx context.Context, dir *Directory, task *Task, res *Resource
 	if task.FilePath == nil || *task.FilePath == "" {
 		return nil, &StateError{Message: "导出尚未完成"}
 	}
-	v1Expected := filepath.Join(dir.Path(), "v1", dataName)
-	legacyExpected := filepath.Join(dir.Path(), dataName)
-	versioned := *task.FilePath == v1Expected
-	if !versioned && *task.FilePath != legacyExpected {
+	v1Dir := filepath.Join(dir.Path(), "v1")
+	v1Expected := filepath.Join(v1Dir, dataName)
+	if *task.FilePath != v1Expected {
 		return nil, invalidErr
 	}
-	openDir := dir.Path()
-	if versioned {
-		openDir = filepath.Join(dir.Path(), "v1")
-	}
-	root, err := os.OpenRoot(openDir)
+	root, err := os.OpenRoot(v1Dir)
 	if err != nil {
 		return nil, err
 	}
@@ -452,61 +447,53 @@ func OpenVerified(ctx context.Context, dir *Directory, task *Task, res *Resource
 	}
 
 	proofStat, pErr := root.Stat(proofName)
-	if errors.Is(pErr, os.ErrNotExist) {
-		if versioned {
+	if pErr != nil {
+		if errors.Is(pErr, os.ErrNotExist) {
 			return nil, invalidErr
 		}
-		if !curScope.Unrestricted {
-			return nil, &ForbiddenError{Message: "旧导出缺少范围凭据，请重新导出"}
-		}
-		if len(reqMasks) > 0 {
+		return nil, pErr
+	}
+	if !proofStat.Mode().IsRegular() || proofStat.Size() > (64<<10) {
+		return nil, invalidErr
+	}
+	pf, err := root.Open(proofName)
+	if err != nil {
+		return nil, err
+	}
+	rawProof, err := io.ReadAll(io.LimitReader(pf, (64<<10)+1))
+	_ = pf.Close()
+	if err != nil || len(rawProof) > (64<<10) {
+		return nil, invalidErr
+	}
+	var proof Proof
+	if err := json.Unmarshal(rawProof, &proof); err != nil {
+		return nil, invalidErr
+	}
+	if proof.Version != 1 ||
+		proof.TaskNo != task.TaskNo ||
+		proof.Resource != task.Resource ||
+		proof.Format != task.FileFormat ||
+		proof.RequestedBy != task.RequestedBy ||
+		proof.RowCount != task.RowCount {
+		return nil, invalidErr
+	}
+	if !curScope.covers(proof.Scope) {
+		return nil, &ForbiddenError{Message: "当前数据范围无权下载该导出"}
+	}
+	for _, m := range reqMasks {
+		if !slices.Contains(proof.MaskedColumns, m) {
 			return nil, &ForbiddenError{Message: "当前脱敏规则已变化，请重新导出"}
 		}
-	} else if pErr != nil {
-		return nil, pErr
-	} else {
-		if !proofStat.Mode().IsRegular() || proofStat.Size() > (64<<10) {
-			return nil, invalidErr
-		}
-		pf, err := root.Open(proofName)
-		if err != nil {
-			return nil, err
-		}
-		rawProof, err := io.ReadAll(io.LimitReader(pf, (64<<10)+1))
-		_ = pf.Close()
-		if err != nil || len(rawProof) > (64<<10) {
-			return nil, invalidErr
-		}
-		var proof Proof
-		if err := json.Unmarshal(rawProof, &proof); err != nil {
-			return nil, invalidErr
-		}
-		if proof.Version != 1 ||
-			proof.TaskNo != task.TaskNo ||
-			proof.Resource != task.Resource ||
-			proof.Format != task.FileFormat ||
-			proof.RequestedBy != task.RequestedBy ||
-			proof.RowCount != task.RowCount {
-			return nil, invalidErr
-		}
-		if !curScope.covers(proof.Scope) {
-			return nil, &ForbiddenError{Message: "当前数据范围无权下载该导出"}
-		}
-		for _, m := range reqMasks {
-			if !slices.Contains(proof.MaskedColumns, m) {
-				return nil, &ForbiddenError{Message: "当前脱敏规则已变化，请重新导出"}
-			}
-		}
-		actualSHA, err := hashFileSHA256(ctx, dataFile)
-		if err != nil {
-			return nil, err
-		}
-		if actualSHA != proof.SHA256 {
-			return nil, invalidErr
-		}
-		if _, err := dataFile.Seek(0, io.SeekStart); err != nil {
-			return nil, err
-		}
+	}
+	actualSHA, err := hashFileSHA256(ctx, dataFile)
+	if err != nil {
+		return nil, err
+	}
+	if actualSHA != proof.SHA256 {
+		return nil, invalidErr
+	}
+	if _, err := dataFile.Seek(0, io.SeekStart); err != nil {
+		return nil, err
 	}
 
 	mime := "text/csv; charset=utf-8"
@@ -523,9 +510,10 @@ func OpenVerified(ctx context.Context, dir *Directory, task *Task, res *Resource
 	}, nil
 }
 
-// RemoveArtifacts 清理指定任务在导出目录与 v1 子目录下的产物、凭据及残留临时文件。
+// RemoveArtifacts 清理指定任务在 v1 导出子目录下的产物、凭据及残留临时文件。
 func RemoveArtifacts(dir *Directory, task *Task) error {
-	if _, err := os.Stat(dir.Path()); errors.Is(err, os.ErrNotExist) {
+	v1Dir := filepath.Join(dir.Path(), "v1")
+	if _, err := os.Stat(v1Dir); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
@@ -534,21 +522,18 @@ func RemoveArtifacts(dir *Directory, task *Task) error {
 	if err != nil {
 		return err
 	}
-	for _, sub := range []string{dir.Path(), filepath.Join(dir.Path(), "v1")} {
-		root, oErr := os.OpenRoot(sub)
-		if errors.Is(oErr, os.ErrNotExist) {
-			continue
+	root, oErr := os.OpenRoot(v1Dir)
+	if errors.Is(oErr, os.ErrNotExist) {
+		return nil
+	}
+	if oErr != nil {
+		return oErr
+	}
+	defer func() { _ = root.Close() }()
+	for _, item := range []string{dataName, proofName, dataName + ".partial", proofName + ".partial"} {
+		if rErr := root.Remove(item); rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
+			return rErr
 		}
-		if oErr != nil {
-			return oErr
-		}
-		for _, item := range []string{dataName, proofName, dataName + ".partial", proofName + ".partial"} {
-			if rErr := root.Remove(item); rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
-				_ = root.Close()
-				return rErr
-			}
-		}
-		_ = root.Close()
 	}
 	return nil
 }

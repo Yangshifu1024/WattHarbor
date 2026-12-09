@@ -450,58 +450,33 @@ func LoadAdminProfile(ctx context.Context, q SQLTx, id uint64) (*AdminProfile, e
 		return nil, err
 	}
 
-	var perms []string
 	staticRole, isStatic := roles.ParseRole(roleCode)
-	if isStatic {
-		// 先尝试通过 grant.For 读取 role_assignments；若历史夹具直插 admin_user 尚未回填，则回落并懒同步 role_assignments。
-		if g := safeGrantee(ctx, id); g != nil {
-			if grantedRoles, rErr := grant.RolesOf[roles.Role](g); rErr == nil {
-				if len(grantedRoles) == 0 {
-					_ = SyncRoleAssignments(ctx, q, id, roleCode)
-					perms = roles.PermissionCodes(staticRole)
-				} else {
-					permSet := make(map[string]struct{})
-					for _, gr := range grantedRoles {
-						for _, p := range roles.PermissionCodes(gr) {
-							permSet[p] = struct{}{}
-						}
+	if !isStatic {
+		return nil, ErrCredentials
+	}
+	var perms []string
+	// 先尝试通过 grant.For 读取 role_assignments；若测试夹具直插 admin_user 尚未回填，则回落并懒同步 role_assignments。
+	if g := safeGrantee(ctx, id); g != nil {
+		if grantedRoles, rErr := grant.RolesOf[roles.Role](g); rErr == nil {
+			if len(grantedRoles) == 0 {
+				_ = SyncRoleAssignments(ctx, q, id, roleCode)
+				perms = roles.PermissionCodes(staticRole)
+			} else {
+				permSet := make(map[string]struct{})
+				for _, gr := range grantedRoles {
+					for _, p := range roles.PermissionCodes(gr) {
+						permSet[p] = struct{}{}
 					}
-					for p := range permSet {
-						perms = append(perms, p)
-					}
-					slices.Sort(perms)
 				}
+				for p := range permSet {
+					perms = append(perms, p)
+				}
+				slices.Sort(perms)
 			}
-		}
-		if len(perms) == 0 {
-			perms = roles.PermissionCodes(staticRole)
-		}
-	} else {
-		// 非静态编码（如测试库历史残留角色）兼容从 role_permission 读取并过滤退役权限。
-		rows, err := q.QueryContext(
-			ctx,
-			"SELECT p.code FROM permission p JOIN role_permission r ON r.permission_id = p.id WHERE r.role_id = ? ORDER BY p.code",
-			roleID,
-		)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var code string
-			if err := rows.Scan(&code); err != nil {
-				return nil, err
-			}
-			if _, active := roles.ParsePermission(code); active {
-				perms = append(perms, code)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return nil, err
 		}
 	}
-	if perms == nil {
-		perms = []string{}
+	if len(perms) == 0 {
+		perms = roles.PermissionCodes(staticRole)
 	}
 
 	return &AdminProfile{
@@ -520,14 +495,10 @@ func LoadAdminProfile(ctx context.Context, q SQLTx, id uint64) (*AdminProfile, e
 // AuthorizePermission 优先通过 `shipfastlabs/grant` 执行角色权限校验；若运行在无 grant 上下文的独立测试中，回退校验 profile 权限集。
 func AuthorizePermission(ctx context.Context, profile *AdminProfile, perm roles.Permission) error {
 	if g := safeGrantee(ctx, profile.ID); g != nil {
-		if err := g.Authorize(perm); err == nil {
-			return nil
-		} else if profile.Permits(string(perm)) {
-			// 若 role_assignments 刚由兼容路径回填完成，确保单测与直插夹具一致通过；否则返回权限拒绝。
-			return ErrPermission
-		} else {
+		if err := g.Authorize(perm); err != nil {
 			return ErrPermission
 		}
+		return nil
 	}
 	if !profile.Permits(string(perm)) {
 		return ErrPermission
@@ -584,36 +555,11 @@ func LockManagementProfile(ctx context.Context, tx SQLTx, original *AdminProfile
 		return nil, err
 	}
 
-	var perms []string
-	if staticRole, ok := roles.ParseRole(roleCode); ok {
-		perms = roles.PermissionCodes(staticRole)
-	} else {
-		rows, err := tx.QueryContext(
-			ctx,
-			`SELECT p.code FROM permission p JOIN role_permission rp ON rp.permission_id = p.id
-			 WHERE rp.role_id = ? ORDER BY p.code FOR SHARE`,
-			roleID,
-		)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var code string
-			if err := rows.Scan(&code); err != nil {
-				return nil, err
-			}
-			if _, active := roles.ParsePermission(code); active {
-				perms = append(perms, code)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
+	staticRole, ok := roles.ParseRole(roleCode)
+	if !ok {
+		return nil, ErrCredentials
 	}
-	if perms == nil {
-		perms = []string{}
-	}
+	perms := roles.PermissionCodes(staticRole)
 
 	profile := &AdminProfile{
 		ID:          original.ID,

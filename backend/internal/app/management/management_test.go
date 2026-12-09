@@ -162,13 +162,13 @@ func TestReadOnlyRolesAndGrantAuthorizationHTTP(t *testing.T) {
 		}
 	}
 
-	// 验证只读角色与权限目录长度（4 个内置角色、50 个现役权限）。
+	// 验证只读角色与权限目录长度（4 个内置角色、47 个现役权限）。
 	staticRoles, err := svc.readStaticRoles(ctx)
 	if err != nil || len(staticRoles) != 4 || staticRoles[0].UserCount != 1 || staticRoles[3].UserCount != 1 {
 		t.Fatalf("readStaticRoles 异常: err=%v roles=%+v", err, staticRoles)
 	}
-	if got := len(roles.PermissionCatalog()); got != 50 {
-		t.Fatalf("PermissionCatalog 期望 50 项现役权限，实际 %d", got)
+	if got := len(roles.PermissionCatalog()); got != 47 {
+		t.Fatalf("PermissionCatalog 期望 47 项现役权限，实际 %d", got)
 	}
 	_ = session.TTL
 }

@@ -40,7 +40,6 @@ type Args struct {
 	ControlAddr           string
 	TUI                   bool
 	StateFile             string
-	ImportGoState         string
 }
 
 type controlEffectKind uint8
@@ -102,9 +101,6 @@ func newBoard(args Args, once bool) (*board, error) {
 	if args.PowerDeciwatts < 1 {
 		return nil, errors.New("固定充电功率必须大于等于 1 (0.1W)")
 	}
-	if args.ImportGoState != "" && args.StateFile == "" {
-		return nil, errors.New("--import-go-state 必须配合 --state-file 使用")
-	}
 	if args.TUI && once {
 		return nil, errors.New("--tui 不能与 --once 同时使用")
 	}
@@ -132,7 +128,7 @@ func newBoard(args Args, once bool) (*board, error) {
 	settings := DefaultSettings()
 
 	if sf != nil {
-		saved, err := sf.Load(args.ImportGoState)
+		saved, err := sf.Load()
 		if err != nil {
 			_ = sf.Close()
 			return nil, err

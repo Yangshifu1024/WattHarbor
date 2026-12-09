@@ -44,7 +44,6 @@ func run(args []string) error {
 	control := fs.String("control", "127.0.0.1:9190", "本地 HTTP 环回控制地址（空串禁用）")
 	tui := fs.Bool("tui", false, "启用终端交互界面")
 	stateFile := fs.String("state-file", "", "状态持久化文件路径")
-	importGoState := fs.String("import-go-state", "", "从历史 Go 状态快照导入")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -80,6 +79,5 @@ func run(args []string) error {
 		ControlAddr:           *control,
 		TUI:                   *tui,
 		StateFile:             *stateFile,
-		ImportGoState:         *importGoState,
 	})
 }
