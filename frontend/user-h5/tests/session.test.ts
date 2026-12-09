@@ -110,4 +110,37 @@ describe('SessionStore 会话与并发保护', () => {
     ).rejects.toThrow(/cancel/);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it('login() 自动拉取 /user/runtime，development 模式允许登录，wechat 模式拒绝登录', async () => {
+    const devStore = new SessionStore();
+    devStore.developmentLogin = false;
+    const devFetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/user/runtime')) {
+        return jsonResponse(200, { code: 0, data: { login_mode: 'development', payment_mode: 'simulation' } });
+      }
+      if (url.endsWith('/user/auth/login')) {
+        return jsonResponse(200, {
+          code: 0,
+          data: { token: 'dev-tok', refresh_token: 'dev-ref', user_id: '1001', is_new_user: false },
+        });
+      }
+      return jsonResponse(404, { code: 404, message: 'not found' });
+    });
+    vi.stubGlobal('fetch', devFetch);
+
+    const logged = await devStore.login();
+    expect(logged.user_id).toBe('1001');
+    expect(devStore.developmentLogin).toBe(true);
+    expect(devStore.paymentMode).toBe('simulation');
+    expect(devFetch).toHaveBeenCalledTimes(2);
+
+    const wxStore = new SessionStore();
+    wxStore.developmentLogin = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(200, { code: 0, data: { login_mode: 'wechat', payment_mode: 'disabled' } })),
+    );
+    await expect(wxStore.login()).rejects.toThrow(/未启用开发登录/);
+    expect(wxStore.developmentLogin).toBe(false);
+  });
 });

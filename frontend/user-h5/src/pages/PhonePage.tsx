@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { developmentLogin } from '../api/config';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
 import { PageHeader } from '../components/Header';
 import { useAsyncOperation } from '../utils/useAsyncOperation';
 
 export function PhonePage() {
-  const { token, generation: sessionGen } = useSession();
+  const { token, generation: sessionGen, developmentLogin } = useSession();
 
   const [loading, setLoading] = useState(false);
   const [bound, setBound] = useState(false);
@@ -130,7 +129,7 @@ export function PhonePage() {
         <div className="card">
           <div>登录后可管理手机号绑定</div>
           <button type="button" className="account-action" data-variant="primary" onClick={handleLogin}>
-            微信登录
+            {developmentLogin ? '开发账号登录' : '微信登录'}
           </button>
         </div>
       )}

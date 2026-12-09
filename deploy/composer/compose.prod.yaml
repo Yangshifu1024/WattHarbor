@@ -107,8 +107,8 @@ services:
       GATEWAY_REMOTE_URL: http://gateway:8082
       REDIS_CACHE_URL: redis://:${REDIS_PASSWORD:?required}@cache:6379/0
       JWT_SECRET: ${JWT_SECRET:?required}
-      WECHAT_APPID: ${WECHAT_APPID:?required}
-      WECHAT_SECRET: ${WECHAT_SECRET:?required}
+      WECHAT_APPID: ${WECHAT_APPID:-}
+      WECHAT_SECRET: ${WECHAT_SECRET:-}
       PAYMENT_MODE: ${PAYMENT_MODE:-disabled}
       LOGIN_MODE: ${LOGIN_MODE:-wechat}
       WECHAT_MCH_ID: ${WECHAT_MCH_ID:-}

@@ -8,6 +8,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     session.hydrate();
+    void session.loadRuntimeConfig();
     return session.subscribe(setSnapshot);
   }, []);
 

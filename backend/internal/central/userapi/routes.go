@@ -29,7 +29,8 @@ func RegisterRoutes(route *routing.Router, svcs ...*Service) {
 	authEn := api.Middleware(UserAuthMiddleware{Service: svc, EnglishErrors: true})
 	auth := api.Middleware(UserAuthMiddleware{Service: svc})
 
-	// 公开认证、站点与扫码报价接口（无需登录）。
+	// 公开认证、运行模式、站点与扫码报价接口（无需登录）。
+	api.Get("/runtime", svc.handleRuntimeConfig)
 	api.Post("/auth/login", svc.handleAuthLogin)
 	api.Post("/auth/refresh", svc.handleAuthRefresh)
 	api.Post("/auth/logout", svc.handleAuthLogout)

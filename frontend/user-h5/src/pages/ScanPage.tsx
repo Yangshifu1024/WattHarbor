@@ -1,13 +1,14 @@
 import { useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { developmentLogin } from '../api/config';
 import { session } from '../api/session';
+import { useSession } from '../api/SessionContext';
 import { PageHeader } from '../components/Header';
 import { normalizeCode, resolveFaultDevice } from '../utils/scan';
 
 export function ScanPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const { developmentLogin } = useSession();
   const reportFault = searchParams.get('report_fault') === '1';
 
   const [busy, setBusy] = useState(false);

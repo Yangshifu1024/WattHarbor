@@ -39,6 +39,27 @@ type userLoginReply struct {
 	IsNewUser bool   `json:"is_new_user"`
 }
 
+// userRuntimeConfigReply 描述 C 端运行期登录与支付渠道模式，供 H5 动态识别是否启用开发登录与模拟支付。
+type userRuntimeConfigReply struct {
+	LoginMode   string `json:"login_mode"`
+	PaymentMode string `json:"payment_mode"`
+}
+
+func (s *Service) handleRuntimeConfig(r *web.Request) *web.Response {
+	loginMode := "development"
+	if s.login != nil && !s.login.IsDevelopment() {
+		loginMode = "wechat"
+	}
+	paymentMode := "disabled"
+	if s.paymentProvider != nil {
+		paymentMode = s.paymentProvider.Name()
+	}
+	return httpx.OK(r, userRuntimeConfigReply{
+		LoginMode:   loginMode,
+		PaymentMode: paymentMode,
+	})
+}
+
 type loginCodeRequest struct {
 	Code string `json:"code"`
 }

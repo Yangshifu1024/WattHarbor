@@ -23,6 +23,7 @@ import (
 
 	"wattharbor/internal/domain/identity/token"
 	"wattharbor/internal/integration/paychannel"
+	"wattharbor/internal/integration/wechat"
 	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/serviceclient"
 )
@@ -403,5 +404,88 @@ func TestUserAPIAuthMiddlewareLimitsAndContracts(t *testing.T) {
 	cbEnv := decodeEnv(cbRec)
 	if cbEnv.Code != 3001 {
 		t.Fatalf("非法微信回调期望 code=3001，实际 %d", cbEnv.Code)
+	}
+}
+
+func TestUserRuntimeConfig(t *testing.T) {
+	ctx := t.Context()
+	jwtSvc, err := token.New("0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatalf("JWT 初始化失败: %v", err)
+	}
+	sqlDB, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("打开 SQLite 失败: %v", err)
+	}
+	defer func() { _ = sqlDB.Close() }()
+
+	simPay, err := paychannel.OpenProvider(ctx, paychannel.ModeSimulation, "", paychannel.WechatConfig{})
+	if err != nil {
+		t.Fatalf("初始化模拟支付失败: %v", err)
+	}
+	wechatLogin, err := wechat.NewLoginChannel(wechat.LoginModeWechat, "wx_app", "wx_secret")
+	if err != nil {
+		t.Fatalf("初始化微信登录渠道失败: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name        string
+		login       *wechat.LoginChannel
+		pay         *paychannel.Provider
+		wantLogin   string
+		wantPayment string
+	}{
+		{"default development + disabled", nil, nil, "development", "disabled"},
+		{"development + simulation", nil, simPay, "development", "simulation"},
+		{"wechat + disabled", wechatLogin, nil, "wechat", "disabled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, err := NewService(Dependencies{
+				DB:              sqlDB,
+				JWT:             jwtSvc,
+				LoginChannel:    tc.login,
+				PaymentProvider: tc.pay,
+			})
+			if err != nil {
+				t.Fatalf("NewService 失败: %v", err)
+			}
+			app, err := laravel.New(laravel.Options{
+				Env: config.NewEnv(map[string]string{
+					"APP_ENV":     "testing",
+					"APP_KEY":     "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+					"LOG_CHANNEL": "stderr",
+				}),
+				Errors: httpx.LaravelErrorHandler(),
+				Routes: laravel.Routes{
+					Bare: func(route *routing.Router, _ *config.Config) {
+						RegisterRoutes(route, svc)
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("创建 Laravel App 失败: %v", err)
+			}
+			defer func() { _ = app.Close() }()
+
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/user/runtime", nil)
+			rec := httptest.NewRecorder()
+			app.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("期望 200，实际 %d: %s", rec.Code, rec.Body.String())
+			}
+			var out struct {
+				Code int `json:"code"`
+				Data struct {
+					LoginMode   string `json:"login_mode"`
+					PaymentMode string `json:"payment_mode"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+				t.Fatalf("解析响应失败: %v", err)
+			}
+			if out.Code != 0 || out.Data.LoginMode != tc.wantLogin || out.Data.PaymentMode != tc.wantPayment {
+				t.Fatalf("期望 login=%s payment=%s，实际 %+v", tc.wantLogin, tc.wantPayment, out)
+			}
+		})
 	}
 }

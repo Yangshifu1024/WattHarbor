@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { developmentLogin } from '../api/config';
 import type { ChargeUserProfile } from '../api/models';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
@@ -30,7 +29,7 @@ type ProfileView = ChargeUserProfile & {
 
 export function ProfilePage() {
   const navigate = useNavigate();
-  const { token, generation: sessionGen } = useSession();
+  const { token, generation: sessionGen, developmentLogin } = useSession();
 
   const [profile, setProfile] = useState<ProfileView | null>(null);
   const [recentOrder, setRecentOrder] = useState<any>(null);

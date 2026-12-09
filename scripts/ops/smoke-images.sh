@@ -74,6 +74,7 @@ for entry in admin h5; do
     curl -sS -D - -o /dev/null "$base/$entry" | tr -d '\r' | grep -Fxi "Location: /$entry/"
     curl -sS -D - -o /dev/null "$base/$entry?check=1" | tr -d '\r' | grep -Fxi "Location: /$entry/?check=1"
 done
+curl --fail --silent --show-error "$base/api/v1/user/runtime" | jq -e '.code == 0 and .data.login_mode == "development" and .data.payment_mode == "simulation"'
 curl --fail --silent --show-error "$base/api/v1/user/station/nearby?page=1&page_size=20" | jq -e '.code == 0'
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/v1/admin/stations")" = 401
 for private in /api/v1/internal/ops/health /metrics /health/ready; do

@@ -24,6 +24,8 @@ export interface SessionSnapshot {
   refreshToken: string;
   generation: number;
   developmentAccount: string;
+  developmentLogin: boolean;
+  paymentMode: string;
 }
 
 type SessionListener = (snapshot: SessionSnapshot) => void;
@@ -71,6 +73,10 @@ export class SessionStore {
   token: string = readStorage(TOKEN_KEY);
   refreshToken: string = readStorage(REFRESH_TOKEN_KEY);
   generation = 0;
+  developmentLogin: boolean = developmentLogin;
+  paymentMode = '';
+  private _runtimeLoaded = false;
+  private _runtimePromise: Promise<void> | null = null;
   private _refreshPromise: Promise<void> | null = null;
   private _loggingOut = false;
   private listeners = new Set<SessionListener>();
@@ -81,12 +87,35 @@ export class SessionStore {
     this.notify();
   }
 
+  async loadRuntimeConfig(): Promise<void> {
+    if (this._runtimeLoaded) return;
+    if (this._runtimePromise) return this._runtimePromise;
+    this._runtimePromise = (async () => {
+      try {
+        const data = await this.rawRequest<{ login_mode?: string; payment_mode?: string }>('GET', '/user/runtime');
+        this.developmentLogin = data?.login_mode === 'development';
+        this.paymentMode = typeof data?.payment_mode === 'string' ? data.payment_mode : '';
+        this._runtimeLoaded = true;
+        this.notify();
+      } catch {
+        // 运行时配置获取失败时保留构建期默认值，下次登录仍可重试。
+      }
+    })();
+    try {
+      await this._runtimePromise;
+    } finally {
+      this._runtimePromise = null;
+    }
+  }
+
   getSnapshot(): SessionSnapshot {
     return {
       token: this.token,
       refreshToken: this.refreshToken,
       generation: this.generation,
       developmentAccount: this.getDevelopmentAccount(),
+      developmentLogin: this.developmentLogin,
+      paymentMode: this.paymentMode,
     };
   }
 
@@ -131,7 +160,10 @@ export class SessionStore {
   }
 
   async login(): Promise<UserLogin> {
-    if (!developmentLogin) {
+    if (!this._runtimeLoaded) {
+      await this.loadRuntimeConfig();
+    }
+    if (!this.developmentLogin) {
       throw new ApiError('当前 H5 环境未启用开发登录；正式微信登录请使用微信小程序。');
     }
     const generation = ++this.generation;
