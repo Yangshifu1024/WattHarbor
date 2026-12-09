@@ -10,15 +10,8 @@ x-frontend: &frontend
   expose: ["8080"]
   restart: unless-stopped
 
-x-mysql-ca: &mysql-ca
-  type: bind
-  source: ${MYSQL_TLS_DIR:?required}/ca.pem
-  target: /run/wattharbor/mysql-ca.pem
-  read_only: true
-  bind: { create_host_path: false }
-
 x-runtime-env: &runtime-env
-  MYSQL_CA_PATH: /run/wattharbor/mysql-ca.pem
+  MYSQL_CA_PATH: ${MYSQL_CA_PATH:-}
   REDIS_STREAM_URL: redis://:${REDIS_STREAM_PASSWORD:?required}@stream:6379/0
   SERVICE_TOKEN: ${SERVICE_TOKEN:?required}
   DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-20}
@@ -32,23 +25,14 @@ services:
       MYSQL_DATABASE: wattharbor
       MYSQL_USER: wattharbor
       MYSQL_PASSWORD: ${DB_PASSWORD:?required}
-    command:
-      - --ssl-ca=/run/wattharbor/mysql-tls/ca.pem
-      - --ssl-cert=/run/wattharbor/mysql-tls/server-cert.pem
-      - --ssl-key=/run/wattharbor/mysql-tls/server-key.pem
     healthcheck:
-      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql --protocol=TCP --ssl-mode=VERIFY_IDENTITY --ssl-ca=/run/wattharbor/mysql-tls/ca.pem -h mysql -u wattharbor -e 'SELECT 1'"]
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql --protocol=TCP -h mysql -u wattharbor -e 'SELECT 1'"]
       interval: 5s
       timeout: 5s
       retries: 24
     volumes:
       - monolith-mysql:/var/lib/mysql
       - mysql-socket:/var/run/mysqld
-      - type: bind
-        source: ${MYSQL_TLS_DIR:?required}
-        target: /run/wattharbor/mysql-tls
-        read_only: true
-        bind: { create_host_path: false }
     restart: unless-stopped
 
   cache:
@@ -75,11 +59,10 @@ services:
 
   migrate:
     <<: *central
-    command: ["migrate", "--schema", "unified"]
-    volumes: [*mysql-ca]
+    command: ["migrate"]
     environment:
       DATABASE_URL: mysql://wattharbor:${DB_PASSWORD:?required}@mysql:3306/wattharbor
-      MYSQL_CA_PATH: /run/wattharbor/mysql-ca.pem
+      MYSQL_CA_PATH: ${MYSQL_CA_PATH:-}
     depends_on:
       mysql: { condition: service_healthy }
 
@@ -87,7 +70,6 @@ services:
     build:
       context: ./mysql
       dockerfile: runtime-accounts.Dockerfile
-    command: ["--unified"]
     network_mode: none
     environment:
       MYSQL_SOCKET: /var/run/mysqld/mysqld.sock
@@ -102,11 +84,9 @@ services:
   gateway:
     image: ${WATTHARBOR_GATEWAY_IMAGE:?required}
     init: true
-    volumes: [*mysql-ca]
     environment:
       <<: *runtime-env
-      APP_UNIFIED_DATABASE: "true"
-      DATABASE_URL_GATEWAY: &dsn mysql://wattharbor_app:${DB_APP_PASSWORD:?required}@mysql:3306/wattharbor
+      DATABASE_URL: &dsn mysql://wattharbor_app:${DB_APP_PASSWORD:?required}@mysql:3306/wattharbor
       CENTRAL_INTERNAL_URL: http://central:8081
       GATEWAY_INTERNAL_ADDR: 0.0.0.0:8082
     ports: ["9100:9100"]
@@ -126,8 +106,7 @@ services:
     <<: *central
     environment:
       <<: *runtime-env
-      DATABASE_URL_CENTRAL: *dsn
-      DATABASE_URL_WORKER: *dsn
+      DATABASE_URL: *dsn
       CENTRAL_INTERNAL_ADDR: 0.0.0.0:8081
       GATEWAY_REMOTE_URL: http://gateway:8082
       REDIS_CACHE_URL: redis://:${REDIS_PASSWORD:?required}@cache:6379/0
@@ -148,7 +127,6 @@ services:
     networks: [default, edge]
     expose: ["8080"]
     volumes:
-      - *mysql-ca
       - monolith-exports:/var/lib/wattharbor/exports
     depends_on:
       provision-runtime: { condition: service_completed_successfully }
@@ -180,7 +158,7 @@ services:
       no_proxy: central,admin-web,user-h5
     ports: ["80:80", "443:443"]
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - monolith-caddy:/data
     networks:
       public: {}

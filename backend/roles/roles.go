@@ -1,5 +1,5 @@
 // Package roles 定义 WattHarbor 后台基于 shipfastlabs/grant 的静态权限枚举与内置角色映射。
-// 权限码与四个内置角色对齐 backend/migrations/central_db/0001_init.sql 种子配置，并过滤已退役权限。
+// 权限码与四个内置角色对齐 backend/migrations/0001_init.sql 种子配置，并过滤已退役权限。
 package roles
 
 import (

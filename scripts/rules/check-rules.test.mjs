@@ -118,7 +118,7 @@ const ENUM_SQL = [
 
 async function enumFixture(t, { doc = '取值见 charge_order.payment_status。', sql = ENUM_SQL } = {}) {
   const root = await tempRoot(t, 'check-rules-enum-');
-  await put(root, 'backend/migrations/central_db/0001_init.sql', sql);
+  await put(root, 'backend/migrations/0001_init.sql', sql);
   await put(root, 'docs/note.md', doc.endsWith('\n') ? doc : `${doc}\n`);
   return root;
 }

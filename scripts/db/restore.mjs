@@ -3,7 +3,7 @@
 // gzip 解压由 node:zlib 提供，不依赖外部 gzip 命令。
 //
 // 用法：
-//   RESTORE_CONFIRM="gateway_db central_db worker_db" node scripts/db/restore.mjs backups/wattharbor-20260929T000000Z.sql.gz
+//   RESTORE_CONFIRM="wattharbor" node scripts/db/restore.mjs backups/wattharbor-20260929T000000Z.sql.gz
 import { spawnSync, spawn } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { createGunzip } from 'node:zlib';
@@ -73,8 +73,8 @@ try {
 if (!targets) fail(`archive does not declare which schemas it contains: ${archive}`);
 const schemas = targets.split(/\s+/).filter(Boolean);
 const layout = schemas.join(' ');
-if (layout !== 'wattharbor' && layout !== 'gateway_db central_db worker_db') {
-  fail('unsupported backup schema layout');
+if (layout !== 'wattharbor') {
+  fail('unsupported backup schema layout (expected wattharbor)');
 }
 if (schemas.join(' ') !== (process.env.RESTORE_CONFIRM ?? '').trim().split(/\s+/).filter(Boolean).join(' ')) {
   console.error('refusing to restore without confirmation.');
@@ -101,14 +101,11 @@ for (const schema of schemas) {
   if (code !== 0) fail('restore failed while applying the archive; the schemas are partially loaded');
 }
 
-// 归档包含 Goose 历史。按归档布局选择版本重放入口。
-const unified = layout === 'wattharbor';
+// 归档包含 Goose 历史。重放未应用的迁移版本。
 const hasGo = spawnSync('go', ['version'], { stdio: 'ignore' }).status === 0;
-const hasURLs = unified ? !!process.env.DATABASE_URL
-  : ['CENTRAL', 'GATEWAY', 'WORKER'].every(name => process.env[`DATABASE_URL_${name}`]);
-if (hasGo && hasURLs && process.env.MYSQL_CA_PATH) {
+if (hasGo && process.env.DATABASE_URL) {
   console.error('re-applying migrations after restore');
-  const migrated = spawnSync('go', ['run', './cmd/central', 'migrate', '--schema', unified ? 'unified' : 'all'], {
+  const migrated = spawnSync('go', ['run', './cmd/central', 'migrate'], {
     cwd: join(ROOT, 'backend'), stdio: 'inherit',
   });
   if (migrated.status !== 0) fail('migration replay failed after restore');
@@ -124,4 +121,4 @@ for (const schema of schemas) {
 // 恢复后提示重启服务，使配置和管理员初始化流程重新执行。
 console.log('');
 console.log('restart Gateway and Central after checking the restored data and migration version:');
-console.log(`  docker compose -f deploy/compose.${unified ? 'prod' : 'dev'}.yaml restart gateway central`);
+console.log('  docker compose -f deploy/compose.<dev|prod>.yaml restart gateway central');

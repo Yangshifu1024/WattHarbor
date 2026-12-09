@@ -25,10 +25,8 @@ const (
 type Queue uint8
 
 const (
-	// QueueGateway 对应三库部署下 gateway_db.event_outbox。
+	// QueueGateway 对应 wattharbor.gateway_event_outbox。
 	QueueGateway Queue = iota
-	// QueueGatewayUnified 对应单库部署下 wattharbor.gateway_event_outbox。
-	QueueGatewayUnified
 	// QueueUser 对应 C 端与充电业务使用的 event_outbox。
 	QueueUser
 	// QueueAdmin 对应管理后台使用的 admin_event_outbox。
@@ -38,11 +36,11 @@ const (
 // Table 返回队列对应的受控数据库表名。
 func (q Queue) Table() string {
 	switch q {
-	case QueueGatewayUnified:
+	case QueueGateway:
 		return "gateway_event_outbox"
 	case QueueAdmin:
 		return "admin_event_outbox"
-	case QueueGateway, QueueUser:
+	case QueueUser:
 		return "event_outbox"
 	default:
 		return "event_outbox"
@@ -51,7 +49,7 @@ func (q Queue) Table() string {
 
 func (q Queue) source() string {
 	switch q {
-	case QueueGateway, QueueGatewayUnified:
+	case QueueGateway:
 		return "gateway"
 	case QueueUser:
 		return "user"
@@ -64,7 +62,7 @@ func (q Queue) source() string {
 
 func (q Queue) scannerName() string {
 	switch q {
-	case QueueGateway, QueueGatewayUnified:
+	case QueueGateway:
 		return "outbox gateway"
 	case QueueUser:
 		return "outbox user"

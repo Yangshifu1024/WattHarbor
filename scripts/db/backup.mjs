@@ -1,9 +1,9 @@
-// 备份开发三库或生产单库；完整解压检查失败时退出报错。
+// 备份单库 wattharbor；完整解压检查失败时退出报错。
 // gzip 由 node:zlib 提供，不依赖外部 gzip 命令；MySQL 客户端可用宿主机
 // mysql/mysqldump，或经 MYSQL_CLIENT_CONTAINER 在数据库容器内执行。
 //
 // 用法：
-//   node scripts/db/backup.mjs [--unified] <output-dir>
+//   node scripts/db/backup.mjs [output-dir]
 //   MYSQL_HOST=... MYSQL_PORT=... MYSQL_USER=... MYSQL_PWD=... node scripts/db/backup.mjs out/
 //   MYSQL_CLIENT_CONTAINER=wattharbor-dev-mysql-1 MYSQL_PASSWORD=... node scripts/db/backup.mjs out/
 import { spawnSync, spawn } from 'node:child_process';
@@ -17,9 +17,9 @@ import { parseArgs } from 'node:util';
 import { mysqlConnectionArgs } from './mysql-client.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/[\\/]$/, '');
-const { values, positionals } = parseArgs({ options: { unified: { type: 'boolean' } }, allowPositionals: true });
-if (positionals.length > 1) throw new Error('Usage: node scripts/db/backup.mjs [--unified] [output-dir]');
-const SCHEMAS = values.unified ? ['wattharbor'] : ['gateway_db', 'central_db', 'worker_db'];
+const { positionals } = parseArgs({ options: {}, allowPositionals: true });
+if (positionals.length > 1) throw new Error('Usage: node scripts/db/backup.mjs [output-dir]');
+const SCHEMAS = ['wattharbor'];
 
 const outDir = (positionals[0] ?? './backups').replace(/[\\/]+$/, '');
 const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');

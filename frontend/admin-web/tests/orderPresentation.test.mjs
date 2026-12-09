@@ -77,7 +77,7 @@ test('duration and money preserve real zero while invalid or unknown readings ar
   assert.equal(refundedAmount(undefined), '—');
 });
 
-test('refund record status labels match central_db refund_record.status enum without typos', () => {
+test('refund record status labels match refund_record.status enum without typos', () => {
   assert.deepEqual(
     Object.keys(refundRecordStatuses),
     ['pending', 'processing', 'success', 'failed', 'rejected'],

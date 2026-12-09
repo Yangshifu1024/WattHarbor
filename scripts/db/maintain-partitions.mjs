@@ -4,24 +4,24 @@ import { parseArgs } from 'node:util';
 import { openMySQL } from './mysql-client.mjs';
 
 const { values, tokens } = parseArgs({
-  options: { unified: { type: 'boolean' }, through: { type: 'string' }, apply: { type: 'boolean' } },
+  options: { through: { type: 'string' }, apply: { type: 'boolean' } },
   tokens: true,
 });
 if (new Set(tokens.map(token => token.name)).size !== tokens.length ||
     values.through !== undefined && !/^\d{4}-\d{2}$/.test(values.through)) {
-  throw new Error('用法：node scripts/db/maintain-partitions.mjs [--unified] [--through=YYYY-MM] [--apply]');
+  throw new Error('用法：node scripts/db/maintain-partitions.mjs [--through=YYYY-MM] [--apply]');
 }
 const { apply, through: throughMonth } = values;
 const now = new Date();
 const through = throughMonth ? new Date(`${throughMonth}-01T00:00:00Z`) : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth()+12, 1));
 if (Number.isNaN(through.getTime()) || throughMonth && through.toISOString().slice(0,7) !== throughMonth) throw new Error('Invalid month');
 if (through.getUTCFullYear() > now.getUTCFullYear()+5) throw new Error('最多提前扩展5年');
-const allowed = {
-  central_db: ['charge_order','payment_order','refund_record','wallet_txn','audit_log','alert_event','fee_calculation'],
-  gateway_db: ['device_session'],
-  worker_db: ['task_execution_log'],
+const tablesBySchema = {
+  wattharbor: [
+    'charge_order', 'payment_order', 'refund_record', 'wallet_txn', 'audit_log', 'alert_event', 'fee_calculation',
+    'device_session', 'task_execution_log',
+  ],
 };
-const tablesBySchema = values.unified ? { wattharbor: Object.values(allowed).flat() } : allowed;
 const db = openMySQL();
 try {
   const lock = await db.query("SELECT GET_LOCK('wattharbor_partition_maintenance',0); SET SESSION lock_wait_timeout=10; SET SESSION time_zone='+00:00';");

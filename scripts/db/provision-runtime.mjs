@@ -4,44 +4,37 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const layouts = new Map([
-  ['--unified', ['wattharbor']],
-  ['--three-schema', ['central_db', 'gateway_db', 'worker_db']],
-]);
+const SCHEMA = 'wattharbor';
 const account = "'wattharbor_app'@'%'";
 
-// buildProvisionSQL 只允许固定库名，密码在 NO_BACKSLASH_ESCAPES 下加倍单引号。
-export function buildProvisionSQL(env, layout) {
-  const schemas = layouts.get(layout);
-  if (!schemas) throw new Error('Expected --unified or --three-schema');
+// buildProvisionSQL 只允许固定单库 wattharbor，密码在 NO_BACKSLASH_ESCAPES 下加倍单引号。
+export function buildProvisionSQL(env) {
   for (const key of ['MYSQL_ROOT_PASSWORD', 'DB_APP_PASSWORD']) {
     if (typeof env[key] !== 'string' || !env[key].length || env[key].includes('\0')) {
       throw new Error(`${key} is required and must not contain NUL`);
     }
   }
   const password = env.DB_APP_PASSWORD.replaceAll("'", "''");
+  // 库级授权会解释下划线通配符，转义后只授权指定 schema。
+  const exactSchema = SCHEMA.replaceAll('_', '\\_');
   const statements = [
     "SET SESSION sql_mode='NO_BACKSLASH_ESCAPES';",
     `CREATE USER IF NOT EXISTS ${account} IDENTIFIED BY '${password}';`,
     `ALTER USER ${account} IDENTIFIED BY '${password}';`,
     `REVOKE ALL PRIVILEGES, GRANT OPTION FROM ${account};`,
+    `GRANT SELECT, INSERT, UPDATE, DELETE ON \`${exactSchema}\`.* TO ${account};`,
   ];
-  for (const schema of schemas) {
-    // 库级授权会解释下划线通配符，转义后只授权指定 schema。
-    const exactSchema = schema.replaceAll('_', '\\_');
-    statements.push(`GRANT SELECT, INSERT, UPDATE, DELETE ON \`${exactSchema}\`.* TO ${account};`);
-  }
   return statements.join('\n') + '\n';
 }
 
 // main 使用同一客户端会话提交固定权限 SQL；返回失败码且不输出 SQL、密码或客户端原始错误。
 export function main(args = process.argv.slice(2), env = process.env) {
-  if (args.length !== 1 || !layouts.has(args[0])) {
-    console.error('Usage: node scripts/db/provision-runtime.mjs --unified|--three-schema');
+  if (args.length !== 0) {
+    console.error('Usage: node scripts/db/provision-runtime.mjs');
     return 2;
   }
   try {
-    const sql = buildProvisionSQL(env, args[0]);
+    const sql = buildProvisionSQL(env);
     const connection = env.MYSQL_SOCKET
       ? ['--protocol=SOCKET', '--socket', env.MYSQL_SOCKET]
       : ['--protocol=TCP', '--host', env.MYSQL_HOST || '127.0.0.1', '--port', env.MYSQL_PORT || '3306'];

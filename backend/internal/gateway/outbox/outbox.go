@@ -13,14 +13,12 @@ import (
 	platformoutbox "wattharbor/internal/platform/outbox"
 )
 
-// Table 区分三库独立部署与单库部署使用的设备 Outbox 表。
+// Table 标识 Gateway 使用的受控设备事件 Outbox 表。
 type Table uint8
 
 const (
-	// TableDedicated 对应三库部署下 gateway_db.event_outbox。
-	TableDedicated Table = iota
-	// TableUnified 对应单库部署下 wattharbor.gateway_event_outbox。
-	TableUnified
+	// TableGateway 对应 wattharbor.gateway_event_outbox。
+	TableGateway Table = iota
 )
 
 // Name 返回受控白名单 Outbox 表名。
@@ -29,28 +27,13 @@ func (t Table) Name() string {
 }
 
 func (t Table) queue() platformoutbox.Queue {
-	if t == TableUnified {
-		return platformoutbox.QueueGatewayUnified
-	}
 	return platformoutbox.QueueGateway
 }
 
-// Validate 在开放设备接入前核对实际数据库 Outbox 表布局与 APP_UNIFIED_DATABASE 一致。
+// Validate 在开放设备接入前核对实际数据库 gateway_event_outbox 表与 device_event 存在且可联查。
 func (t Table) Validate(ctx context.Context, db *sql.DB) error {
 	if db == nil {
 		return errors.New("MySQL 连接池未初始化")
-	}
-	var separate int64
-	err := db.QueryRowContext(
-		ctx,
-		`SELECT CAST(EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE()
-		 AND table_name = 'gateway_event_outbox') AS SIGNED)`,
-	).Scan(&separate)
-	if err != nil {
-		return fmt.Errorf("检查设备 Outbox 布局失败: %w", err)
-	}
-	if (separate != 0) != (t == TableUnified) {
-		return errors.New("APP_UNIFIED_DATABASE 与设备 Outbox 布局不符")
 	}
 	table := t.Name()
 	rows, err := db.QueryContext(

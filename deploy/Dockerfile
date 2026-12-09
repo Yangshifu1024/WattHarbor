@@ -1,3 +1,4 @@
+# Go 后端多进程编译（一次构建 central、gateway、simulator 三个静态可执行文件）。
 FROM golang:1.27-bookworm AS backend
 WORKDIR /src/backend
 RUN --mount=type=bind,source=backend,target=/src/backend \
@@ -9,6 +10,7 @@ RUN --mount=type=bind,source=backend,target=/src/backend \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/gateway ./cmd/gateway \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/simulator ./cmd/simulator
 
+# 非 root 运行底座：包含证书、亚洲/上海时区、wget 就绪探针及导出目录。
 FROM debian:bookworm-slim AS runtime-base
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tzdata wget \
@@ -19,14 +21,14 @@ ENV TZ=Asia/Shanghai
 WORKDIR /opt/wattharbor
 USER 10001:10001
 
+# 开发栈聚合镜像（供 deploy/compose.dev.yaml 的 migrate、gateway、central 复用）。
 FROM runtime-base AS runtime
 COPY --from=backend /out/ /usr/local/bin/
-COPY --chown=10001:10001 backend/migrations/ /opt/wattharbor/migrations/
 CMD ["central", "serve"]
 
+# 生产发布目标：central / gateway / simulator。
 FROM runtime-base AS central
 COPY --from=backend /out/central /usr/local/bin/central
-COPY --chown=10001:10001 backend/migrations/ /opt/wattharbor/migrations/
 ENTRYPOINT ["central"]
 CMD ["serve"]
 
@@ -39,6 +41,7 @@ COPY --from=backend /out/simulator /usr/local/bin/simulator
 ENTRYPOINT ["simulator"]
 CMD ["--help"]
 
+# 前端静态资源构建（运营后台 admin-web 与用户端 user-h5）。
 FROM node:24-bookworm-slim AS admin-build
 WORKDIR /app
 RUN --mount=type=bind,source=frontend/admin-web,target=/src \
@@ -63,8 +66,9 @@ RUN --mount=type=bind,source=frontend/miniprogram,target=/src \
     && H5_BASE_PATH=/h5/ npm run build:h5 \
     && rm -rf node_modules
 
+# 前端容器静态运行底座（由边缘 Caddy 按前缀反代到内部 :8080）。
 FROM caddy:2 AS frontend-runtime
-COPY --chmod=644 deploy/Caddyfile.frontend /etc/caddy/Caddyfile
+COPY --chmod=644 deploy/caddy/Caddyfile.frontend /etc/caddy/Caddyfile
 USER 10001:10001
 HEALTHCHECK --interval=5s --timeout=3s --retries=10 \
     CMD wget -Y off -q -O /dev/null "http://127.0.0.1:8080${FRONTEND_PREFIX}/"

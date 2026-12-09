@@ -63,8 +63,8 @@ export async function testLongOrder(root, env, sql) {
     const [gateway, central, publicAddr] = await addresses();
     const token = 'private-loopback-test';
     const serviceEnv = {
-      ...env, SERVICE_TOKEN: token, MYSQL_CA_PATH: env.TEST_MYSQL_CA, DATABASE_URL_GATEWAY: env.TEST_GATEWAY_MYSQL_URL,
-      DATABASE_URL_CENTRAL: env.TEST_MYSQL_URL, REDIS_CACHE_URL: env.TEST_REDIS_URL, REDIS_STREAM_URL: env.TEST_REDIS_URL,
+      ...env, SERVICE_TOKEN: token, DATABASE_URL: env.TEST_MYSQL_URL,
+      REDIS_CACHE_URL: env.TEST_REDIS_URL, REDIS_STREAM_URL: env.TEST_REDIS_URL,
       APP_HTTP_ADDR: publicAddr, CENTRAL_INTERNAL_ADDR: central, GATEWAY_INTERNAL_ADDR: gateway, DC589_ADDR: '127.0.0.1:0',
       CENTRAL_INTERNAL_URL: 'http://' + central, GATEWAY_REMOTE_URL: 'http://' + gateway, LOGIN_MODE: 'development',
       PAYMENT_MODE: 'simulation', JWT_SECRET: 'fixture-session-secret-at-least-32-bytes',
@@ -80,34 +80,34 @@ export async function testLongOrder(root, env, sql) {
       }, processes);
     }
     sql(`SET @scan_unix = ${scanUnix};\n` + readFileSync(new URL('./fixtures/long-order.sql', import.meta.url), 'utf8'));
-    const latest = sql("SELECT TIMESTAMPDIFF(SECOND,'1970-01-01 00:00:00',MAX(received_at)) FROM gateway_db.device_event WHERE device_id='long-order-fixture'");
+    const latest = sql("SELECT TIMESTAMPDIFF(SECOND,'1970-01-01 00:00:00',MAX(received_at)) FROM wattharbor.device_event WHERE device_id='long-order-fixture'");
     assert.equal(Number(latest), scanUnix - 4);
     assert.ok(Date.now() / 1000 - Number(latest) > 30);
     await call('http://' + central + '/api/v1/internal/charge-orders/auto-stop', {}, token);
     assert.equal(sql(`SELECT CONCAT_WS(',',b.reason,b.electric_cents,b.service_cents,TIMESTAMPDIFF(SECOND,c.started_at,b.cutoff_at))
-      FROM central_db.charge_billing_cutoff b JOIN central_db.charge_order c ON c.id=b.charge_order_id
+      FROM wattharbor.charge_billing_cutoff b JOIN wattharbor.charge_order c ON c.id=b.charge_order_id
       WHERE c.id=91751001`), 'budget_exhausted,5000,0,156060');
-    assert.equal(sql('SELECT COUNT(*) FROM gateway_db.charge_stop_command WHERE charge_order_id=91751001'), '1');
+    assert.equal(sql('SELECT COUNT(*) FROM wattharbor.charge_stop_command WHERE charge_order_id=91751001'), '1');
 
     // 设备在截止点后三秒才结束。除增加设备 END 事件外，不改订单、任务或费用状态。
-    sql(`INSERT INTO gateway_db.device_event (event_key,protocol_name,device_id,event_type,port_no,received_at,event_json)
+    sql(`INSERT INTO wattharbor.device_event (event_key,protocol_name,device_id,event_type,port_no,received_at,event_json)
       SELECT SHA2('long-order-end',256),'dc589',device_id,'charge_end',1,started_at + INTERVAL 156063 SECOND,
         JSON_OBJECT('Type','charge_end','DeviceID',device_id,'Port',1,'OrderNumber',CAST(id AS CHAR),'ConsumerType',2,
           'StartedAt',DATE_FORMAT(started_at,'%Y-%m-%dT%H:%i:%sZ'),'EnergyMilliKWh',10405,'ChargedSeconds',156063,
           'EndedAt',DATE_FORMAT(started_at + INTERVAL 156063 SECOND,'%Y-%m-%dT%H:%i:%sZ'),
           'ReceivedAt',DATE_FORMAT(started_at + INTERVAL 156063 SECOND,'%Y-%m-%dT%H:%i:%sZ'))
-      FROM central_db.charge_order WHERE id=91751001`);
-    await waitFor('等待费用入账及出账单', () => sql('SELECT COUNT(*) FROM central_db.charge_bill WHERE charge_order_id=91751001') === '1', processes);
+      FROM wattharbor.charge_order WHERE id=91751001`);
+    await waitFor('等待费用入账及出账单', () => sql('SELECT COUNT(*) FROM wattharbor.charge_bill WHERE charge_order_id=91751001') === '1', processes);
     assert.equal(sql(`SELECT CONCAT_WS(',', c.business_status,c.total_cents,b.total_cents,b.prepaid_cents,b.refund_cents,j.status,d.delivered,
       f.result_json->>'$.total_cents',JSON_LENGTH(e.meter_json,'$.segments'),JSON_LENGTH(f.result_json,'$.source.meter.segments'))
-      FROM central_db.charge_order c JOIN central_db.charge_bill b ON b.charge_order_id=c.id
-      JOIN central_db.charge_end_receipt e ON e.charge_order_id=c.id JOIN central_db.charge_fee_receipt f ON f.charge_order_id=c.id
-      JOIN central_db.charge_billing_job j ON j.charge_order_id=c.id JOIN central_db.fee_delivery d ON d.charge_order_id=c.id
+      FROM wattharbor.charge_order c JOIN wattharbor.charge_bill b ON b.charge_order_id=c.id
+      JOIN wattharbor.charge_end_receipt e ON e.charge_order_id=c.id JOIN wattharbor.charge_fee_receipt f ON f.charge_order_id=c.id
+      JOIN wattharbor.charge_billing_job j ON j.charge_order_id=c.id JOIN wattharbor.fee_delivery d ON d.charge_order_id=c.id
       WHERE c.id=91751001`), 'completed,5000,5000,5000,0,done,1,5000,10405,10404');
 
     // 同一批三个端口各 8000 条。校验真实序列化响应在限额内且三个端口仍各有最新读数。
     const [from, until] = sql(`SELECT DATE_FORMAT(started_at + INTERVAL 36075 SECOND,'%Y-%m-%dT%H:%i:%sZ'),
-      DATE_FORMAT(started_at + INTERVAL 156060 SECOND,'%Y-%m-%dT%H:%i:%sZ') FROM central_db.charge_order WHERE id=91751001`).split('\t');
+      DATE_FORMAT(started_at + INTERVAL 156060 SECOND,'%Y-%m-%dT%H:%i:%sZ') FROM wattharbor.charge_order WHERE id=91751001`).split('\t');
     const {data, bytes} = await call('http://' + gateway + '/api/v1/internal/charging-evidence', {
       live_until: until, requests: [1,2,3].map(port => ({device_id:'long-order-fixture',port_no:port,started_at:from})),
     }, token);

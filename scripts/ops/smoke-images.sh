@@ -16,7 +16,7 @@ done
 
 work=$(mktemp -d)
 project="wattharbor-smoke-$(openssl rand -hex 6)"
-export MYSQL_TLS_DIR="$work/tls" PUBLIC_DOMAIN=http://127.0.0.1
+export PUBLIC_DOMAIN=http://127.0.0.1
 export ADMIN_PROXY_SUBNET=172.31.233.0/24 ADMIN_PROXY_DYNAMIC_RANGE=172.31.233.128/25 CADDY_ADMIN_PROXY_IP=172.31.233.2
 export PAYMENT_MODE=simulation LOGIN_MODE=development
 compose=(docker compose --env-file .env.example -p "$project" -f deploy/compose.prod.yaml -f "$work/compose.yaml")
@@ -30,7 +30,6 @@ services:
   mysql:
     volumes: !override
       - mysql-socket:/var/run/mysqld
-      - ${MYSQL_TLS_DIR}:/run/wattharbor/mysql-tls:ro
     tmpfs: [/var/lib/mysql]
 YAML
 cleanup() {
@@ -41,9 +40,6 @@ cleanup() {
     exit "$status"
 }
 trap cleanup EXIT
-mkdir "$MYSQL_TLS_DIR"
-docker run --rm --network none -v "$MYSQL_TLS_DIR:/tls" \
-    -v "$PWD/deploy/mysql/init-dev-tls.sh:/init-tls.sh:ro" --entrypoint sh mysql:8.4 /init-tls.sh
 "${compose[@]}" up -d --build --wait --wait-timeout 180
 
 "${compose[@]}" exec -T central wget -qO- http://127.0.0.1:8080/health/ready

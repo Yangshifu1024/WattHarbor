@@ -1,3 +1,5 @@
+# 定义五个 linux/amd64 生产发布镜像目标。
+# 本地全量构建：docker buildx bake -f deploy/docker-bake.hcl --load
 variable "IMAGE_PREFIX" {
   default = "wattharbor"
 }

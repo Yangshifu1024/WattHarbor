@@ -2,7 +2,6 @@ package bootstrap
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -51,11 +50,9 @@ type CentralConfig struct {
 	PublicAddr string
 	// InternalAddr 为受控内网 HTTP 监听地址（默认 127.0.0.1:8081）。
 	InternalAddr string
-	// DatabaseURL 为 central_db 或生产单库连接串。
+	// DatabaseURL 为 wattharbor 单库连接串。
 	DatabaseURL string
-	// WorkerURL 为可选的 worker_db 连接串。
-	WorkerURL string
-	// MySQLCAPath 为 MySQL CA 证书路径。
+	// MySQLCAPath 为可选的 MySQL CA 证书路径（为空时走容器内网直连）。
 	MySQLCAPath string
 	// DBMaxOpenConns 为单个数据库连接池最大连接数。
 	DBMaxOpenConns int
@@ -107,8 +104,7 @@ func DefaultCentralConfigFromEnv(version string) CentralConfig {
 	return CentralConfig{
 		PublicAddr:       publicAddr,
 		InternalAddr:     internalAddr,
-		DatabaseURL:      os.Getenv("DATABASE_URL_CENTRAL"),
-		WorkerURL:        os.Getenv("DATABASE_URL_WORKER"),
+		DatabaseURL:      os.Getenv("DATABASE_URL"),
 		MySQLCAPath:      os.Getenv("MYSQL_CA_PATH"),
 		DBMaxOpenConns:   maxConns,
 		RedisCacheURL:    os.Getenv("REDIS_CACHE_URL"),
@@ -343,7 +339,7 @@ func RunCentral(ctx context.Context, cfg CentralConfig) error {
 		return errors.New("Central 公开和内网 HTTP 需要独立监听地址")
 	}
 	if cfg.DatabaseURL == "" || cfg.RedisCacheURL == "" || cfg.ServiceToken == "" || cfg.JWTSecret == "" {
-		return errors.New("缺少 DATABASE_URL_CENTRAL、REDIS_CACHE_URL、JWT_SECRET 或 SERVICE_TOKEN")
+		return errors.New("缺少 DATABASE_URL、REDIS_CACHE_URL、JWT_SECRET 或 SERVICE_TOKEN")
 	}
 	if err := webstatic.ValidateRoot(cfg.WebRoot); err != nil {
 		return err
@@ -383,20 +379,6 @@ func RunCentral(ctx context.Context, cfg CentralConfig) error {
 	}
 	defer func() { _ = db.Close() }()
 
-	unified := cfg.WorkerURL != "" && cfg.WorkerURL == cfg.DatabaseURL
-	var dedicatedWorkerDB *sql.DB
-	if cfg.WorkerURL != "" && !unified {
-		dedicatedWorkerDB, err = mysql.Connect(ctx, cfg.WorkerURL, cfg.MySQLCAPath, limits, mysql.IsolationReadCommitted)
-		if err != nil {
-			return fmt.Errorf("连接定时任务数据库失败: %w", err)
-		}
-		defer func() { _ = dedicatedWorkerDB.Close() }()
-	}
-	schedulerDB := dedicatedWorkerDB
-	if schedulerDB == nil && unified {
-		schedulerDB = db
-	}
-
 	cache, err := redis.Connect(ctx, cfg.RedisCacheURL)
 	if err != nil {
 		return err
@@ -429,14 +411,7 @@ func RunCentral(ctx context.Context, cfg CentralConfig) error {
 		return fmt.Errorf("初始化后台账号失败: %w", err)
 	}
 
-	schema := "central_db"
-	if unified {
-		schema = "wattharbor"
-	}
-	pools := []metrics.SchemaPool{{Schema: schema, DB: db}}
-	if dedicatedWorkerDB != nil {
-		pools = append(pools, metrics.SchemaPool{Schema: "worker_db", DB: dedicatedWorkerDB})
-	}
+	pools := []metrics.SchemaPool{{Schema: "wattharbor", DB: db}}
 	collector, err := metrics.New("central", cfg.Version, pools)
 	if err != nil {
 		return err
@@ -447,7 +422,7 @@ func RunCentral(ctx context.Context, cfg CentralConfig) error {
 	refundWorker := refunds.NewWorker(db, paymentProvider)
 	autoStop := charging.NewAutoStop(db, gatewayClient, cfg.AutoStopClock)
 	alertSync := alerts.New(db, gatewayClient)
-	scheduler := schedule.New(schedulerDB, nil)
+	scheduler := schedule.New(db, nil)
 
 	mgmtSvc, err := management.NewService(management.Dependencies{
 		DB:           db,
@@ -504,11 +479,6 @@ func RunCentral(ctx context.Context, cfg CentralConfig) error {
 			if err := mysql.Ping(checkCtx, db); err != nil {
 				return err
 			}
-			if dedicatedWorkerDB != nil {
-				if err := mysql.Ping(checkCtx, dedicatedWorkerDB); err != nil {
-					return err
-				}
-			}
 			if err := redis.Ping(checkCtx, cache); err != nil {
 				return err
 			}
@@ -547,9 +517,7 @@ func RunCentral(ctx context.Context, cfg CentralConfig) error {
 	}
 	launchWorker(func() { charging.RunBilling(workerCtx, db, scanners) })
 	launchWorker(func() { exports.RunCleanup(workerCtx, db, exportDir, scanners) })
-	if schedulerDB != nil {
-		launchWorker(func() { scheduler.Run(workerCtx, scanners) })
-	}
+	launchWorker(func() { scheduler.Run(workerCtx, scanners) })
 	if refundWorker.Enabled() {
 		launchWorker(func() { refundWorker.Run(workerCtx, scanners) })
 	}

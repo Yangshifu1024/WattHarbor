@@ -7,7 +7,7 @@ TASKS := fmt lint test test-contract test-integration build build-all check-rule
 SERVICES := gateway central simulator
 BACKEND_GO := backend
 BIN_DIR := bin
-INTEGRATION_VARS := TEST_MYSQL_URL TEST_GATEWAY_MYSQL_URL TEST_WORKER_MYSQL_URL TEST_MYSQL_CA TEST_MYSQL_WRONG_HOST_URL TEST_MYSQL_WRONG_CA TEST_REDIS_URL
+INTEGRATION_VARS := TEST_MYSQL_URL TEST_REDIS_URL
 
 ifeq ($(OS),Windows_NT)
 	EXE := .exe
@@ -23,7 +23,7 @@ help:
 	@echo "单服务构建：make build SERVICE=<服务>"
 	@echo "服务：$(SERVICES)"
 	@echo "真库测试：设置 $(INTEGRATION_VARS) 后执行 make test-integration。"
-	@echo "    自动准备隔离数据库并测试：node scripts/db/test-integration.mjs"
+	@echo "    自动准备隔离单库 wattharbor 并测试：node scripts/db/test-integration.mjs"
 	@echo "    契约测试：make test-contract（核对协议与三装配面/Gateway 契约，无需数据库）。"
 	@echo "    规则层检查：make check-rules（只读文档与迁移 schema，不连数据库）。"
 	@echo "check 顺序执行 check-rules、gofmt 检查、go vet 与 go test -race；构建产物位于 bin/。"

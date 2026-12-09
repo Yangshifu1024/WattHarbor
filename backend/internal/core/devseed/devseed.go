@@ -63,7 +63,7 @@ type demoOrder struct {
 // Run 按选项清理或幂等重建 Central 开发示例数据。
 func Run(ctx context.Context, opts Options) error {
 	if strings.TrimSpace(opts.DatabaseURL) == "" {
-		return fmt.Errorf("缺少 DATABASE_URL_CENTRAL")
+		return fmt.Errorf("缺少 DATABASE_URL")
 	}
 	db, err := mysql.Connect(ctx, opts.DatabaseURL, opts.MySQLCAPath, mysql.DefaultPoolLimits(), mysql.IsolationReadCommitted)
 	if err != nil {

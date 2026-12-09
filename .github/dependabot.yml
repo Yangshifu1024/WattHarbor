@@ -58,7 +58,7 @@ updates:
         group-by: dependency-name
     ignore:
       # Go 版本须与 backend/go.mod 一起升级。
-      - dependency-name: rust
+      - dependency-name: golang
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
       # Node 大版本须与 GitHub Actions 中的 setup-node 一起升级。
       - dependency-name: node

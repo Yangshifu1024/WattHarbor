@@ -5,7 +5,7 @@
 // 方案基础数据；测试直连开发环境（deploy/compose.dev.yaml）。模拟器已按场景
 // 以 --scenario <x> --board-id 5348240514082652 接入宿主机 9100 端口（控制口 9190）。
 // 注意：
-//   1. 集成测试若把 central_db.charge_order 自增抬到超出 16 位十进制 BCD 编码上限，
+//   1. 集成测试若把 wattharbor.charge_order 自增抬到超出 16 位十进制 BCD 编码上限，
 //      网关启动受理会返回 409（业务码 2000），可执行 node scripts/db/reset-dev.mjs --reset-development-data 恢复。
 //   2. --power 与控制口 power_deciwatts 单位均为分瓦（1500 表示 150 W）。
 //   3. s5 使用 stop-on-command 加控制口 unplug 模拟掉电零功率自动停机（1 分钟无功率触发 automatic_stop）；
@@ -74,30 +74,30 @@ async function until(fn, what, timeoutMs, everyMs = 1500) {
   }
 }
 
-const latestOrder = () => sql('central_db',
+const latestOrder = () => sql('wattharbor',
   'SELECT id, order_no, business_status, payment_status, started_at, ended_at, charged_kwh, charged_seconds FROM charge_order ORDER BY id DESC LIMIT 1');
-const orderEvents = id => sql('central_db',
+const orderEvents = id => sql('wattharbor',
   `SELECT event FROM charge_event_log WHERE charge_order_id = ${id} ORDER BY id`);
 // 支付及退款以业务类型和充电订单 ID 联合定位。
-const orderRefunds = id => sql('central_db',
+const orderRefunds = id => sql('wattharbor',
   `SELECT refund_cents, status FROM refund_record WHERE biz_type = 'charge' AND biz_id = ${id} ORDER BY id`);
-const orderPayment = id => sql('central_db',
+const orderPayment = id => sql('wattharbor',
   `SELECT total_cents, refunded_cents, status FROM payment_order WHERE biz_type = 'charge' AND biz_id = ${id} ORDER BY id DESC LIMIT 1`);
-const orderCutoff = id => sql('central_db',
+const orderCutoff = id => sql('wattharbor',
   `SELECT reason, electric_cents, service_cents FROM charge_billing_cutoff WHERE charge_order_id = ${id} ORDER BY created_at DESC LIMIT 1`);
-const orderJob = id => sql('central_db',
+const orderJob = id => sql('wattharbor',
   `SELECT status, attempts FROM charge_billing_job WHERE charge_order_id = ${id}`);
 // 费用回执的金额在 result_json（Fee 序列化）内，不在独立列上。
 const orderFee = id => {
-  const rows = sql('central_db',
+  const rows = sql('wattharbor',
     `SELECT result_json FROM charge_fee_receipt WHERE charge_order_id = ${id} ORDER BY created_at DESC LIMIT 1`);
   return rows.length ? readJSON(rows[0][0]) : null;
 };
-const orderEndReceipt = id => sql('central_db',
+const orderEndReceipt = id => sql('wattharbor',
   `SELECT meter_json FROM charge_end_receipt WHERE charge_order_id = ${id}`);
-const orderReviews = id => sql('central_db',
+const orderReviews = id => sql('wattharbor',
   `SELECT COUNT(*) FROM manual_fee_review WHERE charge_order_id = ${id}`);
-const portOccupancy = id => sql('central_db',
+const portOccupancy = id => sql('wattharbor',
   `SELECT COUNT(*) FROM active_port_charge WHERE charge_order_id = ${id}`);
 
 function meterSummary(meterJson) {
@@ -182,7 +182,7 @@ async function s3() {
   await startCharge(token, 'amount');
   const o = await waitOrder(x => x?.business_status === 'failed' && x?.payment_status === 'refunded', '订单转 failed 且 payment_status=refunded', 90000);
   const id = o.id;
-  const receipt = sql('central_db', `SELECT success, result_code FROM charge_start_receipt WHERE charge_order_id = ${id}`);
+  const receipt = sql('wattharbor', `SELECT success, result_code FROM charge_start_receipt WHERE charge_order_id = ${id}`);
   const refunds = await orderRefunds(id);
   const pay = await orderPayment(id);
   const occ = await portOccupancy(id);
@@ -283,7 +283,7 @@ async function s7() {
   await startCharge(token, 'amount');
   const o = await waitOrder(x => x?.business_status === 'charging', '订单转 charging', 90000);
   const id = o.id;
-  const sampleCount = () => Number(sql('gateway_db',
+  const sampleCount = () => Number(sql('wattharbor',
     `SELECT COUNT(*) FROM charge_process WHERE charge_order_id = ${id}`)[0][0]);
   const samples = await until(async () => {
     const count = sampleCount();

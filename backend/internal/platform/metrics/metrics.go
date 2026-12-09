@@ -20,7 +20,7 @@ const ContentType = "text/plain; version=0.0.4; charset=utf-8"
 
 // SchemaPool 将部署拓扑下的固定库名与对应的 *sql.DB 连接池配对。
 type SchemaPool struct {
-	// Schema 为指标标签中的库名（如 central_db、gateway_db、worker_db 或 wattharbor）。
+	// Schema 为指标标签中的库名（固定为 wattharbor）。
 	Schema string
 	// DB 为被观测的数据库连接池；允许为 nil（单测或未装配时跳过连接池采样）。
 	DB *sql.DB

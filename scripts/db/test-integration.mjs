@@ -1,4 +1,4 @@
-// 在独立开发项目中初始化三库、TLS 与 Redis，再运行 Go 真库测试。
+// 在独立开发项目中初始化单库 wattharbor 与 Redis，再运行 Go 真库测试。
 import { testLongOrder } from './long-order.mjs';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -35,9 +35,7 @@ function database(host, port, name) {
 
 writeFileSync(override, `services:
   mysql:
-    volumes: !override
-      - mysql-tls:/run/wattharbor/mysql-tls:ro
-      - ./mysql/init-databases.sql:/docker-entrypoint-initdb.d/10-wattharbor.sql:ro
+    volumes: !override []
     tmpfs: [/var/lib/mysql, /var/run/mysqld]
     ports: !override
       - {target: 3306, host_ip: 127.0.0.1}
@@ -50,32 +48,16 @@ try {
   execCompose(['up', '-d', '--wait', 'mysql', 'redis-cache']);
   const mysqlPort = port('mysql', 3306);
   const redisPort = port('redis-cache', 6379);
-  const ca = join(work, 'mysql-ca.pem');
-  execCompose(['cp', 'mysql:/run/wattharbor/mysql-tls/ca.pem', ca]);
-  const wrongCa = join(work, 'unrelated-ca.pem');
-  const proof = execCompose(['run', '--rm', '--no-deps', '-T', '--entrypoint', 'openssl', 'mysql-tls',
-    'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-days', '2',
-    '-subj', '/CN=Unrelated integration test CA', '-keyout', '/tmp/test-key.pem',
-  ], true);
-  writeFileSync(wrongCa, proof + '\n');
   const env = {
     ...process.env,
-    TEST_MYSQL_URL: database('127.0.0.1', mysqlPort, 'central_db'),
-    TEST_GATEWAY_MYSQL_URL: database('127.0.0.1', mysqlPort, 'gateway_db'),
-    TEST_WORKER_MYSQL_URL: database('127.0.0.1', mysqlPort, 'worker_db'),
-    TEST_MYSQL_CA: ca,
-    TEST_MYSQL_WRONG_HOST_URL: database('localhost', mysqlPort, 'central_db'),
-    TEST_MYSQL_WRONG_CA: wrongCa,
+    TEST_MYSQL_URL: database('127.0.0.1', mysqlPort, 'wattharbor'),
     TEST_REDIS_URL: `redis://127.0.0.1:${redisPort}/0`,
   };
-  const migrated = spawnSync('go', ['run', './cmd/central', 'migrate', '--schema', 'all'], {
+  const migrated = spawnSync('go', ['run', './cmd/central', 'migrate'], {
     cwd: join(root, 'backend'),
     env: {
       ...env,
-      MYSQL_CA_PATH: ca,
-      DATABASE_URL_CENTRAL: env.TEST_MYSQL_URL,
-      DATABASE_URL_GATEWAY: env.TEST_GATEWAY_MYSQL_URL,
-      DATABASE_URL_WORKER: env.TEST_WORKER_MYSQL_URL,
+      DATABASE_URL: env.TEST_MYSQL_URL,
     },
     stdio: 'inherit',
   });

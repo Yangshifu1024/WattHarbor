@@ -13,8 +13,7 @@ func TestQueueMappings(t *testing.T) {
 		source  string
 		scanner string
 	}{
-		{QueueGateway, "event_outbox", "gateway", "outbox gateway"},
-		{QueueGatewayUnified, "gateway_event_outbox", "gateway", "outbox gateway"},
+		{QueueGateway, "gateway_event_outbox", "gateway", "outbox gateway"},
 		{QueueUser, "event_outbox", "user", "outbox user"},
 		{QueueAdmin, "admin_event_outbox", "admin", "outbox admin"},
 	}

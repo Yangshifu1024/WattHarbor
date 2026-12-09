@@ -1,7 +1,7 @@
 -- +goose NO TRANSACTION
 -- +goose Up
 
--- central_db：用户、运营及计费领域共享一个事务数据库。
+-- wattharbor：WattHarbor 单库初始化结构（合并原 central / gateway / worker 表结构与种子数据）。
 SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;
 SET sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION,ERROR_FOR_DIVISION_BY_ZERO,NO_ZERO_DATE,NO_ZERO_IN_DATE';
 
@@ -199,8 +199,7 @@ CREATE TABLE `charge_order` (
   `port_no` tinyint unsigned NOT NULL COMMENT '设备充电端口号，从 1 开始',
   `port_code` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '充电端口二维码唯一编码',
   `payment_order_id` bigint unsigned DEFAULT NULL COMMENT '支付订单 ID',
-  `status` enum('pending_payment','paid','charging','completed','cancelled','failed','refunding','refunded') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'pending_payment' COMMENT '订单内部状态，用于启动、结束和退款处理：待支付、已支付、充电中、完成、取消、失败、退款中、已退款',
-  `business_status` enum('pending_start','charging','completed') COLLATE utf8mb4_unicode_ci GENERATED ALWAYS AS (CASE WHEN `status` IN ('pending_payment','paid') THEN 'pending_start' WHEN `status` = 'charging' THEN 'charging' ELSE 'completed' END) STORED COMMENT '展示状态，由 status 自动生成：待支付或已支付为 pending_start，充电中为 charging，其余为 completed',
+  `business_status` enum('pending_start','charging','completed','failed','cancelled') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'pending_start' COMMENT '订单业务履约状态：待启动、充电中、已完成、启动失败、已取消；仅随设备启停与业务流程更新，不受退款影响',
   `payment_status` enum('pending','paid','refunded','partial_refunded') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'pending' COMMENT '独立支付状态：pending 待支付、paid 已支付、refunded 已退款、partial_refunded 已部分退款；仅随实际到账或退款成功同步',
   `started_at` datetime(3) DEFAULT NULL COMMENT '业务启动时间',
   `ended_at` datetime(3) DEFAULT NULL COMMENT '业务结束时间',
@@ -224,14 +223,13 @@ CREATE TABLE `charge_order` (
   UNIQUE KEY `uk_order_no` (`order_no`,`created_month`),
   KEY `idx_order_started` (`deleted_at`,`started_at`),
   KEY `idx_order_created` (`deleted_at`,`created_at`),
-  KEY `idx_user_ongoing` (`user_id`,`deleted_at`,`status`,`id`),
+  KEY `idx_user_ongoing` (`user_id`,`deleted_at`,`business_status`,`id`),
   KEY `idx_user_created` (`user_id`,`created_at`),
-  KEY `idx_status` (`status`),
   KEY `idx_business_status` (`business_status`),
   KEY `idx_payment_status` (`payment_status`),
   KEY `idx_payment` (`payment_order_id`),
   CONSTRAINT `chk_charge_order_month` CHECK (DAYOFMONTH(created_month) = 1)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='充电订单(内部生命周期及独立业务、支付状态)'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='充电订单(独立业务状态与支付状态)'
 /*!50100 PARTITION BY RANGE (to_days(`created_month`))
 (PARTITION p_init VALUES LESS THAN (740255) ENGINE = InnoDB,
  PARTITION p_2026m10 VALUES LESS THAN (740286) ENGINE = InnoDB,
@@ -286,6 +284,7 @@ CREATE TABLE `charge_payment_intent` (
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '记录更新时间',
   `charge_order_id` bigint unsigned DEFAULT NULL COMMENT '充电订单 ID',
   `coupon_grant_id` bigint unsigned DEFAULT NULL COMMENT '已发放优惠券 ID',
+  `active_coupon_grant_id` bigint unsigned GENERATED ALWAYS AS ((case when (`status` = _utf8mb4'initiated' and `coupon_grant_id` is not null) then `coupon_grant_id` else NULL end)) STORED COMMENT '待支付意图占用的优惠券发放记录 ID；空值表示未占用',
   `offer_id` bigint unsigned DEFAULT NULL COMMENT '在售充电套餐 ID',
   PRIMARY KEY (`intent_id`),
   UNIQUE KEY `uk_user_request` (`user_id`,`client_request_id`),
@@ -293,6 +292,7 @@ CREATE TABLE `charge_payment_intent` (
   UNIQUE KEY `uk_payment_order` (`payment_order_id`),
   UNIQUE KEY `uk_active_port` (`active_port_code`),
   UNIQUE KEY `uk_charge_order` (`charge_order_id`),
+  UNIQUE KEY `uk_active_coupon_grant` (`active_coupon_grant_id`),
   KEY `idx_port_expiry` (`port_code`,`status`,`expires_at`),
   KEY `idx_expiry` (`status`,`expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='支付前冻结方案及端口预占';
@@ -372,15 +372,17 @@ CREATE TABLE `coupon_grant` (
   `coupon_id` bigint unsigned NOT NULL COMMENT '优惠券模板 ID',
   `user_id` bigint unsigned NOT NULL COMMENT '充电用户 ID',
   `grant_source` enum('register','activity','invite','manual','invite_reward') COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '优惠券发放来源；取值 register / activity / invite / manual / invite_reward',
-  `status` enum('unused','used','expired') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'unused' COMMENT '当前业务状态；取值 unused / used / expired',
+  `status` enum('unused','used','expired','reserved') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'unused' COMMENT '当前业务状态；取值 unused / used / expired / reserved',
   `used_payment_order_id` bigint unsigned DEFAULT NULL COMMENT '使用该优惠券的支付订单 ID',
   `used_at` datetime(3) DEFAULT NULL COMMENT '优惠券使用时间',
+  `reserved_intent_id` char(36) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL COMMENT '预占该券的支付意图 ID；未预占时为空',
   `expired_at` datetime(3) NOT NULL COMMENT '失效时间',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
   `deleted_at` datetime(3) DEFAULT NULL COMMENT '软删除时间',
   `source_event_id` char(36) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL COMMENT '来源事件 ID',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_coupon_grant_source_event` (`source_event_id`),
+  UNIQUE KEY `uk_coupon_grant_reserved_intent` (`reserved_intent_id`),
   KEY `idx_user_status` (`user_id`,`status`),
   KEY `idx_coupon` (`coupon_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='优惠券发放记录';
@@ -408,6 +410,7 @@ CREATE TABLE `coupon_redemption` (
   `order_no` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '业务订单编号',
   `redeemed_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '优惠券核销时间',
   PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_coupon_redemption_biz` (`biz_type`,`biz_id`),
   KEY `idx_biz` (`biz_type`,`biz_id`),
   KEY `idx_redemption_coupon` (`coupon_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='优惠券核销记录';
@@ -522,6 +525,7 @@ CREATE TABLE `invoice_request` (
   `deleted_at` datetime(3) DEFAULT NULL COMMENT '软删除时间',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_invoice_no` (`invoice_no`),
+  UNIQUE KEY `uk_invoice_active` (`biz_type`,`biz_id`),
   KEY `idx_user_created` (`user_id`,`created_at`),
   KEY `idx_review` (`review_status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='发票申请';
@@ -1052,7 +1056,7 @@ CREATE TABLE `device_meta` (
   UNIQUE KEY `uk_device_id` (`device_id`,`deleted_at`),
   KEY `idx_station` (`station_id`),
   KEY `idx_status` (`status`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设备元数据(冗余自 gateway_db)';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设备元数据';
 
 -- admin_event_outbox：与后台业务事务一起保存的待发布事件
 CREATE TABLE `admin_event_outbox` (
@@ -1191,6 +1195,21 @@ CREATE TABLE `role_permission` (
   `permission_id` bigint unsigned NOT NULL COMMENT '权限 ID',
   PRIMARY KEY (`role_id`,`permission_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='角色-权限映射';
+
+-- role_assignments：shipfastlabs/grant 角色分配表。
+-- 仅用于同步及查询管理员账号与内置枚举角色（role.code）的绑定关系；管理员主键来自 admin_user(id)。
+CREATE TABLE `role_assignments` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '记录主键 ID',
+  `user_id` bigint unsigned NOT NULL COMMENT '管理员账号 ID，引用 admin_user.id',
+  `role` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '角色编码，对齐 backend/roles 定义的内置 Role 枚举值',
+  `scopeable_type` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '可选作用范围实体类型',
+  `scopeable_id` bigint unsigned DEFAULT NULL COMMENT '可选作用范围实体 ID',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_grant_assignment` (`user_id`,`role`,`scopeable_type`,`scopeable_id`),
+  KEY `idx_grant_scope` (`scopeable_type`,`scopeable_id`),
+  CONSTRAINT `fk_grant_admin_user` FOREIGN KEY (`user_id`) REFERENCES `admin_user` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='shipfastlabs/grant 管理员角色分配关系';
 
 
 
@@ -1458,8 +1477,345 @@ CREATE TABLE `manual_fee_review` (
 
 -- 初始化数据：内置权限、角色及系统默认配置。业务与演示数据另行创建。
 
+-- ---- 设备网关表 ----
+
+-- card_event_delivery：原生刷卡事件投递与重试
+CREATE TABLE `card_event_delivery` (
+  `event_key` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '设备事件持久化幂等键',
+  `response_json` json DEFAULT NULL COMMENT '业务处理响应快照 JSON',
+  `status` enum('pending','done') NOT NULL DEFAULT 'pending' COMMENT '当前业务状态；取值 pending / done',
+  `attempts` int unsigned NOT NULL DEFAULT '0' COMMENT '已尝试执行次数',
+  `next_attempt_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '下次执行尝试时间',
+  `last_error` varchar(255) DEFAULT NULL COMMENT '最近一次执行错误信息',
+  PRIMARY KEY (`event_key`),
+  KEY `idx_due` (`status`,`next_attempt_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='原生刷卡事件投递与重试';
+
+-- charge_command：设备启动命令和确认状态
+CREATE TABLE `charge_command` (
+  `command_id` varchar(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '设备指令 ID',
+  `stop_command_id` varchar(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '设备停止命令 ID',
+  `charge_order_id` bigint unsigned NOT NULL COMMENT '充电订单 ID',
+  `payment_order_id` bigint unsigned NOT NULL COMMENT '支付订单 ID',
+  `order_no` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '业务订单编号',
+  `user_id` bigint unsigned NOT NULL COMMENT '充电用户 ID',
+  `device_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '设备全局唯一编号',
+  `port_no` tinyint unsigned NOT NULL COMMENT '设备充电端口号，从 1 开始',
+  `port_code` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '充电端口二维码唯一编码',
+  `port_id` bigint unsigned DEFAULT NULL COMMENT '充电端口 ID',
+  `owns_port` tinyint(1) NOT NULL DEFAULT '0' COMMENT '是否由本条启动命令占用端口，0 否、1 是',
+  `status` enum('pending','sent','acked','stopping','rejected') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'pending' COMMENT '当前业务状态；取值 pending / sent / acked / stopping / rejected',
+  `session_id` varchar(36) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '设备协议会话标识',
+  `stop_session_id` varchar(36) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '设备停止命令的协议会话标识',
+  `sent_at` datetime(3) DEFAULT NULL COMMENT '设备指令发送时间',
+  `stop_sent_at` datetime(3) DEFAULT NULL COMMENT '设备停止指令发送时间',
+  `error` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '设备指令执行错误说明',
+  `result_reported` tinyint(1) NOT NULL DEFAULT '0' COMMENT '是否已向订单服务同步设备执行结果，0 否、1 是',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '记录更新时间',
+  `charge_mode` tinyint unsigned NOT NULL DEFAULT '4' COMMENT '设备协议充电模式码，由协议适配器解释',
+  `quantity` smallint unsigned NOT NULL DEFAULT '1' COMMENT '设备启动指令数量，单位随充电模式和协议',
+  `result_code` tinyint unsigned DEFAULT NULL COMMENT '设备启动应答结果码，0 表示成功',
+  `ack_at` datetime(3) DEFAULT NULL COMMENT '设备启动确认时间',
+  `consumer_type` tinyint unsigned NOT NULL DEFAULT '2' COMMENT '设备协议中的充电消费方式码',
+  `card_number` int unsigned NOT NULL DEFAULT '0' COMMENT '设备协议中的在线卡卡号',
+  `card_balance_units` smallint unsigned NOT NULL DEFAULT '0' COMMENT '设备在线卡余额，单位为 0.1 元',
+  PRIMARY KEY (`command_id`),
+  UNIQUE KEY `uk_stop` (`stop_command_id`),
+  UNIQUE KEY `uk_charge` (`charge_order_id`),
+  UNIQUE KEY `uk_order` (`order_no`),
+  KEY `idx_unreported` (`result_reported`,`created_at`),
+  KEY `idx_ack_session` (`device_id`,`port_no`,`session_id`),
+  KEY `idx_stop_ack_session` (`device_id`,`port_no`,`stop_session_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设备启动命令和确认状态';
+
+-- charge_end_delivery：设备结束事件投递与重试
+CREATE TABLE `charge_end_delivery` (
+  `device_event_id` bigint unsigned NOT NULL COMMENT '设备事件 ID',
+  `charge_order_id` bigint unsigned NOT NULL COMMENT '充电订单 ID',
+  `payload_json` json NOT NULL COMMENT '任务执行或投递载荷 JSON',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
+  PRIMARY KEY (`device_event_id`),
+  KEY `idx_order` (`charge_order_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='设备结束事件投递与重试';
+
+-- charge_process：按已确认充电订单归属的 A4 心跳过程记录。
+CREATE TABLE `charge_process` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '充电过程采样主键 ID',
+  `event_key` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '来源设备心跳事件幂等键',
+  `charge_order_id` bigint unsigned NOT NULL COMMENT '业务充电订单 ID，来自已确认启动命令',
+  `order_no` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '业务充电订单编号，来自端口当前订单及启动命令',
+  `device_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '设备全局唯一编号',
+  `port_no` tinyint unsigned NOT NULL COMMENT '设备充电端口号，从 1 开始',
+  `ts` datetime(3) NOT NULL COMMENT '平台接收本次心跳的 UTC 时间',
+  `power_deciwatts` int unsigned NOT NULL COMMENT '设备上报当前功率，单位 0.1 瓦',
+  `charged_seconds` int unsigned NOT NULL COMMENT '设备上报已充电时长，单位秒',
+  `remaining_seconds` int unsigned NOT NULL COMMENT '设备上报剩余充电时长，单位秒',
+  `charged_mwh` int unsigned NOT NULL COMMENT '设备上报已充电量，单位毫瓦时，协议精度为瓦时',
+  `remaining_mwh` int unsigned NOT NULL COMMENT '设备上报剩余电量，单位毫瓦时，协议精度为瓦时',
+  `signal_strength` tinyint unsigned NOT NULL COMMENT '设备上报信号强度原始值，0 为有效读数',
+  `port_status` tinyint unsigned DEFAULT NULL COMMENT '同次心跳中的端口状态码，NULL 表示未上报',
+  `voltage_v` smallint unsigned DEFAULT NULL COMMENT '同次心跳中的整机电压，单位伏，NULL 表示未上报',
+  `temperature_c` smallint DEFAULT NULL COMMENT '同次心跳中的整机温度，单位摄氏度，NULL 表示未上报',
+  `device_status` tinyint unsigned DEFAULT NULL COMMENT '同次心跳中的整机状态码，NULL 表示未上报',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '充电过程记录创建时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_event_port` (`event_key`,`port_no`),
+  KEY `idx_order_time` (`order_no`,`ts`,`id`),
+  KEY `idx_order_id` (`order_no`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='已确认充电订单的 A4 心跳过程记录，无自动保留期清理';
+
+-- charge_stop_command：设备停止命令和确认状态
+CREATE TABLE `charge_stop_command` (
+  `command_id` varchar(36) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '设备指令 ID',
+  `start_command_id` varchar(36) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '设备启动命令 ID',
+  `charge_order_id` bigint unsigned NOT NULL COMMENT '充电订单 ID',
+  `order_no` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '业务订单编号',
+  `user_id` bigint unsigned NOT NULL COMMENT '充电用户 ID',
+  `device_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '设备全局唯一编号',
+  `port_no` tinyint unsigned NOT NULL COMMENT '设备充电端口号，从 1 开始',
+  `port_id` bigint unsigned NOT NULL COMMENT '充电端口 ID',
+  `status` enum('pending','sent','acked','rejected') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'pending' COMMENT '当前业务状态；取值 pending / sent / acked / rejected',
+  `session_id` varchar(36) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '设备协议会话标识',
+  `sent_at` datetime(3) DEFAULT NULL COMMENT '设备指令发送时间',
+  `meter_json` json DEFAULT NULL COMMENT '设备最终计量和停止原因 JSON',
+  `result_reported` tinyint(1) NOT NULL DEFAULT '0' COMMENT '是否已向订单服务同步设备执行结果，0 否、1 是',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
+  `result_code` tinyint unsigned DEFAULT NULL COMMENT '设备返回的停止应答码',
+  `rejected_at` datetime(3) DEFAULT NULL COMMENT '设备停止请求被拒绝时间',
+  PRIMARY KEY (`command_id`),
+  UNIQUE KEY `uk_order` (`charge_order_id`),
+  KEY `idx_unreported` (`result_reported`,`charge_order_id`),
+  KEY `idx_rejected` (`status`,`rejected_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设备停止命令和确认状态';
+
+-- device：设备元数据
+-- last_heartbeat_at 仅记录 A4 心跳，不能由登录时间或其他报文代替。
+CREATE TABLE `device` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '记录主键 ID',
+  `device_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '设备全局唯一编号，由对应厂商协议解释',
+  `vendor_id` bigint unsigned NOT NULL COMMENT '设备厂商 ID',
+  `station_id` bigint unsigned DEFAULT NULL COMMENT '所属站点(冗余自站点表)',
+  `port_count` tinyint unsigned NOT NULL DEFAULT '2' COMMENT '端口数',
+  `model` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '设备型号',
+  `firmware_version` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '设备当前固件版本',
+  `mac_addr` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '设备 MAC 地址',
+  `status` enum('enabled','disabled','retired') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'enabled' COMMENT '当前业务状态；取值 enabled / disabled / retired',
+  `last_seen_at` datetime(3) DEFAULT NULL COMMENT '设备最近在线时间',
+  `last_heartbeat_at` datetime(3) DEFAULT NULL COMMENT '最近心跳时间',
+  `signal_strength` tinyint unsigned DEFAULT NULL COMMENT '最近心跳上报的信号强度原始值，NULL 表示尚未上报',
+  `signal_at` datetime(3) DEFAULT NULL COMMENT '最近信号强度心跳的 UTC 接收时间，只按事件时间前进',
+  `last_ip` varchar(45) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '设备最近连接的 IP 地址',
+  `registered_at` datetime(3) DEFAULT NULL COMMENT '设备首次注册时间',
+  `config_json` json DEFAULT NULL COMMENT '业务配置 JSON',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '记录更新时间',
+  `deleted_at` datetime(3) DEFAULT NULL COMMENT '软删除时间',
+  `deleted_by` bigint unsigned DEFAULT NULL COMMENT '删除人 ID',
+  `live_device_id` varchar(64) COLLATE utf8mb4_unicode_ci GENERATED ALWAYS AS (IF(`deleted_at` IS NULL, `device_id`, NULL)) STORED COMMENT '未删除记录的业务编码，用于约束有效记录唯一',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_live_device_id` (`live_device_id`),
+  UNIQUE KEY `uk_device_id` (`device_id`,`deleted_at`),
+  KEY `idx_vendor` (`vendor_id`),
+  KEY `idx_station` (`station_id`),
+  KEY `idx_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设备元数据';
+
+-- device_event：设备事件及原始上下文
+CREATE TABLE `device_event` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '记录主键 ID',
+  `event_key` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '设备事件持久化幂等键',
+  `protocol_name` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '产生事件的协议名称',
+  `device_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '设备全局唯一编号',
+  `event_type` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '事件类型',
+  `port_no` tinyint unsigned NOT NULL DEFAULT '0' COMMENT '设备事件的端口号，0 表示无端口、255 表示设备级故障',
+  `event_json` json NOT NULL COMMENT '原始设备协议事件上下文 JSON',
+  `received_at` datetime(3) NOT NULL COMMENT '报告接收时间',
+  `processed_at` datetime(3) DEFAULT NULL COMMENT '设备事件成功同步到业务服务的时间，NULL 表示尚未完成',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_event_key` (`event_key`),
+  KEY `idx_unprocessed` (`processed_at`,`id`),
+  KEY `idx_pending_type` (`event_type`,`processed_at`,`id`),
+  KEY `idx_device_time` (`device_id`,`received_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设备事件及原始上下文';
+
+-- device_port：设备端口，每个端口使用独立二维码
+CREATE TABLE `device_port` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '记录主键 ID',
+  `device_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '设备全局唯一编号',
+  `port_no` tinyint unsigned NOT NULL COMMENT '设备充电端口号，从 1 开始',
+  `port_code` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '端口二维码字符串',
+  `status` enum('idle','charging','full','fault','disabled') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'idle' COMMENT '当前业务状态；取值 idle / charging / full / fault / disabled',
+  `current_order_id` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '正在充电订单 ID(冗余自 charge_order)',
+  `reported_status` tinyint unsigned DEFAULT NULL COMMENT '最近心跳上报的端口状态码，与业务预约状态独立',
+  `reported_status_at` datetime(3) DEFAULT NULL COMMENT '最近端口状态心跳的 UTC 接收时间，只按事件时间前进',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '记录更新时间',
+  `deleted_at` datetime(3) DEFAULT NULL COMMENT '软删除时间',
+  `live_port_code` varchar(64) COLLATE utf8mb4_unicode_ci GENERATED ALWAYS AS (IF(`deleted_at` IS NULL, `port_code`, NULL)) STORED COMMENT '未删除记录的业务编码，用于约束有效记录唯一',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_live_port_code` (`live_port_code`),
+  UNIQUE KEY `uk_device_port` (`device_id`,`port_no`),
+  UNIQUE KEY `uk_port_code` (`port_code`,`deleted_at`),
+  KEY `idx_device` (`device_id`,`port_no`),
+  KEY `idx_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设备端口(每端口独立二维码)';
+
+-- device_provision：设备开通请求幂等记录
+CREATE TABLE `device_provision` (
+  `device_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '设备全局唯一编号',
+  `request_json` json NOT NULL COMMENT '业务请求参数快照 JSON',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
+  PRIMARY KEY (`device_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设备开通请求幂等记录';
+
+-- device_session：设备长连接会话
+CREATE TABLE `device_session` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '记录主键 ID',
+  `session_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '会话 ID(UUID)',
+  `device_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '设备全局唯一编号',
+  `protocol` enum('tcp','mqtt') COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '设备协议标识；取值 tcp / mqtt',
+  `remote_addr` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '设备连接的远端地址与端口',
+  `started_at` datetime(3) NOT NULL COMMENT '业务启动时间',
+  `last_active_at` datetime(3) NOT NULL COMMENT '连接最近活动时间',
+  `ended_at` datetime(3) DEFAULT NULL COMMENT '业务结束时间',
+  `close_reason` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '设备长连接结束原因',
+  `bytes_in` bigint unsigned DEFAULT '0' COMMENT '会话累计接收字节数',
+  `bytes_out` bigint unsigned DEFAULT '0' COMMENT '会话累计发送字节数',
+  `frames_in` bigint unsigned DEFAULT '0' COMMENT '会话累计接收协议帧数',
+  `frames_out` bigint unsigned DEFAULT '0' COMMENT '会话累计发送协议帧数',
+  `created_month` date NOT NULL COMMENT '分区字段',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
+  PRIMARY KEY (`id`,`created_month`),
+  UNIQUE KEY `uk_session` (`session_id`,`created_month`),
+  KEY `idx_device` (`device_id`,`created_month`),
+  CONSTRAINT `chk_device_session_month` CHECK (DAYOFMONTH(created_month) = 1)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设备长连接会话'
+/*!50100 PARTITION BY RANGE (to_days(`created_month`))
+(PARTITION p_init VALUES LESS THAN (740255) ENGINE = InnoDB,
+ PARTITION p_2026m10 VALUES LESS THAN (740286) ENGINE = InnoDB,
+ PARTITION p_2026m11 VALUES LESS THAN (740316) ENGINE = InnoDB,
+ PARTITION p_2026m12 VALUES LESS THAN (740347) ENGINE = InnoDB,
+ PARTITION p_max VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */;
+
+-- gateway_event_outbox：与业务事务一起写入的待投递事件
+CREATE TABLE `gateway_event_outbox` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '记录主键 ID',
+  `event_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '事件唯一标识，用于追踪和幂等处理',
+  `stream` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'Redis Stream 名称',
+  `envelope_json` json NOT NULL COMMENT '待发布事件的统一信封 JSON',
+  `status` enum('pending','published','failed') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'pending' COMMENT '当前业务状态；取值 pending / published / failed',
+  `retry_count` int unsigned NOT NULL DEFAULT '0' COMMENT '已执行重试次数',
+  `last_error` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '最近一次执行错误信息',
+  `scheduled_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '计划执行时间',
+  `published_at` datetime(3) DEFAULT NULL COMMENT '事件发布完成时间',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_event` (`event_id`),
+  KEY `idx_status_sched` (`status`,`scheduled_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='与业务事务一起写入的待投递事件';
+
+
+-- vendor：硬件厂适配器注册表
+CREATE TABLE `vendor` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '记录主键 ID',
+  `vendor_code` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '唯一编码,如 vendor_a',
+  `vendor_name` varchar(128) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '厂商名',
+  `adapter_class` varchar(256) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'Go 注册的协议适配器标识，如 dc589',
+  `protocol` enum('tcp','mqtt','hybrid') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'tcp' COMMENT '设备协议标识；取值 tcp / mqtt / hybrid',
+  `config_json` json DEFAULT NULL COMMENT '厂商私有配置(JSON,字段在适配器内解析)',
+  `status` enum('enabled','disabled') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'enabled' COMMENT '当前业务状态；取值 enabled / disabled',
+  `enabled_at` datetime(3) DEFAULT NULL COMMENT '启用时间',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '记录更新时间',
+  `deleted_at` datetime(3) DEFAULT NULL COMMENT '软删除时间',
+  `deleted_by` bigint unsigned DEFAULT NULL COMMENT '删除人 ID',
+  `live_vendor_code` varchar(64) COLLATE utf8mb4_unicode_ci GENERATED ALWAYS AS ((case when (`deleted_at` is null) then `vendor_code` else NULL end)) STORED COMMENT '未删除厂商的业务编码，用于约束有效厂商编码唯一',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_vendor_code` (`vendor_code`,`deleted_at`),
+  UNIQUE KEY `uk_vendor_live_code` (`live_vendor_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='硬件厂适配器注册表';
+
+-- sync_delivery_retry：启动/结束投递的独立退避与人工核实元数据
+CREATE TABLE `sync_delivery_retry` (
+  `kind` enum('start','end') NOT NULL COMMENT '投递类型：start 启动回执、end 结束事件',
+  `delivery_key` varchar(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '启动命令 UUID 或结束事件十进制 ID，投递身份幂等键',
+  `state` enum('retry','review') NOT NULL DEFAULT 'retry' COMMENT 'retry 暂时失败、review 需人工核实；均按下次时刻重查，不代表业务已处理',
+  `attempts` int unsigned NOT NULL DEFAULT '0' COMMENT '累计失败次数，跨 worker 重启保留',
+  `next_attempt_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'UTC 下次核实或投递时刻，普通失败指数退避至30分钟，核实项1小时重查',
+  `last_reason` enum('invalid','unknown','dependency','retry') DEFAULT NULL COMMENT '固定脱敏分类：无效记录、未知结果、缺依赖、投递重试',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '最近元数据变更时间',
+  PRIMARY KEY (`kind`,`delivery_key`),
+  KEY `idx_retry_due` (`next_attempt_at`,`kind`),
+  KEY `idx_updated` (`updated_at`,`kind`,`delivery_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设备业务同步投递退避与核实记录，不覆盖业务状态';
+
+-- ---- 后台调度表 ----
+
+-- scheduled_task：定时任务定义
+CREATE TABLE `scheduled_task` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '记录主键 ID',
+  `task_code` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '如 alert_scan / billing_cycle_daily',
+  `name` varchar(128) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '业务名称',
+  `cron_expr` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '定时任务 Cron 表达式',
+  `enabled` tinyint(1) NOT NULL DEFAULT '1' COMMENT '是否启用，0 否、1 是',
+  `last_run_at` datetime(3) DEFAULT NULL COMMENT '任务上次执行时间',
+  `next_run_at` datetime(3) DEFAULT NULL COMMENT '定时任务下次执行时间',
+  `config_json` json DEFAULT NULL COMMENT '业务配置 JSON',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '记录更新时间',
+  `consecutive_fail_count` int unsigned NOT NULL DEFAULT '0' COMMENT '定时任务连续执行失败次数',
+  `lease_token` varchar(36) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '任务领取租约令牌，用于校验当前执行者',
+  `lease_until` datetime(3) DEFAULT NULL COMMENT '任务租约到期时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_code` (`task_code`),
+  KEY `idx_due` (`enabled`,`next_run_at`,`lease_until`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='定时任务定义';
+
+-- task_execution_log：定时任务执行日志
+CREATE TABLE `task_execution_log` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '记录主键 ID',
+  `task_code` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '定时任务唯一业务编码',
+  `started_at` datetime(3) NOT NULL COMMENT '业务启动时间',
+  `finished_at` datetime(3) DEFAULT NULL COMMENT '任务执行结束时间',
+  `status` enum('running','success','failed','partial') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'running' COMMENT '当前业务状态；取值 running / success / failed / partial',
+  `affected_rows` bigint unsigned DEFAULT NULL COMMENT '本次任务影响的记录数',
+  `error_msg` varchar(512) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '执行错误信息',
+  `created_month` date NOT NULL COMMENT '月分区归属日期，取对应月份第一天',
+  `triggered_by` enum('cron','admin_api') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'cron' COMMENT '定时任务触发来源；取值 cron / admin_api',
+  `trigger_reason` varchar(256) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '本次任务运行的触发原因',
+  PRIMARY KEY (`id`,`created_month`),
+  KEY `idx_task_time` (`task_code`,`started_at`),
+  CONSTRAINT `chk_task_execution_log_month` CHECK (DAYOFMONTH(created_month) = 1)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='定时任务执行日志'
+/*!50100 PARTITION BY RANGE (to_days(`created_month`))
+(PARTITION p_init VALUES LESS THAN (740255) ENGINE = InnoDB,
+ PARTITION p_2026m10 VALUES LESS THAN (740286) ENGINE = InnoDB,
+ PARTITION p_2026m11 VALUES LESS THAN (740316) ENGINE = InnoDB,
+ PARTITION p_2026m12 VALUES LESS THAN (740347) ENGINE = InnoDB,
+ PARTITION p_max VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */;
+
+-- scheduled_task 默认记录
+INSERT INTO `scheduled_task` (`id`,`task_code`,`name`,`cron_expr`,`enabled`,`last_run_at`,`next_run_at`,`config_json`,`created_at`,`updated_at`,`consecutive_fail_count`,`lease_token`,`lease_until`) VALUES (2,'webhook_dispatch','Webhook 待投递事件扫描','*/10 * * * * *',1,NULL,'2026-09-30 19:22:13.142',NULL,'2026-09-30 19:22:13.142','2026-09-30 19:22:13.142',0,NULL,NULL);
+
 -- +goose Down
--- 仅用于可丢弃的开发库。
+-- 仅供一次性开发/测试库回退；删除当前库全部业务表。
+DROP TABLE IF EXISTS `task_execution_log`;
+DROP TABLE IF EXISTS `scheduled_task`;
+DROP TABLE IF EXISTS `vendor`;
+DROP TABLE IF EXISTS `sync_delivery_retry`;
+DROP TABLE IF EXISTS `gateway_event_outbox`;
+DROP TABLE IF EXISTS `device_session`;
+DROP TABLE IF EXISTS `device_provision`;
+DROP TABLE IF EXISTS `device_port`;
+DROP TABLE IF EXISTS `device_event`;
+DROP TABLE IF EXISTS `device`;
+DROP TABLE IF EXISTS `charge_stop_command`;
+DROP TABLE IF EXISTS `charge_process`;
+DROP TABLE IF EXISTS `charge_end_delivery`;
+DROP TABLE IF EXISTS `charge_command`;
+DROP TABLE IF EXISTS `card_event_delivery`;
 DROP TABLE IF EXISTS `manual_fee_review`;
 DROP TABLE IF EXISTS `fee_receipt`;
 DROP TABLE IF EXISTS `fee_delivery`;
@@ -1479,6 +1835,7 @@ DROP TABLE IF EXISTS `device_import`;
 DROP TABLE IF EXISTS `audit_log`;
 DROP TABLE IF EXISTS `announcement`;
 DROP TABLE IF EXISTS `alert_event`;
+DROP TABLE IF EXISTS `role_assignments`;
 DROP TABLE IF EXISTS `admin_user`;
 DROP TABLE IF EXISTS `admin_field_mask`;
 DROP TABLE IF EXISTS `admin_data_scope`;

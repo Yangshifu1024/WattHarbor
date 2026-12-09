@@ -42,11 +42,9 @@ type GatewayConfig struct {
 	InternalAddr string
 	// DeviceMaxConnections 为 TCP 并发连接上限（默认 10000）。
 	DeviceMaxConnections int
-	// UnifiedDatabase 标识是否运行在生产单库模式。
-	UnifiedDatabase bool
-	// DatabaseURL 为 gateway_db 或生产单库连接串。
+	// DatabaseURL 为 wattharbor 单库连接串。
 	DatabaseURL string
-	// MySQLCAPath 为 MySQL CA 证书路径。
+	// MySQLCAPath 为可选的 MySQL CA 证书路径（为空时走容器内网直连）。
 	MySQLCAPath string
 	// DBMaxOpenConns 为数据库连接池上限。
 	DBMaxOpenConns int
@@ -80,8 +78,7 @@ func DefaultGatewayConfigFromEnv(version string) GatewayConfig {
 		DC589Addr:            firstNonEmpty(os.Getenv("DC589_ADDR"), "0.0.0.0:9100"),
 		InternalAddr:         firstNonEmpty(os.Getenv("GATEWAY_INTERNAL_ADDR"), "127.0.0.1:8082"),
 		DeviceMaxConnections: maxTCP,
-		UnifiedDatabase:      os.Getenv("APP_UNIFIED_DATABASE") == "true",
-		DatabaseURL:          os.Getenv("DATABASE_URL_GATEWAY"),
+		DatabaseURL:          os.Getenv("DATABASE_URL"),
 		MySQLCAPath:          os.Getenv("MYSQL_CA_PATH"),
 		DBMaxOpenConns:       maxDB,
 		RedisStreamURL:       os.Getenv("REDIS_STREAM_URL"),
@@ -169,7 +166,7 @@ func RunGateway(ctx context.Context, cfg GatewayConfig) error {
 		return fmt.Errorf("Gateway 内网 HTTP 地址无效: %w", err)
 	}
 	if cfg.DatabaseURL == "" || cfg.RedisStreamURL == "" || cfg.ServiceToken == "" {
-		return errors.New("缺少 DATABASE_URL_GATEWAY、REDIS_STREAM_URL 或 SERVICE_TOKEN")
+		return errors.New("缺少 DATABASE_URL、REDIS_STREAM_URL 或 SERVICE_TOKEN")
 	}
 
 	centralClient, err := central.New(firstNonEmpty(cfg.CentralInternalURL, "http://127.0.0.1:8081"), cfg.ServiceToken)
@@ -193,19 +190,12 @@ func RunGateway(ctx context.Context, cfg GatewayConfig) error {
 	}
 	defer func() { _ = stream.Close() }()
 
-	obTable := gwoutbox.TableDedicated
-	if cfg.UnifiedDatabase {
-		obTable = gwoutbox.TableUnified
-	}
+	obTable := gwoutbox.TableGateway
 	if err := obTable.Validate(ctx, db); err != nil {
 		return err
 	}
 
-	schema := "gateway_db"
-	if cfg.UnifiedDatabase {
-		schema = "wattharbor"
-	}
-	collector, err := metrics.New("gateway", cfg.Version, []metrics.SchemaPool{{Schema: schema, DB: db}})
+	collector, err := metrics.New("gateway", cfg.Version, []metrics.SchemaPool{{Schema: "wattharbor", DB: db}})
 	if err != nil {
 		return err
 	}

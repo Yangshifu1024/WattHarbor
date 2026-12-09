@@ -1,4 +1,4 @@
-// Package mysql 提供经 CA 与主机名校验的 TLS MySQL 连接池、会话时区及事务隔离级别封装。
+// Package mysql 提供按需 CA 校验证书与主机名的 MySQL 连接池、会话时区及事务隔离级别封装。
 package mysql
 
 import (
@@ -119,6 +119,8 @@ func BuildConfig(rawURL, tlsName string, isolation Isolation, multiStatements bo
 	cfg.MultiStatements = multiStatements
 	if tlsName != "" {
 		cfg.TLSConfig = tlsName
+	} else {
+		cfg.TLSConfig = "false"
 	}
 	cfg.Params = map[string]string{
 		"time_zone":             "'+00:00'",
@@ -128,15 +130,20 @@ func BuildConfig(rawURL, tlsName string, isolation Isolation, multiStatements bo
 	return cfg, nil
 }
 
-// Connect 建立启用自定义 CA 与主机名校验的 MySQL 连接池并完成连通性探测。
-// 无论 URL 是否带有 TLS 查询参数，均强制使用 caPath 对应的证书校验证书链与主机名。
+// Connect 建立 MySQL 连接池并完成连通性探测。
+// 当 caPath 非空时，无论 URL 是否带有 TLS 查询参数均强制启用 TLS 1.2+ 与证书链/主机名校验；
+// 当 caPath 为空时（容器内网直连场景），显式关闭 TLS（tls=false）。
 func Connect(ctx context.Context, rawURL, caPath string, limits PoolLimits, isolation Isolation) (*sql.DB, error) {
 	if limits.MaxConnections <= 0 {
 		return nil, errors.New("MySQL 池连接上限必须为正")
 	}
-	tlsName, err := RegisterCA(caPath)
-	if err != nil {
-		return nil, err
+	var tlsName string
+	if strings.TrimSpace(caPath) != "" {
+		var err error
+		tlsName, err = RegisterCA(caPath)
+		if err != nil {
+			return nil, err
+		}
 	}
 	cfg, err := BuildConfig(rawURL, tlsName, isolation, false)
 	if err != nil {
@@ -145,19 +152,23 @@ func Connect(ctx context.Context, rawURL, caPath string, limits PoolLimits, isol
 	return openAndPing(ctx, cfg, limits)
 }
 
-// ConnectForMigration 建立迁移专用的单连接 MySQL 池，允许执行多语句 DDL 脚本。
-// 该连接池不得用于常规业务读写。
+// ConnectForMigration 建立迁移专用的 MySQL 连接池（允许执行多语句 DDL 脚本，保持至少 2 条连接以便并行持有 GET_LOCK 与执行 Goose 迁移）。
+// 该连接池不得用于常规业务读写；caPath 非空时启用 TLS 校验，为空时容器内网直连。
 func ConnectForMigration(ctx context.Context, rawURL, caPath string) (*sql.DB, error) {
-	tlsName, err := RegisterCA(caPath)
-	if err != nil {
-		return nil, err
+	var tlsName string
+	if strings.TrimSpace(caPath) != "" {
+		var err error
+		tlsName, err = RegisterCA(caPath)
+		if err != nil {
+			return nil, err
+		}
 	}
 	cfg, err := BuildConfig(rawURL, tlsName, IsolationRepeatableRead, true)
 	if err != nil {
 		return nil, err
 	}
 	return openAndPing(ctx, cfg, PoolLimits{
-		MaxConnections: 1,
+		MaxConnections: 2,
 		MaxLifetime:    15 * time.Minute,
 		IdleTimeout:    5 * time.Minute,
 	})

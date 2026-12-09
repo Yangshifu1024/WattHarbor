@@ -22,7 +22,7 @@ WattHarbor（电港）是单客户独立部署的二轮车充电运营平台，�
 
 - `backend/`：Go 工作区交付 Gateway、Central 与 Simulator。迁移 SQL 在 `backend/migrations/`，发布镜像定义见 [Dockerfile](deploy/Dockerfile)。
 - `frontend/admin-web/`、`frontend/miniprogram/`：运营后台与用户端前端。
-- `deploy/`：Compose 编排（`compose.dev.yaml`、`compose.prod.yaml`）、生产 Caddyfile 与 MySQL 初始化 SQL。
+- `deploy/`：Compose 编排（`compose.dev.yaml`、`compose.prod.yaml`）、镜像构建定义（`Dockerfile`、`docker-bake.hcl`）及 `caddy/`、`mysql/` 配置。
 - 仓库根：`scripts/`（跨平台 Node 脚本）、`docs/`（`protocols/` 协议规范）与根 [Makefile](Makefile)。
 
 ## 本地运行
@@ -77,7 +77,7 @@ node scripts/dev/simulator.mjs --number 2
 | [Central](backend/cmd/central/) | 用户和后台 API（`management` / `user` / `central` 三装配面解耦）、设备授权、方案、充电业务、资金、审计、导出及后台任务 |
 | [Simulator](backend/cmd/simulator/) | 通过真实 TCP 帧模拟 DC589，提供 TUI、HTTP 控制和状态恢复 |
 
-Central 与 Gateway 通过内网 HTTP 交换命令及事件。两个应用均有健康检查和 Prometheus 指标。生产使用 `wattharbor` 单库，开发沿用三库。
+Central 与 Gateway 通过内网 HTTP 交换命令及事件。两个应用均有健康检查和 Prometheus 指标。开发与生产统一使用 `wattharbor` 单库。
 
 ```mermaid
 flowchart LR
@@ -383,7 +383,7 @@ Central 按业务用例处理刷卡、待启动、启动与结束回执、自动
 node scripts/git/install-hooks.mjs
 make check
 make build-all
-# 启动隔离的 MySQL 和 Redis，迁移三库并执行集成测试
+# 启动隔离的 MySQL 和 Redis，迁移 wattharbor 单库并执行集成测试
 node scripts/db/test-integration.mjs
 ```
 
@@ -393,7 +393,7 @@ node scripts/db/test-integration.mjs
 
 查看全部任务可运行 `make help`。`clean` 清理 `bin/`，`dev-down` 停止容器并保留开发数据卷。
 
-真库脚本启动隔离的 MySQL 和 Redis，执行三库迁移、Gateway 持久化、Central 调度与长订单结算用例。微信签名夹具需要 Python 3 和 `cryptography`。自备连接可按 `make help` 的用法运行 `test-integration`。DC589 契约测试使用历史 Go 实现生成的字节和状态夹具。
+真库脚本启动隔离的 MySQL 和 Redis，执行 `wattharbor` 单库迁移、Gateway 持久化、Central 调度与长订单结算用例。微信签名夹具需要 Python 3 和 `cryptography`。自备连接可按 `make help` 的用法运行 `test-integration`。DC589 契约测试使用历史 Go 实现生成的字节和状态夹具。
 
 前端命令在对应目录执行：
 
@@ -412,7 +412,7 @@ Dependabot 每周检查 Go 模块（`go.mod`）、两个前端的 npm 依赖、G
 
 ## 生产部署与维护
 
-生产 Compose 启动 Gateway、Central、运营后台和用户 H5。Caddy 在同一域名下提供 `/admin/`、`/h5/` 和公开 API。复制 `.env.example` 为 `.env`，填写同一次 Actions 发布的四个部署镜像引用，以及凭据、域名与 MySQL TLS 证书目录。[生产 Compose](deploy/compose.prod.yaml) · [环境变量](.env.example) · [镜像发布](.github/workflows/publish-images.yml)
+生产 Compose 启动 Gateway、Central、运营后台和用户 H5。Caddy 在同一域名下提供 `/admin/`、`/h5/` 和公开 API。复制 `.env.example` 为 `.env`，填写同一次 Actions 发布的四个部署镜像引用，以及凭据与域名；连接跨机房或云数据库时按需配置 `MYSQL_CA_PATH` 启用 TLS。[生产 Compose](deploy/compose.prod.yaml) · [环境变量](.env.example) · [镜像发布](.github/workflows/publish-images.yml)
 
 ```sh
 node scripts/ops/check-deploy.mjs

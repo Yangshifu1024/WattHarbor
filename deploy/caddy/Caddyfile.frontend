@@ -1,3 +1,4 @@
+# 前端镜像内置静态服务器（监听容器内部 :8080，按 FRONTEND_PREFIX 提供静态文件与 SPA 回退）。
 {
 	admin off
 	auto_https off

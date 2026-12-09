@@ -14,4 +14,4 @@ if (configured.status !== 0) {
   process.exit(1);
 }
 chmodSync(join(ROOT, '.githooks', 'pre-commit'), 0o755);
-console.log('pre-commit enabled: make check (requires the Rust toolchain)');
+console.log('pre-commit enabled: make check (requires Go and Node.js)');

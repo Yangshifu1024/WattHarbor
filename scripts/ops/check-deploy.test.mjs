@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { main, validateDeployment } from './check-deploy.mjs';
 
-const caddyText = readFileSync(new URL('../../deploy/Caddyfile', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const caddyText = readFileSync(new URL('../../deploy/caddy/Caddyfile', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
 function configuration() {
   const runtime = 'mysql://wattharbor_app:fixture-app-password@mysql:3306/wattharbor';
@@ -14,11 +14,8 @@ function configuration() {
   const runtimeEnv = {
     SERVICE_TOKEN: 'fixture-service-token',
     REDIS_STREAM_URL: 'redis://:fixture-stream-password@stream:6379/0',
-    MYSQL_CA_PATH: '/run/wattharbor/mysql-ca.pem',
+    MYSQL_CA_PATH: '',
   };
-  const ca = () => ({
-    type: 'bind', source: '/tmp/fixture/tls/ca.pem', target: runtimeEnv.MYSQL_CA_PATH, read_only: true,
-  });
   const completed = { condition: 'service_completed_successfully' };
   return {
     services: {
@@ -27,24 +24,18 @@ function configuration() {
           MYSQL_ROOT_PASSWORD: rootPassword, MYSQL_ROOT_HOST: 'localhost',
           MYSQL_DATABASE: 'wattharbor', MYSQL_USER: 'wattharbor', MYSQL_PASSWORD: 'fixture-migrate-password',
         },
-        command: ['--ssl-ca=ca.pem', '--ssl-cert=server-cert.pem', '--ssl-key=server-key.pem']
-          .map(flag => flag.replace('=', '=/run/wattharbor/mysql-tls/')),
-        volumes: [socket, {
-          type: 'bind', source: '/tmp/fixture/tls', target: '/run/wattharbor/mysql-tls', read_only: true,
-        }],
+        volumes: [socket],
       },
       migrate: {
         image: 'fixture-central',
-        command: ['migrate', '--schema', 'unified'],
-        volumes: [ca()],
+        command: ['migrate'],
         environment: {
           DATABASE_URL: 'mysql://wattharbor:fixture-migrate-password@mysql:3306/wattharbor',
-          MYSQL_CA_PATH: runtimeEnv.MYSQL_CA_PATH,
+          MYSQL_CA_PATH: '',
         },
         depends_on: { mysql: healthy },
       },
       'provision-runtime': {
-        command: ['--unified'],
         network_mode: 'none',
         environment: { MYSQL_ROOT_PASSWORD: rootPassword, DB_APP_PASSWORD: 'fixture-app-password', MYSQL_SOCKET: '/var/run/mysqld/mysqld.sock' },
         volumes: [{ ...socket, read_only: true }],
@@ -52,11 +43,9 @@ function configuration() {
       },
       gateway: {
         image: 'fixture-gateway',
-        volumes: [ca()],
         environment: {
           ...runtimeEnv,
-          APP_UNIFIED_DATABASE: 'true',
-          DATABASE_URL_GATEWAY: runtime,
+          DATABASE_URL: runtime,
           CENTRAL_INTERNAL_URL: 'http://central:8081',
           GATEWAY_INTERNAL_ADDR: '0.0.0.0:8082',
         },
@@ -66,13 +55,11 @@ function configuration() {
       },
       central: {
         image: 'fixture-central',
-        volumes: [ca()],
         environment: {
           ...runtimeEnv,
-          DATABASE_URL_CENTRAL: runtime,
+          DATABASE_URL: runtime,
           CENTRAL_INTERNAL_ADDR: '0.0.0.0:8081',
           GATEWAY_REMOTE_URL: 'http://gateway:8082',
-          DATABASE_URL_WORKER: runtime,
           JWT_SECRET: 'fixture-session-secret-at-least-32-bytes',
           WECHAT_APPID: 'wx_fixture',
           WECHAT_SECRET: 'fixture-login-secret',
@@ -114,7 +101,7 @@ function validate(value, options = {}) {
   return validateDeployment(value, { caddyText, ...options });
 }
 
-test('canonical Rust topology passes', () => {
+test('canonical deployment topology passes', () => {
   assert.doesNotThrow(() => validate(configuration()));
 });
 
@@ -124,15 +111,15 @@ for (const [label, change, message] of [
   ['frontend joins data network', value => { value.services['admin-web'].networks.default = {}; }, 'admin-web must join only the frontend network.'],
   ['Central HTTP exposure', value => { value.services.central.ports.push({ target: 8080, published: '8080' }); }, 'Unexpected published ports on central.'],
   ['storage exposed', value => { value.services.mysql.ports = [{ target: 3306, published: '3306' }]; }, 'Unexpected published ports on mysql.'],
-  ['Gateway on three schemas', value => { value.services.gateway.environment.APP_UNIFIED_DATABASE = 'false'; }, 'Gateway must use the unified database.'],
+  ['extra migration schema arg', value => { value.services.migrate.command = ['migrate', '--schema', 'all']; }, 'migrate must run unified migrations.'],
   ['migration skipped', value => { delete value.services['provision-runtime'].depends_on.migrate; }, 'Provisioning must finish after migrations and before the backend starts.'],
   ['provisioning skipped', value => { delete value.services.central.depends_on['provision-runtime']; }, 'Provisioning must finish after migrations and before the backend starts.'],
-  ['provisioning with network access', value => { delete value.services['provision-runtime'].network_mode; }, 'provision-runtime must use unified mode without network access.'],
+  ['provisioning with network access', value => { delete value.services['provision-runtime'].network_mode; }, 'provision-runtime must run without network access or extra arguments.'],
   ['provisioning with invalid socket', value => { value.services['provision-runtime'].volumes[0].read_only = false; }, 'provision-runtime must use the shared MySQL socket mounted read-only.'],
   ['Caddy starts before readiness', value => { value.services.caddy.depends_on.central = { condition: 'service_started' }; }, 'Caddy must wait for Central readiness.'],
   ['root credentials in app', value => { value.services.central.environment.MYSQL_ROOT_PASSWORD = 'fixture-sensitive-root'; }, 'central must not receive MySQL root credentials.'],
-  ['migration credentials in app', value => { value.services.central.environment.DATABASE_URL_CENTRAL = value.services.migrate.environment.DATABASE_URL; }, 'central must use the runtime account for mysql/wattharbor.'],
-  ['one role with a different schema', value => { value.services.gateway.environment.DATABASE_URL_GATEWAY += '_other'; }, 'DATABASE_URL_GATEWAY must match the Central database URL.'],
+  ['migration credentials in app', value => { value.services.central.environment.DATABASE_URL = value.services.migrate.environment.DATABASE_URL; }, 'central must use the runtime account for mysql/wattharbor.'],
+  ['one role with a different schema', value => { value.services.gateway.environment.DATABASE_URL += '_other'; }, 'gateway.DATABASE_URL must match the Central database URL.'],
   ['cache redirected to stream', value => { value.services.central.environment.REDIS_CACHE_URL = value.services.central.environment.REDIS_STREAM_URL; }, 'REDIS_CACHE_URL must use the cache service.'],
   ['Caddy upstream with proxy enabled', value => { delete value.services.caddy.environment.NO_PROXY; }, 'Caddy must connect directly to its upstreams.'],
   ['evictable event stream', value => { value.services.stream.command[6] = 'allkeys-lru'; }, 'stream must use noeviction and appendonly=yes.'],
@@ -141,7 +128,10 @@ for (const [label, change, message] of [
   ['dynamic allocation of the fixed proxy address', value => { value.networks.edge.ipam.config[0].ip_range = '172.30.82.0/25'; }, 'The edge dynamic allocation range must exclude the fixed Caddy address.'],
   ['entire subnet trust', value => { value.services.central.environment.ADMIN_TRUSTED_PROXIES = '172.30.82.0/24'; }, 'Central must trust only the fixed Caddy proxy address.'],
   ['invalid Gateway internal address', value => { value.services.gateway.environment.CENTRAL_INTERNAL_URL = 'http://127.0.0.1:8081'; }, 'The two internal listeners and the shared service token must be configured.'],
-  ['missing shared CA', value => { value.services.gateway.volumes = []; }, 'gateway must mount the same MySQL CA read-only.'],
+  ['mismatched CA path across services', value => { value.services.gateway.environment.MYSQL_CA_PATH = '/run/wattharbor/mysql-ca.pem'; }, 'migrate, central and gateway must share the same MYSQL_CA_PATH.'],
+  ['missing shared CA mount when MYSQL_CA_PATH set', value => {
+    for (const name of ['migrate', 'central', 'gateway']) value.services[name].environment.MYSQL_CA_PATH = '/run/wattharbor/mysql-ca.pem';
+  }, 'migrate must mount the same MySQL CA read-only.'],
   ['mismatched stream', value => { value.services.gateway.environment.REDIS_STREAM_URL = 'redis://other:6379'; }, 'Gateway and Central must use the same Redis stream.'],
   ['unexpected edge member', value => { value.services.stream.networks = { edge: {} }; }, 'Only Central and Caddy may join the edge network.'],
   ['Caddy connected to data network', value => { value.services.caddy.networks.default = {}; }, 'Caddy needs separate edge, frontend and public networks; Central must join edge.'],
@@ -152,6 +142,16 @@ for (const [label, change, message] of [
     assert.throws(() => validate(value, { configOnly: true }), { message });
   });
 }
+
+test('optional MYSQL_CA_PATH passes when shared CA is mounted read-only', () => {
+  const value = configuration();
+  const caMount = { type: 'bind', source: '/tmp/fixture/tls/ca.pem', target: '/run/wattharbor/mysql-ca.pem', read_only: true };
+  for (const name of ['migrate', 'central', 'gateway']) {
+    value.services[name].environment.MYSQL_CA_PATH = '/run/wattharbor/mysql-ca.pem';
+    value.services[name].volumes = [caMount];
+  }
+  assert.doesNotThrow(() => validate(value));
+});
 
 test('runtime credential mismatch does not expose fixture secrets', () => {
   const value = configuration();

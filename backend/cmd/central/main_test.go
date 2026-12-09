@@ -8,7 +8,7 @@ import (
 func TestParseServeConfigWithSimulationAndClockEnv(t *testing.T) {
 	t.Setenv("TEST_LONG_ORDER_SCAN_UNIX", "1700000000")
 	cfg, err := parseServeConfig([]string{
-		"--database-url", "mysql://localhost/central_db",
+		"--database-url", "mysql://localhost/wattharbor",
 		"--redis-url", "redis://localhost",
 		"--mysql-ca", "ca.pem",
 		"--jwt-secret", "fixture-session-secret-at-least-32-bytes",
@@ -34,7 +34,7 @@ func TestParseServeConfigWithSimulationAndClockEnv(t *testing.T) {
 
 func TestParseDevSeedOptions(t *testing.T) {
 	opts, err := parseDevSeedOptions([]string{
-		"--database-url", "mysql://localhost/central_db",
+		"--database-url", "mysql://localhost/wattharbor",
 		"--mysql-ca", "ca.pem",
 		"--clean",
 		"--baseline-now", "2026-05-01T00:00:00Z",

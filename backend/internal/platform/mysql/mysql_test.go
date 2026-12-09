@@ -40,11 +40,11 @@ func TestRegisterCAValidation(t *testing.T) {
 }
 
 func TestBuildConfigEnforcesUTCAndFlags(t *testing.T) {
-	cfg, err := BuildConfig("mysql://wattharbor:secret@127.0.0.1:3307/central_db?ssl-mode=DISABLED", "wh-ca-test", IsolationReadCommitted, false)
+	cfg, err := BuildConfig("mysql://wattharbor:secret@127.0.0.1:3307/wattharbor?ssl-mode=DISABLED", "wh-ca-test", IsolationReadCommitted, false)
 	if err != nil {
 		t.Fatalf("解析合法 URL 失败: %v", err)
 	}
-	if cfg.Addr != "127.0.0.1:3307" || cfg.DBName != "central_db" {
+	if cfg.Addr != "127.0.0.1:3307" || cfg.DBName != "wattharbor" {
 		t.Fatalf("地址或库名不符: addr=%s db=%s", cfg.Addr, cfg.DBName)
 	}
 	if cfg.User != "wattharbor" || cfg.Passwd != "secret" {
@@ -64,6 +64,14 @@ func TestBuildConfigEnforcesUTCAndFlags(t *testing.T) {
 	}
 	if cfg.Params["time_zone"] != "'+00:00'" || cfg.Params["transaction_isolation"] != "'READ-COMMITTED'" {
 		t.Fatalf("会话参数不符合预期: %+v", cfg.Params)
+	}
+
+	plainCfg, err := BuildConfig("mysql://wattharbor:secret@mysql/wattharbor", "", IsolationRepeatableRead, false)
+	if err != nil {
+		t.Fatalf("解析无 TLS URL 失败: %v", err)
+	}
+	if plainCfg.TLSConfig != "false" {
+		t.Fatalf("空 tlsName 必须显式设置 TLSConfig=\"false\"，实际为 %q", plainCfg.TLSConfig)
 	}
 
 	migCfg, err := BuildConfig("mysql://wattharbor:secret@mysql/wattharbor", "wh-ca-test", IsolationRepeatableRead, true)

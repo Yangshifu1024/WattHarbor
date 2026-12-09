@@ -1,4 +1,4 @@
-# 本地开发栈沿用原项目名、三库及持久数据卷。
+# 本地开发栈沿用原项目名及持久数据卷，与生产统一使用 wattharbor 单库。
 name: wattharbor-dev
 
 x-go: &go
@@ -8,48 +8,30 @@ x-go: &go
     dockerfile: deploy/Dockerfile
     target: runtime
   init: true
-  volumes:
-    - mysql-tls:/run/wattharbor/mysql-tls:ro
 
 x-runtime-env: &runtime-env
-  MYSQL_CA_PATH: /run/wattharbor/mysql-tls/ca.pem
   REDIS_STREAM_URL: redis://redis-stream:6379/0
   SERVICE_TOKEN: local-dev-service-token-do-not-use-in-production
   DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-20}
 
 services:
-  mysql-tls:
-    image: mysql:8.4
-    entrypoint: ["/bin/sh", "/init-dev-tls.sh"]
-    network_mode: none
-    volumes:
-      - ./mysql/init-dev-tls.sh:/init-dev-tls.sh:ro
-      - mysql-tls:/tls
-    restart: "no"
-
   mysql:
     image: mysql:8.4
     environment:
       MYSQL_ROOT_PASSWORD: wattharbor_root_dev
       MYSQL_ROOT_HOST: localhost
+      MYSQL_DATABASE: wattharbor
       MYSQL_USER: wattharbor
       MYSQL_PASSWORD: wattharbor_dev
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
-      - --ssl-ca=/run/wattharbor/mysql-tls/ca.pem
-      - --ssl-cert=/run/wattharbor/mysql-tls/server-cert.pem
-      - --ssl-key=/run/wattharbor/mysql-tls/server-key.pem
     ports: ["127.0.0.1:3306:3306"]
     volumes:
       - mysql-data:/var/lib/mysql
       - mysql-socket:/var/run/mysqld
-      - mysql-tls:/run/wattharbor/mysql-tls:ro
-      - ./mysql/init-databases.sql:/docker-entrypoint-initdb.d/10-wattharbor.sql:ro
-    depends_on:
-      mysql-tls: { condition: service_completed_successfully }
     healthcheck:
-      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql --protocol=TCP --ssl-mode=VERIFY_IDENTITY --ssl-ca=/run/wattharbor/mysql-tls/ca.pem -h mysql -u wattharbor -e 'SELECT 1'"]
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql --protocol=TCP -h mysql -u wattharbor -e 'SELECT 1'"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -78,12 +60,9 @@ services:
 
   migrate:
     <<: *go
-    command: ["central", "migrate", "--schema", "all"]
+    command: ["central", "migrate"]
     environment:
-      MYSQL_CA_PATH: /run/wattharbor/mysql-tls/ca.pem
-      DATABASE_URL_GATEWAY: mysql://wattharbor:wattharbor_dev@mysql:3306/gateway_db
-      DATABASE_URL_CENTRAL: mysql://wattharbor:wattharbor_dev@mysql:3306/central_db
-      DATABASE_URL_WORKER: mysql://wattharbor:wattharbor_dev@mysql:3306/worker_db
+      DATABASE_URL: mysql://wattharbor:wattharbor_dev@mysql:3306/wattharbor
     depends_on:
       mysql: { condition: service_healthy }
 
@@ -91,7 +70,6 @@ services:
     build:
       context: ./mysql
       dockerfile: runtime-accounts.Dockerfile
-    command: ["--three-schema"]
     restart: "no"
     network_mode: none
     volumes:
@@ -109,8 +87,7 @@ services:
     command: ["gateway"]
     environment:
       <<: *runtime-env
-      APP_UNIFIED_DATABASE: "false"
-      DATABASE_URL_GATEWAY: mysql://wattharbor_app:${DB_APP_PASSWORD:-wattharbor_app_dev}@mysql:3306/gateway_db
+      DATABASE_URL: mysql://wattharbor_app:${DB_APP_PASSWORD:-wattharbor_app_dev}@mysql:3306/wattharbor
       GATEWAY_INTERNAL_ADDR: 0.0.0.0:8082
       CENTRAL_INTERNAL_URL: http://central:8081
     depends_on:
@@ -128,14 +105,12 @@ services:
     <<: *go
     command: ["central", "serve"]
     volumes:
-      - mysql-tls:/run/wattharbor/mysql-tls:ro
       - export-files:/var/lib/wattharbor/exports
     environment:
       <<: *runtime-env
       CENTRAL_INTERNAL_ADDR: 0.0.0.0:8081
       GATEWAY_REMOTE_URL: http://gateway:8082
-      DATABASE_URL_CENTRAL: mysql://wattharbor_app:${DB_APP_PASSWORD:-wattharbor_app_dev}@mysql:3306/central_db
-      DATABASE_URL_WORKER: mysql://wattharbor_app:${DB_APP_PASSWORD:-wattharbor_app_dev}@mysql:3306/worker_db
+      DATABASE_URL: mysql://wattharbor_app:${DB_APP_PASSWORD:-wattharbor_app_dev}@mysql:3306/wattharbor
       REDIS_CACHE_URL: redis://redis-cache:6379/0
       JWT_SECRET: local-dev-jwt-secret-do-not-use-in-production
       WECHAT_APPID: wx_local_dev
@@ -206,7 +181,6 @@ services:
 
 volumes:
   mysql-data:
-  mysql-tls:
   mysql-socket:
   redis-stream-data:
   node-modules:

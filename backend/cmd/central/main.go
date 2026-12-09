@@ -43,17 +43,12 @@ func run(args []string) error {
 		return bootstrap.RunCentral(context.Background(), cfg)
 	case "migrate":
 		fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
-		schemaRaw := fs.String("schema", "all", "迁移目标: all, gateway_db, central_db, worker_db, unified")
-		caPath := fs.String("mysql-ca", os.Getenv("MYSQL_CA_PATH"), "MySQL 服务端 CA 证书路径")
-		migrationsDir := fs.String("migrations-dir", "", "Goose SQL 迁移目录（默认自动定位 backend/migrations）")
+		caPath := fs.String("mysql-ca", os.Getenv("MYSQL_CA_PATH"), "可选的 MySQL 服务端 CA 证书路径")
+		migrationsDir := fs.String("migrations-dir", "", "可选的外部 Goose SQL 迁移目录（默认使用二进制内嵌迁移）")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		sel, err := migrations.ParseSelection(*schemaRaw)
-		if err != nil {
-			return err
-		}
-		return migrations.Run(context.Background(), sel, *caPath, *migrationsDir)
+		return migrations.Run(context.Background(), *caPath, *migrationsDir)
 	case "dev-seed":
 		opts, err := parseDevSeedOptions(args[1:])
 		if err != nil {
@@ -72,8 +67,7 @@ func parseServeConfig(args []string) (bootstrap.CentralConfig, error) {
 	fs.StringVar(&cfg.PublicAddr, "http-addr", cfg.PublicAddr, "公开 HTTP 监听地址")
 	fs.StringVar(&cfg.InternalAddr, "internal-addr", cfg.InternalAddr, "受控内网 HTTP 监听地址")
 	fs.StringVar(&cfg.DatabaseURL, "database-url", cfg.DatabaseURL, "Central 数据库连接串")
-	fs.StringVar(&cfg.WorkerURL, "worker-url", cfg.WorkerURL, "Worker 数据库连接串")
-	fs.StringVar(&cfg.MySQLCAPath, "mysql-ca", cfg.MySQLCAPath, "MySQL CA 证书路径")
+	fs.StringVar(&cfg.MySQLCAPath, "mysql-ca", cfg.MySQLCAPath, "可选的 MySQL CA 证书路径")
 	fs.IntVar(&cfg.DBMaxOpenConns, "db-max-open-conns", cfg.DBMaxOpenConns, "数据库连接池最大连接数")
 	fs.StringVar(&cfg.RedisCacheURL, "redis-url", cfg.RedisCacheURL, "缓存 Redis 连接串")
 	fs.StringVar(&cfg.RedisStreamURL, "stream-url", cfg.RedisStreamURL, "业务事件流 Redis 连接串")
@@ -81,7 +75,7 @@ func parseServeConfig(args []string) (bootstrap.CentralConfig, error) {
 	fs.StringVar(&cfg.ServiceToken, "service-token", cfg.ServiceToken, "内网服务通信令牌")
 	fs.StringVar(&cfg.GatewayRemoteURL, "gateway-remote-url", cfg.GatewayRemoteURL, "受控 Gateway 内部 HTTP 地址")
 	fs.StringVar(&cfg.LoginMode, "login-mode", cfg.LoginMode, "用户登录渠道: wechat 或 development")
-	fs.StringVar(&cfg.PaymentMode, "payment-mode", cfg.PaymentMode, "支付渠道模式: disabled, simulation 或 wechat")
+	fs.StringVar(&cfg.PaymentMode, "payment-mode", cfg.PaymentMode, "支付渠道模式: disabled, simulation 或 wechat_direct")
 	fs.StringVar(&cfg.WechatPayment.MerchantID, "merchant", cfg.WechatPayment.MerchantID, "微信商户号")
 	fs.StringVar(&cfg.WechatPayment.CertSerial, "serial", cfg.WechatPayment.CertSerial, "微信商户证书序列号")
 	fs.StringVar(&cfg.WechatPayment.APIv3Key, "key", cfg.WechatPayment.APIv3Key, "微信 APIv3 密钥")
@@ -111,7 +105,7 @@ func parseServeConfig(args []string) (bootstrap.CentralConfig, error) {
 func parseDevSeedOptions(args []string) (devseed.Options, error) {
 	fs := flag.NewFlagSet("dev-seed", flag.ContinueOnError)
 	opts := devseed.Options{
-		DatabaseURL: os.Getenv("DATABASE_URL_CENTRAL"),
+		DatabaseURL: os.Getenv("DATABASE_URL"),
 		MySQLCAPath: os.Getenv("MYSQL_CA_PATH"),
 		BaselineNow: os.Getenv("BASELINE_NOW"),
 	}

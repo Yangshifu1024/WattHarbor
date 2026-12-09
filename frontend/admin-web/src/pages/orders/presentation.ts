@@ -117,7 +117,7 @@ export function refundedAmount(cents: number | null | undefined): string {
   return cents == null || !Number.isFinite(cents) ? '—' : `¥${(cents / 100).toFixed(2)}`;
 }
 
-// 退款记录状态文案，键与 central_db.refund_record.status 枚举保持一致。
+// 退款记录状态文案，键与 refund_record.status 枚举保持一致。
 export const refundRecordStatuses: Record<string, string> = {
   pending: '待处理',
   processing: '处理中',
