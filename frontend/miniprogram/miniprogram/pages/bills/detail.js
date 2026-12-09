@@ -25,6 +25,10 @@ Page({
       if (this._gone || generation !== this._generation) return;
       if (!bill || !bill.id) throw new Error('账单详情响应异常');
       const view = formatBill(bill);
+      const totalCents = Number(bill.total_cents) || 0;
+      const elecCents = Number(bill.electric_cents) || 0;
+      view.elecPct = totalCents > 0 ? Math.max(0, Math.min(100, Math.round((elecCents / totalCents) * 100))) : 50;
+      view.svcPct = 100 - view.elecPct;
       if (this._readBillID === bill.id && this._readConfirmed) view.unread = false;
       this.setData({ bill: view });
       if (!bill.read_at && bill.read !== true) await this.markRead();

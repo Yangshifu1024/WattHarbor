@@ -1,8 +1,10 @@
 <view class="container account-page">
   <page-header title="我的反馈" />
   <segments-bar labels="{{statusNames}}" selected="{{statusIndex}}" bind:select="onStatus" />
-  <view wx:if="{{needsLogin}}" class="card">
-    <view>登录后查看我的评价与反馈</view>
+  <view wx:if="{{needsLogin}}" class="card login-gate-card">
+    <view class="login-gate-icon"><ui-icon name="lock" size="{{22}}" color="#11181C" /></view>
+    <view class="login-gate-title">需要登录后查看</view>
+    <view class="login-gate-desc">登录后查看历史订单评价与官方回复</view>
     <button class="account-action" type="primary" bindtap="login">登录查看反馈</button>
   </view>
   <view wx:for="{{items}}" wx:key="id" class="card feedback-summary-card">
@@ -10,7 +12,7 @@
       <view class="heading">
         {{item.ratingText ? item.ratingText + ' · ' : ''}}{{item.categoryText}}
       </view>
-      <view class="tag {{item.status === 'processed' ? 'tag-blue' : ''}}">{{item.statusText}}</view>
+      <view class="tag {{item.status === 'processed' ? 'tag-green' : (item.status === 'closed' ? 'tag-grey' : 'tag-orange')}}">{{item.statusText}}</view>
     </view>
     <view class="feedback-meta text-secondary">
       {{item.order_no ? '订单 ' + item.order_no : (item.device_id ? '设备 ' + item.device_id : '订单反馈')}}{{item.createdText ? ' · ' + item.createdText : ''}}

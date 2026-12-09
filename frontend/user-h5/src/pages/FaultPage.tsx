@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { PageHeader } from '../components/Header';
+import { LoginGate, PageHeader } from '../components/Header';
 import { resolveFaultDevice } from '../utils/scan';
 import { useAsyncOperation } from '../utils/useAsyncOperation';
 
@@ -247,12 +247,7 @@ export function FaultPage() {
     <div className="container account-page">
       <PageHeader title="设备报修" />
       {needsLogin && (
-        <div className="card">
-          <div>登录后提交设备报修</div>
-          <button type="button" className="account-action" data-variant="primary" onClick={handleLogin}>
-            微信登录
-          </button>
-        </div>
+        <LoginGate desc="登录后提交设备报修并追踪处理进度" actionLabel="微信登录" onLogin={handleLogin} />
       )}
       <div className="card">
         <div className="heading">报修设备</div>
@@ -305,20 +300,23 @@ export function FaultPage() {
             {deviceError && <div className="error">{deviceError}</div>}
           </div>
         )}
-        <label className="field">
-          故障类型：
-          <select
-            aria-label="故障类型"
-            value={faultTypeIndex}
-            onChange={(e) => setFaultTypeIndex(Number(e.target.value))}
-          >
+        <div className="field" style={{ borderBottom: 0, paddingBottom: 4 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>故障类型</div>
+          <div className="chip-group" role="radiogroup" aria-label="故障类型">
             {faultTypes.map((label, idx) => (
-              <option key={label} value={idx}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={faultTypeIndex === idx}
+                key={label}
+                className={`chip-option${faultTypeIndex === idx ? ' active' : ''}`}
+                onClick={() => setFaultTypeIndex(idx)}
+              >
                 {label}
-              </option>
+              </button>
             ))}
-          </select>
-        </label>
+          </div>
+        </div>
         <textarea
           className="account-description"
           placeholder="描述故障现象、发生时间和已尝试的处理方式"
@@ -370,16 +368,22 @@ export function FaultPage() {
               <div className="history-box">
                 {reportHistoryLoading && <div className="text-secondary">正在读取处理记录…</div>}
                 {reportHistory.map((h, hIdx) => (
-                  <div className="history-row" key={String(h?.event_id ?? hIdx)}>
-                    <div>
-                      {h?.eventText} · {h?.createdText}
+                  <div className="timeline-row" key={String(h?.event_id ?? hIdx)}>
+                    <div className="timeline-axis">
+                      <span className={`timeline-dot${hIdx === 0 ? ' active' : ''}`} />
+                      <span className="timeline-line" />
                     </div>
-                    {(h?.fromStatusText || h?.toStatusText) && (
-                      <div className="text-secondary">
-                        {h?.fromStatusText || '—'} → {h?.toStatusText || '—'}
+                    <div className="timeline-body">
+                      <div style={{ fontWeight: 600 }}>
+                        {h?.eventText} · <span className="text-secondary" style={{ fontWeight: 400 }}>{h?.createdText}</span>
                       </div>
-                    )}
-                    {h?.note && <div className="history-note">{h?.note}</div>}
+                      {(h?.fromStatusText || h?.toStatusText) && (
+                        <div className="text-secondary">
+                          {h?.fromStatusText || '—'} → {h?.toStatusText || '—'}
+                        </div>
+                      )}
+                      {h?.note && <div className="history-note">{h?.note}</div>}
+                    </div>
                   </div>
                 ))}
                 {reportHistoryError && (

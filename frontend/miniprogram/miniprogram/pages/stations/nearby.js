@@ -1,7 +1,47 @@
 const stationApp = getApp();
 
+function decorateNearby(s) {
+  const id = s.id_text ?? s.id;
+  const avail = s.available_port_count;
+  const total = s.total_port_count;
+  const hasMeter = typeof avail === 'number' && typeof total === 'number' && total > 0;
+  let availPct = 0;
+  let statusTone = 'tone-good';
+  let statusText = '充裕';
+  if (hasMeter) {
+    availPct = Math.max(0, Math.min(100, Math.round((avail / total) * 100)));
+    if (avail === 0) {
+      statusTone = 'tone-full';
+      statusText = '已满';
+    } else if (avail / total <= 0.2) {
+      statusTone = 'tone-warn';
+      statusText = '紧张';
+    }
+  }
+  return {
+    ...s,
+    id,
+    coverIndex: Number(String(id).slice(-1)) % 3,
+    hasMeter,
+    availPct,
+    statusTone,
+    statusText,
+    distanceText: typeof s.distance_km === 'number' ? s.distance_km.toFixed(2) + ' 公里' : '距离未知',
+  };
+}
+
 Page({
-  data: { items: [], latitude: null, longitude: null, loading: false, error: '', radiusIndex: 1, radii: [1, 5, 10, 20, 50], needsLogin: false, locationNotice: '' },
+  data: {
+    items: [],
+    latitude: null,
+    longitude: null,
+    loading: false,
+    error: '',
+    radiusIndex: 1,
+    radii: [1, 5, 10],
+    needsLogin: false,
+    locationNotice: '',
+  },
   onLoad() { this._generation = 0; this._gone = false; },
   onShow() { this._gone = false; return this.locate(); },
   onHide() { this._gone = true; this._generation++; this.setData({ loading: false }); },
@@ -29,6 +69,12 @@ Page({
     this.setData({ radiusIndex: Number(event.detail.value) });
     this.load();
   },
+  pickRadius(event) {
+    const idx = Number(event.currentTarget.dataset.idx);
+    if (Number.isNaN(idx) || idx === this.data.radiusIndex) return;
+    this.setData({ radiusIndex: idx });
+    this.load();
+  },
   async load() {
     const generation = ++this._generation;
     this.setData({ loading: true, error: '', items: [] });
@@ -36,13 +82,7 @@ Page({
       const query = this.data.latitude == null ? {} : { latitude: this.data.latitude, longitude: this.data.longitude, radius_km: this.data.radii[this.data.radiusIndex] };
       const result = await stationApp.request('GET', '/user/station/nearby', query, false);
       if (this._gone || generation !== this._generation) return;
-      this.setData({
-        items: result.items.map((s) => ({
-          ...s,
-          id: s.id_text ?? s.id,
-          distanceText: typeof s.distance_km === 'number' ? s.distance_km.toFixed(2) + ' 公里' : '距离未知',
-        })),
-      });
+      this.setData({ items: (result.items || []).map(decorateNearby) });
     } catch (e) {
       if (!this._gone && generation === this._generation) this.setData({ error: e.message || '站点查询失败' });
     } finally {

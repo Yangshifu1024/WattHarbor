@@ -87,29 +87,41 @@ Component({
             ctx.font = '10px sans-serif';
             for (let i = 0; i < 3; i++) {
               const v = (max * i) / 2;
-              ctx.strokeStyle = '#e7eee9';
+              ctx.strokeStyle = '#E6ECEF';
               ctx.lineWidth = 1;
               ctx.beginPath();
               ctx.moveTo(left, y(v));
               ctx.lineTo(right, y(v));
               ctx.stroke();
-              ctx.fillStyle = '#718078';
+              ctx.fillStyle = '#8C9AA3';
               ctx.fillText(String(Math.round(v)), 0, y(v) + 3);
             }
-            ctx.strokeStyle = '#168665';
-            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#00B884';
+            ctx.lineWidth = 2.5;
             for (const group of groups) {
+              if (group.length > 1) {
+                const grad = ctx.createLinearGradient(0, top, 0, bottom);
+                grad.addColorStop(0, 'rgba(0, 184, 132, 0.24)');
+                grad.addColorStop(1, 'rgba(0, 184, 132, 0.02)');
+                ctx.beginPath();
+                group.forEach((p, i) => (i ? ctx.lineTo(x(p.at), y(p.value)) : ctx.moveTo(x(p.at), y(p.value))));
+                ctx.lineTo(x(group[group.length - 1].at), bottom);
+                ctx.lineTo(x(group[0].at), bottom);
+                ctx.closePath();
+                ctx.fillStyle = grad;
+                ctx.fill();
+              }
               ctx.beginPath();
               group.forEach((p, i) => (i ? ctx.lineTo(x(p.at), y(p.value)) : ctx.moveTo(x(p.at), y(p.value))));
               ctx.stroke();
               for (const p of group) {
                 ctx.beginPath();
-                ctx.fillStyle = '#168665';
-                ctx.arc(x(p.at), y(p.value), 2, 0, Math.PI * 2);
+                ctx.fillStyle = '#00B884';
+                ctx.arc(x(p.at), y(p.value), 2.5, 0, Math.PI * 2);
                 ctx.fill();
               }
             }
-            ctx.fillStyle = '#718078';
+            ctx.fillStyle = '#8C9AA3';
             const crossDay = last - first >= 86400000;
             const time = (at) =>
               crossDay

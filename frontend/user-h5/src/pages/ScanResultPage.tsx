@@ -20,7 +20,7 @@ const centsText = (cents: number) => '¥' + (Math.trunc(cents) / 100).toFixed(2)
 export function ScanResultPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { token } = useSession();
+  const { token, generation: sessionGen, paymentMode } = useSession();
 
   const rawCode = searchParams.get('code') || '';
   const stationName = searchParams.get('station') || '';
@@ -49,6 +49,8 @@ export function ScanResultPage() {
   const [couponGrantId, setCouponGrantId] = useState(0);
   const [quote, setQuote] = useState<any>(null);
   const [quoteError, setQuoteError] = useState('');
+  const [payMethod, setPayMethod] = useState<'wechat' | 'balance'>('wechat');
+  const [walletBalance, setWalletBalance] = useState<{ available_cents: number; status: string } | null>(null);
 
   const generationRef = useRef(0);
   const quoteTicketRef = useRef(0);
@@ -66,6 +68,32 @@ export function ScanResultPage() {
       generationRef.current++;
     };
   }, []);
+
+  const loadBalance = useCallback(async () => {
+    if (!session.token) {
+      if (mountedRef.current) setWalletBalance(null);
+      return null;
+    }
+    try {
+      const res = await session.request<any>('GET', '/user/wallet/balance');
+      if (mountedRef.current && Number.isSafeInteger(res?.available_cents)) {
+        const next = {
+          available_cents: res.available_cents,
+          status: typeof res.status === 'string' && res.status ? res.status : 'active',
+        };
+        setWalletBalance(next);
+        return next;
+      }
+    } catch {
+      // 余额查询失败时不阻塞在线支付
+    }
+    if (mountedRef.current) setWalletBalance(null);
+    return null;
+  }, []);
+
+  useEffect(() => {
+    void loadBalance();
+  }, [loadBalance, token, sessionGen]);
 
   const loadOffers = useCallback(async (portID: string, generation: number) => {
     const result = await session.request('POST', '/user/scan/offers', { port_id: portID }, false);
@@ -273,7 +301,23 @@ export function ScanResultPage() {
     }
   }
 
+  function selectPayMethod(next: 'wechat' | 'balance') {
+    if (loading || payingRef.current || startAttemptedRef.current || next === payMethod) return;
+    requestIdRef.current = null;
+    setPayMethod(next);
+    setError('');
+    setPaymentNotice('');
+  }
+
   function openCharging() {
+    const orderNo = checkoutRef.current?.charge_order_no;
+    if (orderNo) {
+      navigate(
+        `/charge/charging?order_id=${encodeURIComponent(orderNo)}&device_id=${encodeURIComponent(deviceId)}&port_no=${selected?.port_no ?? ''}`,
+        { replace: true },
+      );
+      return;
+    }
     const pNo = checkoutRef.current?.merchant_order_no;
     if (!pNo) {
       navigate('/charge/history');
@@ -302,6 +346,7 @@ export function ScanResultPage() {
     setPaying(true);
     setPaymentNotice('');
     setError('');
+    let balanceRequestedInAttempt = false;
     try {
       if (!session.token) {
         const proceed = window.confirm('登录后继续支付：查看设备无需登录，发起支付前需先登录。');
@@ -310,12 +355,14 @@ export function ScanResultPage() {
       }
       if (!mountedRef.current) return;
       const currentGen = session.generation;
+      let payableCentsVal = offer!.price_cents;
       let payableText = offer!.priceText;
       let discountNote = '';
       if (!checkoutRef.current && session.token) {
         try {
           const freshQuote = await loadQuote(port.port_id, offer!.id, couponGrantId);
           if (freshQuote && Number.isSafeInteger(freshQuote.payable_cents)) {
+            payableCentsVal = freshQuote.payable_cents;
             payableText = freshQuote.payableText;
             if (freshQuote.discount_cents > 0) discountNote = '优惠 ' + freshQuote.discountText + '，';
           }
@@ -324,8 +371,21 @@ export function ScanResultPage() {
           setQuoteError((e as Error).message || '优惠券报价失败');
         }
       }
+      if (!checkoutRef.current && payMethod === 'balance') {
+        const latestBal = await loadBalance();
+        if (!mountedRef.current) return;
+        if (latestBal) {
+          if (latestBal.status !== 'active') {
+            throw new Error('钱包已冻结，暂不可使用余额支付');
+          }
+          if (latestBal.available_cents < payableCentsVal) {
+            throw new Error('钱包可用余额不足，请先充值或改用在线支付');
+          }
+        }
+      }
+      const methodNote = payMethod === 'balance' ? '（钱包余额支付）' : '';
       const confirmed = window.confirm(
-        `确认充电方案：${stationName ? stationName + '，' : ''}设备 ${port.device_id}，端口 ${port.port_no}，${offer!.name}，支付 ${payableText}。${discountNote}${offer!.ruleText}`,
+        `确认充电方案：${stationName ? stationName + '，' : ''}设备 ${port.device_id}，端口 ${port.port_no}，${offer!.name}，支付 ${payableText}${methodNote}。${discountNote}${offer!.ruleText}`,
       );
       if (!confirmed || !mountedRef.current) return;
       if (currentGen !== session.generation || (checkoutRef.current && checkoutGenRef.current !== currentGen)) {
@@ -333,20 +393,25 @@ export function ScanResultPage() {
       }
       if (!checkoutRef.current) {
         if (!requestIdRef.current) requestIdRef.current = newRequestId();
+        balanceRequestedInAttempt = payMethod === 'balance';
         startAttemptedRef.current = true;
         setStartAttempted(true);
-        const checkout = await session.request('POST', '/user/scan/start', {
+        const startBody: Record<string, unknown> = {
           client_request_id: requestIdRef.current,
           port_id: port.port_id,
           offer_id: offer!.id,
           coupon_grant_id: couponGrantId || 0,
-        });
+        };
+        if (payMethod === 'balance') {
+          startBody.pay_method = 'balance';
+        }
+        const checkout = await session.request('POST', '/user/scan/start', startBody);
         if (currentGen !== session.generation) throw new Error('登录账号已变化，请重新核实');
         if (
           !checkout ||
           !checkout.merchant_order_no ||
-          !checkout.payment_params ||
-          !Number.isSafeInteger(checkout.payable_cents)
+          !Number.isSafeInteger(checkout.payable_cents) ||
+          (!checkout.paid && !checkout.payment_params)
         ) {
           throw new Error('支付意图响应异常，请核实支付状态');
         }
@@ -356,6 +421,14 @@ export function ScanResultPage() {
           setPaymentNo(checkout.merchant_order_no);
           setFeeText(centsText(checkout.payable_cents));
         }
+      }
+      if (checkoutRef.current.paid) {
+        void loadBalance();
+        if (!mountedRef.current) return;
+        setCanRetryPayment(false);
+        setPaymentNotice('余额已扣除，正在启动充电设备。');
+        openCharging();
+        return;
       }
       const expiresAt = Date.parse(checkoutRef.current.expires_at);
       if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
@@ -376,6 +449,12 @@ export function ScanResultPage() {
       openCharging();
     } catch (e: any) {
       if (mountedRef.current) {
+        if (balanceRequestedInAttempt && (e?.status === 400 || e?.status === 409)) {
+          startAttemptedRef.current = false;
+          setStartAttempted(false);
+          requestIdRef.current = null;
+          void loadBalance();
+        }
         setPaymentNotice(
           !startAttemptedRef.current && (!session.token || e?.status === 401)
             ? '登录已失效，请重新登录后支付。'
@@ -394,7 +473,12 @@ export function ScanResultPage() {
   const canChoose = selected?.selectable;
   const availableModes = modes.filter((mode) => offers.some((offer) => offer.mode === mode.key));
   const visibleOffers = offers.filter((offer) => offer.mode === offerMode);
+  const payableCentsVal = quote?.payable_cents ?? selectedOffer?.price_cents ?? null;
   const payableText = quote?.payableText || selectedOffer?.priceText;
+  const walletFrozen = !!walletBalance && walletBalance.status !== 'active';
+  const balanceInsufficient =
+    !!walletBalance && payableCentsVal != null && walletBalance.available_cents < payableCentsVal;
+  const balanceBlocked = payMethod === 'balance' && (walletFrozen || balanceInsufficient);
   const submitLabel = canRetryPayment
     ? '继续原支付单'
     : startAttempted
@@ -403,7 +487,13 @@ export function ScanResultPage() {
         ? '请选择端口'
         : !selectedOffer
           ? '请选择套餐'
-          : '预付 ' + payableText + ' 并充电';
+          : payMethod === 'balance' && walletFrozen
+            ? '钱包已冻结'
+            : payMethod === 'balance' && balanceInsufficient
+              ? '余额不足，请充值'
+              : payMethod === 'balance'
+                ? '余额支付 ' + payableText + ' 并充电'
+                : '预付 ' + payableText + ' 并充电';
 
   return (
     <div className="mobile-shell">
@@ -418,151 +508,239 @@ export function ScanResultPage() {
         )}
         {deviceId && (
           <>
-            <span className="section-title serial">
-              {deviceNumber ? deviceNumber + ' 号设备' : '充电设备'}
-            </span>
-            <span className="muted">
-              {stationName} {deviceId}
-              {deviceNotice && ' · ' + deviceNotice}
-            </span>
-            <div className="section-line spaced">
-              <span className="section-subtitle">选择端口</span>
+            <div className="card">
+              <span className="section-title serial">
+                {deviceNumber ? deviceNumber + ' 号设备' : '充电设备'}
+              </span>
               <span className="muted">
-                {singlePort
-                  ? '已识别端口'
-                  : '空闲 ' + ports.filter((p) => p.selectable).length + ' / ' + ports.length}
+                {stationName} {deviceId}
+                {deviceNotice && ' · ' + deviceNotice}
               </span>
             </div>
-            <div className="metal-ports">
-              {ports.map((p) => (
-                <button
-                  type="button"
-                  className={'metal-option' + (selected?.port_id === p.port_id ? ' chosen' : '')}
-                  key={p.port_id}
-                  disabled={loading || locked || !p.selectable}
-                  onClick={() => selectPort(p.port_id)}
-                >
-                  <span className="port-number">{String(p.port_no).padStart(2, '0')}</span>
-                  <span className="muted">{p.statusLabel}</span>
-                </button>
-              ))}
+
+            <div className="card">
+              <div className="section-line" style={{ marginBottom: 10 }}>
+                <span className="section-subtitle">选择端口</span>
+                <span className="muted">
+                  {singlePort
+                    ? '已识别端口'
+                    : '空闲 ' + ports.filter((p) => p.selectable).length + ' / ' + ports.length}
+                </span>
+              </div>
+              <div className="metal-ports">
+                {ports.map((p) => (
+                  <button
+                    type="button"
+                    className={'metal-option' + (selected?.port_id === p.port_id ? ' chosen' : '')}
+                    key={p.port_id}
+                    disabled={loading || locked || !p.selectable}
+                    onClick={() => selectPort(p.port_id)}
+                  >
+                    <span className="port-number">{String(p.port_no).padStart(2, '0')}</span>
+                    <span className="muted">{p.statusLabel}</span>
+                  </button>
+                ))}
+              </div>
+              {!ports.length && <Notice>该设备暂无端口信息</Notice>}
             </div>
-            {!ports.length && <Notice>该设备暂无端口信息</Notice>}
-            <div className="section-subtitle spaced">充电套餐</div>
-            {canChoose ? (
-              <>
-                {availableModes.length > 0 && (
-                  <div className="metal-modes">
-                    {availableModes.map((mode) => (
+
+            <div className="card">
+              <div className="section-subtitle" style={{ marginBottom: 8 }}>充电套餐</div>
+              {canChoose ? (
+                <>
+                  {availableModes.length > 0 && (
+                    <div className="metal-modes">
+                      {availableModes.map((mode) => (
+                        <button
+                          type="button"
+                          className={offerMode === mode.key ? 'mode-current' : ''}
+                          key={mode.key}
+                          disabled={loading || locked}
+                          onClick={() => selectMode(mode.key)}
+                        >
+                          {mode.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="metal-offers">
+                    {visibleOffers.map((offer) => (
                       <button
                         type="button"
-                        className={offerMode === mode.key ? 'mode-current' : ''}
-                        key={mode.key}
+                        className={'metal-option' + (selectedOffer?.id === offer.id ? ' chosen' : '')}
+                        key={offer.id}
                         disabled={loading || locked}
-                        onClick={() => selectMode(mode.key)}
+                        onClick={() => selectOffer(offer.id)}
                       >
-                        {mode.label}
+                        <span className="offer-value">{offer.priceText}</span>
+                        <span>{offer.name}</span>
+                        {offer.mode !== 'amount' && (
+                          <span className="muted">
+                            {offer.mode === 'duration'
+                              ? `${offer.duration_minutes} 分钟`
+                              : `${(offer.energy_wh ?? 0) / 1000} 度`}
+                          </span>
+                        )}
                       </button>
                     ))}
                   </div>
-                )}
-                <div className="metal-offers">
-                  {visibleOffers.map((offer) => (
-                    <button
-                      type="button"
-                      className={'metal-option' + (selectedOffer?.id === offer.id ? ' chosen' : '')}
-                      key={offer.id}
-                      disabled={loading || locked}
-                      onClick={() => selectOffer(offer.id)}
-                    >
-                      <span className="offer-value">{offer.priceText}</span>
-                      <span>{offer.name}</span>
-                      {offer.mode !== 'amount' && (
-                        <span className="muted">
-                          {offer.mode === 'duration'
-                            ? `${offer.duration_minutes} 分钟`
-                            : `${(offer.energy_wh ?? 0) / 1000} 度`}
-                        </span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-                {!loading && !visibleOffers.length && (
-                  <Notice>{availableModes.length > 1 ? '暂无可用套餐，请切换其他模式' : '暂无可用充电套餐'}</Notice>
-                )}
-                {selectedOffer && (
-                  <div className="muted spaced-small">
-                    {selectedOffer.ruleText}
-                    {display?.fee_split_inline && (
-                      <div>
-                        {selectedOffer.mode === 'duration'
-                          ? '支付价格为时长套餐费'
-                          : '按冻结电费与服务费单价结算'}
-                      </div>
-                    )}
-                  </div>
-                )}
-                {selectedOffer && quote && (
-                  <>
-                    <div className="section-subtitle spaced">优惠券</div>
-                    <div className="coupon-choices">
-                      <button
-                        type="button"
-                        className={'metal-option' + (!couponGrantId ? ' chosen' : '')}
-                        disabled={loading || locked}
-                        onClick={() => selectCoupon(0)}
-                      >
-                        不使用优惠券
-                      </button>
-                      {coupons.map((item) =>
-                        item.usable ? (
-                          <button
-                            type="button"
-                            className={'metal-option' + (couponGrantId === item.grant_id ? ' chosen' : '')}
-                            key={item.grant_id}
-                            disabled={loading || locked}
-                            onClick={() => selectCoupon(item.grant_id)}
-                          >
-                            <span>{item.name}</span>
-                            <span className="muted">
-                              优惠 {item.discountText}，实付 {item.payableText}
-                            </span>
-                          </button>
-                        ) : (
-                          <span className="muted" key={item.grant_id}>
-                            {item.name}：{item.reason}
-                          </span>
-                        ),
+                  {!loading && !visibleOffers.length && (
+                    <Notice>{availableModes.length > 1 ? '暂无可用套餐，请切换其他模式' : '暂无可用充电套餐'}</Notice>
+                  )}
+                  {selectedOffer && (
+                    <div className="rule-tip">
+                      {selectedOffer.ruleText}
+                      {display?.fee_split_inline && (
+                        <div>
+                          {selectedOffer.mode === 'duration'
+                            ? '支付价格为时长套餐费'
+                            : '按冻结电费与服务费单价结算'}
+                        </div>
                       )}
                     </div>
-                    {!coupons.length && <span className="muted">当前没有可用优惠券</span>}
-                    {quote.discount_cents > 0 && (
-                      <span className="muted">
-                        优惠 {quote.discountText}，实付 {quote.payableText}
+                  )}
+                  {stopWhenFull && <div className="rule-tip">支持满充停止，按实际消费退款</div>}
+                </>
+              ) : (
+                <span className="muted">{selected ? '此端口当前不可充电。' : '请先选择一个空闲端口。'}</span>
+              )}
+            </div>
+
+            {canChoose && selectedOffer && quote && (
+              <div className="card">
+                <div className="section-subtitle" style={{ marginBottom: 4 }}>优惠券</div>
+                <div className="coupon-choices">
+                  <button
+                    type="button"
+                    className={'metal-option' + (!couponGrantId ? ' chosen' : '')}
+                    disabled={loading || locked}
+                    onClick={() => selectCoupon(0)}
+                  >
+                    不使用优惠券
+                  </button>
+                  {coupons.map((item) =>
+                    item.usable ? (
+                      <button
+                        type="button"
+                        className={'metal-option' + (couponGrantId === item.grant_id ? ' chosen' : '')}
+                        key={item.grant_id}
+                        disabled={loading || locked}
+                        onClick={() => selectCoupon(item.grant_id)}
+                      >
+                        <span>{item.name}</span>
+                        <span className="muted">
+                          优惠 {item.discountText}，实付 {item.payableText}
+                        </span>
+                      </button>
+                    ) : (
+                      <span className="muted" key={item.grant_id}>
+                        {item.name}：{item.reason}
                       </span>
-                    )}
-                  </>
+                    ),
+                  )}
+                </div>
+                {!coupons.length && <span className="muted">当前没有可用优惠券</span>}
+                {quote.discount_cents > 0 && (
+                  <div className="rule-tip">
+                    优惠 {quote.discountText}，实付 {quote.payableText}
+                  </div>
                 )}
-                {quoteError && <Notice tone="error">{quoteError}</Notice>}
-                {stopWhenFull && <span className="muted">支持满充停止，按实际消费退款</span>}
-              </>
-            ) : (
-              <span className="muted">{selected ? '此端口当前不可充电。' : '请先选择一个空闲端口。'}</span>
+              </div>
             )}
-            <button
-              type="button"
-              data-variant="primary"
-              onClick={pay}
-              disabled={
-                loading ||
-                paying ||
-                !canChoose ||
-                !selectedOffer ||
-                (startAttempted && !!paymentNo && !canRetryPayment)
-              }
-            >
-              {paying ? '处理中…' : submitLabel}
-            </button>
+            {quoteError && <Notice tone="error">{quoteError}</Notice>}
+
+            {canChoose && selectedOffer && (
+              <div className="card">
+                <div className="section-subtitle">支付方式</div>
+                <div className="pay-method-list" role="radiogroup" aria-label="支付方式">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={payMethod === 'wechat'}
+                    className={`pay-method-option${payMethod === 'wechat' ? ' chosen' : ''}`}
+                    disabled={loading || locked}
+                    onClick={() => selectPayMethod('wechat')}
+                  >
+                    <div className="pay-method-copy">
+                      <span className="pay-method-title">
+                        {paymentMode === 'simulation' ? '在线支付（模拟支付）' : '微信支付'}
+                      </span>
+                      <span className="pay-method-sub">预付扣款，结束后差额自动原路退回</span>
+                    </div>
+                    <div className="pay-method-right">
+                      <span className="pay-method-radio" />
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={payMethod === 'balance'}
+                    className={`pay-method-option${payMethod === 'balance' ? ' chosen' : ''}`}
+                    disabled={loading || locked}
+                    onClick={() => selectPayMethod('balance')}
+                  >
+                    <div className="pay-method-copy">
+                      <span className="pay-method-title">钱包余额</span>
+                      <span className={`pay-method-sub${walletFrozen || balanceInsufficient ? ' warn' : ''}`}>
+                        {!token
+                          ? '登录后可使用钱包余额扣款'
+                          : !walletBalance
+                            ? '优先使用账户可用余额直接扣除'
+                            : walletFrozen
+                              ? '钱包已冻结，暂不可用'
+                              : balanceInsufficient
+                                ? `可用 ${centsText(walletBalance.available_cents)}（余额不足）`
+                                : `可用 ${centsText(walletBalance.available_cents)}`}
+                      </span>
+                    </div>
+                    <div className="pay-method-right">
+                      <span className="pay-method-radio" />
+                    </div>
+                  </button>
+                </div>
+                {token && walletBalance && !walletFrozen && balanceInsufficient && (
+                  <div
+                    className="detail-alert-error"
+                    style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+                  >
+                    <span>当前可用余额不足，可充值后使用余额或选择在线支付</span>
+                    <button
+                      type="button"
+                      className="pay-method-recharge"
+                      disabled={paying}
+                      onClick={() => navigate('/wallet/recharge')}
+                    >
+                      去充值 ›
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="checkout-bar-card">
+              <div className="checkout-price-col">
+                <span className="checkout-price-label">
+                  {quote?.discount_cents > 0 ? `实付金额（已优惠 ${quote.discountText}）` : '预付金额'}
+                </span>
+                <span className="checkout-price-value">{payableText || '—'}</span>
+              </div>
+              <button
+                type="button"
+                className="checkout-submit-btn"
+                data-variant="primary"
+                onClick={pay}
+                disabled={
+                  loading ||
+                  paying ||
+                  !canChoose ||
+                  !selectedOffer ||
+                  (!startAttempted && balanceBlocked) ||
+                  (startAttempted && !!paymentNo && !canRetryPayment)
+                }
+              >
+                {paying ? '处理中…' : submitLabel}
+              </button>
+            </div>
           </>
         )}
         {paymentNotice && <Notice>{paymentNotice}</Notice>}

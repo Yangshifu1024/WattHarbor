@@ -1,15 +1,23 @@
 <view class="container account-page">
   <page-header title="余额流水" />
-  <view wx:if="{{needsLogin}}" class="card">
+  <view wx:if="{{needsLogin}}" class="card login-gate-card">
+    <view class="login-gate-icon"><ui-icon name="lock" size="{{22}}" color="#11181C" /></view>
+    <view class="login-gate-title">需要登录后查看</view>
+    <view class="login-gate-desc">登录后查看钱包收支流水明细</view>
     <button class="account-action" type="primary" bindtap="login">登录查看流水</button>
   </view>
   <segments-bar labels="{{statusNames}}" selected="{{statusIndex}}" bind:select="onStatus" />
   <view wx:for="{{items}}" wx:key="txn_no" class="card">
-    <view>{{item.typeText}}　{{item.amountText}} 元</view>
-    <view>变动后余额 ¥{{item.balanceText}}</view>
-    <view>{{item.remark}}</view>
-    <view class="text-secondary">{{item.timeText}}</view>
-    <view class="text-secondary">流水号 {{item.txn_no}}</view>
+    <view class="row">
+      <text style="font-weight: 700;">{{item.typeText}}</text>
+      <text class="{{item.amount_cents > 0 ? 'amount-in' : 'amount-out'}}">{{item.amountText}} 元</text>
+    </view>
+    <view wx:if="{{item.remark}}" style="font-size: 13px; margin-top: 4px;">{{item.remark}}</view>
+    <view class="kv-row" style="margin-top: 6px; padding-bottom: 0;">
+      <text>变动后余额 ¥{{item.balanceText}}</text>
+      <text>{{item.timeText}}</text>
+    </view>
+    <view class="text-secondary" style="font-size: 12px; margin-top: 2px;">流水号 {{item.txn_no}}</view>
   </view>
   <view wx:if="{{loading}}" class="card">正在读取流水…</view>
   <view wx:if="{{error}}" class="card">

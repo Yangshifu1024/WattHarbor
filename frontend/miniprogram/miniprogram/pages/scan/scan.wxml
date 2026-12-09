@@ -1,9 +1,12 @@
-<view class="container">
+<view class="container account-page">
   <page-header title="{{reportFault ? '识别报修设备' : '扫码充电'}}" />
   <view wx:if="{{reportFault}}" class="page-footnote">扫描设备或插座二维码，识别后进入设备报修</view>
-  <view class="card">
-    <view>请扫描充电设备或端口上的二维码</view>
-    <button type="primary" bindtap="scan" loading="{{busy}}" disabled="{{busy}}">打开相机扫码</button>
+  <view class="scan-hero-card">
+    <view class="scan-viewfinder">
+      <ui-icon name="lightning-bolt" size="{{34}}" color="#00B884" />
+    </view>
+    <view class="heading" style="color: #fff; margin-bottom: 8rpx;">请扫描充电设备或端口上的二维码</view>
+    <button type="primary" bindtap="scan" loading="{{busy}}" disabled="{{busy}}" style="background:#00B884;border-color:#00B884;">打开相机扫码</button>
   </view>
   <view class="card">
     <view>也可以输入设备编号或端口码</view>

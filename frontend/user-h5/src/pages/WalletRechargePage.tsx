@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { executeH5Payment, session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { PageHeader } from '../components/Header';
+import { LoginGate, PageHeader } from '../components/Header';
 import { newRequestId, paymentParams } from '../utils/payment';
 
 const labels: Record<string, string> = {
@@ -247,11 +247,7 @@ export function WalletRechargePage() {
     <div className="container account-page">
       <PageHeader title="钱包充值" />
       {needsLogin && (
-        <div className="card">
-          <button type="button" className="account-action" onClick={handleLogin}>
-            微信登录
-          </button>
-        </div>
+        <LoginGate desc="登录后可为钱包账户在线充值" actionLabel="微信登录" onLogin={handleLogin} />
       )}
       {!needsLogin && (
         <div className="card">
@@ -271,16 +267,19 @@ export function WalletRechargePage() {
               </button>
             ))}
           </div>
-          <input
-            type="number"
-            inputMode="decimal"
-            value={amount}
-            disabled={pending || paying}
-            onChange={(e) => {
-              if (!pending && !busyRef.current) setAmount(e.target.value);
-            }}
-            placeholder="请输入充值金额"
-          />
+          <div className="currency-input-box">
+            <span className="currency-prefix">¥</span>
+            <input
+              type="number"
+              inputMode="decimal"
+              value={amount}
+              disabled={pending || paying}
+              onChange={(e) => {
+                if (!pending && !busyRef.current) setAmount(e.target.value);
+              }}
+              placeholder="请输入充值金额"
+            />
+          </div>
           <button
             type="button"
             className="account-action"
@@ -307,10 +306,11 @@ export function WalletRechargePage() {
       </button>
       {items.map((item, index) => (
         <div className="card" key={String(item?.request_id ?? index)}>
-          <div>{item?.pay_order_no}</div>
-          <div>
-            ¥{item?.amountText} · {item?.statusText}
+          <div className="row">
+            <span className="order-no">{item?.pay_order_no}</span>
+            <span className="amount-in">¥{item?.amountText}</span>
           </div>
+          <div className="text-secondary" style={{ marginTop: 4 }}>{item?.statusText}</div>
           {item?.can_pay && (
             <button
               type="button"

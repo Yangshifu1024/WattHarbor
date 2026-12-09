@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { PageHeader } from '../components/Header';
+import { LoginGate, PageHeader } from '../components/Header';
+import { Icon } from '../components/Icon';
 import { useAsyncOperation } from '../utils/useAsyncOperation';
 
 export function PhonePage() {
@@ -126,21 +127,23 @@ export function PhonePage() {
     <div className="container account-page">
       <PageHeader title="手机号" />
       {needsLogin && (
-        <div className="card">
-          <div>登录后可管理手机号绑定</div>
-          <button type="button" className="account-action" data-variant="primary" onClick={handleLogin}>
-            {developmentLogin ? '开发账号登录' : '微信登录'}
-          </button>
-        </div>
+        <LoginGate
+          desc="登录后可管理手机号绑定状态"
+          actionLabel={developmentLogin ? '开发账号登录' : '微信登录'}
+          onLogin={handleLogin}
+        />
       )}
       {!needsLogin && loading && <div className="card">正在读取绑定状态…</div>}
       {!needsLogin && !loading && (
-        <div className="card">
+        <div className="card phone-hero-card">
+          <div className={`phone-icon-badge ${bound ? 'bound' : 'unbound'}`}>
+            <Icon name="phone" size={24} />
+          </div>
           <div className="heading">手机号绑定</div>
           <div className="text-secondary">
             {developmentLogin ? '开发环境可填写测试手机号。' : '通过微信授权绑定手机号。'}
           </div>
-          <div className="phone-status">
+          <div className="phone-status" style={{ fontWeight: 700 }}>
             {bound ? '当前账号已绑定手机号' : '当前账号尚未绑定手机号'}
           </div>
           {!bound && developmentLogin && (

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { PageHeader } from '../components/Header';
+import { LoginGate, PageHeader } from '../components/Header';
 import { newRequestId } from '../utils/payment';
 
 const labels: Record<string, string> = {
@@ -261,9 +261,7 @@ export function WalletRefundPage() {
     <div className="container account-page">
       <PageHeader title="钱包退款" />
       {needsLogin && (
-        <button type="button" className="account-action" onClick={handleLogin}>
-          登录查看退款
-        </button>
+        <LoginGate desc="登录后可申请钱包原路退款并查看进度" actionLabel="登录查看退款" onLogin={handleLogin} />
       )}
       {!needsLogin && (
         <div className="card">
@@ -313,19 +311,23 @@ export function WalletRefundPage() {
       {loading && <div>正在读取退款进度…</div>}
       {items.map((item, index) => (
         <div className="card" key={String(item?.request_id ?? index)}>
-          <div>
-            {item?.amountText} · {item?.statusText}
+          <div className="row">
+            <span style={{ fontWeight: 800, fontSize: 16 }}>{item?.amountText}</span>
+            <span className="tag">{item?.statusText}</span>
           </div>
-          <div>已退款 {item?.refundedText}</div>
-          <div className="text-secondary">{item?.created_at}</div>
-          {item?.review && <div>审核意见：{item?.review?.comment}</div>}
+          <div className="kv-row" style={{ paddingBottom: 0 }}>
+            <span>已退款 {item?.refundedText}</span>
+            <span className="text-secondary">{item?.created_at}</span>
+          </div>
+          {item?.review && <div className="rule-tip">审核意见：{item?.review?.comment}</div>}
           {(item?.refund_orders || []).map((part: any, pIdx: number) => (
-            <div key={String(part?.refund_no ?? pIdx)}>
-              <div>
-                {part?.amountText} · {part?.statusText}
+            <div className="refund-sub-box" key={String(part?.refund_no ?? pIdx)}>
+              <div className="row">
+                <span style={{ fontWeight: 600 }}>{part?.amountText}</span>
+                <span>{part?.statusText}</span>
               </div>
-              <div className="text-secondary">{part?.refund_no}</div>
-              {part?.failure_reason && <div>{part?.failure_reason}</div>}
+              <div className="text-secondary" style={{ fontSize: 12, marginTop: 2 }}>{part?.refund_no}</div>
+              {part?.failure_reason && <div className="error" style={{ marginTop: 4 }}>{part?.failure_reason}</div>}
             </div>
           ))}
         </div>

@@ -100,39 +100,60 @@ export function StationDetailPage() {
         )}
         {station && (
           <>
-            <div className="section-title">{station.name || '未命名电站'}</div>
-            <span className="muted">{station.address || '地址未填写'}</span>
+            <div className="station-info-card">
+              <div className="section-title">{station.name || '未命名电站'}</div>
+              <span className="muted">{station.address || '地址未填写'}</span>
+            </div>
             <div className="section-line spaced">
               <span className="section-subtitle">设备列表</span>
               <span className="muted">{devices.length} 台设备</span>
             </div>
-            {devices.map((d) => (
-              <button
-                type="button"
-                className="list-entry"
-                key={d.device_id}
-                disabled={!d.clickable}
-                onClick={() => openDevice(d)}
-              >
-                <div className="device-symbol">
-                  <div />
-                </div>
-                <div className="entry-copy">
-                  <span className="entry-title">{d.number} 号设备</span>
-                  <span className="muted serial">{d.device_id}</span>
-                </div>
-                <div className="entry-numbers">
-                  <span>
-                    {d.available ?? '—'} / {d.total ?? '—'}
-                  </span>
-                  <span className="muted">{d.clickable ? '空闲 / 总端口' : d.online ? '暂停服务' : d.statusText}</span>
-                </div>
-                <span className="chevron">›</span>
-              </button>
-            ))}
+            {devices.map((d) => {
+              const hasMeter = typeof d.available === 'number' && typeof d.total === 'number' && d.total > 0;
+              const pct = hasMeter ? Math.max(0, Math.min(100, Math.round((d.available / d.total) * 100))) : 0;
+              return (
+                <button
+                  type="button"
+                  className="list-entry station-card"
+                  key={d.device_id}
+                  disabled={!d.clickable}
+                  onClick={() => openDevice(d)}
+                >
+                  <div className="station-card-top">
+                    <div className="device-symbol">
+                      <div />
+                    </div>
+                    <div className="entry-copy">
+                      <span className="entry-title">
+                        {d.number} 号设备
+                        <span className={`device-badge ${d.online ? 'online' : 'offline'}`}>{d.statusText}</span>
+                      </span>
+                      <span className="muted serial">{d.device_id}</span>
+                    </div>
+                    <div className="entry-numbers">
+                      <span>
+                        {d.available ?? '—'} / {d.total ?? '—'}
+                      </span>
+                      <span className="muted">{d.clickable ? '空闲 / 总端口' : d.online ? '暂停服务' : d.statusText}</span>
+                    </div>
+                    <span className="chevron">›</span>
+                  </div>
+                  {hasMeter && (
+                    <div className="station-meter">
+                      <div className="meter-track">
+                        <div
+                          className={`meter-fill ${d.online && d.available > 0 ? 'tone-good' : 'tone-full'}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </button>
+              );
+            })}
             {!devices.length && <Notice>该站点暂无设备记录</Notice>}
             {announcements.map((item, i) => (
-              <div className="card" key={item.id ?? i}>
+              <div className="card station-notice-card" key={item.id ?? i}>
                 <span className="entry-title">{item.title || '站内公告'}</span>
                 <span className="muted">{item.content}</span>
               </div>

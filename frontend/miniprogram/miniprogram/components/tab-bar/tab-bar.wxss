@@ -1,21 +1,22 @@
-.tab-bar { position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; display: flex; justify-content: center; height: 63px; padding-bottom: env(safe-area-inset-bottom); box-sizing: content-box; border-top: 1px solid #dbe1e3; background: #fff; }
-.tab-bar .tab-item { width: 33.33%; max-width: 166px; min-height: 46px; margin: 0; padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; background: transparent; border: 0; border-radius: 0; line-height: 1.25; color: #526068; }
+.tab-bar { position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; display: flex; justify-content: center; height: 62px; padding-bottom: env(safe-area-inset-bottom); box-sizing: content-box; border-top: 1px solid #E6ECEF; background: #fff; }
+.tab-bar .tab-item { width: 33.33%; max-width: 166px; min-height: 46px; margin: 0; padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; background: transparent; border: 0; border-radius: 0; line-height: 1.25; color: #64737C; overflow: visible; }
 .tab-bar .tab-item::after { border: none; }
-.tab-icon-wrap { width: 42px; height: 25px; display: flex; align-items: center; justify-content: center; border-radius: 12px; }
+.tab-icon-wrap { width: 40px; height: 24px; display: flex; align-items: center; justify-content: center; border-radius: 10px; }
 .tab-label { font-size: 12px; }
-.tab-item-active .tab-icon-wrap { background: #c3f1fb; color: #13191c; }
-.tab-item-active .tab-label { color: #13191c; font-weight: 700; }
-.tab-scan .tab-icon-wrap { width: 46px; height: 33px; background: #13191c; color: white; border-radius: 11px; }
-.tab-bar-spacer { height: calc(68px + env(safe-area-inset-bottom)); }
-.scan-overlay { position: fixed; z-index: 50; inset: 0; padding: 12px; display: flex; align-items: center; justify-content: center; background: rgba(12, 20, 24, .55); }
-.scan-dialog { width: 100%; max-width: 390px; box-sizing: border-box; padding: 19px; background: white; border-radius: 11px; }
-.scan-dialog .section-subtitle { display: block; font-size: 20px; font-weight: 650; }
-.scan-dialog .muted { display: block; margin-top: 6px; font-size: 14px; color: #526068; }
-.scan-dialog input { box-sizing: border-box; background: #f7f9f8; border: 1px solid #e3ebe6; border-radius: 8px; padding: 10px 12px; margin: 12px 0; min-height: 44px; font-size: 15px; }
-.scan-dialog button { margin-top: 10px; border-radius: 9px; font-size: 15px; }
-.scan-dialog .error { display: block; color: #d94747; font-size: 13px; margin-bottom: 6px; }
+.tab-item-active .tab-icon-wrap { background: #EEF2F5; color: #11181C; }
+.tab-item-active .tab-label { color: #11181C; font-weight: 700; }
+.tab-scan .tab-icon-wrap { width: 54px; height: 40px; margin-top: -14px; background: #11181C; color: #fff; border-radius: 14px; border: 2px solid #00B884; box-shadow: 0 6px 14px rgba(17, 24, 28, 0.22); }
+.tab-scan .tab-label { color: #11181C; font-weight: 600; }
+.tab-bar-spacer { height: calc(70px + env(safe-area-inset-bottom)); }
+.scan-overlay { position: fixed; z-index: 50; inset: 0; padding: 14px; display: flex; align-items: center; justify-content: center; background: rgba(17, 24, 28, 0.56); }
+.scan-dialog { width: 100%; max-width: 390px; box-sizing: border-box; padding: 20px; background: #fff; border-radius: 20px; border: 1px solid #E6ECEF; box-shadow: 0 20px 40px rgba(17, 24, 28, 0.22); }
+.scan-dialog .section-subtitle { display: block; font-size: 18px; font-weight: 700; color: #11181C; }
+.scan-dialog .muted { display: block; margin-top: 6px; font-size: 13px; color: #64737C; }
+.scan-dialog input { box-sizing: border-box; background: #F4F6F8; border: 1px solid #E6ECEF; border-radius: 12px; padding: 10px 12px; margin: 12px 0; min-height: 46px; font-size: 15px; color: #11181C; }
+.scan-dialog button { margin-top: 10px; border-radius: 12px; font-size: 15px; }
+.scan-dialog .error { display: block; color: #DC2626; font-size: 13px; margin-bottom: 6px; }
 .scan-frame { position: relative; width: 17px; height: 14px; border: 2px solid currentColor; border-radius: 3px; }
-.scan-frame::before, .scan-frame::after { content: ''; position: absolute; background: #13191c; }
+.scan-frame::before, .scan-frame::after { content: ''; position: absolute; background: #11181C; }
 .scan-frame::before { top: -2px; bottom: -2px; left: 4px; right: 4px; }
 .scan-frame::after { left: -2px; right: -2px; top: 4px; bottom: 4px; }
-.scan-frame > view { position: absolute; z-index: 1; top: 45%; left: 2px; right: 2px; height: 1px; background: #fff; }
+.scan-frame > view { position: absolute; z-index: 1; top: 45%; left: 2px; right: 2px; height: 1.5px; background: #00B884; }

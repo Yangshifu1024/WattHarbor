@@ -12,7 +12,12 @@ export type IconName =
   | 'phone'
   | 'settings'
   | 'volume-plus'
-  | 'message-square';
+  | 'message-square'
+  | 'wallet'
+  | 'map-pin'
+  | 'shield-check'
+  | 'clock'
+  | 'lock';
 
 export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   const props = {
@@ -56,5 +61,15 @@ export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
       return <svg {...props}><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" /><path d="M15.54 8.46a5 5 0 0 1 0 7.07" /><path d="M19.07 4.93a10 10 0 0 1 0 14.14" /></svg>;
     case 'message-square':
       return <svg {...props}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>;
+    case 'wallet':
+      return <svg {...props}><rect x="2" y="5" width="20" height="14" rx="2" /><path d="M16 12h4" /></svg>;
+    case 'map-pin':
+      return <svg {...props}><path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z" /><circle cx="12" cy="11" r="2.2" /></svg>;
+    case 'shield-check':
+      return <svg {...props}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><polyline points="9 12 11 14 15 10" /></svg>;
+    case 'clock':
+      return <svg {...props}><circle cx="12" cy="12" r="9" /><polyline points="12 7 12 12 15 14" /></svg>;
+    case 'lock':
+      return <svg {...props}><rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></svg>;
   }
 }

@@ -3,12 +3,17 @@ const stationDetailApp = getApp();
 function deviceView(device, index) {
   const online = device?.online === true;
   const known = device?.runtime_available !== false;
+  const avail = device.available_port_count ?? null;
+  const total = device.total_port_count ?? null;
+  const hasMeter = typeof avail === 'number' && typeof total === 'number' && total > 0;
   return {
     device_id: device?.device_id || '',
     online,
     number: String(index + 1).padStart(2, '0'),
-    available: device.available_port_count ?? null,
-    total: device.total_port_count ?? null,
+    available: avail,
+    total,
+    hasMeter,
+    availPct: hasMeter ? Math.max(0, Math.min(100, Math.round((avail / total) * 100))) : 0,
     statusText: online ? '在线' : known ? '离线' : '状态未知',
     lastHeartbeatText: device?.last_heartbeat_at ? formatTime(device.last_heartbeat_at) : '从未上报',
     clickable: online && (!device.status || device.status === 'enabled'),

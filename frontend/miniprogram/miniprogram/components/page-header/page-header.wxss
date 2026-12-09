@@ -1,3 +1,5 @@
-.page-header { display: flex; align-items: center; gap: 4px; min-height: 60px; box-sizing: border-box; margin: 0 -17px 18px; padding: 5px 17px 5px 17px; border-bottom: 1px solid #dbe1e3; }
-.page-title { display: block; font-size: 22px; line-height: 1.2; letter-spacing: -.035em; font-weight: 700; color: #13191c; }
-.page-subtitle { display: block; color: #526068; font-size: 13px; margin-top: 3px; }
+.page-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 54px; box-sizing: border-box; margin: 0 -14px 14px; padding: 6px 14px; background: #fff; border-bottom: 1px solid #E6ECEF; }
+.page-header-main { min-width: 0; flex: 1; }
+.page-header-action { flex: none; }
+.page-title { display: block; font-size: 18px; line-height: 1.25; letter-spacing: -.02em; font-weight: 700; color: #11181C; }
+.page-subtitle { display: block; color: #64737C; font-size: 12px; margin-top: 2px; }

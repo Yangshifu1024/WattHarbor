@@ -296,6 +296,99 @@ describe('H5 路由与核心页面交互', () => {
     expect(await screen.findByText('充电状态')).toBeInTheDocument();
   });
 
+  it('扫码结果页支持选择钱包余额支付并直接进入充电，余额不足展示去充值入口', async () => {
+    const user = userEvent.setup();
+    session.saveSession({ token: 'tok', refresh_token: 'ref' });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    let walletAvailable = 300;
+    const calls: { url: string; body?: any }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+        calls.push({ url, body });
+        if (url.endsWith('/user/wallet/balance')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: { balance_cents: walletAvailable, frozen_cents: 0, available_cents: walletAvailable, status: 'active' },
+          });
+        }
+        if (url.endsWith('/user/scan/resolve')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              kind: 'port',
+              device_id: 'DEV00001',
+              device_status: 'enabled',
+              port: { port_id: 'DEV00001:1', device_id: 'DEV00001', port_no: 1, port_status: 'idle', device_status: 'enabled', online: true, available: true },
+            },
+          });
+        }
+        if (url.endsWith('/user/scan/offers')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: { port_id: 'DEV00001:1', items: [{ id: 7, mode: 'duration', name: '60 分钟套餐', price_cents: 600, duration_minutes: 60 }] },
+          });
+        }
+        if (url.endsWith('/user/scan/coupon-quote')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: { total_cents: 600, discount_cents: 100, payable_cents: 500, coupon_grant_id: 5, items: [] },
+          });
+        }
+        if (url.endsWith('/user/scan/start')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: {
+              merchant_order_no: 'P9001',
+              pay_method: 'balance',
+              paid: true,
+              charge_order_no: 'ORD-BAL-1',
+              payable_cents: 500,
+              expires_at: new Date(Date.now() + 60000).toISOString(),
+            },
+          });
+        }
+        if (url.includes('/user/charge/ongoing/snapshot')) {
+          return jsonResponse(200, {
+            code: 0,
+            data: { order_no: 'ORD-BAL-1', business_status: 'charging', device_id: 'DEV00001', port_no: 1, poll_continue: false },
+          });
+        }
+        if (url.includes('/user/charge/ORD-BAL-1')) {
+          return jsonResponse(200, { code: 0, data: { order_no: 'ORD-BAL-1' } });
+        }
+        return jsonResponse(200, { code: 0, data: { series: [] } });
+      }),
+    );
+
+    const view = renderAt('/scan-result?code=DEV00001%3A1');
+    await user.click(await screen.findByRole('button', { name: /60 分钟套餐/ }));
+    expect(await screen.findByRole('button', { name: /去充值/ })).toBeInTheDocument();
+
+    const balanceOpt = screen.getByRole('radio', { name: /钱包余额/ });
+    await user.click(balanceOpt);
+    expect(screen.getByRole('button', { name: '余额不足，请充值' })).toBeDisabled();
+
+    walletAvailable = 1000;
+    view.unmount();
+    renderAt('/scan-result?code=DEV00001%3A1');
+    await user.click(await screen.findByRole('button', { name: /60 分钟套餐/ }));
+    await user.click(screen.getByRole('radio', { name: /钱包余额/ }));
+    const submitBtn = await screen.findByRole('button', { name: '余额支付 ¥5.00 并充电' });
+    expect(submitBtn).toBeEnabled();
+    await user.click(submitBtn);
+
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.endsWith('/user/scan/start'))).toBe(true);
+    });
+    const startCall = calls.find((c) => c.url.endsWith('/user/scan/start'));
+    expect(startCall?.body.pay_method).toBe('balance');
+    expect(calls.some((c) => c.url.endsWith('/user/development/payments/confirm'))).toBe(false);
+    expect(await screen.findByText('充电状态')).toBeInTheDocument();
+  });
+
   it('发票申请页使用订单详情中的实付金额，不提交客户端总额', async () => {
     const user = userEvent.setup();
     session.saveSession({ token: 'tok', refresh_token: 'ref' });

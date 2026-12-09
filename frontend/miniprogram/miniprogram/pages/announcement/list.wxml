@@ -1,7 +1,10 @@
 <view class="container account-page">
   <page-header title="公告" />
   <view wx:for="{{items}}" wx:key="id" class="card">
-    <view class="title">{{item.title}}</view>
+    <view class="row" style="margin-bottom: 4px;">
+      <view class="title" style="margin-bottom: 0;">{{item.title}}</view>
+      <text wx:if="{{index === 0}}" class="tag tag-green" style="margin-right: 0;">最新</text>
+    </view>
     <view class="text-secondary">{{item.timeText}}</view>
     <view class="announcement-content">{{item.content}}</view>
   </view>

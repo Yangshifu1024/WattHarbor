@@ -143,3 +143,53 @@ test('simulation payment parameters reject malformed P numbers rather than retur
   assert.throws(()=>paymentParams({provider:'simulation',prepay_id}),/支付参数异常/);
  }
 });
+
+test('balance payment submits pay_method=balance and launches charging by charge_order_no without wx.requestPayment', async () => {
+ let wxPaid = 0;
+ const routes = [];
+ const application = app();
+ application.request = async (method, url, body, auth) => {
+  application.calls.push({ method, url, body, auth });
+  if (url.endsWith('/wallet/balance')) return { balance_cents: 1200, frozen_cents: 0, available_cents: 1200, status: 'active' };
+  if (url.endsWith('/resolve')) return { kind: 'port', device_id: 'DEV00001', device_status: 'enabled', port: port(1) };
+  if (url.endsWith('/offers')) return { port_id: 'DEV00001:1', items: [offer] };
+  if (url.endsWith('/coupon-quote')) return { total_cents: 600, discount_cents: 100, payable_cents: 500, coupon_grant_id: 5, items: [] };
+  return { merchant_order_no: 'P9001', pay_method: 'balance', paid: true, charge_order_no: 'ORD-BAL-1', payable_cents: 500, expires_at: new Date(Date.now() + 60000).toISOString() };
+ };
+ const p = await selectedPage(application, {
+  showModal: options => options.success({ confirm: true }),
+  requestPayment: () => { wxPaid++; },
+  reLaunch: options => routes.push(options.url),
+ });
+ await p.selectCoupon({ currentTarget: { dataset: { id: '5' } } });
+ assert.equal(p.data.balanceInsufficient, false);
+ p.selectPayMethod({ currentTarget: { dataset: { method: 'balance' } } });
+ assert.equal(p.data.submitLabel, '余额支付 ¥5.00 并充电');
+ await p.pay();
+ assert.equal(wxPaid, 0);
+ const start = application.calls.find(c => c.url.endsWith('/scan/start'));
+ assert.equal(start.body.pay_method, 'balance');
+ assert.equal(routes[0], '/pages/charge/charging?order_id=ORD-BAL-1&device_id=DEV00001&port_no=1');
+});
+
+test('balance payment blocks submission when available balance is below payable cents', async () => {
+ const application = app();
+ application.request = async (method, url, body, auth) => {
+  application.calls.push({ method, url, body, auth });
+  if (url.endsWith('/wallet/balance')) return { balance_cents: 300, frozen_cents: 0, available_cents: 300, status: 'active' };
+  if (url.endsWith('/resolve')) return { kind: 'port', device_id: 'DEV00001', device_status: 'enabled', port: port(1) };
+  if (url.endsWith('/offers')) return { port_id: 'DEV00001:1', items: [offer] };
+  if (url.endsWith('/coupon-quote')) return { total_cents: 600, discount_cents: 0, payable_cents: 600, coupon_grant_id: 0, items: [] };
+  throw new Error('should not invoke scan/start when balance is insufficient');
+ };
+ const p = await selectedPage(application, {
+  showModal: options => options.success({ confirm: true }),
+ });
+ p.selectPayMethod({ currentTarget: { dataset: { method: 'balance' } } });
+ assert.equal(p.data.balanceInsufficient, true);
+ assert.equal(p.data.balanceBlocked, true);
+ assert.equal(p.data.submitLabel, '余额不足，请充值');
+ await p.pay();
+ assert.equal(application.calls.some(c => c.url.endsWith('/scan/start')), false);
+ assert.match(p.data.paymentNotice, /余额不足/);
+});

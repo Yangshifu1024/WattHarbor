@@ -2,8 +2,21 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { session } from '../api/session';
 import { PageHeader } from '../components/Header';
+import cover from '../assets/station-cover.jpg';
 
-const RADII = [1, 5, 10, 20, 50];
+const RADII = [1, 5, 10];
+
+function stationMeter(station: any) {
+  const avail = station.available_port_count;
+  const total = station.total_port_count;
+  if (typeof avail !== 'number' || typeof total !== 'number' || total <= 0) {
+    return null;
+  }
+  const pct = Math.max(0, Math.min(100, Math.round((avail / total) * 100)));
+  if (avail === 0) return { pct, tone: 'tone-full', label: '已满' };
+  if (avail / total <= 0.2) return { pct, tone: 'tone-warn', label: '紧张' };
+  return { pct, tone: 'tone-good', label: '充裕' };
+}
 
 export function NearbyStationsPage() {
   const navigate = useNavigate();
@@ -14,9 +27,6 @@ export function NearbyStationsPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [locationNotice, setLocationNotice] = useState('');
-  const [coordinatesOpen, setCoordinatesOpen] = useState(false);
-  const [latitudeInput, setLatitudeInput] = useState('');
-  const [longitudeInput, setLongitudeInput] = useState('');
 
   const generationRef = useRef(0);
   const mountedRef = useRef(true);
@@ -40,11 +50,15 @@ export function NearbyStationsPage() {
       const result = await session.request('GET', '/user/station/nearby', query, false);
       if (!mountedRef.current || generation !== generationRef.current) return;
       setItems(
-        (result.items || []).map((s: any) => ({
-          ...s,
-          id: s.id_text ?? s.id,
-          distanceText: typeof s.distance_km === 'number' ? `${s.distance_km.toFixed(2)} 公里` : '距离未知',
-        })),
+        (result.items || []).map((s: any) => {
+          const id = s.id_text ?? s.id;
+          return {
+            ...s,
+            id,
+            coverIndex: Number(String(id).slice(-1)) % 3,
+            distanceText: typeof s.distance_km === 'number' ? `${s.distance_km.toFixed(2)} km` : '距离未知',
+          };
+        }),
       );
     } catch (e) {
       if (mountedRef.current && generation === generationRef.current) {
@@ -94,107 +108,121 @@ export function NearbyStationsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function useCoordinates() {
-    const lat = Number(latitudeInput);
-    const lng = Number(longitudeInput);
-    if (
-      !latitudeInput ||
-      !longitudeInput ||
-      !Number.isFinite(lat) ||
-      Math.abs(lat) > 90 ||
-      !Number.isFinite(lng) ||
-      Math.abs(lng) > 180
-    ) {
-      setError('请输入有效经纬度');
-      return;
-    }
-    setLatitude(lat);
-    setLongitude(lng);
-    setLocationNotice('');
-    load(lat, lng, radiusIndex);
-  }
+  const located = latitude != null && longitude != null;
 
   return (
-    <div className="container">
-      <PageHeader title="附近电站" />
-      <button type="button" onClick={locate} disabled={loading}>
-        获取当前位置
-      </button>
-      {locationNotice && <div className="card text-secondary">{locationNotice}</div>}
-      {locationNotice && (
-        <button type="button" onClick={() => setCoordinatesOpen(!coordinatesOpen)}>
-          {coordinatesOpen ? '收起坐标输入' : '定位不可用？手动输入坐标'}
-        </button>
-      )}
-      {locationNotice && coordinatesOpen && (
-        <div className="card">
-          <div>浏览器定位不可用时，可按站点坐标搜索</div>
-          <input
-            placeholder="经度，例如 116.397"
-            value={longitudeInput}
-            onChange={(e) => setLongitudeInput(e.target.value)}
-          />
-          <input
-            placeholder="纬度，例如 39.908"
-            value={latitudeInput}
-            onChange={(e) => setLatitudeInput(e.target.value)}
-          />
-          <button type="button" onClick={useCoordinates} disabled={loading}>
-            按坐标查询
+    <div className="container account-page">
+      <PageHeader
+        title="附近电站"
+        action={
+          <button type="button" className="header-pill-btn" onClick={locate} disabled={loading}>
+            重新定位
           </button>
+        }
+      />
+
+      <div className="card nearby-control-card">
+        <div className="nearby-loc-row">
+          <div className="nearby-loc-status">
+            <span className={`loc-dot${located ? '' : ' muted-dot'}`} />
+            <span>
+              {located
+                ? '已获取当前位置'
+                : locationNotice || '正在获取当前位置…'}
+            </span>
+          </div>
         </div>
-      )}
-      <div className="card">
-        <label>
-          搜索半径：
-          <select
-            aria-label="搜索半径"
-            value={radiusIndex}
-            onChange={(e) => {
-              const next = Number(e.target.value);
-              setRadiusIndex(next);
-              load(latitude, longitude, next);
-            }}
-          >
-            {RADII.map((r, idx) => (
-              <option key={r} value={idx}>
-                {r} 公里
-              </option>
-            ))}
-          </select>
-        </label>
+
+        <div className="nearby-radius-label">搜索半径</div>
+        <div className="filter-tabs" role="radiogroup" aria-label="搜索半径">
+          {RADII.map((r, idx) => (
+            <button
+              type="button"
+              key={r}
+              role="radio"
+              aria-checked={radiusIndex === idx}
+              className={`filter-tab${radiusIndex === idx ? ' current' : ''}`}
+              onClick={() => {
+                setRadiusIndex(idx);
+                load(latitude, longitude, idx);
+              }}
+            >
+              {r} km
+            </button>
+          ))}
+        </div>
       </div>
+
       {error && (
-        <div className="card">
-          {error}
-          <button type="button" onClick={() => load(latitude, longitude, radiusIndex)} disabled={loading}>
+        <div className="card error">
+          <div>{error}</div>
+          <button type="button" className="account-action" onClick={() => load(latitude, longitude, radiusIndex)} disabled={loading}>
             重试
           </button>
         </div>
       )}
-      {loading && <div className="card">正在查询…</div>}
-      {items.map((item, index) => (
-        <div
-          className="card"
-          key={String(item?.id ?? index)}
-          role="button"
-          tabIndex={0}
-          onClick={() => navigate(`/stations/${encodeURIComponent(String(item.id))}`)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') navigate(`/stations/${encodeURIComponent(String(item.id))}`);
-          }}
-        >
-          <div className="row">
-            <div>
-              {item?.name} · {item?.distanceText}
-            </div>
-            <div className="text-secondary">查看设备 ›</div>
-          </div>
-          <div className="text-secondary">{item?.address || '地址未填写'}</div>
+
+      {loading && <div className="card text-secondary">正在查询附近电站…</div>}
+
+      {!loading && !error && (
+        <div className="nearby-list-meta">
+          <span>找到 {items.length} 座可用电站</span>
+          <span>{located ? '按距离升序' : '按最新排序'}</span>
         </div>
-      ))}
+      )}
+
+      {items.map((item, index) => {
+        const meter = stationMeter(item);
+        return (
+          <button
+            type="button"
+            className="station-card-btn"
+            key={String(item?.id ?? index)}
+            onClick={() => navigate(`/stations/${encodeURIComponent(String(item.id))}`)}
+          >
+            <div className="station-card-top">
+              <div className="station-cover">
+                <img className={`cover-strip cover-${item.coverIndex}`} src={cover} alt="" />
+              </div>
+              <div className="entry-copy">
+                <div className="station-title-row">
+                  <span className="entry-title">{item?.name || '未命名电站'}</span>
+                  <span className="station-dist-pill">{item?.distanceText}</span>
+                </div>
+                <span className="muted">{item?.address || '地址未填写'}</span>
+              </div>
+              <span className="chevron">›</span>
+            </div>
+            {meter ? (
+              <div className="station-meter">
+                <div className="meter-head">
+                  <span className="meter-label">实时可用端口</span>
+                  <span className={`meter-status ${meter.tone}`}>
+                    {item.available_port_count} / {item.total_port_count} 空闲 · {meter.label}
+                  </span>
+                </div>
+                <div className="meter-track">
+                  <div className={`meter-fill ${meter.tone}`} style={{ width: `${meter.pct}%` }} />
+                </div>
+              </div>
+            ) : (
+              <div className="station-meter">
+                <div className="meter-head" style={{ marginBottom: 0 }}>
+                  <span className="meter-label">
+                    {typeof item?.available_port_count === 'number'
+                      ? `空闲端口 ${item.available_port_count} 个`
+                      : '查看设备与端口状态'}
+                  </span>
+                  <span className="meter-status tone-good">查看设备 ›</span>
+                </div>
+              </div>
+            )}
+          </button>
+        );
+      })}
+
       {!loading && !error && !items.length && (
-        <div className="card">暂无可显示的电站，可重新定位或扩大搜索范围。</div>
+        <div className="card text-secondary">暂无可显示的电站，可重新定位或扩大搜索范围。</div>
       )}
     </div>
   );

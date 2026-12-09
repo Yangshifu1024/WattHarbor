@@ -1,6 +1,7 @@
 <view class="page-header">
-  <view>
+  <view class="page-header-main">
     <text class="page-title">{{title}}</text>
     <text wx:if="{{subtitle}}" class="page-subtitle">{{subtitle}}</text>
   </view>
+  <view class="page-header-action"><slot /></view>
 </view>

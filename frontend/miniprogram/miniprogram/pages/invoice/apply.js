@@ -13,15 +13,24 @@ function invoiceOrder(order) {
   return !!order && typeof order.order_no === 'string' && order.order_no.length > 0
     && order.business_status === INVOICEABLE_BUSINESS_STATUS && payableCents(order) != null;
 }
+function orderAmountText(order) {
+  const paid = Number(order?.total_cents ?? order?.total_fee_cents);
+  return Number.isSafeInteger(paid) ? (paid / 100).toFixed(2) : '—';
+}
 function orderLabel(order) {
-  const paid = Number(order.total_cents ?? order.total_fee_cents);
-  const amount = Number.isSafeInteger(paid) ? (paid / 100).toFixed(2) : '—';
-  return `${order.order_no} · ${order.device_id ?? ''} · ¥${amount}`;
+  return `${order.order_no} · ${order.device_id ?? ''} · ¥${orderAmountText(order)}`;
+}
+function buildOrderCards(orders) {
+  return orders.map((order) => ({
+    order_no: order.order_no,
+    title: (order.station_name || order.device_id || '已完成订单') + (order.port_no != null ? ` · ${order.port_no} 号端口` : ''),
+    amountText: orderAmountText(order),
+  }));
 }
 
 Page({
   data: {
-    orders: [], orderLabels: [], orderIndex: -1, selected: null, invoiceTypeIndex: 0,
+    orders: [], orderCards: [], orderLabels: [], orderIndex: -1, selected: null, invoiceTypeIndex: 0,
     invoiceTypes: ['普通发票', '增值税专用发票'], title: '', taxNo: '', email: '',
     loading: false, loadingMore: false, loadingDetail: false, submitting: false,
     needsLogin: false, error: '', notice: '', page: 0, hasMore: false,
@@ -43,7 +52,7 @@ Page({
       this._invoiceRequest = null;
       this._invoiceRequestId = null;
       this._generation++;
-      this.setData({ orders: [], orderLabels: [], orderIndex: -1, selected: null, title: '', taxNo: '', email: '', error: '', notice: '', loadingDetail: false, page: 0, hasMore: false });
+      this.setData({ orders: [], orderCards: [], orderLabels: [], orderIndex: -1, selected: null, title: '', taxNo: '', email: '', error: '', notice: '', loadingDetail: false, page: 0, hasMore: false });
     }
     if (changed || this._wasHidden) {
       this.setData({ loadingDetail: false });
@@ -66,7 +75,7 @@ Page({
     const refresh = reset !== false;
     const generation = ++this._generation;
     if (!invoiceApp.globalData.token) {
-      this.setData({ needsLogin: true, loading: false, loadingMore: false, orders: [], orderLabels: [], orderIndex: -1, selected: null, page: 0, hasMore: false });
+      this.setData({ needsLogin: true, loading: false, loadingMore: false, orders: [], orderCards: [], orderLabels: [], orderIndex: -1, selected: null, page: 0, hasMore: false });
       return;
     }
     const page = refresh ? 1 : this.data.page + 1;
@@ -89,7 +98,7 @@ Page({
       const total = Number(result?.total);
       const hasMore = Number.isInteger(total) ? page * ORDER_PAGE_SIZE < total : items.length === ORDER_PAGE_SIZE;
       const orderIndex = refresh && selectedNo ? orders.findIndex((order) => order.order_no === selectedNo) : this.data.orderIndex;
-      this.setData({ orders, orderLabels: orders.map(orderLabel), page, hasMore, loading: false, loadingMore: false, ...(refresh ? { orderIndex } : {}) });
+      this.setData({ orders, orderCards: buildOrderCards(orders), orderLabels: orders.map(orderLabel), page, hasMore, loading: false, loadingMore: false, ...(refresh ? { orderIndex } : {}) });
       if (refresh && this._preferredOrderNo && !this.data.selected) await this.preselect(generation);
     } catch (error) {
       if (!this._gone && generation === this._generation) {
@@ -126,10 +135,17 @@ Page({
       this.setData({ loadingDetail: false, error: '该订单尚未完成计费或费用为零，暂不能申请发票' });
       return;
     }
-    const pinned = { order_id: detail.order_id, order_no: detail.order_no, device_id: detail.device_id, business_status: detail.business_status, total_cents: paid };
+    const pinned = { order_id: detail.order_id, order_no: detail.order_no, station_name: detail.station_name, device_id: detail.device_id, port_no: detail.port_no, business_status: detail.business_status, total_cents: paid };
     const orders = [pinned, ...this.data.orders.filter((order) => order.order_no !== orderNo)];
-    this.setData({ orders, orderLabels: orders.map(orderLabel), orderIndex: 0, selected: null, error: '', notice: '' });
+    this.setData({ orders, orderCards: buildOrderCards(orders), orderLabels: orders.map(orderLabel), orderIndex: 0, selected: null, error: '', notice: '' });
     await this.loadOrderDetail(pinned, detail);
+  },
+  pickOrder(event) {
+    const index = Number(event.currentTarget.dataset.idx);
+    const order = this.data.orders[index];
+    this.setData({ orderIndex: index, selected: null, error: '', notice: '' });
+    if (!order) return;
+    this.loadOrderDetail(order);
   },
   onOrderSelect(event) {
     const index = Number(event.detail.value);
@@ -165,6 +181,7 @@ Page({
     }
   },
   onType(event) { this.setData({ invoiceTypeIndex: Number(event.detail.value) }); },
+  pickType(event) { this.setData({ invoiceTypeIndex: Number(event.currentTarget.dataset.idx) }); },
   onTitle(event) { this.setData({ title: event.detail.value }); },
   onTaxNo(event) { this.setData({ taxNo: event.detail.value }); },
   onEmail(event) { this.setData({ email: event.detail.value }); },

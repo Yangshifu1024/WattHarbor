@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { PageHeader } from '../components/Header';
+import { LoginGate, PageHeader } from '../components/Header';
 import { newRequestId } from '../utils/payment';
 import { useAsyncOperation } from '../utils/useAsyncOperation';
 
@@ -25,10 +25,13 @@ function invoiceOrder(order: any): boolean {
   );
 }
 
+function orderAmountText(order: any): string {
+  const paid = Number(order?.total_cents ?? order?.total_fee_cents);
+  return Number.isSafeInteger(paid) ? (paid / 100).toFixed(2) : '—';
+}
+
 function orderLabel(order: any): string {
-  const paid = Number(order.total_cents ?? order.total_fee_cents);
-  const amount = Number.isSafeInteger(paid) ? (paid / 100).toFixed(2) : '—';
-  return `${order.order_no} · ${order.device_id ?? ''} · ¥${amount}`;
+  return `${order.order_no} · ${order.device_id ?? ''} · ¥${orderAmountText(order)}`;
 }
 
 export function InvoiceApplyPage() {
@@ -160,6 +163,7 @@ export function InvoiceApplyPage() {
       const pinned = {
         order_id: detail.order_id,
         order_no: detail.order_no,
+        station_name: detail.station_name,
         device_id: detail.device_id,
         business_status: detail.business_status,
         total_cents: paid,
@@ -339,34 +343,30 @@ export function InvoiceApplyPage() {
     }
   }
 
+  function selectOrder(idx: number) {
+    const order = orders[idx];
+    setOrderIndex(idx);
+    setSelected(null);
+    setError('');
+    setNotice('');
+    if (order) loadOrderDetail(order);
+  }
+
   return (
     <div className="container account-page">
       <PageHeader title="申请发票" />
       {needsLogin && (
-        <div className="card">
-          <div>登录后申请发票</div>
-          <button type="button" className="account-action" data-variant="primary" onClick={handleLogin}>
-            微信登录
-          </button>
-        </div>
+        <LoginGate desc="登录后可选择已完成订单申请电子发票" actionLabel="微信登录" onLogin={handleLogin} />
       )}
       {!needsLogin && (
         <div className="card">
-          <div className="heading">申请充电订单发票</div>
+          <div className="invoice-step-title" style={{ marginTop: 0 }}>1. 选择已完成订单</div>
           <div className="page-footnote">仅列出已完成且费用大于零的订单，可继续加载更早的订单</div>
           <select
-            className="field"
+            className="sr-only"
             aria-label="选择已完成的充电订单"
             value={orderIndex}
-            onChange={(e) => {
-              const idx = Number(e.target.value);
-              const order = orders[idx];
-              setOrderIndex(idx);
-              setSelected(null);
-              setError('');
-              setNotice('');
-              if (order) loadOrderDetail(order);
-            }}
+            onChange={(e) => selectOrder(Number(e.target.value))}
           >
             <option value={-1}>选择已完成的充电订单</option>
             {orders.map((o, idx) => (
@@ -375,6 +375,29 @@ export function InvoiceApplyPage() {
               </option>
             ))}
           </select>
+          {orders.length > 0 && (
+            <div className="invoice-order-list" role="radiogroup" aria-label="已完成充电订单列表">
+              {orders.map((o, idx) => (
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={orderIndex === idx}
+                  key={o.order_no}
+                  className={`invoice-order-option${orderIndex === idx ? ' active' : ''}`}
+                  onClick={() => selectOrder(idx)}
+                >
+                  <div className="invoice-order-copy">
+                    <div className="invoice-order-title">
+                      {o.station_name || o.device_id || '已完成订单'}
+                      {o.port_no != null ? ` · ${o.port_no} 号端口` : ''}
+                    </div>
+                    <div className="invoice-order-no">{o.order_no}</div>
+                  </div>
+                  <span className="invoice-order-amount">¥{orderAmountText(o)}</span>
+                </button>
+              ))}
+            </div>
+          )}
           {hasMore && (
             <button
               type="button"
@@ -388,21 +411,25 @@ export function InvoiceApplyPage() {
             </button>
           )}
           {loadingDetail && <div className="text-secondary">正在核对实付金额…</div>}
-          {selected && <div className="invoice-amount">订单实付金额：¥{selected.amountText}</div>}
-          <label className="field">
-            发票类型：
-            <select
-              aria-label="发票类型"
-              value={invoiceTypeIndex}
-              onChange={(e) => setInvoiceTypeIndex(Number(e.target.value))}
-            >
+          {selected && <div className="invoice-amount-bar">订单实付金额：¥{selected.amountText}</div>}
+          <div className="invoice-step-title">2. 填写抬头信息</div>
+          <div style={{ margin: '6px 0 4px' }}>
+            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>发票类型</div>
+            <div className="filter-tabs" role="radiogroup" aria-label="发票类型" style={{ margin: '0 0 8px' }}>
               {invoiceTypes.map((label, idx) => (
-                <option key={label} value={idx}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={invoiceTypeIndex === idx}
+                  key={label}
+                  className={`filter-tab${invoiceTypeIndex === idx ? ' current' : ''}`}
+                  onClick={() => setInvoiceTypeIndex(idx)}
+                >
                   {label}
-                </option>
+                </button>
               ))}
-            </select>
-          </label>
+            </div>
+          </div>
           <input
             placeholder="发票抬头"
             maxLength={128}

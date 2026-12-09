@@ -1,16 +1,27 @@
 <view class="container account-page">
   <page-header title="在线卡" />
-  <button wx:if="{{needsLogin}}" class="account-action" bindtap="login">登录查看在线卡</button>
-  <view class="card">在线卡共用你的钱包余额。首次刷卡启动，同一卡再次刷卡追加冻结套餐的时长；扣款和退款可在资金流水查看。</view>
+  <view wx:if="{{needsLogin}}" class="card login-gate-card">
+    <view class="login-gate-icon"><ui-icon name="lock" size="{{22}}" color="#11181C" /></view>
+    <view class="login-gate-title">需要登录后查看</view>
+    <view class="login-gate-desc">登录后管理名下绑定的在线充电卡</view>
+    <button class="account-action" type="primary" bindtap="login">登录查看在线卡</button>
+  </view>
+  <view class="info-banner">在线卡共用你的钱包余额。首次刷卡启动，同一卡再次刷卡追加冻结套餐的时长；扣款和退款可在资金流水查看。</view>
   <view wx:if="{{loading}}">读取中…</view>
   <view wx:if="{{error}}" class="card">
     {{error}}
     <button class="account-action" bindtap="load">重试</button>
   </view>
   <view wx:if="{{!loading && !needsLogin && !cards.length}}" class="card">尚无绑定卡，请联系管理员核验绑定。</view>
-  <view wx:for="{{cards}}" wx:key="card_no" class="card">
-    <view>{{item.card_no}} · {{item.label}}</view>
-    <button wx:if="{{item.status === 'active'}}" class="account-action" data-card="{{item.card_no}}" data-status="lost" bindtap="change" disabled="{{busy}}">挂失</button>
-    <button class="account-action" data-card="{{item.card_no}}" data-status="unbound" bindtap="change" disabled="{{busy}}">解绑</button>
+  <view wx:for="{{cards}}" wx:key="card_no" class="card ecard-item {{item.status === 'active' ? '' : 'inactive'}}">
+    <view class="ecard-top">
+      <text>电港在线充电卡</text>
+      <text class="ecard-status">{{item.label}}</text>
+    </view>
+    <view class="ecard-no">{{item.card_no}}</view>
+    <view class="ecard-actions">
+      <button wx:if="{{item.status === 'active'}}" class="account-action" data-card="{{item.card_no}}" data-status="lost" bindtap="change" disabled="{{busy}}">挂失</button>
+      <button class="account-action" data-card="{{item.card_no}}" data-status="unbound" bindtap="change" disabled="{{busy}}">解绑</button>
+    </view>
   </view>
 </view>

@@ -1,15 +1,23 @@
 <view class="container account-page">
   <page-header title="我的发票" />
-  <button wx:if="{{needsLogin}}" class="account-action" type="primary" bindtap="login">登录查看发票</button>
+  <view wx:if="{{needsLogin}}" class="card login-gate-card">
+    <view class="login-gate-icon"><ui-icon name="lock" size="{{22}}" color="#11181C" /></view>
+    <view class="login-gate-title">需要登录后查看</view>
+    <view class="login-gate-desc">登录后查看或申请充电电子发票</view>
+    <button class="account-action" type="primary" bindtap="login">登录查看发票</button>
+  </view>
   <button wx:if="{{!needsLogin}}" class="account-action" type="primary" bindtap="apply">申请发票</button>
   <view wx:for="{{items}}" wx:key="invoice_no" class="card invoice-record">
     <view class="row">
-      <view class="title">{{item.title}}</view>
-      <view class="tag">{{item.statusText}}</view>
+      <view class="title" style="margin-bottom: 4px;">{{item.title}}</view>
+      <view class="tag {{item.review_status === 'issued' || item.review_status === 'approved' ? 'tag-green' : (item.review_status === 'rejected' || item.review_status === 'failed' ? 'tag-red' : 'tag-orange')}}">{{item.statusText}}</view>
     </view>
-    <view>金额 ¥{{item.amountText}} · {{item.biz_type === 'charge' ? '充电订单' : item.biz_type}}</view>
-    <view class="text-secondary">{{item.invoice_no}} · {{item.createdText}}</view>
-    <view wx:if="{{item.reject_reason}}" class="error">拒绝原因：{{item.reject_reason}}</view>
+    <view class="kv-row" style="padding-bottom: 0;">
+      <text>金额 ¥{{item.amountText}} · {{item.biz_type === 'charge' ? '充电订单' : item.biz_type}}</text>
+      <text class="text-secondary">{{item.createdText}}</text>
+    </view>
+    <view class="text-secondary" style="font-size: 12px; margin-top: 2px;">{{item.invoice_no}}</view>
+    <view wx:if="{{item.reject_reason}}" class="error" style="margin-top: 4px;">拒绝原因：{{item.reject_reason}}</view>
     <button wx:if="{{item.invoice_url}}" class="account-action" size="mini" data-url="{{item.invoice_url}}" bindtap="openInvoice">复制发票链接</button>
   </view>
   <view wx:if="{{loading}}" class="card">正在读取发票记录…</view>

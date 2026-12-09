@@ -1,7 +1,9 @@
 <view class="container account-page">
   <page-header title="可用券查询" />
-  <view wx:if="{{needsLogin}}" class="card">
-    <text>登录后查询优惠券</text>
+  <view wx:if="{{needsLogin}}" class="card login-gate-card">
+    <view class="login-gate-icon"><ui-icon name="lock" size="{{22}}" color="#11181C" /></view>
+    <view class="login-gate-title">需要登录后查看</view>
+    <view class="login-gate-desc">登录后查询当前账户适用优惠券</view>
     <button class="account-action" type="primary" bindtap="login" loading="{{loading}}">微信登录</button>
   </view>
   <view wx:if="{{loading && !items.length}}" class="card">正在读取可用券…</view>
@@ -9,13 +11,18 @@
     <view>{{error}}</view>
     <button class="account-action" bindtap="load" disabled="{{loading}}">重试</button>
   </view>
-  <view wx:for="{{items}}" wx:key="grant_id" class="coupon card">
-    <view class="row">
-      <view class="name">{{item.name}}</view>
-      <text class="tag tag-green">可用</text>
+  <view wx:for="{{items}}" wx:key="grant_id" class="coupon-ticket">
+    <view class="coupon-ticket-left">
+      <view class="coupon-ticket-value">{{item.typeText}}</view>
+      <view class="coupon-ticket-cond">满 ¥{{item.minimumText}} 可用</view>
     </view>
-    <view>{{item.typeText}} · 满 ¥{{item.minimumText}} 可用</view>
-    <view class="text-secondary">有效期至 {{item.expiresText}}</view>
+    <view class="coupon-ticket-right">
+      <view class="row">
+        <view style="font-weight: 700;">{{item.name}}</view>
+        <text class="tag tag-green" style="margin-right: 0;">可用</text>
+      </view>
+      <view class="text-secondary" style="font-size: 12px;">有效期至 {{item.expiresText}}</view>
+    </view>
   </view>
   <view wx:if="{{!loading && !error && !items.length && !needsLogin}}" class="card">当前没有符合查询条件的优惠券</view>
   <view class="card">

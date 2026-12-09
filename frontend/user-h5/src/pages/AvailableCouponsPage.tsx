@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { PageHeader } from '../components/Header';
+import { LoginGate, PageHeader } from '../components/Header';
 
 const typeLabels: Record<string, string> = {
   amount: '立减券',
@@ -85,18 +85,7 @@ export function AvailableCouponsPage() {
     <div className="container account-page">
       <PageHeader title="可用券查询" />
       {needsLogin && (
-        <div className="card">
-          <span>登录后查询优惠券</span>
-          <button
-            type="button"
-            className="account-action"
-            data-variant="primary"
-            onClick={handleLogin}
-            disabled={loading}
-          >
-            微信登录
-          </button>
-        </div>
+        <LoginGate desc="登录后查询当前账户适用优惠券" actionLabel="微信登录" onLogin={handleLogin} disabled={loading} />
       )}
       {loading && !items.length && <div className="card">正在读取可用券…</div>}
       {error && (
@@ -108,15 +97,18 @@ export function AvailableCouponsPage() {
         </div>
       )}
       {items.map((item, index) => (
-        <div className="coupon card" key={String(item?.grant_id ?? index)}>
-          <div className="row">
-            <div className="name">{item?.name}</div>
-            <span className="tag tag-green">可用</span>
+        <div className="coupon-ticket" key={String(item?.grant_id ?? index)}>
+          <div className="coupon-ticket-left">
+            <div className="coupon-ticket-value">{item?.typeText}</div>
+            <div className="coupon-ticket-cond">满 ¥{item?.minimumText} 可用</div>
           </div>
-          <div>
-            {item?.typeText} · 满 ¥{item?.minimumText} 可用
+          <div className="coupon-ticket-right">
+            <div className="row">
+              <div style={{ fontWeight: 700 }}>{item?.name}</div>
+              <span className="tag tag-green" style={{ marginRight: 0 }}>可用</span>
+            </div>
+            <div className="text-secondary" style={{ fontSize: 12 }}>有效期至 {item?.expiresText}</div>
           </div>
-          <div className="text-secondary">有效期至 {item?.expiresText}</div>
         </div>
       ))}
       {!loading && !error && !items.length && !needsLogin && (

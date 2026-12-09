@@ -1,7 +1,9 @@
 <view class="container account-page">
   <page-header title="设备报修" />
-  <view wx:if="{{needsLogin}}" class="card">
-    <view>登录后提交设备报修</view>
+  <view wx:if="{{needsLogin}}" class="card login-gate-card">
+    <view class="login-gate-icon"><ui-icon name="lock" size="{{22}}" color="#11181C" /></view>
+    <view class="login-gate-title">需要登录后查看</view>
+    <view class="login-gate-desc">登录后提交设备报修并追踪处理进度</view>
     <button class="account-action" type="primary" bindtap="login">微信登录</button>
   </view>
   <view class="card">
@@ -16,9 +18,18 @@
       <button class="account-action" bindtap="manualDevice" disabled="{{resolving || !manualCode}}">{{resolving ? '正在识别…' : '识别报修设备'}}</button>
       <view wx:if="{{deviceError}}" class="error">{{deviceError}}</view>
     </view>
-    <picker range="{{faultTypes}}" value="{{faultTypeIndex}}" bindchange="onType">
-      <view class="field">故障类型：{{faultTypes[faultTypeIndex]}} ▾</view>
-    </picker>
+    <view style="margin: 8px 0;">
+      <view class="text-secondary" style="font-weight: 600; margin-bottom: 6px;">故障类型</view>
+      <view class="chip-group">
+        <button
+          wx:for="{{faultTypes}}"
+          wx:key="*this"
+          class="chip-option {{faultTypeIndex === index ? 'active' : ''}}"
+          data-idx="{{index}}"
+          bindtap="pickType"
+        >{{item}}</button>
+      </view>
+    </view>
     <textarea class="account-description" placeholder="描述故障现象、发生时间和已尝试的处理方式" maxlength="2000" value="{{description}}" bindinput="onDescription" />
     <view class="text-secondary">请勿填写个人密码或支付信息。</view>
     <button class="account-action" type="primary" bindtap="submit" loading="{{submitting}}" disabled="{{submitting || !deviceId}}">提交报修</button>
@@ -42,10 +53,16 @@
       </button>
       <view wx:if="{{expandedReport === item.report_id}}" class="history-box">
         <view wx:if="{{reportHistoryLoading}}" class="text-secondary">正在读取处理记录…</view>
-        <view wx:for="{{reportHistory}}" wx:for-item="h" wx:key="event_id" class="history-row">
-          <view>{{h.eventText}} · {{h.createdText}}</view>
-          <view wx:if="{{h.fromStatusText || h.toStatusText}}" class="text-secondary">{{h.fromStatusText || '—'}} → {{h.toStatusText || '—'}}</view>
-          <view wx:if="{{h.note}}" class="history-note">{{h.note}}</view>
+        <view wx:for="{{reportHistory}}" wx:for-item="h" wx:key="event_id" class="timeline-row">
+          <view class="timeline-axis">
+            <view class="timeline-dot {{index === 0 ? 'active' : ''}}" />
+            <view class="timeline-line" />
+          </view>
+          <view class="timeline-body">
+            <view style="font-weight: 600;">{{h.eventText}} · <text class="text-secondary" style="font-weight: 400;">{{h.createdText}}</text></view>
+            <view wx:if="{{h.fromStatusText || h.toStatusText}}" class="text-secondary">{{h.fromStatusText || '—'}} → {{h.toStatusText || '—'}}</view>
+            <view wx:if="{{h.note}}" class="history-note">{{h.note}}</view>
+          </view>
         </view>
         <view wx:if="{{reportHistoryError}}" class="error">
           <view>{{reportHistoryError}}</view>

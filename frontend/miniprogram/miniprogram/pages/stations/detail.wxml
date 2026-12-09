@@ -7,8 +7,10 @@
       {{error}}
     </notice-card>
     <block wx:if="{{station}}">
-      <view class="section-title">{{station.name || '未命名电站'}}</view>
-      <text class="muted">{{station.address || '地址未填写'}}</text>
+      <view class="station-info-card">
+        <view class="section-title">{{station.name || '未命名电站'}}</view>
+        <text class="muted">{{station.address || '地址未填写'}}</text>
+      </view>
       <view class="section-line spaced">
         <text class="section-subtitle">设备列表</text>
         <text class="muted">{{devices.length}} 台设备</text>
@@ -16,24 +18,34 @@
       <button
         wx:for="{{devices}}"
         wx:key="device_id"
-        class="list-entry"
+        class="list-entry station-card"
         disabled="{{!item.clickable}}"
         data-id="{{item.device_id}}"
         bindtap="openDevice"
       >
-        <view class="device-symbol"><view /></view>
-        <view class="entry-copy">
-          <text class="entry-title">{{item.number}} 号设备</text>
-          <text class="muted serial">{{item.device_id}}</text>
+        <view class="station-card-top">
+          <view class="device-symbol"><view /></view>
+          <view class="entry-copy">
+            <view class="entry-title">
+              <text>{{item.number}} 号设备</text>
+              <text class="device-badge {{item.online ? 'online' : 'offline'}}">{{item.statusText}}</text>
+            </view>
+            <text class="muted serial">{{item.device_id}}</text>
+          </view>
+          <view class="entry-numbers">
+            <text>{{item.available != null ? item.available : '—'}} / {{item.total != null ? item.total : '—'}}</text>
+            <text class="muted">{{item.clickable ? '空闲 / 总端口' : item.online ? '暂停服务' : item.statusText}}</text>
+          </view>
+          <text class="chevron">›</text>
         </view>
-        <view class="entry-numbers">
-          <text>{{item.available != null ? item.available : '—'}} / {{item.total != null ? item.total : '—'}}</text>
-          <text class="muted">{{item.clickable ? '空闲 / 总端口' : item.online ? '暂停服务' : item.statusText}}</text>
+        <view wx:if="{{item.hasMeter}}" class="station-meter">
+          <view class="meter-track">
+            <view class="meter-fill {{item.online && item.available > 0 ? 'tone-good' : 'tone-full'}}" style="width: {{item.availPct}}%;" />
+          </view>
         </view>
-        <text class="chevron">›</text>
       </button>
       <notice-card wx:if="{{!devices.length}}">该站点暂无设备记录</notice-card>
-      <view wx:for="{{announcements}}" wx:key="id" class="card">
+      <view wx:for="{{announcements}}" wx:key="id" class="card station-notice-card">
         <text class="entry-title">{{item.title || '站内公告'}}</text>
         <text class="muted">{{item.content}}</text>
       </view>

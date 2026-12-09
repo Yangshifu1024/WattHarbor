@@ -1,155 +1,2367 @@
-/* 原生微信小程序全局样式，视觉尺寸基于 750rpx 与固定 px 布局。 */
+/* Urban Volt（城市电能）原生微信小程序全局样式 */
 page {
-  --primary: #13191c; --success: #13191c; --warning: #b87812; --danger: #d94747;
-  --text: #13191c; --text-secondary: #526068; --bg: #f6f7f8;
-  background: var(--bg); color: var(--text); font-size: 32rpx;
+  --primary: #11181c;
+  --accent: #00b884;
+  --accent-dark: #008761;
+  --accent-soft: #e8f8f3;
+  --success: #008761;
+  --warning: #d97706;
+  --danger: #dc2626;
+  --text: #11181c;
+  --text-secondary: #64737c;
+  --bg: #f4f6f8;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 30rpx;
   font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif;
   line-height: 1.55;
 }
-.container, .home, .station-detail { padding: 24rpx 32rpx 40rpx; box-sizing: border-box; }
-.card { background: #fff; border: 2rpx solid #dbe1e3; border-radius: 32rpx; padding: 32rpx; margin-bottom: 24rpx; overflow-wrap: anywhere; }
-.heading, .section-heading { font-size: 34rpx; font-weight: 600; margin-bottom: 20rpx; }
-.row, .money-row { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; }
-.money-row { padding: 14rpx 0; }
-.money-row > :first-child { color: var(--text-secondary); }
-.text-secondary, .page-footnote { color: var(--text-secondary); font-size: 26rpx; }
-.page-footnote { margin: 20rpx 0; }
-.money-large { font-size: 72rpx; font-weight: 650; line-height: 1.2; margin: 16rpx 0 24rpx; }
-.tag { display: inline-block; padding: 6rpx 16rpx; border-radius: 12rpx; font-size: 24rpx; margin-right: 12rpx; background: #eef3f0; color: #53665d; }
-.tag-blue, .tag-green { background: #ecf8fb; color: #13191c; }
-.tag-orange { background: #fff5e5; color: #a3690a; }
-.tag-red { background: #fff0ef; color: #c83d3d; }
-.tag-grey { background: #f0f2f1; color: #526068; }
-.field { padding: 24rpx 0; border-bottom: 2rpx solid #edf1ee; }
-.error { color: var(--danger); }
-.success { color: var(--primary); }
-.notice { font-size: 28rpx; }
-button { box-sizing: border-box; margin-top: 20rpx; border-radius: 24rpx; background: #fff; color: var(--text); font-size: 30rpx; min-height: 96rpx; border: 2rpx solid #dde7e1; }
-button::after { border: none; }
-button[type='primary'], .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
-button[size='mini'] { min-height: 72rpx; font-size: 26rpx; }
-button[disabled] { background: #eef1ef; color: #9aa69f; border-color: #e4e9e6; }
-input, textarea { box-sizing: border-box; background: #f7f9f8; border: 2rpx solid #e3ebe6; border-radius: 16rpx; padding: 24rpx; margin: 20rpx 0; font-size: 30rpx; min-height: 92rpx; }
-textarea { width: 100%; min-height: 180rpx; }
-.service-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20rpx; }
-.service-grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.service-button { border: 0; margin: 0; min-width: 0; padding: 12rpx 0; line-height: 1.4; font-size: 26rpx; }
-.service-button text { display: block; margin-top: 12rpx; }
-.metric-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16rpx; }
-.metric-value { display: block; font-size: 36rpx; font-weight: 600; margin-top: 8rpx; overflow-wrap: anywhere; }
-.charging-hero { text-align: center; padding: 24rpx 0 36rpx; }
-.charging-ring { width: 204rpx; height: 204rpx; margin: 28rpx auto; border: 8rpx solid #b9dce6; border-top-color: #13191c; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #13191c; }
-.danger-button { border-color: #d94747; color: #d94747; }
-.curve-row { padding: 20rpx 0; border-bottom: 2rpx solid #edf1ee; font-size: 26rpx; }
-.quick-amounts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16rpx; }
-.quick-amounts button { margin: 0; }
 
-/* 固定数量的状态等分可用宽度，整格可点，短线与字重共同标记选中态。 */
-.filter-tabs { display: flex; border-bottom: 1px solid #dbe1e3; margin: 8px 0 16px; }
-.filter-tabs .filter-tab { position: relative; flex: 1 1 0; width: 0; min-width: 0; min-height: 48px; margin: 0; padding: 0; line-height: 48px; border: 0; border-radius: 0; background: transparent; color: #526068; font-size: 15px; text-align: center; white-space: nowrap; }
-.filter-tabs .filter-tab.current { color: #13191c; font-weight: 650; }
-.filter-tabs .filter-tab.current::before { content: ''; position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); width: 26px; height: 3px; border-radius: 2px; background: #13191c; }
+.container,
+.home,
+.station-detail {
+  padding: 24rpx 28rpx 40rpx;
+  box-sizing: border-box;
+}
 
-/* 首页业务和账户共用四页布局。 */
-.mobile-shell { background: #fff; min-height: 100vh; color: #13191c; --primary: #13191c; --text: #13191c; --text-secondary: #526068; }
-.mobile-page { box-sizing: border-box; max-width: 960px; margin: 0 auto; padding: 0 17px 18px; }
-.account-head, .section-line, .list-entry { display: flex; align-items: center; }
-.section-line { justify-content: space-between; gap: 8px; margin-bottom: 11px; }
-.section-title, .section-subtitle, .entry-title, .muted { display: block; }
-.section-title { font-size: 25px; font-weight: 720; line-height: 30px; letter-spacing: -.045em; }
-.section-subtitle { font-size: 20px; font-weight: 650; }
-.spaced { margin-top: 17px; margin-bottom: 8px; }
-.spaced-small { margin-top: 6px; }
-.muted, .entry-tail { font-size: 14px; color: #526068; line-height: 1.5; }
-.small { font-size: 12px; }
-.mobile-page .list-entry, .mobile-page .plain-action, .mobile-page .metal-modes button { margin: 0; min-height: 46px; border: 0; border-radius: 0; background: transparent; line-height: 1.4; }
-.mobile-page .list-entry { width: 100%; padding: 13px 0; gap: 10px; border-bottom: 1px solid #dbe1e3; text-align: left; justify-content: space-between; }
-.station-cover { flex: none; width: 70px; height: 64px; border-radius: 7px; overflow: hidden; position: relative; }
-.station-cover .cover-strip { position: absolute; top: 0; left: 0; width: 300%; height: 100%; }
-.station-cover .cover-1 { left: -100%; }
-.station-cover .cover-2 { left: -200%; }
-.entry-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.entry-title { font-size: 17px; font-weight: 650; }
-.entry-tail { flex-shrink: 0; max-width: 30%; text-align: right; }
-.mobile-page .plain-action { width: auto; flex: none; padding: 0; font-size: 14px; color: #13566a; line-height: 1.4; min-height: 46px; }
-.device-symbol { display: flex; align-items: center; justify-content: center; width: 44px; height: 52px; box-sizing: border-box; flex: none; background: linear-gradient(120deg, #fbfcfc, #c9d1d5); border: 1px solid #b6c2c7; border-radius: 5px; }
-.device-symbol > view { width: 18px; height: 8px; background: #44535a; border-bottom: 2px solid #a5d7e0; }
-.serial { overflow-wrap: anywhere; }
-.metal-ports, .metal-offers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.mobile-page .metal-ports { gap: 8px; }
-.coupon-choices { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
-.coupon-choices .metal-option { text-align: left; }
-.mobile-page .metal-option { width: 100%; min-width: 0; min-height: 57px; position: relative; margin: 0; padding: 5px 3px; border: 1px solid #c7d0d4; border-radius: 7px; font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; }
-.mobile-page .metal-ports .metal-option, .mobile-page .metal-offers .metal-option { border-radius: 6px; }
-.mobile-page .metal-ports .metal-option { min-height: 63px; }
-.mobile-page .metal-option[disabled] { background: #f1f3f4; color: #667278; border-color: transparent; }
-.mobile-page .metal-option.chosen { border-color: #2a505d; background: #ecf8fb; box-shadow: inset 0 0 0 1px #2a505d; }
-.metal-option.chosen::before { content: '✓'; position: absolute; right: 4px; top: 2px; font-size: 11px; color: #13566a; }
-.port-number, .offer-value { display: block; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.metal-modes { display: flex; margin: 4px 0 8px; border-bottom: 1px solid #dbe1e3; }
-.mobile-page .metal-modes button { width: auto; flex: none; padding: 0 12px; line-height: 46px; font-size: 14px; }
-.mobile-page .metal-modes .mode-current { box-shadow: inset 0 -2px #13191c; font-weight: 700; }
-.account-head { gap: 13px; margin: 0 0 15px; padding: 10px 0 8px; flex-wrap: wrap; }
-.avatar { display: flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 50%; background: #e8eff1; }
-.mobile-page .wallet-panel { display: block; width: 100%; margin: 0 0 24px; padding: 18px; min-height: 170px; text-align: left; border: none; border-radius: 12px; color: white; background: linear-gradient(115deg, #151b1e, #344046); font-size: 14px; line-height: 1.5; }
-.wallet-panel text { display: block; }
-.wallet-panel .section-line { min-height: 44px; }
-.wallet-panel .section-line > :last-child { text-decoration: underline; }
-.wallet-amount { font: 650 37px/1.3 Arial, sans-serif; margin: 2px 0; }
-.mobile-page .service-entry { min-height: 56px; font-size: 16px; }
-.mobile-page .list-entry[disabled] { background: #fff; color: #526068; }
-.entry-numbers { flex: none; text-align: right; font-size: 20px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
-.entry-numbers .muted { font-weight: 400; font-size: 12px; }
-.chevron { color: #748188; font-size: 19px; }
-.mobile-page .section-line + .list-entry { box-shadow: inset 0 1px #dbe1e3; }
-.home-page .section-line { margin-bottom: 12px; }
-.home-page .section-title-group { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.station-page .section-line.spaced { margin-bottom: 16px; }
-.device-page .section-line.spaced { margin-bottom: 12px; }
-.home-page .station-loading { padding: 12px 0; text-align: center; font-size: 13px; }
-.mobile-page .section-line .section-subtitle { line-height: 27px; font-size: 21px; }
-.mobile-page .account-logout { margin-top: 18px; border: 1px solid #dbe1e3; background: #fff; font-size: 15px; }
+.card {
+  background: #fff;
+  border: 2rpx solid #e6ecef;
+  border-radius: 32rpx;
+  padding: 32rpx;
+  margin-bottom: 24rpx;
+  box-shadow: 0 2rpx 6rpx rgba(17, 24, 28, 0.03);
+  overflow-wrap: anywhere;
+}
 
-/* 个人中心及其详情页固定尺寸。 */
-.container.account-page { box-sizing: border-box; width: 100%; max-width: 960px; min-height: 100vh; margin: 0 auto; padding: 0 17px calc(32px + env(safe-area-inset-bottom)); background: #fff; color: #13191c; font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
-.account-page .card { box-sizing: border-box; margin: 0 0 12px; padding: 16px; border: 1px solid #dbe1e3; border-radius: 12px; background: #fff; }
-.account-page .heading, .account-page .section-heading, .account-page .title { font-size: 18px; font-weight: 650; color: #13191c; margin: 0 0 10px; }
-.account-page .section-heading { margin: 22px 0 10px; }
-.account-page .text-secondary, .account-page .page-footnote { font-size: 13px; line-height: 1.55; color: #526068; }
-.account-page .page-footnote { margin: 12px 0; }
-.account-page .account-action, .account-page .notice > button { box-sizing: border-box; width: 100%; min-height: 46px; margin: 12px 0 0; padding: 11px 14px; border: 1px solid #c7d0d4; border-radius: 9px; background: #fff; color: #13191c; font-size: 15px; line-height: 22px; font-weight: 550; white-space: normal; }
-.account-page .account-action[type='primary'] { color: white; background: #13191c; border-color: #13191c; }
-.account-page .account-action[disabled] { background: #f1f3f4; border-color: #dbe1e3; color: #69767b; }
-.account-page .account-action[size='mini'] { width: auto; min-height: 44px; padding: 10px 12px; font-size: 14px; }
-.account-page .account-action:active, .account-page .service-button:active, .account-page .filter-choice:active { opacity: .75; }
-.account-page .card + .account-action, .account-page .account-action + .card { margin-top: 12px; }
-.account-page .field, .account-page input, .account-page textarea { box-sizing: border-box; width: 100%; min-width: 0; min-height: 46px; margin: 10px 0; padding: 10px 12px; border: 1px solid #cbd3d6; border-radius: 8px; background: #f7f9fa; color: #13191c; font-size: 15px; line-height: 24px; }
-.account-page .tag, .account-page .bill-unread-tag { background: #ecf8fb; color: #225567; font-size: 12px; }
-.account-page .coupon { border-left: 3px solid #62818f; }
-.account-page .coupon .discount, .account-page .invoice-amount, .account-page .report-head .status { color: #273e48; }
-.account-page .bill-card-unread { border-left: 3px solid #62818f; }
-.account-page .money-large, .account-page .bill-amount { font-variant-numeric: tabular-nums; }
-.account-page .balance-summary { padding: 20px; background: linear-gradient(115deg, #151b1e, #344046); border: 0; color: white; }
-.account-page .balance-summary .text-secondary { color: #d6e0e4; }
-.account-page .balance-summary .money-large { font-size: 40px; font-weight: 650; line-height: 1.2; margin: 7px 0; }
-.account-page .balance-summary .account-action[type='primary'] { color: #13191c; background: #c3f1fb; border: 0; }
-.account-page .service-grid { gap: 6px; }
-.account-page .service-button { min-height: 48px; padding: 6px 0; font-size: 14px; line-height: 1.4; border: 0; }
-.account-page .service-button text { display: block; margin-top: 5px; }
-.account-page .quick-amounts { gap: 8px; margin: 10px 0; }
-.account-page .quick-amounts .account-action { min-width: 0; margin: 0; padding: 10px 4px; }
-.account-page .quick-amounts .amount-selected { background: #ecf8fb; border-color: #557885; }
-.account-page .filter-caret { margin-left: 3px; font-size: 10px; }
-.account-page .filter-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 0 0 16px; }
-.account-page .filter-choice { box-sizing: border-box; width: 100%; margin: 0; min-height: 44px; padding: 0 4px; border: 1px solid #dbe1e3; border-radius: 8px; line-height: 42px; background: #fff; font-size: 14px; }
-.account-page .filter-choice.current { background: #ecf8fb; border-color: #557885; }
-.account-page .coupon .name { font-weight: 600; }
-.account-page .coupon .row { display: flex; align-items: center; justify-content: space-between; }
-.account-page .account-description { display: block; height: 92px; }
-.account-page .feedback-summary-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.account-page .feedback-summary-head .heading { margin: 0; }
-.account-page .feedback-meta { margin-top: 4px; }
-.account-page .feedback-user-content { margin-top: 8px; white-space: pre-wrap; line-height: 1.6; }
-.account-page .feedback-reply-box { margin-top: 10px; padding: 10px 12px; background: #f7f9fa; border-radius: 8px; border-left: 3px solid #62818f; }
-.account-page .feedback-reply-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; color: #225567; }
-.account-page .feedback-reply-content { margin-top: 4px; white-space: pre-wrap; line-height: 1.6; }
+.heading,
+.section-heading {
+  font-size: 32rpx;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 20rpx;
+}
+
+.row,
+.money-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+}
+
+.money-row {
+  padding: 14rpx 0;
+}
+
+.money-row > :first-child {
+  color: var(--text-secondary);
+}
+
+.text-secondary,
+.page-footnote {
+  color: var(--text-secondary);
+  font-size: 26rpx;
+}
+
+.page-footnote {
+  margin: 20rpx 0;
+}
+
+.money-large {
+  font-size: 68rpx;
+  font-weight: 700;
+  line-height: 1.2;
+  margin: 16rpx 0 24rpx;
+  font-variant-numeric: tabular-nums;
+}
+
+.tag {
+  display: inline-block;
+  padding: 6rpx 18rpx;
+  border-radius: 999rpx;
+  font-size: 24rpx;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  flex: none;
+  margin-right: 12rpx;
+  background: #f1f4f7;
+  color: #526068;
+}
+
+.tag-blue,
+.tag-green {
+  background: #e8f8f3;
+  color: #008761;
+}
+
+.tag-orange {
+  background: #fef3c7;
+  color: #d97706;
+}
+
+.tag-red {
+  background: #fee2e2;
+  color: #dc2626;
+}
+
+.tag-grey {
+  background: #eef2f5;
+  color: #64737c;
+}
+
+.field {
+  padding: 24rpx 0;
+  border-bottom: 2rpx solid #edf1f4;
+}
+
+.error {
+  color: var(--danger);
+}
+
+.success {
+  color: var(--accent-dark);
+}
+
+.notice {
+  font-size: 28rpx;
+}
+
+button {
+  box-sizing: border-box;
+  margin-top: 20rpx;
+  border-radius: 24rpx;
+  background: #fff;
+  color: var(--text);
+  font-size: 30rpx;
+  font-weight: 600;
+  min-height: 92rpx;
+  border: 2rpx solid #dce4e8;
+}
+
+button::after {
+  border: none;
+}
+
+button[type='primary'],
+.btn-primary {
+  background: var(--primary);
+  color: #fff;
+  border-color: var(--primary);
+}
+
+button[size='mini'] {
+  min-height: 72rpx;
+  font-size: 26rpx;
+}
+
+button[disabled] {
+  background: #eef2f5;
+  color: #9ba7af;
+  border-color: #e6ecef;
+}
+
+input,
+textarea {
+  box-sizing: border-box;
+  background: #f4f6f8;
+  border: 2rpx solid #e6ecef;
+  border-radius: 24rpx;
+  padding: 22rpx 24rpx;
+  margin: 16rpx 0;
+  font-size: 30rpx;
+  min-height: 92rpx;
+  color: var(--text);
+}
+
+textarea {
+  width: 100%;
+  min-height: 180rpx;
+}
+
+.service-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16rpx;
+}
+
+.service-grid.four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.service-button {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  padding: 16rpx 0;
+  line-height: 1.4;
+  font-size: 26rpx;
+  font-weight: 500;
+  border-radius: 24rpx;
+}
+
+.service-button text {
+  display: block;
+  margin-top: 10rpx;
+}
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16rpx;
+  padding: 24rpx;
+}
+
+.metric-grid > view {
+  background: #f4f6f8;
+  border-radius: 24rpx;
+  padding: 20rpx 14rpx;
+  text-align: center;
+}
+
+.metric-value {
+  display: block;
+  font-size: 34rpx;
+  font-weight: 700;
+  margin-top: 8rpx;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 实时充电能量舱 */
+.charging-hero {
+  text-align: center;
+  padding: 44rpx 32rpx 40rpx;
+  margin-bottom: 24rpx;
+  border-radius: 36rpx;
+  color: #fff;
+  background: linear-gradient(145deg, #0e1e1a 0%, #11181c 70%, #0b2720 100%);
+}
+
+.charging-hero .text-secondary {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.charging-hero .tag-green {
+  background: rgba(0, 184, 132, 0.2);
+  color: #34d399;
+}
+
+.charging-hero .tag-orange {
+  background: rgba(217, 119, 6, 0.22);
+  color: #fbbf24;
+}
+
+.charging-ring {
+  width: 192rpx;
+  height: 192rpx;
+  margin: 28rpx auto;
+  border: 8rpx solid rgba(0, 184, 132, 0.24);
+  border-top-color: #00b884;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #00b884;
+}
+
+.danger-button {
+  border-color: #dc2626;
+  color: #dc2626;
+  background: #fff;
+}
+
+.curve-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  padding: 16rpx 0;
+  border-bottom: 2rpx solid #f0f4f6;
+  font-size: 24rpx;
+  color: #64737c;
+}
+
+.curve-row:last-child {
+  border-bottom: 0;
+}
+
+.quick-amounts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16rpx;
+}
+
+.quick-amounts button {
+  margin: 0;
+}
+
+/* 胶囊分段器 */
+.filter-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #e9eef2;
+  margin: 6px 0 14px;
+}
+
+.filter-tabs .filter-tab {
+  position: relative;
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  min-height: 36px;
+  margin: 0;
+  padding: 0 4px;
+  line-height: 36px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #64737c;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.filter-tabs .filter-tab.current {
+  background: #fff;
+  color: #11181c;
+  font-weight: 700;
+  box-shadow: 0 1px 3px rgba(17, 24, 28, 0.08);
+}
+
+/* 首页与主流程页面布局 */
+.mobile-shell {
+  background: #f4f6f8;
+  min-height: 100vh;
+  color: #11181c;
+  --primary: #11181c;
+  --text: #11181c;
+  --text-secondary: #64737c;
+}
+
+.mobile-page {
+  box-sizing: border-box;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 0 14px 20px;
+}
+
+.account-head,
+.section-line,
+.list-entry {
+  display: flex;
+  align-items: center;
+}
+
+.section-line {
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.section-title,
+.section-subtitle,
+.entry-title,
+.muted {
+  display: block;
+}
+
+.section-title {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+
+.section-subtitle {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.spaced {
+  margin-top: 16px;
+  margin-bottom: 8px;
+}
+
+.spaced-small {
+  margin-top: 6px;
+}
+
+.muted,
+.entry-tail {
+  font-size: 13px;
+  color: #64737c;
+  line-height: 1.5;
+}
+
+.small {
+  font-size: 12px;
+}
+
+.mobile-page .list-entry,
+.mobile-page .plain-action,
+.mobile-page .metal-modes button {
+  margin: 0;
+  min-height: 44px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  line-height: 1.4;
+}
+
+.mobile-page .list-entry {
+  width: 100%;
+  padding: 14px;
+  margin-bottom: 10px;
+  gap: 12px;
+  background: #fff;
+  border: 1px solid #e6ecef;
+  border-radius: 16px;
+  text-align: left;
+  justify-content: space-between;
+  box-shadow: 0 1px 2px rgba(17, 24, 28, 0.03);
+}
+
+/* 首页置顶实时充电卡 */
+.mobile-page .ongoing-card {
+  width: 100%;
+  margin: 0 0 12px;
+  padding: 16px;
+  border: 0;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #0d1f1b 0%, #11181c 68%, #0b2d24 100%);
+  color: #fff;
+  text-align: left;
+  display: block;
+}
+
+.ongoing-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ongoing-pulse {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #34d399;
+}
+
+.ongoing-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #00b884;
+}
+
+.ongoing-tail {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.ongoing-main {
+  margin-top: 8px;
+}
+
+.ongoing-title {
+  display: block;
+  font-size: 18px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.ongoing-sub {
+  display: block;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.72);
+  margin-top: 3px;
+}
+
+.ongoing-progress {
+  margin-top: 10px;
+  height: 4px;
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.ongoing-progress-bar {
+  height: 100%;
+  width: 42%;
+  border-radius: 999px;
+  background: #00b884;
+}
+
+/* 首页四宫格高频服务 */
+.home-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding: 12px 8px;
+  margin-bottom: 12px;
+  background: #fff;
+  border: 1px solid #e6ecef;
+  border-radius: 16px;
+}
+
+.mobile-page .home-quick-item {
+  margin: 0;
+  padding: 6px 2px;
+  min-height: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  line-height: 1.25;
+}
+
+.quick-icon-wrap {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2px;
+}
+
+.quick-icon-wrap.tone-green {
+  background: #e8f8f3;
+}
+
+.quick-icon-wrap.tone-slate {
+  background: #f1f4f7;
+}
+
+.quick-icon-wrap.tone-amber {
+  background: #fef3c7;
+}
+
+.quick-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #11181c;
+}
+
+.quick-sub {
+  font-size: 11px;
+  color: #8c9aa3;
+}
+
+/* 首页公告胶囊条 */
+.mobile-page .home-notice-bar {
+  width: 100%;
+  min-height: 42px;
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid #e6ecef;
+  background: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 500;
+  color: #37434a;
+}
+
+.notice-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.notice-pill {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #e8f8f3;
+  color: #008761;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.notice-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+/* 增强型电站卡片 */
+.mobile-page .station-card {
+  display: block;
+  padding: 14px;
+}
+
+.station-card-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.station-cover {
+  flex: none;
+  width: 70px;
+  height: 64px;
+  border-radius: 12px;
+  overflow: hidden;
+  position: relative;
+}
+
+.station-cover .cover-strip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 300%;
+  height: 100%;
+}
+
+.station-cover .cover-1 {
+  left: -100%;
+}
+
+.station-cover .cover-2 {
+  left: -200%;
+}
+
+.entry-copy {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.entry-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #11181c;
+}
+
+.station-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.station-dist-pill {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f4f6f8;
+  color: #64737c;
+}
+
+.entry-tail {
+  flex-shrink: 0;
+  max-width: 30%;
+  text-align: right;
+}
+
+.station-meter {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #f0f4f6;
+}
+
+.meter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.meter-label {
+  color: #64737c;
+}
+
+.meter-status {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.meter-status.tone-good {
+  color: #008761;
+}
+
+.meter-status.tone-warn {
+  color: #d97706;
+}
+
+.meter-status.tone-full {
+  color: #dc2626;
+}
+
+.meter-track {
+  height: 6px;
+  width: 100%;
+  border-radius: 999px;
+  background: #eef2f5;
+  overflow: hidden;
+}
+
+.meter-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.meter-fill.tone-good {
+  background: #00b884;
+}
+
+.meter-fill.tone-warn {
+  background: #f59e0b;
+}
+
+.meter-fill.tone-full {
+  background: #ef4444;
+}
+
+/* 单站点安全护航卡 */
+.home-safety-card {
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: 16px;
+  border: 1px dashed #d3dde2;
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.safety-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #11181c;
+}
+
+.safety-tag {
+  font-size: 11px;
+  font-weight: 500;
+  color: #64737c;
+}
+
+.safety-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.safety-item {
+  border-radius: 10px;
+  background: #f4f6f8;
+  padding: 9px 6px;
+  text-align: center;
+}
+
+.safety-title {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  color: #11181c;
+}
+
+.safety-desc {
+  display: block;
+  font-size: 11px;
+  color: #8c9aa3;
+  margin-top: 2px;
+}
+
+.mobile-page .plain-action {
+  width: auto;
+  flex: none;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #008761;
+  line-height: 1.4;
+  min-height: 44px;
+}
+
+/* 电站详情与设备 */
+.station-info-card {
+  background: #fff;
+  border: 1px solid #e6ecef;
+  border-radius: 16px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+}
+
+.device-symbol {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 50px;
+  box-sizing: border-box;
+  flex: none;
+  background: linear-gradient(135deg, #f8fafb, #d5dfe4);
+  border: 1px solid #c6d1d6;
+  border-radius: 10px;
+}
+
+.device-symbol > view {
+  width: 18px;
+  height: 8px;
+  background: #334155;
+  border-bottom: 2px solid #00b884;
+}
+
+.device-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.device-badge.online {
+  background: #e8f8f3;
+  color: #008761;
+}
+
+.device-badge.offline {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.serial {
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* 选桩选套餐 */
+.metal-ports,
+.metal-offers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mobile-page .metal-ports {
+  gap: 8px;
+}
+
+.coupon-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.coupon-choices .metal-option {
+  text-align: left;
+  padding: 10px 12px;
+}
+
+.mobile-page .metal-option {
+  width: 100%;
+  min-width: 0;
+  min-height: 58px;
+  position: relative;
+  margin: 0;
+  padding: 8px 6px;
+  background: #fff;
+  border: 1px solid #dde5ea;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.mobile-page .metal-ports .metal-option {
+  min-height: 64px;
+}
+
+.mobile-page .metal-option[disabled] {
+  background: #eef2f5;
+  color: #8c9aa3;
+  border-color: transparent;
+}
+
+.mobile-page .metal-option.chosen {
+  border-color: #00b884;
+  background: #e8f8f3;
+  color: #11181c;
+  box-shadow: inset 0 0 0 1px #00b884;
+}
+
+.metal-option.chosen::before {
+  content: '✓';
+  position: absolute;
+  right: 5px;
+  top: 4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: #00b884;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+
+.port-number,
+.offer-value {
+  display: block;
+  font-size: 19px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.metal-modes {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  margin: 6px 0 10px;
+  border-radius: 12px;
+  background: #e9eef2;
+}
+
+.mobile-page .metal-modes button {
+  flex: 1;
+  width: auto;
+  min-height: 36px;
+  padding: 0 10px;
+  line-height: 36px;
+  border-radius: 9px;
+  font-size: 13px;
+  color: #64737c;
+}
+
+.mobile-page .metal-modes .mode-current {
+  background: #fff;
+  color: #11181c;
+  font-weight: 700;
+  box-shadow: 0 1px 3px rgba(17, 24, 28, 0.08);
+}
+
+/* 个人中心 */
+.account-head-card {
+  background: #fff;
+  border: 1px solid #e6ecef;
+  border-radius: 16px;
+  padding: 14px;
+  margin-bottom: 12px;
+}
+
+.account-head {
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  flex-wrap: wrap;
+}
+
+.avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: #11181c;
+  color: #00b884;
+}
+
+.mobile-page .wallet-panel {
+  display: block;
+  width: 100%;
+  margin: 0 0 16px;
+  padding: 18px;
+  min-height: 152px;
+  text-align: left;
+  border: none;
+  border-radius: 16px;
+  color: #fff;
+  background: linear-gradient(135deg, #11181c 0%, #1e2a31 100%);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.wallet-panel text {
+  display: block;
+}
+
+.wallet-panel .section-line {
+  min-height: 34px;
+  margin-bottom: 6px;
+}
+
+.wallet-panel .section-line > :last-child {
+  color: #34d399;
+  font-weight: 600;
+}
+
+.wallet-amount {
+  font: 700 32px/1.25 -apple-system, BlinkMacSystemFont, sans-serif;
+  margin: 2px 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.service-group-card {
+  background: #fff;
+  border: 1px solid #e6ecef;
+  border-radius: 16px;
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+
+.mobile-page .service-group-card .service-entry {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid #f0f4f6;
+  min-height: 52px;
+  font-size: 15px;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.mobile-page .service-group-card .service-entry:last-child {
+  border-bottom: 0;
+}
+
+.mobile-page .list-entry[disabled] {
+  background: #f8fafb;
+  color: #64737c;
+}
+
+.entry-numbers {
+  flex: none;
+  text-align: right;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: #008761;
+  font-variant-numeric: tabular-nums;
+}
+
+.entry-numbers .muted {
+  font-weight: 400;
+  font-size: 12px;
+}
+
+.chevron {
+  color: #8c9aa3;
+  font-size: 18px;
+}
+
+.home-page .section-line {
+  margin-bottom: 10px;
+}
+
+.home-page .section-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.station-page .section-line.spaced {
+  margin-bottom: 12px;
+}
+
+.device-page .section-line.spaced {
+  margin-bottom: 10px;
+}
+
+.home-page .station-loading {
+  padding: 12px 0;
+  text-align: center;
+  font-size: 13px;
+}
+
+.mobile-page .section-line .section-subtitle {
+  line-height: 24px;
+  font-size: 17px;
+}
+
+.mobile-page .account-logout {
+  margin-top: 14px;
+  border: 1px solid #e6ecef;
+  background: #fff;
+  color: #64737c;
+  font-size: 14px;
+}
+
+/* 二级账户与详情页 */
+.container.account-page {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 960px;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: 0 14px calc(32px + env(safe-area-inset-bottom));
+  background: #f4f6f8;
+  color: #11181c;
+  font-size: 15px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.account-page .card {
+  box-sizing: border-box;
+  margin: 0 0 12px;
+  padding: 16px;
+  border: 1px solid #e6ecef;
+  border-radius: 16px;
+  background: #fff;
+}
+
+.account-page .heading,
+.account-page .section-heading,
+.account-page .title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #11181c;
+  margin: 0 0 10px;
+}
+
+.account-page .section-heading {
+  margin: 18px 0 10px;
+}
+
+.account-page .text-secondary,
+.account-page .page-footnote {
+  font-size: 13px;
+  line-height: 1.55;
+  color: #64737c;
+}
+
+.account-page .page-footnote {
+  margin: 12px 0;
+}
+
+.account-page .account-action,
+.account-page .notice > button {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 46px;
+  margin: 10px 0 0;
+  padding: 10px 14px;
+  border: 1px solid #dce4e8;
+  border-radius: 12px;
+  background: #fff;
+  color: #11181c;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  white-space: normal;
+}
+
+.account-page .account-action[type='primary'] {
+  color: #fff;
+  background: #11181c;
+  border-color: #11181c;
+}
+
+.account-page .account-action[disabled] {
+  background: #eef2f5;
+  border-color: #e6ecef;
+  color: #9ba7af;
+}
+
+.account-page .account-action[size='mini'] {
+  width: auto;
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
+.account-page .account-action:active,
+.account-page .service-button:active,
+.account-page .filter-choice:active {
+  opacity: 0.78;
+}
+
+.account-page .card + .account-action,
+.account-page .account-action + .card {
+  margin-top: 12px;
+}
+
+.account-page .field,
+.account-page input,
+.account-page textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid #e6ecef;
+  border-radius: 12px;
+  background: #f4f6f8;
+  color: #11181c;
+  font-size: 15px;
+  line-height: 24px;
+}
+
+.account-page .tag {
+  background: #f1f4f7;
+  color: #526068;
+  font-size: 12px;
+}
+
+.account-page .tag-blue,
+.account-page .tag-green,
+.account-page .bill-unread-tag {
+  background: #e8f8f3;
+  color: #008761;
+  font-size: 12px;
+}
+
+.account-page .tag-orange {
+  background: #fef3c7;
+  color: #d97706;
+}
+
+.account-page .tag-red {
+  background: #fee2e2;
+  color: #dc2626;
+}
+
+.account-page .tag-grey {
+  background: #eef2f5;
+  color: #64737c;
+}
+
+.account-page .coupon {
+  border-left: 4px solid #00b884;
+}
+
+.account-page .coupon .discount,
+.account-page .invoice-amount,
+.account-page .report-head .status {
+  color: #008761;
+  font-weight: 700;
+}
+
+.account-page .bill-card-unread {
+  border-color: #00b884;
+}
+
+.account-page .money-large,
+.account-page .bill-amount {
+  font-variant-numeric: tabular-nums;
+}
+
+.account-page .balance-summary {
+  padding: 20px;
+  background: linear-gradient(135deg, #11181c 0%, #1e2a31 100%);
+  border: 0;
+  color: #fff;
+}
+
+.account-page .balance-summary .text-secondary {
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.account-page .balance-summary .money-large {
+  font-size: 36px;
+  font-weight: 700;
+  line-height: 1.2;
+  margin: 7px 0;
+}
+
+.account-page .balance-summary .account-action[type='primary'] {
+  color: #fff;
+  background: #00b884;
+  border: 0;
+}
+
+.account-page .service-grid {
+  gap: 6px;
+}
+
+.account-page .service-button {
+  min-height: 48px;
+  padding: 8px 0;
+  font-size: 13px;
+  line-height: 1.4;
+  border: 0;
+}
+
+.account-page .service-button text {
+  display: block;
+  margin-top: 5px;
+}
+
+.account-page .quick-amounts {
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.account-page .quick-amounts .account-action {
+  min-width: 0;
+  margin: 0;
+  padding: 10px 4px;
+}
+
+.account-page .quick-amounts .amount-selected {
+  background: #e8f8f3;
+  border-color: #00b884;
+  color: #008761;
+}
+
+.account-page .filter-caret {
+  margin-left: 3px;
+  font-size: 10px;
+}
+
+.account-page .filter-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0 0 14px;
+}
+
+.account-page .filter-choice {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  min-height: 40px;
+  padding: 0 6px;
+  border: 1px solid #e6ecef;
+  border-radius: 10px;
+  line-height: 38px;
+  background: #fff;
+  font-size: 13px;
+}
+
+.account-page .filter-choice.current {
+  background: #e8f8f3;
+  border-color: #00b884;
+  color: #008761;
+}
+
+.account-page .coupon .name {
+  font-weight: 700;
+}
+
+.account-page .coupon .row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.account-page .account-description {
+  display: block;
+  height: 92px;
+}
+
+.account-page .feedback-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.account-page .feedback-summary-head .heading {
+  margin: 0;
+}
+
+.account-page .feedback-meta {
+  margin-top: 4px;
+}
+
+.account-page .feedback-user-content {
+  margin-top: 8px;
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+
+.account-page .feedback-reply-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: #f4f6f8;
+  border-radius: 10px;
+  border-left: 3px solid #00b884;
+}
+
+.account-page .feedback-reply-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #008761;
+}
+
+.account-page .feedback-reply-content {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+
+/* 扫码取景框 & 拟物电卡 */
+.scan-hero-card {
+  background: linear-gradient(145deg, #11181c 0%, #1d2930 100%);
+  color: #fff;
+  border-radius: 18px;
+  padding: 20px 16px;
+  text-align: center;
+  margin-bottom: 12px;
+}
+
+.scan-viewfinder {
+  width: 84px;
+  height: 84px;
+  margin: 0 auto 12px;
+  border-radius: 18px;
+  border: 2px dashed #00b884;
+  background: rgba(255, 255, 255, 0.05);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #00b884;
+}
+
+.scan-hero-card .text-secondary {
+  color: rgba(255, 255, 255, 0.72);
+  margin-top: 4px;
+}
+
+.account-page .ecard-item {
+  background: linear-gradient(135deg, #11181c 0%, #223038 100%);
+  color: #fff;
+  border: 0;
+}
+
+.account-page .ecard-item.inactive {
+  background: linear-gradient(135deg, #475569 0%, #334155 100%);
+}
+
+.ecard-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.ecard-status {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(0, 184, 132, 0.22);
+  color: #34d399;
+  font-weight: 600;
+}
+
+.ecard-item.inactive .ecard-status {
+  background: rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.ecard-no {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  margin: 12px 0;
+}
+
+.ecard-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.account-page .ecard-actions .account-action {
+  margin-top: 0;
+  min-height: 38px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 0;
+  color: #fff;
+  font-size: 13px;
+}
+
+/* Urban Volt 二级页精修样式补充 */
+.account-page .header-pill-btn {
+  width: auto;
+  min-height: 30px;
+  line-height: 30px;
+  margin: 0;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: #e8f8f3;
+  color: #008761;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.nearby-control-card {
+  padding: 14px;
+}
+
+.nearby-loc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nearby-loc-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #11181c;
+}
+
+.loc-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #00b884;
+}
+
+.loc-dot.muted-dot {
+  background: #94a3b8;
+}
+
+.nearby-radius-label {
+  margin-top: 12px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #64737c;
+}
+
+.nearby-control-card .filter-tabs {
+  margin: 0;
+}
+
+.nearby-list-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 2px 10px;
+  font-size: 12px;
+  color: #64737c;
+}
+
+.account-page .station-card-btn {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  margin: 0 0 10px;
+  padding: 14px;
+  border: 1px solid #e6ecef;
+  border-radius: 16px;
+  background: #fff;
+  text-align: left;
+  line-height: 1.4;
+}
+
+.station-notice-card {
+  border-left: 4px solid #00b884;
+}
+
+.rule-tip {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #f4f6f8;
+  font-size: 12px;
+  color: #64737c;
+}
+
+.checkout-bar-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: #fff;
+  border: 1px solid #e6ecef;
+}
+
+.checkout-price-col {
+  min-width: 0;
+}
+
+.checkout-price-label {
+  display: block;
+  font-size: 12px;
+  color: #64737c;
+}
+
+.checkout-price-value {
+  display: block;
+  font-size: 20px;
+  font-weight: 800;
+  color: #11181c;
+  font-variant-numeric: tabular-nums;
+}
+
+.mobile-page .checkout-bar-card .checkout-submit-btn {
+  width: auto;
+  flex: none;
+  margin: 0;
+  padding: 0 18px;
+  min-height: 44px;
+  line-height: 44px;
+  border-radius: 12px;
+}
+
+.pay-method-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.mobile-page .pay-method-option {
+  width: 100%;
+  min-height: 0;
+  line-height: 1.4;
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid #e6ecef;
+  background: #f4f6f8;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  font-weight: 500;
+}
+
+.mobile-page .pay-method-option.chosen {
+  background: #e8f8f3;
+  border-color: #00b884;
+}
+
+.pay-method-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.pay-method-title {
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
+  color: #11181c;
+}
+
+.pay-method-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: #64737c;
+}
+
+.pay-method-sub.warn {
+  color: #d97706;
+}
+
+.pay-method-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.pay-method-radio {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid #cbd5e1;
+  background: #fff;
+  box-sizing: border-box;
+}
+
+.pay-method-option.chosen .pay-method-radio {
+  border-color: #00b884;
+  background: #00b884;
+  box-shadow: inset 0 0 0 3px #fff;
+}
+
+.mobile-page .pay-method-recharge {
+  width: auto;
+  flex: none;
+  white-space: nowrap;
+  min-height: 28px;
+  line-height: 28px;
+  margin: 0;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 0;
+  background: #fff;
+  color: #008761;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.telemetry-pills {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.telemetry-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f4f6f8;
+  font-size: 13px;
+}
+
+.order-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.order-no {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #8c9aa3;
+}
+
+.order-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.order-card-head .tag {
+  margin-right: 0;
+}
+
+.order-card-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.order-card-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.order-station {
+  font-weight: 700;
+  font-size: 15px;
+  color: #11181c;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.order-amount {
+  flex: none;
+  white-space: nowrap;
+  font-size: 17px;
+  font-weight: 800;
+  color: #11181c;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.order-detail-link {
+  font-size: 12px;
+  font-weight: 600;
+  color: #008761;
+  margin-top: 2px;
+}
+
+.kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #f0f4f6;
+  font-size: 12px;
+  color: #64737c;
+}
+
+.kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 13px;
+}
+
+.kv-row > :first-child {
+  color: #64737c;
+}
+
+.recent-order-box {
+  margin-top: 6px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #f4f6f8;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 0;
+  width: 100%;
+  text-align: left;
+  min-height: 0;
+}
+
+.recent-order-box .entry-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.recent-order-box .entry-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phone-hero-card {
+  text-align: center;
+  padding: 24px 16px;
+}
+
+.phone-icon-badge {
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 12px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.phone-icon-badge.bound {
+  background: #e8f8f3;
+}
+
+.phone-icon-badge.unbound {
+  background: #fef3c7;
+}
+
+.currency-input-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  margin: 8px 0;
+  border-radius: 12px;
+  background: #f4f6f8;
+  border: 1px solid #e6ecef;
+}
+
+.currency-prefix {
+  font-size: 18px;
+  font-weight: 700;
+  color: #11181c;
+}
+
+.account-page .currency-input-box input {
+  flex: 1;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  padding: 10px 0;
+  font-weight: 700;
+}
+
+.amount-in {
+  font-weight: 800;
+  color: #008761;
+  font-variant-numeric: tabular-nums;
+}
+
+.amount-out {
+  font-weight: 800;
+  color: #11181c;
+  font-variant-numeric: tabular-nums;
+}
+
+.refund-sub-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f4f6f8;
+  font-size: 13px;
+}
+
+.info-banner {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #e8f8f3;
+  color: #008761;
+  font-size: 13px;
+  line-height: 1.5;
+  margin-bottom: 12px;
+}
+
+.invoice-amount-bar {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #e8f8f3;
+  color: #008761;
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.fee-split-bar {
+  height: 8px;
+  width: 100%;
+  border-radius: 999px;
+  background: #e6ecef;
+  overflow: hidden;
+  display: flex;
+  margin: 10px 0 8px;
+}
+
+.fee-split-elec {
+  height: 100%;
+  background: #00b884;
+}
+
+.fee-split-svc {
+  height: 100%;
+  background: #11181c;
+}
+
+.fee-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #64737c;
+}
+
+.coupon-ticket {
+  display: flex;
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid #e6ecef;
+  border-radius: 16px;
+  margin-bottom: 12px;
+}
+
+.coupon-ticket.coupon-ticket-muted {
+  opacity: 0.65;
+}
+
+.coupon-ticket-left {
+  width: 102px;
+  flex: none;
+  padding: 14px 8px;
+  background: #11181c;
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.coupon-ticket-muted .coupon-ticket-left {
+  background: #94a3b8;
+}
+
+.coupon-ticket-value {
+  font-size: 17px;
+  font-weight: 800;
+  color: #34d399;
+  font-variant-numeric: tabular-nums;
+}
+
+.coupon-ticket-muted .coupon-ticket-value {
+  color: #fff;
+}
+
+.coupon-ticket-cond {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.78);
+  margin-top: 3px;
+}
+
+.coupon-ticket-right {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.timeline-row {
+  display: flex;
+  gap: 10px;
+}
+
+.timeline-axis {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 12px;
+  flex: none;
+}
+
+.timeline-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #cbd5e1;
+  margin-top: 5px;
+  flex: none;
+}
+
+.timeline-dot.active {
+  background: #00b884;
+}
+
+.timeline-line {
+  width: 1px;
+  flex: 1;
+  background: #e6ecef;
+  margin: 3px 0;
+}
+
+.timeline-body {
+  flex: 1;
+  min-width: 0;
+  padding-bottom: 10px;
+}
+
+/* 顶栏右侧定位胶囊、故障胶囊标签与统一登录引导卡 */
+.mobile-page .brand-loc-pill {
+  width: auto;
+  min-height: 30px;
+  line-height: 30px;
+  margin: 0;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: #f4f6f8;
+  color: #11181c;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 6px 0 10px;
+}
+
+.account-page .chip-option {
+  width: auto;
+  min-height: 34px;
+  line-height: 32px;
+  margin: 0;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: #f4f6f8;
+  color: #64737c;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.account-page .chip-option.active {
+  background: #e8f8f3;
+  border-color: #00b884;
+  color: #008761;
+}
+
+.login-gate-card {
+  text-align: center;
+  padding: 24px 16px;
+}
+
+.login-gate-icon {
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 10px;
+  border-radius: 14px;
+  background: #f4f6f8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.login-gate-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #11181c;
+}
+
+.login-gate-desc {
+  font-size: 13px;
+  color: #64737c;
+  margin-top: 4px;
+  margin-bottom: 6px;
+}
+
+.detail-money-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.detail-money-value {
+  font-size: 26px;
+  font-weight: 800;
+  color: #11181c;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.detail-divider {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #f0f4f6;
+}
+
+.detail-alert-error {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fee2e2;
+  color: #dc2626;
+  font-size: 12px;
+}
+
+.kv-row .order-no {
+  max-width: 65%;
+  text-align: right;
+  flex: initial;
+}
+
+.refund-highlight {
+  color: #008761;
+  font-weight: 700;
+}
+
+.curve-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.account-page .inline-link-btn {
+  width: auto;
+  min-height: 28px;
+  line-height: 28px;
+  margin: 0;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: #008761;
+  font-size: 13px;
+  font-weight: 600;
+  flex: none;
+}
+
+.curve-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.curve-summary-item {
+  background: #f4f6f8;
+  border-radius: 10px;
+  padding: 8px 10px;
+  text-align: center;
+}
+
+.curve-summary-label {
+  font-size: 11px;
+  color: #8c9aa3;
+}
+
+.curve-summary-val {
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #11181c;
+  font-variant-numeric: tabular-nums;
+}
+
+.account-page .curve-toggle-btn {
+  margin-top: 10px;
+  min-height: 36px;
+  line-height: 36px;
+  border-radius: 10px;
+  border: 0;
+  background: #f4f6f8;
+  color: #64737c;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.curve-detail-scroll {
+  max-height: 240px;
+  overflow-y: auto;
+  margin-top: 8px;
+  border-top: 1px solid #f0f4f6;
+}
+
+.curve-row-time {
+  flex: none;
+  color: #8c9aa3;
+  font-variant-numeric: tabular-nums;
+}
+
+.curve-row-metrics {
+  min-width: 0;
+  text-align: right;
+  color: #11181c;
+  font-variant-numeric: tabular-nums;
+}
+
+.star-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 10px;
+}
+
+.account-page .star-pill {
+  width: auto;
+  min-height: 32px;
+  line-height: 30px;
+  margin: 0;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: #f4f6f8;
+  color: #8c9aa3;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.account-page .star-pill.active {
+  background: #fef3c7;
+  border-color: #f59e0b;
+  color: #b45309;
+}
+
+.invoice-step-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #11181c;
+  margin: 10px 0 8px;
+}
+
+.invoice-order-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  margin-bottom: 12px;
+}
+
+.account-page .invoice-order-option {
+  width: 100%;
+  min-height: 0;
+  line-height: 1.4;
+  margin: 0;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: #f4f6f8;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+}
+
+.account-page .invoice-order-option.active {
+  background: #e8f8f3;
+  border-color: #00b884;
+}
+
+.invoice-order-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.invoice-order-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #11181c;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.invoice-order-no {
+  margin-top: 2px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #64737c;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.invoice-order-amount {
+  flex: none;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 800;
+  color: #008761;
+  font-variant-numeric: tabular-nums;
+}

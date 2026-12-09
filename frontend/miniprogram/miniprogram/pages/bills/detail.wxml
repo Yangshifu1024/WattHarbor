@@ -1,7 +1,9 @@
 <view class="container account-page">
   <page-header title="账单详情" />
-  <view wx:if="{{needsLogin}}" class="card">
-    <text>登录后查看结算账单</text>
+  <view wx:if="{{needsLogin}}" class="card login-gate-card">
+    <view class="login-gate-icon"><ui-icon name="lock" size="{{22}}" color="#11181C" /></view>
+    <view class="login-gate-title">需要登录后查看</view>
+    <view class="login-gate-desc">登录后查看账单电费与服务费明细</view>
     <button class="account-action" type="primary" bindtap="login" loading="{{loading}}">微信登录</button>
   </view>
   <view wx:if="{{loading && !bill}}" class="card">正在读取账单…</view>
@@ -11,19 +13,26 @@
   </view>
   <block wx:if="{{bill}}">
     <view class="card">
-      <text class="text-secondary">账单号 {{bill.bill_no}}</text>
+      <text class="bill-no">账单号 {{bill.bill_no}}</text>
       <view class="bill-amount">{{bill.totalText}}</view>
-      <view>电费 {{bill.electricText}} · 服务费 {{bill.serviceText}}</view>
+      <view class="fee-split-bar">
+        <view class="fee-split-elec" style="width: {{bill.elecPct}}%;" />
+        <view class="fee-split-svc" style="width: {{bill.svcPct}}%;" />
+      </view>
+      <view class="fee-legend">
+        <text>电费 {{bill.electricText}}</text>
+        <text>服务费 {{bill.serviceText}}</text>
+      </view>
     </view>
     <view class="card">
-      <view>来源订单 {{bill.order_no || '—'}}</view>
-      <view>设备 {{bill.device_id || '—'}}</view>
-      <view>出账时间 {{bill.issuedText}}</view>
-      <view>已读状态 {{bill.unread ? '未读' : (bill.readText || '已读')}}</view>
+      <view class="kv-row"><text>来源订单</text><text class="order-no">{{bill.order_no || '—'}}</text></view>
+      <view class="kv-row"><text>设备编号</text><text class="order-no">{{bill.device_id || '—'}}</text></view>
+      <view class="kv-row"><text>出账时间</text><text>{{bill.issuedText}}</text></view>
+      <view class="kv-row"><text>已读状态</text><text class="success">{{bill.unread ? '未读' : (bill.readText || '已读')}}</text></view>
       <view wx:if="{{readSaving}}" class="text-secondary">正在保存已读状态…</view>
       <view wx:if="{{readNotice}}" class="success">{{readNotice}}</view>
       <view wx:if="{{readError}}" class="error">{{readError}}</view>
     </view>
-    <button class="account-action" bindtap="orderDetail" disabled="{{!bill.order_no}}">查看来源订单</button>
+    <button class="account-action" type="primary" bindtap="orderDetail" disabled="{{!bill.order_no}}">查看来源订单</button>
   </block>
 </view>

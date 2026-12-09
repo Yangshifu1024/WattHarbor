@@ -1,6 +1,11 @@
 <view class="container account-page">
   <page-header title="钱包退款" />
-  <button wx:if="{{needsLogin}}" class="account-action" bindtap="login">登录查看退款</button>
+  <view wx:if="{{needsLogin}}" class="card login-gate-card">
+    <view class="login-gate-icon"><ui-icon name="lock" size="{{22}}" color="#11181C" /></view>
+    <view class="login-gate-title">需要登录后查看</view>
+    <view class="login-gate-desc">登录后可申请钱包原路退款并查看进度</view>
+    <button class="account-action" type="primary" bindtap="login">登录查看退款</button>
+  </view>
   <view wx:if="{{!needsLogin}}" class="card">
     <view class="heading">申请原路退款</view>
     <input type="digit" placeholder="金额（元）" value="{{amount}}" bindinput="inputAmount" disabled="{{pendingRetry || refunding}}" />
@@ -17,14 +22,22 @@
   </view>
   <view wx:if="{{loading}}">正在读取退款进度…</view>
   <view wx:for="{{items}}" wx:key="request_id" class="card">
-    <view>{{item.amountText}} · {{item.statusText}}</view>
-    <view>已退款 {{item.refundedText}}</view>
-    <view class="text-secondary">{{item.created_at}}</view>
-    <view wx:if="{{item.review}}">审核意见：{{item.review.comment}}</view>
-    <view wx:for="{{item.refund_orders}}" wx:for-item="part" wx:key="refund_no">
-      <view>{{part.amountText}} · {{part.statusText}}</view>
-      <view class="text-secondary">{{part.refund_no}}</view>
-      <view wx:if="{{part.failure_reason}}">{{part.failure_reason}}</view>
+    <view class="row">
+      <text style="font-weight: 800; font-size: 16px;">{{item.amountText}}</text>
+      <text class="tag">{{item.statusText}}</text>
+    </view>
+    <view class="kv-row" style="padding-bottom: 0;">
+      <text>已退款 {{item.refundedText}}</text>
+      <text class="text-secondary">{{item.created_at}}</text>
+    </view>
+    <view wx:if="{{item.review}}" class="rule-tip">审核意见：{{item.review.comment}}</view>
+    <view wx:for="{{item.refund_orders}}" wx:for-item="part" wx:key="refund_no" class="refund-sub-box">
+      <view class="row">
+        <text style="font-weight: 600;">{{part.amountText}}</text>
+        <text>{{part.statusText}}</text>
+      </view>
+      <view class="text-secondary" style="font-size: 12px; margin-top: 2px;">{{part.refund_no}}</view>
+      <view wx:if="{{part.failure_reason}}" class="error" style="margin-top: 4px;">{{part.failure_reason}}</view>
     </view>
   </view>
   <view wx:if="{{!loading && !items.length && !needsLogin}}" class="card">暂无退款申请</view>

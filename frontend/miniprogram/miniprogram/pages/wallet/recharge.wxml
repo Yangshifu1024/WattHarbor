@@ -1,7 +1,10 @@
 <view class="container account-page">
   <page-header title="钱包充值" />
-  <view wx:if="{{needsLogin}}" class="card">
-    <button class="account-action" bindtap="login">微信登录</button>
+  <view wx:if="{{needsLogin}}" class="card login-gate-card">
+    <view class="login-gate-icon"><ui-icon name="lock" size="{{22}}" color="#11181C" /></view>
+    <view class="login-gate-title">需要登录后查看</view>
+    <view class="login-gate-desc">登录后可为钱包账户在线充值</view>
+    <button class="account-action" type="primary" bindtap="login">微信登录</button>
   </view>
   <view wx:if="{{!needsLogin}}" class="card">
     <view>钱包充值（元）</view>
@@ -15,7 +18,10 @@
         bindtap="pickQuickAmount"
       >{{item}} 元</button>
     </view>
-    <input type="digit" value="{{amount}}" disabled="{{pending || paying}}" bindinput="inputAmount" placeholder="请输入充值金额" />
+    <view class="currency-input-box">
+      <text class="currency-prefix">¥</text>
+      <input type="digit" value="{{amount}}" disabled="{{pending || paying}}" bindinput="inputAmount" placeholder="请输入充值金额" />
+    </view>
     <button class="account-action" type="primary" bindtap="submit" loading="{{paying}}" disabled="{{paying || loading}}">
       <text>{{pending ? '继续原充值单 / 核实结果' : '微信支付充值'}}</text>
     </button>
@@ -25,8 +31,11 @@
   <view wx:if="{{notice}}" class="card">{{notice}}</view>
   <button class="account-action" bindtap="refresh" disabled="{{paying || loading}}">刷新充值记录</button>
   <view wx:for="{{items}}" wx:key="request_id" class="card">
-    <view>{{item.pay_order_no}}</view>
-    <view>¥{{item.amountText}} · {{item.statusText}}</view>
+    <view class="row">
+      <text class="order-no">{{item.pay_order_no}}</text>
+      <text class="amount-in">¥{{item.amountText}}</text>
+    </view>
+    <view class="text-secondary" style="margin-top: 4px;">{{item.statusText}}</view>
     <button wx:if="{{item.can_pay}}" class="account-action" bindtap="resume" data-id="{{item.request_id}}" disabled="{{paying || pending}}">继续支付</button>
   </view>
   <button wx:if="{{hasMore}}" class="account-action" bindtap="more" disabled="{{loading || paying}}">加载更多</button>

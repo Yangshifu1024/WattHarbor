@@ -1,29 +1,77 @@
-<view class="container">
-  <page-header title="附近电站" />
-  <button bindtap="locate" disabled="{{loading}}">获取当前位置</button>
-  <view wx:if="{{locationNotice}}" class="card text-secondary">{{locationNotice}}</view>
-  <picker range="{{radii}}" value="{{radiusIndex}}" bindchange="onRadius">
-    <view class="card">搜索半径：{{radii[radiusIndex]}} 公里 ▾</view>
-  </picker>
-  <view wx:if="{{error}}" class="card">
-    {{error}}
-    <button bindtap="load" disabled="{{loading}}">重试</button>
+<view class="container account-page">
+  <page-header title="附近电站">
+    <button class="header-pill-btn" bindtap="locate" disabled="{{loading}}">重新定位</button>
+  </page-header>
+
+  <view class="card nearby-control-card">
+    <view class="nearby-loc-row">
+      <view class="nearby-loc-status">
+        <view class="loc-dot {{latitude != null ? '' : 'muted-dot'}}" />
+        <text>{{latitude != null ? '已获取当前位置' : (locationNotice || '正在获取当前位置…')}}</text>
+      </view>
+    </view>
+    <view class="nearby-radius-label">搜索半径</view>
+    <view class="filter-tabs">
+      <button
+        wx:for="{{radii}}"
+        wx:key="*this"
+        class="filter-tab {{radiusIndex === index ? 'current' : ''}}"
+        data-idx="{{index}}"
+        bindtap="pickRadius"
+      >{{item}} km</button>
+    </view>
   </view>
-  <view wx:if="{{loading}}" class="card">正在查询…</view>
-  <view
+
+  <view wx:if="{{error}}" class="card error">
+    <view>{{error}}</view>
+    <button class="account-action" bindtap="load" disabled="{{loading}}">重试</button>
+  </view>
+
+  <view wx:if="{{loading}}" class="card text-secondary">正在查询附近电站…</view>
+
+  <view wx:if="{{!loading && !error}}" class="nearby-list-meta">
+    <text>找到 {{items.length}} 座可用电站</text>
+    <text>{{latitude != null ? '按距离升序' : '按最新排序'}}</text>
+  </view>
+
+  <button
     wx:for="{{items}}"
     wx:key="id"
-    class="card"
+    class="station-card-btn"
     data-id="{{item.id}}"
     bindtap="open"
   >
-    <view class="row">
-      <view>{{item.name}} · {{item.distanceText}}</view>
-      <view class="text-secondary">查看设备 ›</view>
+    <view class="station-card-top">
+      <view class="station-cover">
+        <image class="cover-strip cover-{{item.coverIndex}}" src="/assets/station-cover.jpg" mode="scaleToFill" />
+      </view>
+      <view class="entry-copy">
+        <view class="station-title-row">
+          <text class="entry-title">{{item.name || '未命名电站'}}</text>
+          <text class="station-dist-pill">{{item.distanceText}}</text>
+        </view>
+        <text class="muted">{{item.address || '地址未填写'}}</text>
+      </view>
+      <text class="chevron">›</text>
     </view>
-    <view class="text-secondary">{{item.address || '地址未填写'}}</view>
-  </view>
-  <view wx:if="{{!loading && !error && !items.length}}" class="card">
+    <view wx:if="{{item.hasMeter}}" class="station-meter">
+      <view class="meter-head">
+        <text class="meter-label">实时可用端口</text>
+        <text class="meter-status {{item.statusTone}}">{{item.available_port_count}} / {{item.total_port_count}} 空闲 · {{item.statusText}}</text>
+      </view>
+      <view class="meter-track">
+        <view class="meter-fill {{item.statusTone}}" style="width: {{item.availPct}}%;" />
+      </view>
+    </view>
+    <view wx:else class="station-meter">
+      <view class="meter-head" style="margin-bottom: 0;">
+        <text class="meter-label">{{item.available_port_count != null ? ('空闲端口 ' + item.available_port_count + ' 个') : '查看设备与端口状态'}}</text>
+        <text class="meter-status tone-good">查看设备 ›</text>
+      </view>
+    </view>
+  </button>
+
+  <view wx:if="{{!loading && !error && !items.length}}" class="card text-secondary">
     暂无可显示的电站，可重新定位或扩大搜索范围。
   </view>
 </view>

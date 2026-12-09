@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { PageHeader } from '../components/Header';
+import { LoginGate, PageHeader } from '../components/Header';
 import { Segments } from '../components/Segments';
 
 const statusValues = ['unused', 'used', 'expired'];
@@ -126,12 +126,7 @@ export function MyCouponsPage() {
     <div className="container account-page">
       <PageHeader title="我的优惠券" />
       {needsLogin && (
-        <div className="card">
-          <div>登录后查看优惠券</div>
-          <button type="button" className="account-action" data-variant="primary" onClick={handleLogin}>
-            微信登录
-          </button>
-        </div>
+        <LoginGate desc="登录后查看账户内可用优惠券" actionLabel="微信登录" onLogin={handleLogin} />
       )}
       {!needsLogin && (
         <Segments
@@ -143,19 +138,30 @@ export function MyCouponsPage() {
           }}
         />
       )}
-      {items.map((item, index) => (
-        <div className="coupon card" key={String(item?.grant_id ?? index)}>
-          <div className="row">
-            <div className="name">{item?.name}</div>
-            <div className="discount">{item?.discountText}</div>
+      {items.map((item, index) => {
+        const active = item?.status === 'unused';
+        return (
+          <div
+            className={`coupon-ticket${active ? '' : ' coupon-ticket-muted'}`}
+            key={String(item?.grant_id ?? index)}
+          >
+            <div className="coupon-ticket-left">
+              <div className="coupon-ticket-value">{item?.discountText}</div>
+              <div className="coupon-ticket-cond">满 ¥{item?.minimumText} 可用</div>
+            </div>
+            <div className="coupon-ticket-right">
+              <div className="row">
+                <div style={{ fontWeight: 700 }}>{item?.name}</div>
+                <span className={`tag ${active ? 'tag-green' : 'tag-grey'}`} style={{ marginRight: 0 }}>
+                  {item?.statusText}
+                </span>
+              </div>
+              <div className="text-secondary">{item?.typeText}</div>
+              <div className="text-secondary" style={{ fontSize: 12 }}>有效期至 {item?.expiresText}</div>
+            </div>
           </div>
-          <div>
-            {item?.typeText} · 满 ¥{item?.minimumText} 可用
-          </div>
-          <div className="text-secondary">有效期至 {item?.expiresText}</div>
-          <div className="tag">{item?.statusText}</div>
-        </div>
-      ))}
+        );
+      })}
       {loading && <div className="card">正在读取优惠券…</div>}
       {error && (
         <div className="card error">

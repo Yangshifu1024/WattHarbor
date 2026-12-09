@@ -1,7 +1,9 @@
 <view class="container account-page">
   <page-header title="我的账单" />
-  <view wx:if="{{needsLogin}}" class="card">
-    <text>登录后查看结算账单</text>
+  <view wx:if="{{needsLogin}}" class="card login-gate-card">
+    <view class="login-gate-icon"><ui-icon name="lock" size="{{22}}" color="#11181C" /></view>
+    <view class="login-gate-title">需要登录后查看</view>
+    <view class="login-gate-desc">登录后查看充电结算账单明细</view>
     <button class="account-action" type="primary" bindtap="login" loading="{{loading}}">微信登录</button>
   </view>
   <view
@@ -14,10 +16,15 @@
     <view class="bill-head">
       <text class="bill-no">{{item.bill_no}}</text>
       <text wx:if="{{item.unread}}" class="bill-unread-tag">未读</text>
+      <text wx:else class="bill-read-tag">已读</text>
     </view>
-    <view class="bill-amount">{{item.totalText}}</view>
-    <view class="text-secondary">{{item.order_no}}{{item.device_id ? ' · ' + item.device_id : ''}}</view>
-    <view class="text-secondary">出账 {{item.issuedText}}</view>
+    <view class="bill-body">
+      <view class="bill-meta">
+        <view class="bill-order-line">订单 {{item.order_no}}{{item.device_id ? ' · ' + item.device_id : ''}}</view>
+        <view class="bill-time-line">出账 {{item.issuedText}}</view>
+      </view>
+      <view class="bill-amount">{{item.totalText}}</view>
+    </view>
   </view>
   <view wx:if="{{loading && !items.length}}" class="card">正在读取账单…</view>
   <view wx:if="{{error}}" class="card error">

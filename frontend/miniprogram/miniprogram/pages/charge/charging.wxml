@@ -1,6 +1,11 @@
-<view class="container">
+<view class="container account-page">
   <page-header title="充电状态" />
-  <button wx:if="{{needsLogin}}" type="primary" bindtap="login">登录查看充电状态</button>
+  <view wx:if="{{needsLogin}}" class="card login-gate-card">
+    <view class="login-gate-icon"><ui-icon name="lock" size="{{22}}" color="#11181C" /></view>
+    <view class="login-gate-title">需要登录后查看</view>
+    <view class="login-gate-desc">登录后查看实时充电遥测与费用预估</view>
+    <button class="account-action" type="primary" bindtap="login">登录查看充电状态</button>
+  </view>
   <notice-card wx:if="{{loading && !snapshot}}">正在读取订单状态…</notice-card>
   <notice-card wx:if="{{waitingOrder && !needsLogin}}">
     支付与订单结果确认中，请勿重复付款。
@@ -13,7 +18,7 @@
     <view class="charging-hero">
       <text class="tag {{snapshot.business_status === 'charging' ? 'tag-green' : 'tag-orange'}}">{{snapshot.statusLabel}}</text>
       <view class="charging-ring">
-        <ui-icon name="lightning-bolt" size="{{48}}" color="#13191c" />
+        <ui-icon name="lightning-bolt" size="{{48}}" color="#00B884" />
       </view>
       <view class="money-large" style="font-size: 30px;">{{snapshot.durationText}}</view>
       <view class="text-secondary">已充电时长</view>
@@ -39,9 +44,11 @@
     </view>
     <notice-card wx:if="{{snapshot.feeNotice}}">{{snapshot.feeNotice}}</notice-card>
     <view wx:if="{{snapshot.business_status === 'charging'}}" class="card">
-      <view wx:if="{{!snapshot.telemetry_available}}" class="text-secondary">暂未收到实时遥测数据。</view>
-      <view class="money-row"><text>电压</text><text>{{snapshot.voltageText}}{{snapshot.voltageText !== '暂无数据' ? ' V' : ''}}</text></view>
-      <view class="money-row"><text>温度</text><text>{{snapshot.temperatureText}}{{snapshot.temperatureText !== '暂无数据' ? ' °C' : ''}}</text></view>
+      <view wx:if="{{!snapshot.telemetry_available}}" class="text-secondary" style="margin-bottom: 8px;">暂未收到实时遥测数据。</view>
+      <view class="telemetry-pills">
+        <view class="telemetry-pill"><text>电压</text><text>{{snapshot.voltageText}}{{snapshot.voltageText !== '暂无数据' ? ' V' : ''}}</text></view>
+        <view class="telemetry-pill"><text>温度</text><text>{{snapshot.temperatureText}}{{snapshot.temperatureText !== '暂无数据' ? ' °C' : ''}}</text></view>
+      </view>
       <view class="row">
         <text class="heading">近 30 分钟遥测</text>
         <button size="mini" disabled="{{curveLoading}}" loading="{{curveLoading}}" bindtap="loadCurve">刷新</button>

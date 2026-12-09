@@ -98,7 +98,10 @@ export function AnnouncementListPage() {
       <PageHeader title="公告" />
       {items.map((item, index) => (
         <div className="card" key={String(item?.id ?? index)}>
-          <div className="title">{item?.title}</div>
+          <div className="row" style={{ marginBottom: 4 }}>
+            <div className="title" style={{ marginBottom: 0 }}>{item?.title}</div>
+            {index === 0 && <span className="tag tag-green" style={{ marginRight: 0 }}>最新</span>}
+          </div>
           <div className="text-secondary">{item?.timeText}</div>
           <div className="announcement-content">{item?.content}</div>
         </div>

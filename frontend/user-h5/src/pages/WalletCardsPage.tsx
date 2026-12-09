@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { PageHeader } from '../components/Header';
+import { LoginGate, PageHeader } from '../components/Header';
 import { useAsyncOperation } from '../utils/useAsyncOperation';
 
 export function WalletCardsPage() {
@@ -89,11 +89,9 @@ export function WalletCardsPage() {
     <div className="container account-page">
       <PageHeader title="在线卡" />
       {needsLogin && (
-        <button type="button" className="account-action" onClick={handleLogin}>
-          登录查看在线卡
-        </button>
+        <LoginGate desc="登录后管理名下绑定的在线充电卡" actionLabel="登录查看在线卡" onLogin={handleLogin} />
       )}
-      <div className="card">
+      <div className="info-banner">
         在线卡共用你的钱包余额。首次刷卡启动，同一卡再次刷卡追加冻结套餐的时长；扣款和退款可在资金流水查看。
       </div>
       {loading && <div>读取中…</div>}
@@ -109,28 +107,35 @@ export function WalletCardsPage() {
         <div className="card">尚无绑定卡，请联系管理员核验绑定。</div>
       )}
       {cards.map((item, index) => (
-        <div className="card" key={String(item?.id ?? index)}>
-          <div>
-            {item?.card_no} · {item?.label}
+        <div
+          className={`card ecard-item${item?.status === 'active' ? '' : ' inactive'}`}
+          key={String(item?.id ?? index)}
+        >
+          <div className="ecard-top">
+            <span>电港在线充电卡</span>
+            <span className="ecard-status">{item?.label}</span>
           </div>
-          {item?.status === 'active' && (
+          <div className="ecard-no">{item?.card_no}</div>
+          <div className="ecard-actions">
+            {item?.status === 'active' && (
+              <button
+                type="button"
+                className="account-action"
+                onClick={() => change(item.card_no, 'lost')}
+                disabled={op.busy}
+              >
+                挂失
+              </button>
+            )}
             <button
               type="button"
               className="account-action"
-              onClick={() => change(item.card_no, 'lost')}
+              onClick={() => change(item.card_no, 'unbound')}
               disabled={op.busy}
             >
-              挂失
+              解绑
             </button>
-          )}
-          <button
-            type="button"
-            className="account-action"
-            onClick={() => change(item.card_no, 'unbound')}
-            disabled={op.busy}
-          >
-            解绑
-          </button>
+          </div>
         </div>
       ))}
     </div>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { PageHeader } from '../components/Header';
+import { LoginGate, PageHeader } from '../components/Header';
 import { Segments } from '../components/Segments';
 import { formatWalletTxn } from '../utils/wallet-txn';
 
@@ -93,11 +93,7 @@ export function WalletTxnsPage() {
     <div className="container account-page">
       <PageHeader title="余额流水" />
       {needsLogin && (
-        <div className="card">
-          <button type="button" className="account-action" data-variant="primary" onClick={handleLogin}>
-            登录查看流水
-          </button>
-        </div>
+        <LoginGate desc="登录后查看钱包收支流水明细" actionLabel="登录查看流水" onLogin={handleLogin} />
       )}
       <Segments
         labels={statusNames}
@@ -109,13 +105,18 @@ export function WalletTxnsPage() {
       />
       {items.map((item, index) => (
         <div className="card" key={String(item?.txn_no ?? index)}>
-          <div>
-            {item?.typeText}　{item?.amountText} 元
+          <div className="row">
+            <span style={{ fontWeight: 700 }}>{item?.typeText}</span>
+            <span className={item?.amount_cents > 0 ? 'amount-in' : 'amount-out'}>
+              {item?.amountText} 元
+            </span>
           </div>
-          <div>变动后余额 ¥{item?.balanceText}</div>
-          <div>{item?.remark}</div>
-          <div className="text-secondary">{item?.timeText}</div>
-          <div className="text-secondary">流水号 {item?.txn_no}</div>
+          {item?.remark && <div style={{ fontSize: 13, marginTop: 4 }}>{item?.remark}</div>}
+          <div className="kv-row" style={{ marginTop: 6, paddingBottom: 0 }}>
+            <span>变动后余额 ¥{item?.balanceText}</span>
+            <span>{item?.timeText}</span>
+          </div>
+          <div className="text-secondary" style={{ fontSize: 12, marginTop: 2 }}>流水号 {item?.txn_no}</div>
         </div>
       ))}
       {loading && <div className="card">正在读取流水…</div>}

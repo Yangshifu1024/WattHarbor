@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { PageHeader } from '../components/Header';
+import { LoginGate, PageHeader } from '../components/Header';
 import { formatBill } from '../utils/bill';
 
 export function BillsListPage() {
@@ -88,18 +88,7 @@ export function BillsListPage() {
     <div className="container account-page">
       <PageHeader title="我的账单" />
       {needsLogin && (
-        <div className="card">
-          <span>登录后查看结算账单</span>
-          <button
-            type="button"
-            className="account-action"
-            data-variant="primary"
-            onClick={handleLogin}
-            disabled={loading}
-          >
-            微信登录
-          </button>
-        </div>
+        <LoginGate desc="登录后查看充电结算账单明细" actionLabel="微信登录" onLogin={handleLogin} disabled={loading} />
       )}
       {items.map((item, index) => (
         <div
@@ -114,14 +103,18 @@ export function BillsListPage() {
         >
           <div className="bill-head">
             <span className="bill-no">{item?.bill_no}</span>
-            {item?.unread && <span className="bill-unread-tag">未读</span>}
+            {item?.unread ? <span className="bill-unread-tag">未读</span> : <span className="bill-read-tag">已读</span>}
           </div>
-          <div className="bill-amount">{item?.totalText}</div>
-          <div className="text-secondary">
-            {item?.order_no}
-            {item?.device_id ? ` · ${item.device_id}` : ''}
+          <div className="bill-body">
+            <div className="bill-meta">
+              <div className="bill-order-line">
+                订单 {item?.order_no}
+                {item?.device_id ? ` · ${item.device_id}` : ''}
+              </div>
+              <div className="bill-time-line">出账 {item?.issuedText}</div>
+            </div>
+            <div className="bill-amount">{item?.totalText}</div>
           </div>
-          <div className="text-secondary">出账 {item?.issuedText}</div>
         </div>
       ))}
       {loading && !items.length && <div className="card">正在读取账单…</div>}

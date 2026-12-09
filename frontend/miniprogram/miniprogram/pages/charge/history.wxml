@@ -1,6 +1,11 @@
 <view class="container account-page">
   <page-header title="我的订单" />
-  <button wx:if="{{needsLogin}}" class="account-action" bindtap="login">登录查看订单</button>
+  <view wx:if="{{needsLogin}}" class="card login-gate-card">
+    <view class="login-gate-icon"><ui-icon name="lock" size="{{22}}" color="#11181C" /></view>
+    <view class="login-gate-title">需要登录后查看</view>
+    <view class="login-gate-desc">登录后查看全部历史充电订单与结算明细</view>
+    <button class="account-action" type="primary" bindtap="login">登录查看订单</button>
+  </view>
   <segments-bar wx:if="{{!needsLogin}}" labels="{{statusNames}}" selected="{{statusIndex}}" bind:select="onStatus" />
   <view
     wx:for="{{items}}"
@@ -9,12 +14,23 @@
     data-id="{{item.order_no}}"
     bindtap="openDetail"
   >
-    <view>{{item.order_no}}</view>
-    <view class="tag tag-blue">{{item.statusLabel}}</view>
-    <view wx:if="{{item.paymentLabel}}" class="tag">{{item.paymentLabel}}</view>
-    <view>{{item.station_name || item.device_id}} · 端口 {{item.port_no}}</view>
-    <view>总费用 {{item.totalText}}</view>
-    <view class="text-secondary">{{item.startedText}}</view>
+    <view class="order-card-head">
+      <text class="order-no">{{item.order_no}}</text>
+      <view class="order-tags">
+        <text class="tag {{item.business_status === 'failed' ? 'tag-red' : (item.business_status === 'charging' || item.business_status === 'completed' ? 'tag-green' : 'tag-grey')}}">{{item.statusLabel}}</text>
+        <text wx:if="{{item.paymentLabel}}" class="tag tag-grey">{{item.paymentLabel}}</text>
+      </view>
+    </view>
+    <view class="order-card-body">
+      <view class="order-card-main">
+        <view class="order-station">{{item.station_name || item.device_id}} · {{item.port_no}} 号端口</view>
+        <view class="text-secondary">{{item.startedText}}</view>
+      </view>
+      <view class="order-amount">
+        <view>{{item.totalText}}</view>
+        <view class="order-detail-link">详情 ›</view>
+      </view>
+    </view>
   </view>
   <view wx:if="{{error}}" class="card">
     <text>{{error}}</text>

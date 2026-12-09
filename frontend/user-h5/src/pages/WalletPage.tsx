@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { Notice, PageHeader } from '../components/Header';
+import { LoginGate, Notice, PageHeader } from '../components/Header';
 import { Icon, type IconName } from '../components/Icon';
 import { formatWalletTxn } from '../utils/wallet-txn';
 
@@ -118,12 +118,7 @@ export function WalletPage() {
     <div className="container account-page">
       <PageHeader title="我的钱包" />
       {needsLogin && (
-        <div className="card">
-          <div>登录后查看钱包</div>
-          <button type="button" className="account-action" data-variant="primary" onClick={handleLogin}>
-            微信登录
-          </button>
-        </div>
+        <LoginGate desc="登录后查看钱包可用余额与资金流水" actionLabel="微信登录" onLogin={handleLogin} />
       )}
       {loading && <Notice>正在读取钱包…</Notice>}
       {error && (
@@ -170,10 +165,10 @@ export function WalletPage() {
           {txns.map((item) => (
             <div className="card" key={item.txn_no}>
               <div className="row">
-                <span>{item.typeText}</span>
-                <span className={item.amount_cents > 0 ? 'success' : ''}>{item.amountText}</span>
+                <span style={{ fontWeight: 700 }}>{item.typeText}</span>
+                <span className={item.amount_cents > 0 ? 'amount-in' : 'amount-out'}>{item.amountText}</span>
               </div>
-              <div className="text-secondary">{item.timeText}</div>
+              <div className="text-secondary" style={{ marginTop: 4 }}>{item.timeText}</div>
             </div>
           ))}
           {!txnsLoading && !txnsError && !txns.length && <Notice>暂无资金流水</Notice>}

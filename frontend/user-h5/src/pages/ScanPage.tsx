@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
 import { PageHeader } from '../components/Header';
+import { Icon } from '../components/Icon';
 import { normalizeCode, resolveFaultDevice } from '../utils/scan';
 
 export function ScanPage() {
@@ -41,11 +42,14 @@ export function ScanPage() {
   }
 
   return (
-    <div className="container">
+    <div className="container account-page">
       <PageHeader title={reportFault ? '识别报修设备' : '扫码充电'} />
       {reportFault && <div className="page-footnote">扫描设备或插座二维码，识别后进入设备报修</div>}
-      <div className="card">
-        <div>请扫描充电设备或端口上的二维码</div>
+      <div className="scan-hero-card">
+        <div className="scan-viewfinder">
+          <Icon name="lightning-bolt" size={34} />
+        </div>
+        <div className="heading" style={{ color: '#fff', marginBottom: 4 }}>请扫描充电设备或端口上的二维码</div>
         <div className="text-secondary">当前浏览器请粘贴二维码内容，或输入设备编号 / 插座码。</div>
       </div>
       <div className="card">

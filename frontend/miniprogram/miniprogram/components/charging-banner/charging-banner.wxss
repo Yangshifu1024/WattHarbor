@@ -1,7 +1,12 @@
-.charging-banner { position: relative; overflow: hidden; border-radius: 11px; background: #151b20; height: 151px; margin-bottom: 22px; color: #fff; }
-.charging-banner.compact { height: 105px; margin-bottom: 18px; }
+.charging-banner { position: relative; overflow: hidden; border-radius: 16px; background: #11181C; height: 148px; margin-bottom: 14px; color: #fff; box-shadow: 0 4px 14px rgba(17, 24, 28, 0.08); }
+.charging-banner.compact { height: 102px; margin-bottom: 14px; }
 .banner-image { display: block; width: 100%; height: 100%; }
-.banner-copy { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 17px; background: linear-gradient(90deg, rgba(8, 12, 15, .72), transparent 75%); font-size: 12px; }
-.banner-title { display: block; font-size: 24px; font-weight: 720; margin-bottom: 2px; }
-.compact .banner-title { font-size: 21px; }
-.ad-label { position: absolute; z-index: 1; top: 7px; right: 8px; color: white; background: #283137; border: 1px solid #8f9ba0; border-radius: 3px; padding: 0 3px; font-size: 10px; }
+.banner-copy { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between; padding: 14px 16px; background: linear-gradient(95deg, rgba(11, 16, 20, 0.9) 0%, rgba(11, 16, 20, 0.45) 60%, rgba(11, 16, 20, 0.15) 100%); font-size: 12px; }
+.banner-badge { align-self: flex-start; font-size: 11px; font-weight: 600; color: #34D399; background: rgba(0, 184, 132, 0.18); border: 1px solid rgba(0, 184, 132, 0.36); border-radius: 999px; padding: 2px 9px; line-height: 1.4; }
+.banner-bottom { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; }
+.banner-text { min-width: 0; }
+.banner-title { display: block; font-size: 21px; font-weight: 700; line-height: 1.25; margin-bottom: 2px; color: #fff; }
+.banner-sub { display: block; color: rgba(255, 255, 255, 0.78); font-size: 12px; }
+.compact .banner-title { font-size: 18px; }
+.banner-cta { flex: none; width: auto; min-height: 34px; line-height: 34px; margin: 0; padding: 0 14px; border: 0; border-radius: 11px; background: #00B884; color: #fff; font-size: 13px; font-weight: 600; }
+.banner-cta::after { border: none; }

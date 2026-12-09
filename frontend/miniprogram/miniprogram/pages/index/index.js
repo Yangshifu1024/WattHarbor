@@ -5,6 +5,36 @@ const ONGOING_LABELS = {
   charging: '正在充电',
 };
 
+function decorateStation(station) {
+  const id = station.id_text ?? station.id;
+  const avail = station.available_port_count;
+  const total = station.total_port_count;
+  const hasMeter = typeof avail === 'number' && typeof total === 'number' && total > 0;
+  let availPct = 0;
+  let statusTone = 'tone-good';
+  let statusText = '充裕';
+  if (hasMeter) {
+    availPct = Math.max(0, Math.min(100, Math.round((avail / total) * 100)));
+    if (avail === 0) {
+      statusTone = 'tone-full';
+      statusText = '已满';
+    } else if (avail / total <= 0.2) {
+      statusTone = 'tone-warn';
+      statusText = '紧张';
+    }
+  }
+  return {
+    ...station,
+    id,
+    coverIndex: Number(String(id).slice(-1)) % 3,
+    hasMeter,
+    availPct,
+    statusTone,
+    statusText,
+    distanceText: typeof station.distance_km === 'number' ? station.distance_km.toFixed(2) + ' km' : '',
+  };
+}
+
 Page({
   _listGeneration: 0,
   data: {
@@ -76,10 +106,7 @@ Page({
     try {
       const result = await app.request('GET', '/user/station/nearby', query, false);
       if (generation !== this._listGeneration) return;
-      const rows = result.items.map((station) => {
-        const id = station.id_text ?? station.id;
-        return { ...station, id, coverIndex: Number(String(id).slice(-1)) % 3 };
-      });
+      const rows = result.items.map(decorateStation);
       const seen = new Set(this.data.stations.map((station) => station.id));
       this.setData({
         stations: this.data.stations.concat(rows.filter((station) => !seen.has(station.id))),
@@ -98,6 +125,10 @@ Page({
   goAnnouncements() { wx.navigateTo({ url: '/pages/announcement/list' }); },
   goNearby() { wx.navigateTo({ url: '/pages/stations/nearby' }); },
   goOrders() { wx.navigateTo({ url: '/pages/charge/history' }); },
+  goWallet() { wx.navigateTo({ url: '/pages/wallet/wallet' }); },
+  goCards() { wx.navigateTo({ url: '/pages/wallet/cards' }); },
+  goCoupons() { wx.navigateTo({ url: '/pages/coupons/my' }); },
+  goScan() { wx.navigateTo({ url: '/pages/scan/scan' }); },
   goProfile() { wx.reLaunch({ url: '/pages/profile/profile' }); },
   goOngoing() {
     if (this.data.ongoing) {

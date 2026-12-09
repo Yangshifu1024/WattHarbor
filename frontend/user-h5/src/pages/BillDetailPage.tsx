@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { PageHeader } from '../components/Header';
+import { LoginGate, PageHeader } from '../components/Header';
 import { formatBill } from '../utils/bill';
 
 export function BillDetailPage() {
@@ -121,18 +121,7 @@ export function BillDetailPage() {
     <div className="container account-page">
       <PageHeader title="账单详情" />
       {needsLogin && (
-        <div className="card">
-          <span>登录后查看结算账单</span>
-          <button
-            type="button"
-            className="account-action"
-            data-variant="primary"
-            onClick={handleLogin}
-            disabled={loading}
-          >
-            微信登录
-          </button>
-        </div>
+        <LoginGate desc="登录后查看账单电费与服务费明细" actionLabel="微信登录" onLogin={handleLogin} disabled={loading} />
       )}
       {loading && !bill && <div className="card">正在读取账单…</div>}
       {error && (
@@ -143,36 +132,47 @@ export function BillDetailPage() {
           </button>
         </div>
       )}
-      {bill && (
-        <>
-          <div className="card">
-            <span className="text-secondary">账单号 {bill.bill_no}</span>
-            <div className="bill-amount">{bill.totalText}</div>
-            <div>
-              电费 {bill.electricText} · 服务费 {bill.serviceText}
+      {bill && (() => {
+        const totalCents = Number(bill.total_cents) || 0;
+        const elecCents = Number(bill.electric_cents) || 0;
+        const elecPct = totalCents > 0 ? Math.max(0, Math.min(100, Math.round((elecCents / totalCents) * 100))) : 50;
+        return (
+          <>
+            <div className="card">
+              <span className="bill-no">账单号 {bill.bill_no}</span>
+              <div className="bill-amount">{bill.totalText}</div>
+              <div className="fee-split-bar">
+                <div className="fee-split-elec" style={{ width: `${elecPct}%` }} />
+                <div className="fee-split-svc" style={{ width: `${100 - elecPct}%` }} />
+              </div>
+              <div className="fee-legend">
+                <span><i className="legend-dot elec" />电费 {bill.electricText}</span>
+                <span><i className="legend-dot svc" />服务费 {bill.serviceText}</span>
+              </div>
             </div>
-          </div>
-          <div className="card">
-            <div>来源订单 {bill.order_no || '—'}</div>
-            <div>设备 {bill.device_id || '—'}</div>
-            <div>出账时间 {bill.issuedText}</div>
-            <div>已读状态 {bill.unread ? '未读' : bill.readText || '已读'}</div>
-            {readSaving && <div className="text-secondary">正在保存已读状态…</div>}
-            {readNotice && <div className="success">{readNotice}</div>}
-            {readError && <div className="error">{readError}</div>}
-          </div>
-          <button
-            type="button"
-            className="account-action"
-            onClick={() => {
-              if (bill.order_no) navigate('/charge/detail?order_id=' + encodeURIComponent(bill.order_no));
-            }}
-            disabled={!bill.order_no}
-          >
-            查看来源订单
-          </button>
-        </>
-      )}
+            <div className="card">
+              <div className="kv-row"><span>来源订单</span><span className="order-no">{bill.order_no || '—'}</span></div>
+              <div className="kv-row"><span>设备编号</span><span className="order-no">{bill.device_id || '—'}</span></div>
+              <div className="kv-row"><span>出账时间</span><span>{bill.issuedText}</span></div>
+              <div className="kv-row"><span>已读状态</span><span className="success">{bill.unread ? '未读' : bill.readText || '已读'}</span></div>
+              {readSaving && <div className="text-secondary">正在保存已读状态…</div>}
+              {readNotice && <div className="success">{readNotice}</div>}
+              {readError && <div className="error">{readError}</div>}
+            </div>
+            <button
+              type="button"
+              className="account-action"
+              data-variant="primary"
+              onClick={() => {
+                if (bill.order_no) navigate('/charge/detail?order_id=' + encodeURIComponent(bill.order_no));
+              }}
+              disabled={!bill.order_no}
+            >
+              查看来源订单
+            </button>
+          </>
+        );
+      })()}
     </div>
   );
 }

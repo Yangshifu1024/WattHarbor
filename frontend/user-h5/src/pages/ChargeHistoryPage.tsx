@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { PageHeader } from '../components/Header';
+import { LoginGate, PageHeader } from '../components/Header';
 import { Segments } from '../components/Segments';
 import { formatOrder } from '../utils/order';
 
@@ -95,9 +95,7 @@ export function ChargeHistoryPage() {
     <div className="container account-page">
       <PageHeader title="我的订单" />
       {needsLogin && (
-        <button type="button" className="account-action" onClick={handleLogin}>
-          登录查看订单
-        </button>
+        <LoginGate desc="登录后查看全部历史充电订单与结算明细" actionLabel="登录查看订单" onLogin={handleLogin} />
       )}
       {!needsLogin && (
         <Segments
@@ -120,14 +118,35 @@ export function ChargeHistoryPage() {
             if (e.key === 'Enter') navigate(`/charge/detail?order_id=${encodeURIComponent(item.order_no)}`);
           }}
         >
-          <div>{item?.order_no}</div>
-          <div className="tag tag-blue">{item?.statusLabel}</div>
-          {item?.paymentLabel && <div className="tag">{item?.paymentLabel}</div>}
-          <div>
-            {item?.station_name || item?.device_id} · 端口 {item?.port_no}
+          <div className="order-card-head">
+            <span className="order-no">{item?.order_no}</span>
+            <div className="order-tags">
+              <span
+                className={`tag ${
+                  item?.business_status === 'failed'
+                    ? 'tag-red'
+                    : item?.business_status === 'charging' || item?.business_status === 'completed'
+                      ? 'tag-green'
+                      : 'tag-grey'
+                }`}
+              >
+                {item?.statusLabel}
+              </span>
+              {item?.paymentLabel && <span className="tag tag-grey">{item?.paymentLabel}</span>}
+            </div>
           </div>
-          <div>总费用 {item?.totalText}</div>
-          <div className="text-secondary">{item?.startedText}</div>
+          <div className="order-card-body">
+            <div>
+              <div className="order-station">
+                {item?.station_name || item?.device_id} · {item?.port_no} 号端口
+              </div>
+              <div className="text-secondary" style={{ marginTop: 2 }}>{item?.startedText}</div>
+            </div>
+            <div className="order-amount">
+              <div>{item?.totalText}</div>
+              <div className="order-detail-link">详情 ›</div>
+            </div>
+          </div>
         </div>
       ))}
       {error && (

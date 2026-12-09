@@ -144,25 +144,27 @@ export function ProfilePage() {
     <div className="mobile-shell">
       <div className="mobile-page">
         <MobileHeader />
-        <div className="account-head">
-          {profile?.avatar_url ? (
-            <img className="avatar" src={profile.avatar_url} alt="" />
-          ) : (
-            <div className="avatar">
-              <Icon name="user" size={23} />
-            </div>
-          )}
-          {profile ? (
-            <ProfileIdentity
-              key={profile.user_id}
-              profile={profile}
-              refresh={refresh}
-              onBindPhone={() => navigate('/profile/phone')}
-            />
-          ) : (
-            <span className="section-title identity-copy">{needsLogin ? '未登录' : '我的账户'}</span>
-          )}
-          {developmentLogin && <DevelopmentAccount refresh={refresh} disabled={loggingIn || loading} />}
+        <div className="account-head-card">
+          <div className="account-head">
+            {profile?.avatar_url ? (
+              <img className="avatar" src={profile.avatar_url} alt="" />
+            ) : (
+              <div className="avatar">
+                <Icon name="user" size={23} />
+              </div>
+            )}
+            {profile ? (
+              <ProfileIdentity
+                key={profile.user_id}
+                profile={profile}
+                refresh={refresh}
+                onBindPhone={() => navigate('/profile/phone')}
+              />
+            ) : (
+              <span className="section-title identity-copy">{needsLogin ? '未登录' : '我的账户'}</span>
+            )}
+            {developmentLogin && <DevelopmentAccount refresh={refresh} disabled={loggingIn || loading} />}
+          </div>
         </div>
         {needsLogin && (
           <button
@@ -193,52 +195,71 @@ export function ProfilePage() {
               {Number(profile.frozenText) > 0 && <span>冻结金额 ¥{profile.frozenText}</span>}
               {profile.wallet?.status === 'frozen' && <span>钱包已冻结，请联系客服</span>}
             </button>
-            <div className="section-line">
-              <span className="section-subtitle">充电订单</span>
-              <button type="button" className="plain-action" onClick={() => navigate('/charge/history')}>
-                全部订单 ›
-              </button>
+            <div className="card" style={{ marginBottom: 12 }}>
+              <div className="section-line" style={{ marginBottom: 8 }}>
+                <span className="section-subtitle">最近充电订单</span>
+                <button type="button" className="plain-action" onClick={() => navigate('/charge/history')}>
+                  全部订单 ›
+                </button>
+              </div>
+              {order ? (
+                <button
+                  type="button"
+                  className="recent-order-box"
+                  onClick={() => navigate('/charge/detail?order_id=' + encodeURIComponent(order.order_no))}
+                >
+                  <div className="entry-copy">
+                    <span className="entry-title">
+                      {order.station_name || order.device_id} · {order.port_no ?? '—'} 号端口
+                    </span>
+                    <span className="muted">
+                      {order.statusLabel} · {order.totalText}
+                    </span>
+                  </div>
+                  <span className="chevron">›</span>
+                </button>
+              ) : (
+                <span className="muted">
+                  {orderLoading
+                    ? '正在读取订单…'
+                    : orderError
+                      ? '最近订单读取失败，可查看全部订单。'
+                      : '暂无充电订单'}
+                </span>
+              )}
             </div>
-            {order ? (
-              <button
-                type="button"
-                className="list-entry"
-                onClick={() => navigate('/charge/detail?order_id=' + encodeURIComponent(order.order_no))}
-              >
-                <div className="entry-copy">
-                  <span className="entry-title">
-                    {order.station_name || order.device_id} · {order.port_no ?? '—'} 号端口
-                  </span>
-                  <span className="muted">
-                    {order.statusLabel} · {order.totalText}
-                  </span>
-                </div>
-                <span>›</span>
-              </button>
-            ) : (
-              <span className="muted">
-                {orderLoading
-                  ? '正在读取订单…'
-                  : orderError
-                    ? '最近订单读取失败，可查看全部订单。'
-                    : '暂无充电订单'}
-              </span>
-            )}
           </>
         )}
-        <div className="section-subtitle spaced">账户服务</div>
-        {services.map(([title, icon, path]) => (
-          <button
-            type="button"
-            className="list-entry service-entry"
-            key={path}
-            onClick={() => navigate(path)}
-          >
-            <Icon name={icon} size={20} />
-            <span className="entry-copy">{title}</span>
-            <span>›</span>
-          </button>
-        ))}
+        <div className="section-subtitle spaced">资产与账务</div>
+        <div className="service-group-card">
+          {services.slice(0, 5).map(([title, icon, path]) => (
+            <button
+              type="button"
+              className="list-entry service-entry"
+              key={path}
+              onClick={() => navigate(path)}
+            >
+              <Icon name={icon} size={20} />
+              <span className="entry-copy">{title}</span>
+              <span className="chevron">›</span>
+            </button>
+          ))}
+        </div>
+        <div className="section-subtitle spaced">服务与支持</div>
+        <div className="service-group-card">
+          {services.slice(5).map(([title, icon, path]) => (
+            <button
+              type="button"
+              className="list-entry service-entry"
+              key={path}
+              onClick={() => navigate(path)}
+            >
+              <Icon name={icon} size={20} />
+              <span className="entry-copy">{title}</span>
+              <span className="chevron">›</span>
+            </button>
+          ))}
+        </div>
         {profile && (
           <button type="button" className="account-logout" onClick={handleLogout}>
             退出登录

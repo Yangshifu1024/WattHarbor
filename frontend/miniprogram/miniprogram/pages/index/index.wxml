@@ -1,7 +1,60 @@
 <view class="mobile-shell">
   <view class="mobile-page home-page">
-    <mobile-header />
-    <charging-banner />
+    <mobile-header>
+      <button class="brand-loc-pill" bindtap="goNearby">
+        <ui-icon name="map-pin" size="{{13}}" color="#00B884" />
+        <text>附近找桩</text>
+      </button>
+    </mobile-header>
+
+    <button wx:if="{{ongoing}}" class="ongoing-card" bindtap="goOngoing">
+      <view class="ongoing-top">
+        <view class="ongoing-pulse">
+          <view class="ongoing-dot" />
+          <text>进行中订单</text>
+        </view>
+        <text class="ongoing-tail">查看状态 ›</text>
+      </view>
+      <view class="ongoing-main">
+        <text class="ongoing-title">{{ongoing.statusLabel}}</text>
+      </view>
+      <text class="ongoing-sub">设备 {{ongoing.device_id}} · 端口 {{ongoing.port_no != null ? ongoing.port_no : '—'}}</text>
+      <view class="ongoing-progress"><view class="ongoing-progress-bar" /></view>
+    </button>
+
+    <charging-banner compact="{{!!ongoing}}" show-scan="{{true}}" bind:scan="goScan" />
+
+    <view class="home-quick-grid">
+      <button class="home-quick-item" bindtap="goWallet">
+        <view class="quick-icon-wrap tone-green"><ui-icon name="wallet" size="{{18}}" color="#008761" /></view>
+        <text class="quick-title">钱包充值</text>
+        <text class="quick-sub">查余额</text>
+      </button>
+      <button class="home-quick-item" bindtap="goCards">
+        <view class="quick-icon-wrap tone-slate"><ui-icon name="credit-card" size="{{18}}" color="#11181C" /></view>
+        <text class="quick-title">在线电卡</text>
+        <text class="quick-sub">刷卡充</text>
+      </button>
+      <button class="home-quick-item" bindtap="goCoupons">
+        <view class="quick-icon-wrap tone-amber"><ui-icon name="tags" size="{{18}}" color="#D97706" /></view>
+        <text class="quick-title">优惠券</text>
+        <text class="quick-sub">享减免</text>
+      </button>
+      <button class="home-quick-item" bindtap="goOrders">
+        <view class="quick-icon-wrap tone-slate"><ui-icon name="clock" size="{{18}}" color="#11181C" /></view>
+        <text class="quick-title">充电记录</text>
+        <text class="quick-sub">查账单</text>
+      </button>
+    </view>
+
+    <button wx:if="{{announcements.length > 0}}" class="home-notice-bar" bindtap="goAnnouncements">
+      <view class="notice-left">
+        <text class="notice-pill">公告</text>
+        <text class="notice-text">公告 · {{announcements[0].title}}</text>
+      </view>
+      <text class="chevron">›</text>
+    </button>
+
     <view class="section-line">
       <view class="section-title-group">
         <text class="section-title">充电站</text>
@@ -9,26 +62,42 @@
       </view>
       <button class="plain-action" bindtap="goNearby">按定位找桩 ›</button>
     </view>
+
     <button
       wx:for="{{stations}}"
       wx:key="id"
-      class="list-entry"
+      class="list-entry station-card"
       data-id="{{item.id}}"
       bindtap="goStation"
     >
-      <view class="station-cover">
-        <image class="cover-strip cover-{{item.coverIndex}}" src="/assets/station-cover.jpg" mode="scaleToFill" />
+      <view class="station-card-top">
+        <view class="station-cover">
+          <image class="cover-strip cover-{{item.coverIndex}}" src="/assets/station-cover.jpg" mode="scaleToFill" />
+        </view>
+        <view class="entry-copy">
+          <view class="station-title-row">
+            <text class="entry-title">{{item.name || '未命名电站'}}</text>
+            <text wx:if="{{item.distanceText}}" class="station-dist-pill">{{item.distanceText}}</text>
+          </view>
+          <text class="muted">{{item.address || '地址未填写'}}</text>
+        </view>
+        <view wx:if="{{!item.hasMeter}}" class="entry-numbers">
+          <text>{{item.available_port_count != null ? item.available_port_count : '—'}}</text>
+          <text class="muted">空闲端口</text>
+        </view>
+        <text class="chevron">›</text>
       </view>
-      <view class="entry-copy">
-        <text class="entry-title">{{item.name || '未命名电站'}}</text>
-        <text class="muted">{{item.address || '地址未填写'}}</text>
+      <view wx:if="{{item.hasMeter}}" class="station-meter">
+        <view class="meter-head">
+          <text class="meter-label">实时可用端口</text>
+          <text class="meter-status {{item.statusTone}}">{{item.available_port_count}} / {{item.total_port_count}} 空闲 · {{item.statusText}}</text>
+        </view>
+        <view class="meter-track">
+          <view class="meter-fill {{item.statusTone}}" style="width: {{item.availPct}}%;" />
+        </view>
       </view>
-      <view class="entry-numbers">
-        <text>{{item.available_port_count != null ? item.available_port_count : '—'}}</text>
-        <text class="muted">空闲端口</text>
-      </view>
-      <text class="chevron">›</text>
     </button>
+
     <view wx:if="{{stationLoading}}" class="station-loading muted">
       {{stations.length ? '正在加载更多站点…' : '正在读取充电站…'}}
     </view>
@@ -36,17 +105,27 @@
       {{stationError}}
     </notice-card>
     <notice-card wx:if="{{!stationError && !stationLoading && !stations.length}}">暂无可显示的充电站</notice-card>
-    <button wx:if="{{ongoing}}" class="list-entry" bindtap="goOngoing">
-      <view class="entry-copy">
-        <text class="entry-title">{{ongoing.statusLabel}}</text>
-        <text class="muted">设备 {{ongoing.device_id}} · 端口 {{ongoing.port_no != null ? ongoing.port_no : '—'}}</text>
+
+    <view wx:if="{{!stationError && !stationLoading && stations.length > 0 && stations.length <= 2 && !moreStations}}" class="home-safety-card">
+      <view class="safety-head">
+        <text>电港安全护航标准</text>
+        <text class="safety-tag">DC589 智能监测</text>
       </view>
-      <text class="entry-tail">查看状态 ›</text>
-    </button>
-    <button wx:if="{{announcements.length > 0}}" class="list-entry" bindtap="goAnnouncements">
-      <text>公告 · {{announcements[0].title}}</text>
-      <text>›</text>
-    </button>
+      <view class="safety-grid">
+        <view class="safety-item">
+          <text class="safety-title">充满自停</text>
+          <text class="safety-desc">防过充护电池</text>
+        </view>
+        <view class="safety-item">
+          <text class="safety-title">实时曲线</text>
+          <text class="safety-desc">异常自动断电</text>
+        </view>
+        <view class="safety-item">
+          <text class="safety-title">未充退费</text>
+          <text class="safety-desc">余额原路可退</text>
+        </view>
+      </view>
+    </view>
   </view>
   <tab-bar active="home" />
 </view>

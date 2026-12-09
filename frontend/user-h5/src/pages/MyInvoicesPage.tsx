@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { PageHeader } from '../components/Header';
+import { LoginGate, PageHeader } from '../components/Header';
 
 const labels: Record<string, string> = {
   pending: '待审核',
@@ -118,9 +118,7 @@ export function MyInvoicesPage() {
     <div className="container account-page">
       <PageHeader title="我的发票" />
       {needsLogin && (
-        <button type="button" className="account-action" data-variant="primary" onClick={handleLogin}>
-          登录查看发票
-        </button>
+        <LoginGate desc="登录后查看或申请充电电子发票" actionLabel="登录查看发票" onLogin={handleLogin} />
       )}
       {!needsLogin && (
         <button
@@ -133,31 +131,38 @@ export function MyInvoicesPage() {
         </button>
       )}
       {notice && <div className="card success">{notice}</div>}
-      {items.map((item, index) => (
-        <div className="card invoice-record" key={String(item?.invoice_no ?? index)}>
-          <div className="row">
-            <div className="title">{item?.title}</div>
-            <div className="tag">{item?.statusText}</div>
+      {items.map((item, index) => {
+        const tone =
+          item?.review_status === 'issued' || item?.review_status === 'approved'
+            ? 'tag-green'
+            : item?.review_status === 'rejected' || item?.review_status === 'failed'
+              ? 'tag-red'
+              : 'tag-orange';
+        return (
+          <div className="card invoice-record" key={String(item?.invoice_no ?? index)}>
+            <div className="row">
+              <div className="title" style={{ marginBottom: 4 }}>{item?.title}</div>
+              <div className={`tag ${tone}`}>{item?.statusText}</div>
+            </div>
+            <div className="kv-row" style={{ paddingBottom: 0 }}>
+              <span>金额 ¥{item?.amountText} · {item?.biz_type === 'charge' ? '充电订单' : item?.biz_type}</span>
+              <span className="text-secondary">{item?.createdText}</span>
+            </div>
+            <div className="text-secondary" style={{ fontSize: 12, marginTop: 2 }}>{item?.invoice_no}</div>
+            {item?.reject_reason && <div className="error" style={{ marginTop: 4 }}>拒绝原因：{item?.reject_reason}</div>}
+            {item?.invoice_url && (
+              <button
+                type="button"
+                className="account-action"
+                data-size="mini"
+                onClick={() => copyInvoiceUrl(item.invoice_url)}
+              >
+                复制发票链接
+              </button>
+            )}
           </div>
-          <div>
-            金额 ¥{item?.amountText} · {item?.biz_type === 'charge' ? '充电订单' : item?.biz_type}
-          </div>
-          <div className="text-secondary">
-            {item?.invoice_no} · {item?.createdText}
-          </div>
-          {item?.reject_reason && <div className="error">拒绝原因：{item?.reject_reason}</div>}
-          {item?.invoice_url && (
-            <button
-              type="button"
-              className="account-action"
-              data-size="mini"
-              onClick={() => copyInvoiceUrl(item.invoice_url)}
-            >
-              复制发票链接
-            </button>
-          )}
-        </div>
-      ))}
+        );
+      })}
       {loading && <div className="card">正在读取发票记录…</div>}
       {error && (
         <div className="card error">

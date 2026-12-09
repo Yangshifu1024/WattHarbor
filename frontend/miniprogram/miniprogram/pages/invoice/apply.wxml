@@ -1,21 +1,45 @@
 <view class="container account-page">
   <page-header title="申请发票" />
-  <view wx:if="{{needsLogin}}" class="card">
-    <view>登录后申请发票</view>
+  <view wx:if="{{needsLogin}}" class="card login-gate-card">
+    <view class="login-gate-icon"><ui-icon name="lock" size="{{22}}" color="#11181C" /></view>
+    <view class="login-gate-title">需要登录后查看</view>
+    <view class="login-gate-desc">登录后可选择已完成订单申请电子发票</view>
     <button class="account-action" type="primary" bindtap="login">微信登录</button>
   </view>
   <view wx:if="{{!needsLogin}}" class="card">
-    <view class="heading">申请充电订单发票</view>
+    <view class="invoice-step-title" style="margin-top: 0;">1. 选择已完成订单</view>
     <view class="page-footnote">仅列出已完成且费用大于零的订单，可继续加载更早的订单</view>
-    <picker range="{{orderLabels}}" value="{{orderIndex >= 0 ? orderIndex : 0}}" bindchange="onOrderSelect">
-      <view class="field">{{orderIndex >= 0 ? orderLabels[orderIndex] : '选择已完成的充电订单'}}</view>
-    </picker>
+    <view wx:if="{{orderCards.length}}" class="invoice-order-list">
+      <button
+        wx:for="{{orderCards}}"
+        wx:key="order_no"
+        class="invoice-order-option {{orderIndex === index ? 'active' : ''}}"
+        data-idx="{{index}}"
+        bindtap="pickOrder"
+      >
+        <view class="invoice-order-copy">
+          <view class="invoice-order-title">{{item.title}}</view>
+          <view class="invoice-order-no">{{item.order_no}}</view>
+        </view>
+        <text class="invoice-order-amount">¥{{item.amountText}}</text>
+      </button>
+    </view>
     <button wx:if="{{hasMore}}" class="account-action" bindtap="loadMore" loading="{{loadingMore}}" disabled="{{loading || loadingMore || loadingDetail || submitting}}">加载更多</button>
     <view wx:if="{{loadingDetail}}" class="text-secondary">正在核对实付金额…</view>
-    <view wx:if="{{selected}}" class="invoice-amount">订单实付金额：¥{{selected.amountText}}</view>
-    <picker range="{{invoiceTypes}}" value="{{invoiceTypeIndex}}" bindchange="onType">
-      <view class="field">发票类型：{{invoiceTypes[invoiceTypeIndex]}} ▾</view>
-    </picker>
+    <view wx:if="{{selected}}" class="invoice-amount-bar">订单实付金额：¥{{selected.amountText}}</view>
+    <view class="invoice-step-title">2. 填写抬头信息</view>
+    <view style="margin: 6px 0 4px;">
+      <view class="text-secondary" style="font-weight: 600; margin-bottom: 6px;">发票类型</view>
+      <view class="filter-tabs" style="margin: 0 0 8px;">
+        <button
+          wx:for="{{invoiceTypes}}"
+          wx:key="*this"
+          class="filter-tab {{invoiceTypeIndex === index ? 'current' : ''}}"
+          data-idx="{{index}}"
+          bindtap="pickType"
+        >{{item}}</button>
+      </view>
+    </view>
     <input placeholder="发票抬头" maxlength="128" value="{{title}}" bindinput="onTitle" />
     <input wx:if="{{invoiceTypeIndex === 1}}" placeholder="纳税人识别号" maxlength="32" value="{{taxNo}}" bindinput="onTaxNo" />
     <input placeholder="接收邮箱（选填）" maxlength="128" value="{{email}}" bindinput="onEmail" />

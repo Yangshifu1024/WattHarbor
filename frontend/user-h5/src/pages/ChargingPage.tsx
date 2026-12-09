@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { Notice, PageHeader } from '../components/Header';
+import { LoginGate, Notice, PageHeader } from '../components/Header';
 import { Icon } from '../components/Icon';
 import { PowerCurve } from '../components/PowerCurve';
 import { formatOrder } from '../utils/order';
@@ -252,12 +252,10 @@ export function ChargingPage() {
 
   const s = snapshot;
   return (
-    <div className="container">
+    <div className="container account-page">
       <PageHeader title="充电状态" />
       {needsLogin && (
-        <button type="button" data-variant="primary" onClick={handleLogin}>
-          登录查看充电状态
-        </button>
+        <LoginGate desc="登录后查看实时充电遥测与费用预估" actionLabel="登录查看充电状态" onLogin={handleLogin} />
       )}
       {loading && !s && <Notice>正在读取订单状态…</Notice>}
       {waitingOrder && !needsLogin && (
@@ -321,20 +319,22 @@ export function ChargingPage() {
           {s.feeNotice && <Notice>{s.feeNotice}</Notice>}
           {s.business_status === 'charging' && (
             <div className="card">
-              {!s.telemetry_available && <div className="text-secondary">暂未收到实时遥测数据。</div>}
-              <div className="money-row">
-                <span>电压</span>
-                <span>
-                  {s.voltageText}
-                  {s.voltageText !== '暂无数据' ? ' V' : ''}
-                </span>
-              </div>
-              <div className="money-row">
-                <span>温度</span>
-                <span>
-                  {s.temperatureText}
-                  {s.temperatureText !== '暂无数据' ? ' °C' : ''}
-                </span>
+              {!s.telemetry_available && <div className="text-secondary" style={{ marginBottom: 8 }}>暂未收到实时遥测数据。</div>}
+              <div className="telemetry-pills">
+                <div className="telemetry-pill">
+                  <span>电压</span>
+                  <span>
+                    {s.voltageText}
+                    {s.voltageText !== '暂无数据' ? ' V' : ''}
+                  </span>
+                </div>
+                <div className="telemetry-pill">
+                  <span>温度</span>
+                  <span>
+                    {s.temperatureText}
+                    {s.temperatureText !== '暂无数据' ? ' °C' : ''}
+                  </span>
+                </div>
               </div>
               <div className="row">
                 <span className="heading">近 30 分钟遥测</span>

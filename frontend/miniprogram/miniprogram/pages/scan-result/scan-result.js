@@ -15,7 +15,22 @@ function derivedView(data) {
   const availableModes = ALL_MODES.filter((mode) => (data.offers || []).some((o) => o.mode === mode.key));
   const hasVisibleOffers = (data.offers || []).some((o) => o.mode === data.offerMode);
   const canChoose = !!(data.selected && data.selected.selectable);
+  const payableCents = data.quote && Number.isSafeInteger(data.quote.payable_cents)
+    ? data.quote.payable_cents
+    : (data.selectedOffer ? data.selectedOffer.price_cents : null);
   const payableText = (data.quote && data.quote.payableText) || (data.selectedOffer && data.selectedOffer.priceText) || '';
+  const walletFrozen = !!(data.walletBalance && data.walletBalance.status !== 'active');
+  const balanceInsufficient = !!(data.walletBalance && payableCents != null && data.walletBalance.available_cents < payableCents);
+  const balanceBlocked = data.payMethod === 'balance' && (walletFrozen || balanceInsufficient);
+  const walletSubtitle = !app.globalData.token
+    ? '登录后可使用钱包余额扣款'
+    : !data.walletBalance
+      ? '优先使用账户可用余额直接扣除'
+      : walletFrozen
+        ? '钱包已冻结，暂不可用'
+        : balanceInsufficient
+          ? `可用 ${centsText(data.walletBalance.available_cents)}（余额不足）`
+          : `可用 ${centsText(data.walletBalance.available_cents)}`;
   const submitLabel = data.canRetryPayment
     ? '继续原支付单'
     : data.startAttempted
@@ -24,8 +39,17 @@ function derivedView(data) {
         ? '请选择端口'
         : !data.selectedOffer
           ? '请选择套餐'
-          : '预付 ' + payableText + ' 并充电';
-  return { freePortCount, availableModes, hasVisibleOffers, submitLabel };
+          : data.payMethod === 'balance' && walletFrozen
+            ? '钱包已冻结'
+            : data.payMethod === 'balance' && balanceInsufficient
+              ? '余额不足，请充值'
+              : data.payMethod === 'balance'
+                ? '余额支付 ' + payableText + ' 并充电'
+                : '预付 ' + payableText + ' 并充电';
+  return {
+    freePortCount, availableModes, hasVisibleOffers, submitLabel,
+    walletFrozen, balanceInsufficient, balanceBlocked, walletSubtitle, payableText,
+  };
 }
 
 Page({
@@ -36,6 +60,8 @@ Page({
     paymentNotice: '', paymentNo: '', startAttempted: false, canRetryPayment: false,
     feeText: '', display: {}, stopWhenFull: false, coupons: [], couponGrantId: 0,
     quote: null, quoteError: '', freePortCount: 0, hasVisibleOffers: false, submitLabel: '请选择端口',
+    payMethod: 'wechat', walletBalance: null, walletFrozen: false, balanceInsufficient: false,
+    balanceBlocked: false, walletSubtitle: '优先使用账户可用余额直接扣除', payableText: '',
   },
   _patch(patch, cb) {
     const merged = { ...this.data, ...patch };
@@ -51,11 +77,32 @@ Page({
   onShow() {
     this._gone = false;
     if (this._openChargingOnShow) { this._openChargingOnShow = false; this.charging(); return; }
+    if (app.globalData.token) this.loadBalance();
+    else this._patch({ walletBalance: null });
     if (this._paying || this.data.startAttempted) return;
     return this.load();
   },
   onHide() { this._gone = true; this._generation++; },
   onUnload() { this._unloaded = true; this.onHide(); },
+  async loadBalance() {
+    if (!app.globalData.token) {
+      if (!this._gone) this._patch({ walletBalance: null });
+      return null;
+    }
+    try {
+      const res = await app.request('GET', '/user/wallet/balance');
+      if (!this._gone && Number.isSafeInteger(res?.available_cents)) {
+        const next = {
+          available_cents: res.available_cents,
+          status: typeof res.status === 'string' && res.status ? res.status : 'active',
+        };
+        this._patch({ walletBalance: next });
+        return next;
+      }
+    } catch {}
+    if (!this._gone) this._patch({ walletBalance: null });
+    return null;
+  },
   async load() {
     if (this._paying || this.data.startAttempted) return;
     const generation = ++this._generation;
@@ -200,7 +247,15 @@ Page({
       quoteError: grantID && applied !== grantID ? (result.selection_reason || '优惠券不可用') : '',
     });
   },
+  selectPayMethod(event) {
+    const method = event.currentTarget.dataset.method;
+    if (this.data.loading || this._paying || this.data.startAttempted || !['wechat', 'balance'].includes(method) || method === this.data.payMethod) return;
+    this._requestID = null;
+    this._patch({ payMethod: method, error: '', paymentNotice: '' });
+  },
+  goRecharge() { wx.navigateTo({ url: '/pages/wallet/recharge' }); },
   onPullDownRefresh() {
+    if (app.globalData.token) this.loadBalance();
     return this.load().finally(() => wx.stopPullDownRefresh());
   },
   async pay() {
@@ -212,6 +267,7 @@ Page({
     if (!offer && !this._checkout) { this._patch({ error: '请先选择充电方案' }); return; }
     this._paying = true;
     this._patch({ paying: true, paymentNotice: '', error: '' });
+    let balanceRequestedInAttempt = false;
     try {
       if (!app.globalData.token) {
         const proceed = await new Promise((resolve) =>
@@ -227,12 +283,14 @@ Page({
       }
       if (this._gone || this._unloaded) return;
       const session = app._generation;
+      let payableCentsVal = offer.price_cents;
       let payableText = offer.priceText;
       let discountNote = '';
       if (!this._checkout && app.globalData.token) {
         try {
           await this.loadQuote(port.port_id, offer.id, this.data.couponGrantId);
           if (this.data.quote && Number.isSafeInteger(this.data.quote.payable_cents)) {
+            payableCentsVal = this.data.quote.payable_cents;
             payableText = this.data.quote.payableText;
             if (this.data.quote.discount_cents > 0) discountNote = '优惠 ' + this.data.quote.discountText + '，';
           }
@@ -241,10 +299,19 @@ Page({
           this._patch({ quoteError: e.message || '优惠券报价失败' });
         }
       }
+      if (!this._checkout && this.data.payMethod === 'balance') {
+        const latestBal = await this.loadBalance();
+        if (this._gone || this._unloaded) return;
+        if (latestBal) {
+          if (latestBal.status !== 'active') throw new Error('钱包已冻结，暂不可使用余额支付');
+          if (latestBal.available_cents < payableCentsVal) throw new Error('钱包可用余额不足，请先充值或改用在线支付');
+        }
+      }
+      const methodNote = this.data.payMethod === 'balance' ? '（钱包余额支付）' : '';
       const confirmed = await new Promise((resolve) =>
         wx.showModal({
           title: '确认充电方案',
-          content: (this.data.stationName ? this.data.stationName + '，' : '') + '设备 ' + port.device_id + '，端口 ' + port.port_no + '，' + offer.name + '，支付 ' + payableText + '。' + discountNote + offer.ruleText,
+          content: (this.data.stationName ? this.data.stationName + '，' : '') + '设备 ' + port.device_id + '，端口 ' + port.port_no + '，' + offer.name + '，支付 ' + payableText + methodNote + '。' + discountNote + offer.ruleText,
           success: (r) => resolve(r.confirm),
           fail: () => resolve(false),
         }),
@@ -255,20 +322,31 @@ Page({
       }
       if (!this._checkout) {
         if (!this._requestID) this._requestID = newRequestId();
+        balanceRequestedInAttempt = this.data.payMethod === 'balance';
         this._patch({ startAttempted: true });
-        const checkout = await app.request('POST', '/user/scan/start', {
+        const startBody = {
           client_request_id: this._requestID,
           port_id: port.port_id,
           offer_id: offer.id,
           coupon_grant_id: this.data.couponGrantId || 0,
-        });
+        };
+        if (this.data.payMethod === 'balance') startBody.pay_method = 'balance';
+        const checkout = await app.request('POST', '/user/scan/start', startBody);
         if (session !== app._generation) throw new Error('登录账号已变化，请重新核实');
-        if (!checkout || !checkout.merchant_order_no || !checkout.payment_params || !Number.isSafeInteger(checkout.payable_cents)) {
+        if (!checkout || !checkout.merchant_order_no || !Number.isSafeInteger(checkout.payable_cents) || (!checkout.paid && !checkout.payment_params)) {
           throw new Error('支付意图响应异常，请核实支付状态');
         }
         this._checkout = checkout;
         this._checkoutGeneration = session;
         if (!this._unloaded) this._patch({ paymentNo: checkout.merchant_order_no, feeText: centsText(checkout.payable_cents) });
+      }
+      if (this._checkout.paid) {
+        this.loadBalance();
+        if (this._unloaded) return;
+        this._patch({ canRetryPayment: false, paymentNotice: '余额已扣除，正在启动充电设备。' });
+        if (this._gone) this._openChargingOnShow = true;
+        else this.charging();
+        return;
       }
       const expiresAt = Date.parse(this._checkout.expires_at);
       if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
@@ -290,6 +368,11 @@ Page({
       else this.charging();
     } catch (e) {
       if (!this._unloaded) {
+        if (balanceRequestedInAttempt && (e.status === 400 || e.status === 409)) {
+          this._requestID = null;
+          this._patch({ startAttempted: false });
+          this.loadBalance();
+        }
         this._patch({
           paymentNotice: !this.data.startAttempted && (!app.globalData.token || e.status === 401)
             ? '登录已失效，请重新登录后支付。'
@@ -305,6 +388,13 @@ Page({
   },
   history() { wx.navigateTo({ url: '/pages/charge/history' }); },
   charging() {
+    const orderNo = this._checkout && this._checkout.charge_order_no;
+    if (orderNo) {
+      wx.reLaunch({
+        url: '/pages/charge/charging?order_id=' + encodeURIComponent(orderNo) + '&device_id=' + encodeURIComponent(this.data.deviceId) + '&port_no=' + this.data.selected.port_no,
+      });
+      return;
+    }
     const paymentNo = this._checkout && this._checkout.merchant_order_no;
     if (!paymentNo) return this.history();
     wx.reLaunch({

@@ -86,6 +86,7 @@ Page({
     }
   },
   onType(event) { this.setData({ faultTypeIndex: Number(event.detail.value) }); },
+  pickType(event) { this.setData({ faultTypeIndex: Number(event.currentTarget.dataset.idx) }); },
   onDescription(event) { this.setData({ description: event.detail.value }); },
   retryReports() { return this.loadReports(true); },
   loadMoreReports() { return this.loadReports(false); },

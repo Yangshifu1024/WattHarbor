@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import type { OrderFeedback } from '../api/models';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { PageHeader } from '../components/Header';
+import { LoginGate, PageHeader } from '../components/Header';
 import { feedbackCategoryLabel, feedbackStatusLabel, formatFeedbackTime } from '../utils/feedback';
 
 const STATUS_TABS: [string, string][] = [
@@ -115,9 +115,7 @@ export function MyFeedbackPage() {
         ))}
       </div>
       {needsLogin && (
-        <button type="button" className="account-action" data-variant="primary" onClick={handleLogin}>
-          登录查看反馈
-        </button>
+        <LoginGate desc="登录后查看历史订单评价与官方回复" actionLabel="登录查看反馈" onLogin={handleLogin} />
       )}
       {items.map((item, index) => (
         <div className="card feedback-summary-card" key={String(item?.id ?? index)}>
@@ -126,7 +124,11 @@ export function MyFeedbackPage() {
               {item.rating ? `${item.rating} 星 · ` : ''}
               {feedbackCategoryLabel(item.category)}
             </div>
-            <span className={`tag${item.status === 'processed' ? ' tag-blue' : ''}`}>
+            <span
+              className={`tag ${
+                item.status === 'processed' ? 'tag-green' : item.status === 'closed' ? 'tag-grey' : 'tag-orange'
+              }`}
+            >
               {feedbackStatusLabel(item.status)}
             </span>
           </div>

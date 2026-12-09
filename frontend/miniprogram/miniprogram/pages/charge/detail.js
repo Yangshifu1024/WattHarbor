@@ -10,6 +10,7 @@ Page({
     error: '',
     needsLogin: false,
     curve: null,
+    curveTableOpen: false,
     curveLoading: false,
     curveError: '',
     feedbackRatingIndex: 4,
@@ -58,7 +59,7 @@ Page({
     if (!this._orderId) { this.setData({ error: '缺少订单标识' }); return; }
     if (!detailApp.globalData.token) { this.setData({ needsLogin: true, order: null }); return; }
     const generation = ++this._generation;
-    this.setData({ loading: true, error: '', order: null, needsLogin: false });
+    this.setData({ loading: true, error: '', order: null, curve: null, curveTableOpen: false, needsLogin: false });
     try {
       const order = await detailApp.request('GET', `/user/charge/${encodeURIComponent(this._orderId)}`);
       if (!this._gone && generation === this._generation) {
@@ -84,17 +85,28 @@ Page({
       const result = await detailApp.request('GET', `/user/charge/${encodeURIComponent(order.order_no)}/curve`, { granularity: 'auto' });
       if (this._gone || generation !== this._generation) return;
       const series = Array.isArray(result.series) ? result.series : [];
+      let maxPower = null;
+      let maxTemp = null;
+      const mapped = series.map((point) => {
+        const power = point.power_w_avg ?? point.power_w;
+        const temp = point.temperature_c_avg ?? point.temperature_c;
+        if (typeof power === 'number' && Number.isFinite(power)) maxPower = maxPower == null ? power : Math.max(maxPower, power);
+        if (typeof temp === 'number' && Number.isFinite(temp)) maxTemp = maxTemp == null ? temp : Math.max(maxTemp, temp);
+        return {
+          ...point,
+          bucketText: point.bucket_start || point.ts ? new Date(point.bucket_start || point.ts).toLocaleString() : '—',
+          power_w_avg: power,
+          temperature_c_avg: temp,
+          voltage_v_avg: point.voltage_v_avg ?? point.voltage_v,
+          current_a_avg: point.current_a_avg ?? point.current_a,
+        };
+      });
       this.setData({
         curve: {
           ...result,
-          series: series.map((point) => ({
-            ...point,
-            bucketText: point.bucket_start || point.ts ? new Date(point.bucket_start || point.ts).toLocaleString() : '—',
-            power_w_avg: point.power_w_avg ?? point.power_w,
-            temperature_c_avg: point.temperature_c_avg ?? point.temperature_c,
-            voltage_v_avg: point.voltage_v_avg ?? point.voltage_v,
-            current_a_avg: point.current_a_avg ?? point.current_a,
-          })),
+          maxPowerText: maxPower != null ? String(Math.round(maxPower)) : '—',
+          maxTempText: maxTemp != null ? String(maxTemp) : '—',
+          series: mapped,
         },
       });
     } catch (error) {
@@ -105,8 +117,11 @@ Page({
       if (!this._gone && generation === this._generation) this.setData({ curveLoading: false });
     }
   },
+  toggleCurveDetails() { this.setData({ curveTableOpen: !this.data.curveTableOpen }); },
   onFeedbackRating(event) { this.setData({ feedbackRatingIndex: Number(event.detail.value) }); },
+  pickRating(event) { this.setData({ feedbackRatingIndex: Number(event.currentTarget.dataset.idx) }); },
   onFeedbackCategory(event) { this.setData({ feedbackCategoryIndex: Number(event.detail.value) }); },
+  pickCategory(event) { this.setData({ feedbackCategoryIndex: Number(event.currentTarget.dataset.idx) }); },
   onFeedbackContent(event) { this.setData({ feedbackContent: event.detail.value }); },
   async submitFeedback() {
     const order = this.data.order;

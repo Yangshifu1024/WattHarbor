@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
-import { PageHeader } from '../components/Header';
+import { LoginGate, PageHeader } from '../components/Header';
 import { Icon } from '../components/Icon';
 import { PowerCurve } from '../components/PowerCurve';
 import { feedbackCategoryLabel, feedbackStatusLabel, formatFeedbackTime } from '../utils/feedback';
@@ -25,6 +25,7 @@ export function ChargeDetailPage() {
   const [error, setError] = useState('');
   const [needsLogin, setNeedsLogin] = useState(false);
   const [curve, setCurve] = useState<any>(null);
+  const [curveTableOpen, setCurveTableOpen] = useState(false);
   const [curveLoading, setCurveLoading] = useState(false);
   const [curveError, setCurveError] = useState('');
   const [feedbackRatingIndex, setFeedbackRatingIndex] = useState(4);
@@ -65,6 +66,8 @@ export function ChargeDetailPage() {
     setLoading(true);
     setError('');
     setOrder(null);
+    setCurve(null);
+    setCurveTableOpen(false);
     setNeedsLogin(false);
     try {
       const data = await session.request('GET', `/user/charge/${encodeURIComponent(orderId)}`);
@@ -107,17 +110,32 @@ export function ChargeDetailPage() {
       });
       if (!mountedRef.current || generation !== generationRef.current) return;
       const series = Array.isArray(result.series) ? result.series : [];
-      setCurve({
-        ...result,
-        series: series.map((point: any) => ({
+      let maxPower: number | null = null;
+      let maxTemp: number | null = null;
+      const mapped = series.map((point: any) => {
+        const power = point.power_w_avg ?? point.power_w;
+        const temp = point.temperature_c_avg ?? point.temperature_c;
+        if (typeof power === 'number' && Number.isFinite(power)) {
+          maxPower = maxPower == null ? power : Math.max(maxPower, power);
+        }
+        if (typeof temp === 'number' && Number.isFinite(temp)) {
+          maxTemp = maxTemp == null ? temp : Math.max(maxTemp, temp);
+        }
+        return {
           ...point,
           bucketText:
             point.bucket_start || point.ts ? new Date(point.bucket_start || point.ts).toLocaleString() : '—',
-          power_w_avg: point.power_w_avg ?? point.power_w,
-          temperature_c_avg: point.temperature_c_avg ?? point.temperature_c,
+          power_w_avg: power,
+          temperature_c_avg: temp,
           voltage_v_avg: point.voltage_v_avg ?? point.voltage_v,
           current_a_avg: point.current_a_avg ?? point.current_a,
-        })),
+        };
+      });
+      setCurve({
+        ...result,
+        maxPower,
+        maxTemp,
+        series: mapped,
       });
     } catch (err) {
       if (mountedRef.current && generation === generationRef.current) {
@@ -175,9 +193,7 @@ export function ChargeDetailPage() {
     <div className="container account-page">
       <PageHeader title="订单详情" />
       {needsLogin && (
-        <button type="button" className="account-action" onClick={handleLogin}>
-          登录查看订单
-        </button>
+        <LoginGate desc="登录后查看订单结算明细与功率曲线" actionLabel="登录查看订单" onLogin={handleLogin} />
       )}
       {loading && <div className="card">正在加载…</div>}
       {error && (
@@ -191,47 +207,78 @@ export function ChargeDetailPage() {
       {order && (
         <>
           <div className="card">
-            <div className="text-secondary">{order.order_no}</div>
-            <div className="tag tag-blue">{order.statusLabel}</div>
-            {order.paymentLabel && <div className="tag">{order.paymentLabel}</div>}
-            <div>
-              {order.station_name || order.device_id} · 端口 {order.port_no}
-            </div>
-            <div>开始：{order.startedText}</div>
-            <div>结束：{order.endedText}</div>
-            {order.display?.show_energy && (
-              <div>
-                电量：{order.meter_kwh ?? '暂无数据'} {order.display?.hide_unit ? '' : 'kWh'}
+            <div className="order-card-head">
+              <span className="order-no">{order.order_no}</span>
+              <div className="order-tags">
+                <span
+                  className={`tag ${
+                    order.business_status === 'failed'
+                      ? 'tag-red'
+                      : order.business_status === 'charging' || order.business_status === 'completed'
+                        ? 'tag-green'
+                        : 'tag-grey'
+                  }`}
+                >
+                  {order.statusLabel}
+                </span>
+                {order.paymentLabel && <span className="tag tag-grey">{order.paymentLabel}</span>}
               </div>
-            )}
-          </div>
-          <div className="card">
-            {order.display?.show_fee_split && <div>电费：{order.electricText}</div>}
-            {order.display?.show_fee_split && <div>服务费：{order.serviceText}</div>}
-            <div className="text-secondary">结算费用</div>
-            <div className="money-large">{order.totalText}</div>
-            <div className="tag">
-              {order.billing_status === 'manual_review'
-                ? '待人工核对'
-                : order.billing_status === 'done'
-                  ? '已结算'
-                  : '结算状态待确认'}
             </div>
-            <div>预付金额：{order.paidText}</div>
+            <div className="heading" style={{ marginBottom: 4 }}>
+              {order.station_name || order.device_id} · {order.port_no} 号端口
+            </div>
+            <div className="kv-grid">
+              <div>开始：{order.startedText}</div>
+              <div>结束：{order.endedText}</div>
+              {order.display?.show_energy && (
+                <div>
+                  电量：{order.meter_kwh ?? '—'} {order.display?.hide_unit ? '' : 'kWh'}
+                </div>
+              )}
+              {order.display?.show_method && order.offer && (
+                <div>
+                  套餐：{order.offer.mode === 'amount' ? '金额' : order.offer.mode === 'duration' ? '时长' : '电量'} ·{' '}
+                  {order.offer.name}
+                </div>
+              )}
+            </div>
+            {order.failure_reason && <div className="detail-alert-error">异常原因：{order.failure_reason}</div>}
           </div>
           <div className="card">
-            <div className="heading">退款状态：{order.refundLabel}</div>
-            <div>已退款金额：{order.refundedText}</div>
-            <div>支付单号：{order.payment_order_no || '—'}</div>
+            <div className="detail-money-head">
+              <span className="text-secondary">实付结算金额</span>
+              <div className="detail-money-value">{order.totalText}</div>
+            </div>
+            <div className="detail-divider">
+              {order.display?.show_fee_split && (
+                <>
+                  <div className="kv-row"><span>电费</span><span>{order.electricText}</span></div>
+                  <div className="kv-row"><span>服务费</span><span>{order.serviceText}</span></div>
+                </>
+              )}
+              <div className="kv-row"><span>预付金额</span><span>{order.paidText}</span></div>
+              <div className="kv-row">
+                <span>结算与退款</span>
+                <span className={order.refunded_cents > 0 ? 'refund-highlight' : ''}>
+                  {order.billing_status === 'manual_review'
+                    ? '待人工核对'
+                    : order.billing_status === 'done'
+                      ? '已结算'
+                      : '状态待确认'}
+                  {order.refundLabel ? ` · ${order.refundLabel}` : ''}
+                  {order.refunded_cents > 0 ? ` (${order.refundedText})` : ''}
+                </span>
+              </div>
+              {order.payment_order_no && (
+                <div className="kv-row">
+                  <span>支付单号</span>
+                  <span className="order-no">{order.payment_order_no}</span>
+                </div>
+              )}
+            </div>
           </div>
           {order.billing_status === 'manual_review' && (
             <div className="card">待核对：缺少可靠计量，管理员核对后结算退款。</div>
-          )}
-          {order.display?.show_method && order.offer && (
-            <div className="card">
-              {order.offer.mode === 'amount' ? '金额' : order.offer.mode === 'duration' ? '时长' : '电量'} ·{' '}
-              {order.offer.name}
-            </div>
           )}
           {(order.tariff_lines || []).map((item: string, index: number) => (
             <div className="card" key={String(item ?? index)}>
@@ -249,12 +296,17 @@ export function ChargeDetailPage() {
                   : '明确失败，已补偿退款'}
             </div>
           ))}
-          {order.failure_reason && <div className="card">异常原因：{order.failure_reason}</div>}
           {order.business_status === 'completed' && (
             <div className="card">
-              <button type="button" className="account-action" onClick={loadCurve} disabled={curveLoading}>
-                {curveLoading ? '加载中…' : curve ? '刷新历史曲线' : '查看历史曲线'}
-              </button>
+              <div className="curve-card-head">
+                <span className="heading" style={{ marginBottom: 0 }}>充电历史曲线</span>
+                <button type="button" className="inline-link-btn" onClick={loadCurve} disabled={curveLoading}>
+                  {curveLoading ? '加载中…' : curve ? '刷新曲线' : '展开查看'}
+                </button>
+              </div>
+              {!curve && !curveLoading && !curveError && (
+                <div className="text-secondary">点击「展开查看」可回顾本次充电全程功率变化</div>
+              )}
               {curveError && <div className="error">{curveError}</div>}
               {curve && (
                 <div>
@@ -266,30 +318,60 @@ export function ChargeDetailPage() {
                       samplingIntervalSeconds={curve.sampling_interval_seconds}
                     />
                   )}
-                  {curve.sampling_interval_seconds && (
-                    <div className="text-secondary">采样间隔 {curve.sampling_interval_seconds} 秒</div>
-                  )}
-                  {(curve.series || []).map((item: any, index: number) => (
-                    <div className="curve-row" key={String(item?.bucket_start ?? item?.ts ?? index)}>
-                      <div>{item?.bucketText}</div>
-                      <div>
-                        {order.display?.show_power && (
-                          <span>
-                            功率 {item?.power_w_avg ?? '暂无数据'} {order.display?.hide_unit ? '' : 'W'} ·{' '}
-                          </span>
-                        )}
-                        温度 {item?.temperature_c_avg ?? '暂无数据'} °C
+                  {curve.series?.length > 0 && (
+                    <>
+                      <div className="curve-summary-grid">
+                        <div className="curve-summary-item">
+                          <div className="curve-summary-label">峰值功率</div>
+                          <div className="curve-summary-val">
+                            {curve.maxPower != null ? `${Math.round(curve.maxPower)}${order.display?.hide_unit ? '' : ' W'}` : '—'}
+                          </div>
+                        </div>
+                        <div className="curve-summary-item">
+                          <div className="curve-summary-label">最高温度</div>
+                          <div className="curve-summary-val">
+                            {curve.maxTemp != null ? `${curve.maxTemp} °C` : '—'}
+                          </div>
+                        </div>
+                        <div className="curve-summary-item">
+                          <div className="curve-summary-label">
+                            {order.display?.show_energy && curve.summary?.total_kwh != null ? '总电量' : '采样点数'}
+                          </div>
+                          <div className="curve-summary-val">
+                            {order.display?.show_energy && curve.summary?.total_kwh != null
+                              ? `${curve.summary.total_kwh}${order.display?.hide_unit ? '' : ' kWh'}`
+                              : `${curve.series.length} 点`}
+                          </div>
+                        </div>
                       </div>
-                      <div>
-                        电压 {item?.voltage_v_avg ?? '暂无数据'} V · 电流 {item?.current_a_avg ?? '暂无数据'} A
-                      </div>
-                    </div>
-                  ))}
-                  {order.display?.show_energy && curve.summary?.total_kwh != null && (
-                    <div>
-                      总电量：{curve.summary.total_kwh}
-                      {order.display?.hide_unit ? '' : ' kWh'}
-                    </div>
+                      {Number(curve.sampling_interval_seconds) > 0 && (
+                        <div className="text-secondary" style={{ marginTop: 8 }}>
+                          采样间隔 {curve.sampling_interval_seconds} 秒
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        className="curve-toggle-btn"
+                        onClick={() => setCurveTableOpen((prev) => !prev)}
+                      >
+                        {curveTableOpen ? '收起采样明细 ▴' : `展开采样明细（共 ${curve.series.length} 条） ▾`}
+                      </button>
+                      {curveTableOpen && (
+                        <div className="curve-detail-scroll">
+                          {curve.series.map((item: any, index: number) => (
+                            <div className="curve-row" key={String(item?.bucket_start ?? item?.ts ?? index)}>
+                              <span className="curve-row-time">{item?.bucketText}</span>
+                              <span className="curve-row-metrics">
+                                {order.display?.show_power
+                                  ? `${item?.power_w_avg ?? '—'}${order.display?.hide_unit ? '' : ' W'} · `
+                                  : ''}
+                                {item?.temperature_c_avg ?? '—'} °C · {item?.voltage_v_avg ?? '—'} V
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               )}
@@ -298,36 +380,60 @@ export function ChargeDetailPage() {
           {order.business_status === 'completed' && !order.feedback_submitted && (
             <div className="card feedback-card">
               <div className="heading">订单评价与反馈</div>
-              <div className="feedback-fields">
-                <label className="field">
-                  <span>评分</span>
-                  <select
-                    aria-label="评分"
-                    value={feedbackRatingIndex}
-                    onChange={(e) => setFeedbackRatingIndex(Number(e.target.value))}
+              <div className="star-pills" role="group" aria-label="快捷评分">
+                {feedbackRatings.map((_, idx) => (
+                  <button
+                    type="button"
+                    key={idx}
+                    className={`star-pill${feedbackRatingIndex >= idx ? ' active' : ''}`}
+                    onClick={() => setFeedbackRatingIndex(idx)}
                   >
-                    {feedbackRatings.map((label, idx) => (
-                      <option key={label} value={idx}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="field">
-                  <span>类型</span>
-                  <select
-                    aria-label="类型"
-                    value={feedbackCategoryIndex}
-                    onChange={(e) => setFeedbackCategoryIndex(Number(e.target.value))}
-                  >
-                    {feedbackCategories.map((label, idx) => (
-                      <option key={label} value={idx}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    {idx + 1}★
+                  </button>
+                ))}
               </div>
+              <div className="filter-tabs" role="radiogroup" aria-label="反馈类型" style={{ margin: '0 0 10px' }}>
+                {feedbackCategories.map((label, idx) => (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={feedbackCategoryIndex === idx}
+                    key={label}
+                    className={`filter-tab${feedbackCategoryIndex === idx ? ' current' : ''}`}
+                    onClick={() => setFeedbackCategoryIndex(idx)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <label className="sr-only">
+                <span>评分</span>
+                <select
+                  aria-label="评分"
+                  value={feedbackRatingIndex}
+                  onChange={(e) => setFeedbackRatingIndex(Number(e.target.value))}
+                >
+                  {feedbackRatings.map((label, idx) => (
+                    <option key={label} value={idx}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="sr-only">
+                <span>类型</span>
+                <select
+                  aria-label="类型"
+                  value={feedbackCategoryIndex}
+                  onChange={(e) => setFeedbackCategoryIndex(Number(e.target.value))}
+                >
+                  {feedbackCategories.map((label, idx) => (
+                    <option key={label} value={idx}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <textarea
                 className="account-description"
                 placeholder="说说充电体验或需要跟进的问题（选填）"
