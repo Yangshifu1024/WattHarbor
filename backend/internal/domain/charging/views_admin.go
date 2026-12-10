@@ -13,6 +13,8 @@ import (
 
 	"go.laravel.com/db"
 
+	"wattharbor/internal/domain/charging/orderscope"
+	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/kit/paging"
@@ -23,7 +25,7 @@ import (
 const (
 	adminOrdersBase = ` FROM charge_order c
 		LEFT JOIN payment_order p ON p.id=c.payment_order_id AND p.user_id=c.user_id AND p.deleted_at IS NULL
-		LEFT JOIN charge_payment_intent i ON i.charge_order_id=c.id`
+		LEFT JOIN charge_payment_intent i ON i.charge_order_id=c.id AND i.user_id=c.user_id AND i.device_id=c.device_id`
 	adminStartSource = `(CASE
 		WHEN EXISTS (SELECT 1 FROM card_charge cc WHERE cc.charge_order_id=c.id) THEN 'card'
 		WHEN p.pay_method='balance' THEN 'balance'
@@ -366,12 +368,15 @@ func adminOrderRowsSQL(where string) string {
 }
 
 // ListAdminOrders 分页查询管理端充电订单并为进行中订单填充实时估算费用。
-func ListAdminOrders(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, page paging.Page, filters AdminOrderFilters) ([]AdminOrder, int64, error) {
+func ListAdminOrders(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, page paging.Page, filters AdminOrderFilters, ds scope.DataScope) ([]AdminOrder, int64, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, 0, err
 	}
 	where, args := filters.buildWhere()
+	scopeSQL, scopeArgs := orderscope.Predicate(ds, "c")
+	where += scopeSQL
+	args = append(args, scopeArgs...)
 	total, err := db.SelectOne[int64](ctx, "SELECT COUNT(*)"+adminOrdersBase+" WHERE c.deleted_at IS NULL"+where, args...)
 	if err != nil {
 		return nil, 0, err
@@ -402,12 +407,13 @@ func ListAdminOrders(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Clien
 }
 
 // GetAdminOrderDetail 查询单个管理端充电订单详情（含冻结套餐、刷卡摘要、计费单号及实时估费）。
-func GetAdminOrderDetail(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, orderID uint64, refundApplicantID *uint64) (*AdminOrder, error) {
+func GetAdminOrderDetail(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, orderID uint64, refundApplicantID *uint64, ds scope.DataScope) (*AdminOrder, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
 	}
-	row, err := db.SelectOne[adminOrderRowEntity](ctx, adminOrderRowsSQL(" AND c.id=?")+" LIMIT 1", orderID)
+	scopeSQL, args := orderscope.Predicate(ds, "c")
+	row, err := db.SelectOne[adminOrderRowEntity](ctx, adminOrderRowsSQL(" AND c.id=?"+scopeSQL)+" LIMIT 1", append([]any{orderID}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -628,15 +634,12 @@ func fillSelectedNames(o *AdminOrder, sel *AdminOrderSelectedPackage) {
 }
 
 // GetAdminOrderTimeline 查询订单事件时间线；订单不存在返回 sql.ErrNoRows。
-func GetAdminOrderTimeline(ctx context.Context, sqlDB *sql.DB, orderID uint64) ([]AdminOrderEvent, error) {
+func GetAdminOrderTimeline(ctx context.Context, sqlDB *sql.DB, orderID uint64, ds scope.DataScope) ([]AdminOrderEvent, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Table("charge_order").
-		WhereEq("id", orderID).
-		WhereNull("deleted_at").
-		Value[string](ctx, "order_no"); err != nil {
+	if err := orderscope.RequireCtx(ctx, orderID, ds); err != nil {
 		return nil, err
 	}
 	items, err := db.Table("charge_event_log").
@@ -658,15 +661,15 @@ func GetAdminOrderTimeline(ctx context.Context, sqlDB *sql.DB, orderID uint64) (
 }
 
 // GetAdminOrderProcess 从 Gateway 读取管理端完整计量采样过程。
-func GetAdminOrderProcess(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, orderID uint64, afterID uint64, limit uint16) (*AdminProcessReply, error) {
+func GetAdminOrderProcess(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, orderID uint64, afterID uint64, limit uint16, ds scope.DataScope) (*AdminProcessReply, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
 	}
-	ord, err := db.Table("charge_order").
-		Select("order_no", "device_id", "port_no").
-		WhereEq("id", orderID).
-		WhereNull("deleted_at").
+	ord, err := orderscope.Apply(db.Table("charge_order as c"), ds, "c").
+		Select("c.order_no", "c.device_id", "c.port_no").
+		WhereEq("c.id", orderID).
+		WhereNull("c.deleted_at").
 		First[adminProcessOrderEntity](ctx)
 	if err != nil {
 		return nil, err

@@ -53,7 +53,7 @@ type ScopeProof struct {
 func effectiveScopeProof(resName string, owner uint64, ds scope.DataScope) ScopeProof {
 	stations := ds.StationIDs()
 	var vendors []uint64
-	if resName == "devices" {
+	if resName == "devices" || resName == "orders" {
 		vendors = ds.VendorIDs()
 	}
 	var stPtr, vdPtr []uint64

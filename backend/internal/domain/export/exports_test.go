@@ -2,6 +2,7 @@ package export
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,7 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"go.laravel.com/db"
+	_ "modernc.org/sqlite"
+
 	"wattharbor/internal/domain/identity/scope"
+	"wattharbor/internal/platform/mysql"
 )
 
 func TestCSVAndXLSXWriteVerifyAndFormulaEscape(t *testing.T) {
@@ -92,4 +97,72 @@ func TestCSVAndXLSXWriteVerifyAndFormulaEscape(t *testing.T) {
 		t.Fatal("32 天区间应拒绝")
 	}
 	_ = json.Valid
+}
+
+func TestOrderArtifactRequiresVendorCoverage(t *testing.T) {
+	sqlDB, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	if _, err := sqlDB.Exec(`CREATE TABLE admin_data_scope (admin_user_id INTEGER, scope_type TEXT, scope_id INTEGER);
+		INSERT INTO admin_data_scope VALUES (1,'vendor',11), (2,'vendor',12),
+		(3,'vendor',11), (3,'station',21), (4,'vendor',12), (4,'station',21)`); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := mysql.WrapLaravelDB(sqlDB, db.SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := mysql.AttachContext(context.Background(), connection)
+	read := func(actor uint64) scope.DataScope {
+		t.Helper()
+		ds, err := scope.ReadCtx(ctx, actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ds
+	}
+	res, _ := FindResource("orders")
+	for _, tc := range []struct {
+		name             string
+		owner, requester uint64
+		wantAllowed      bool
+	}{
+		{name: "保留原厂商", owner: 1, requester: 1, wantAllowed: true},
+		{name: "不同厂商不能覆盖", owner: 1, requester: 2},
+		{name: "相同站点不能覆盖不同厂商", owner: 3, requester: 4},
+		{name: "厂商限定拒绝历史全局导出", owner: 5, requester: 1},
+		{name: "全局管理员可覆盖受限范围", owner: 1, requester: 5, wantAllowed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := NewDirectory(t.TempDir())
+			task := &Task{TaskNo: "EXP5757", Resource: "orders", FileFormat: "csv", RequestedBy: tc.owner, RowCount: 1}
+			rows := [][]string{make([]string, len(res.Columns))}
+			rows[0][0] = "ORDER"
+			doc, err := NewDocument(task, res, read(tc.owner), nil, rows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			filePath, err := doc.Write(ctx, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			task.FilePath = &filePath
+			opened, err := OpenVerified(ctx, dir, task, res, read(tc.requester), nil)
+			if opened != nil {
+				_ = opened.File.Close()
+			}
+			if tc.wantAllowed {
+				if err != nil || opened == nil {
+					t.Fatalf("范围覆盖应允许下载: %v", err)
+				}
+				return
+			}
+			var denied *ForbiddenError
+			if !errors.As(err, &denied) {
+				t.Fatalf("厂商范围不足必须拒绝下载: %v", err)
+			}
+		})
+	}
 }

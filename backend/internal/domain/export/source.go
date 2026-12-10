@@ -11,6 +11,7 @@ import (
 
 	"go.laravel.com/db"
 
+	"wattharbor/internal/domain/charging/orderscope"
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/domain/identity/scope"
 )
@@ -155,23 +156,13 @@ func QueryRecordsCtx(ctx context.Context, res *Resource, ds scope.DataScope, per
 		}
 	}
 
-	stationIDs := ds.StationIDs()
-	if res.Name == "orders" && len(stationIDs) > 0 {
-		q = q.JoinOn("charge_payment_intent as i", func(j *db.Query) *db.Query {
-			return j.WhereColumn("i.charge_order_id", "=", "r.id").
-				WhereColumn("i.user_id", "=", "r.user_id").
-				WhereColumn("i.device_id", "=", "r.device_id")
-		})
-	}
 	if res.Name != "bills" {
 		q = q.WhereNull("r.deleted_at")
 	}
 
 	switch res.Name {
 	case "orders":
-		if frag, a := ds.RestrictStations("i.station_id"); frag != "" {
-			q = q.WhereRaw(strings.TrimPrefix(frag, " AND "), a...)
-		}
+		q = orderscope.Apply(q, ds, "r")
 	case "stations":
 		if frag, a := ds.RestrictStations("r.id"); frag != "" {
 			q = q.WhereRaw(strings.TrimPrefix(frag, " AND "), a...)
