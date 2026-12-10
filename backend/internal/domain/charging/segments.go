@@ -34,9 +34,10 @@ func (t timedReading) sameTimeKey(other timedReading) bool {
 
 // Measurements 从连续心跳采样中校验时间/电量单调性并还原严格计费分段。
 type Measurements struct {
-	span     spanWindow
-	start    time.Time
-	readings []timedReading
+	span             spanWindow
+	start            time.Time
+	readings         []timedReading
+	endEnergySuspect bool
 }
 
 // NewMeasurementsForEnd 基于结束事件帧构造分段收集器。
@@ -94,9 +95,14 @@ func (m *Measurements) Push(sample *Event) bool {
 		at := m.span.startedAt.Add(time.Duration(r.ChargedSeconds) * time.Second)
 		if absDuration(recv.Sub(at)) > clockSkew ||
 			r.ChargedSeconds > m.span.chargedSeconds ||
-			r.ChargedMWh%1000 != 0 ||
-			r.ChargedMWh/1000 > m.span.energyWh ||
-			len(m.readings) >= MaxSessionSamples {
+			r.ChargedMWh%1000 != 0 {
+			return false
+		}
+		if r.ChargedMWh/1000 > m.span.energyWh {
+			m.endEnergySuspect = true
+			return false
+		}
+		if len(m.readings) >= MaxSessionSamples {
 			return false
 		}
 		m.readings = append(m.readings, timedReading{

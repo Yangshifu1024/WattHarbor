@@ -22,8 +22,9 @@ import (
 )
 
 const (
-	meterReviewReason = "实际计量或计费快照需核实"
-	billingRetryMsg   = "计费依赖暂不可用，等待重试"
+	meterReviewReason     = "实际计量或计费快照需核实"
+	endEnergyReviewReason = "结束电量达到协议上限或低于有效心跳，需核对实际分段电量"
+	billingRetryMsg       = "计费依赖暂不可用，等待重试"
 )
 
 type frozenResultEntity struct {
@@ -195,19 +196,32 @@ func queueMeterReviewCtx(ctx context.Context, src *Source) error {
 	if err != nil {
 		return err
 	}
+	reason, energyWh := meterReviewReason, src.Meter.ChargedWh
+	if src.SuspectEndEnergyWh != nil {
+		reason, energyWh = endEnergyReviewReason, *src.SuspectEndEnergyWh
+	}
 	if _, err := db.Exec(
 		ctx,
 		`INSERT INTO manual_fee_review (charge_order_id, order_no, reason, energy_wh, created_month, source_json)
 		 VALUES (?, ?, ?, ?, DATE_FORMAT(UTC_DATE(), '%Y-%m'), ?) ON DUPLICATE KEY UPDATE id = id`,
-		src.ChargeOrderID, src.OrderNo, meterReviewReason, src.Meter.ChargedWh, string(srcRaw),
+		src.ChargeOrderID, src.OrderNo, reason, energyWh, string(srcRaw),
 	); err != nil {
 		return err
+	}
+	// 已有待审任务也要展示异常结束电量，保留已结束的复核记录。
+	if src.SuspectEndEnergyWh != nil {
+		if _, err := db.Table("manual_fee_review").
+			WhereEq("charge_order_id", src.ChargeOrderID).
+			WhereEq("status", "pending").
+			Update(ctx, db.Values{"reason": reason, "energy_wh": energyWh, "source_json": string(srcRaw)}); err != nil {
+			return err
+		}
 	}
 	_, err = db.Table("charge_billing_job").WhereEq("charge_order_id", src.ChargeOrderID).Update(ctx, db.Values{
 		"status":          "manual_review",
 		"generation":      db.Raw("generation + 1"),
 		"attempts":        db.Raw("attempts + 1"),
-		"last_error":      meterReviewReason,
+		"last_error":      reason,
 		"next_attempt_at": db.Raw("UTC_TIMESTAMP(3) + INTERVAL 1 MINUTE"),
 	})
 	return err
@@ -425,6 +439,15 @@ func applyFeeDelivery(ctx context.Context, orderID uint64) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+		if !hasExisting && src.SuspectEndEnergyWh != nil && jobStatus.Valid &&
+			(jobStatus.String == "pending" || jobStatus.String == "manual_review") {
+			if frozen.Source == nil || frozen.Source.CorrectedEndEnergy || frozen.Source.SuspectEndEnergyWh != nil ||
+				frozen.CalculationNo != CalculationNumber(src.OrderNo, orderID) ||
+				frozen.Source.ChargeOrderID != orderID || frozen.Source.UserID != src.UserID || frozen.Source.OrderNo != src.OrderNo {
+				return false, ErrConflict
+			}
+			return false, discardUnpostedEndEnergyCalculationCtx(ctx, src)
+		}
 		srcRaw, err := json.Marshal(src)
 		if err != nil {
 			return false, err
@@ -470,11 +493,17 @@ func applyFeeDelivery(ctx context.Context, orderID uint64) (bool, error) {
 			}); err != nil {
 				return false, err
 			}
-			if _, err := db.Table("charge_order").WhereEq("id", orderID).Update(ctx, db.Values{
+			orderValues := db.Values{
 				"electric_cents": frozen.Fee.ElectricCents,
 				"service_cents":  frozen.Fee.ServiceCents,
 				"total_cents":    frozen.Fee.TotalCents,
-			}); err != nil {
+			}
+			if src.CorrectedEndEnergy {
+				// 账单读取订单累计电量。原始结束读数仍保留在设备回执和复核快照中。
+				wh := src.Meter.ChargedWh
+				orderValues["charged_kwh"] = fmt.Sprintf("%d.%03d", wh/1000, wh%1000)
+			}
+			if _, err := db.Table("charge_order").WhereEq("id", orderID).Update(ctx, orderValues); err != nil {
 				return false, err
 			}
 			evKey := "order:" + target.OrderNo
@@ -514,6 +543,28 @@ func applyFeeDelivery(ctx context.Context, orderID uint64) (bool, error) {
 		}
 		return true, nil
 	})
+}
+
+// discardUnpostedEndEnergyCalculationCtx 在入账锁内回收未入账的旧投递中间记录，保留结束回执供复核。
+func discardUnpostedEndEnergyCalculationCtx(ctx context.Context, src *Source) error {
+	id := src.ChargeOrderID
+	calcID, err := db.Table("fee_receipt").WhereEq("charge_order_id", id).LockForUpdate().Value[sql.NullInt64](ctx, "calculation_id")
+	if err != nil {
+		return err
+	}
+	if !calcID.Valid || calcID.Int64 <= 0 {
+		return ErrConflict
+	}
+	if _, err := db.Table("fee_delivery").WhereEq("charge_order_id", id).WhereEq("delivered", false).Delete(ctx); err != nil {
+		return err
+	}
+	if _, err := db.Table("fee_receipt").WhereEq("charge_order_id", id).WhereEq("calculation_id", calcID.Int64).Delete(ctx); err != nil {
+		return err
+	}
+	if _, err := db.Table("fee_calculation").WhereEq("id", calcID.Int64).WhereEq("charge_order_id", id).Delete(ctx); err != nil {
+		return err
+	}
+	return queueMeterReviewCtx(ctx, src)
 }
 
 func lockBillingPaymentCtx(ctx context.Context, payID, orderID, userID uint64, method string) (billingPayment, error) {

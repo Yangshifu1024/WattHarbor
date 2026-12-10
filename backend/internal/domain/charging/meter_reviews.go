@@ -113,6 +113,7 @@ type manualFeeReviewEntity struct {
 	Status        string         `db:"status"`
 	SourceJSON    sql.NullString `db:"source_json"`
 	CreatedAt     time.Time      `db:"created_at"`
+	LegacySuspect bool           `db:"legacy_suspect"`
 }
 
 type reviewRowEntity struct {
@@ -167,12 +168,12 @@ func ListMeterReviews(ctx context.Context, sqlDB *sql.DB, page paging.Page, stat
 	if err != nil {
 		return nil, 0, err
 	}
-	q := db.Table("manual_fee_review")
+	q := db.Table("manual_fee_review as m")
 	if status != "" {
-		q = q.WhereEq("status", status)
+		q = q.WhereEq("m.status", status)
 	}
 	if keyword != "" {
-		q = q.WhereRaw("order_no LIKE ? ESCAPE '!'", paging.LikePattern(keyword))
+		q = q.WhereRaw("m.order_no LIKE ? ESCAPE '!'", paging.LikePattern(keyword))
 	}
 
 	total, err := q.Count(ctx)
@@ -181,10 +182,13 @@ func ListMeterReviews(ctx context.Context, sqlDB *sql.DB, page paging.Page, stat
 	}
 
 	rows, err := q.
-		Select("charge_order_id", "order_no", "reason").
-		SelectRaw("CAST(status AS CHAR) AS status").
-		Select("source_json", "created_at").
-		OrderByDesc("id").
+		LeftJoin("charge_end_receipt as e", "e.charge_order_id", "=", "m.charge_order_id").
+		Select("m.charge_order_id", "m.order_no", "m.reason", "m.source_json", "m.created_at").
+		SelectRaw("CAST(m.status AS CHAR) AS status").
+		SelectRaw(`COALESCE(m.status='pending' AND m.source_json->'$.suspect_end_energy_wh' IS NULL
+			AND (e.meter_json->'$.charged_wh'=65535 OR e.meter_json->'$.energy_suspect'=CAST('true' AS JSON)), 0)
+			AS legacy_suspect`).
+		OrderByDesc("m.id").
 		Limit(int(page.Size)).
 		Offset(int(page.Offset())).
 		Get[manualFeeReviewEntity](ctx)
@@ -203,7 +207,19 @@ func ListMeterReviews(ctx context.Context, sqlDB *sql.DB, page paging.Page, stat
 			CreatedAt:     r.CreatedAt.UTC(),
 			Reviews:       make([]Review, 0),
 		}
-		if r.SourceJSON.Valid {
+		if r.LegacySuspect {
+			// 升级前已经待审的订单仍按原始结束回执展示可核实的计量区间。
+			src, err := ReadOriginalSourceCtx(ctx, r.ChargeOrderID)
+			if err != nil {
+				return nil, 0, err
+			}
+			raw, err := json.Marshal(src)
+			if err != nil {
+				return nil, 0, err
+			}
+			j.Reason = endEnergyReviewReason
+			j.Source = normalizeSourceUserID(raw)
+		} else if r.SourceJSON.Valid {
 			j.Source = normalizeSourceUserID([]byte(r.SourceJSON.String))
 		} else {
 			j.Source = json.RawMessage("null")
@@ -238,12 +254,13 @@ func ListMeterReviews(ctx context.Context, sqlDB *sql.DB, page paging.Page, stat
 }
 
 func normalizeSourceUserID(raw []byte) json.RawMessage {
-	var m map[string]any
+	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
 		return json.RawMessage(raw)
 	}
-	if idFloat, ok := m["user_id"].(float64); ok && idFloat >= 0 {
-		m["user_id"] = strconv.FormatUint(uint64(idFloat), 10)
+	var id uint64
+	if userID, ok := m["user_id"]; ok && json.Unmarshal(userID, &id) == nil && string(userID) != "null" {
+		m["user_id"] = json.RawMessage(strconv.Quote(strconv.FormatUint(id, 10)))
 		if b, err := json.Marshal(m); err == nil {
 			return json.RawMessage(b)
 		}
@@ -279,8 +296,11 @@ func encodeProposalSources(src *Source, segments []pricing.MeterSegment) (string
 	if err != nil {
 		return "", "", err
 	}
-	src.Meter.Segments = segments
-	if err := src.ValidateReview(); err != nil {
+	correctedEndEnergy := src.SuspectEndEnergyWh != nil
+	if err := applyMeterReviewSegments(src, segments); err != nil {
+		return "", "", err
+	}
+	if err := src.ValidateReview(correctedEndEnergy); err != nil {
 		return "", "", err
 	}
 	corrRaw, err := json.Marshal(src)
@@ -288,6 +308,29 @@ func encodeProposalSources(src *Source, segments []pricing.MeterSegment) (string
 		return "", "", err
 	}
 	return string(origRaw), string(corrRaw), nil
+}
+
+// applyMeterReviewSegments 以连续完整的实测分段纠正异常结束电量，保持原有的分段复核语义。
+func applyMeterReviewSegments(src *Source, segments []pricing.MeterSegment) error {
+	if src.SuspectEndEnergyWh != nil {
+		at := src.Meter.StartedAt
+		var wh uint64
+		for _, seg := range segments {
+			if !seg.StartedAt.Equal(at) || !seg.EndedAt.After(at) {
+				return pricing.ErrMeter
+			}
+			at = seg.EndedAt
+			wh += uint64(seg.EnergyWh)
+		}
+		if len(segments) == 0 || !at.Equal(src.Meter.EndedAt) || wh > uint64(^uint32(0)) {
+			return pricing.ErrMeter
+		}
+		src.Meter.ChargedWh = uint32(wh)
+		src.SuspectEndEnergyWh = nil
+		src.CorrectedEndEnergy = true
+	}
+	src.Meter.Segments = segments
+	return nil
 }
 
 // ProposeMeterReviewCtx 在 ctx 事务中创建人工计量修正提案；同一 request_id 与输入幂等返回 created=false。
@@ -315,9 +358,18 @@ func ProposeMeterReviewCtx(ctx context.Context, orderID, actorID uint64, input P
 		return Review{}, false, ErrConflict
 	}
 
-	_, actErr := db.Table("charge_meter_review").
-		WhereEq("charge_order_id", orderID).
-		WhereIn("status", []string{"awaiting_second", "approved"}).
+	src, err := ReadOriginalSourceCtx(ctx, orderID)
+	if err != nil {
+		return Review{}, false, err
+	}
+	active := db.Table("charge_meter_review").WhereEq("charge_order_id", orderID)
+	if src.SuspectEndEnergyWh != nil {
+		// 升级前已批准的分段针对的是未经标注的旧计量，留作历史审计。
+		active = active.WhereRaw("(status='awaiting_second' OR (status='approved' AND original_json->'$.suspect_end_energy_wh' IS NOT NULL))")
+	} else {
+		active = active.WhereIn("status", []string{"awaiting_second", "approved"})
+	}
+	_, actErr := active.
 		LockForUpdate().
 		Value[uint64](ctx, "id")
 	if actErr != nil && !db.IsNotFound(actErr) {
@@ -327,10 +379,6 @@ func ProposeMeterReviewCtx(ctx context.Context, orderID, actorID uint64, input P
 		return Review{}, false, ErrConflict
 	}
 
-	src, err := ReadOriginalSourceCtx(ctx, orderID)
-	if err != nil {
-		return Review{}, false, err
-	}
 	origStr, corrStr, err := encodeProposalSources(src, input.ProposedSegments)
 	if err != nil {
 		return Review{}, false, err
@@ -359,28 +407,11 @@ func ProposeMeterReviewCtx(ctx context.Context, orderID, actorID uint64, input P
 }
 
 func verifyApprovedReviewSource(cur *Source, rv Review) error {
-	curOrigRaw, err := json.Marshal(cur)
-	if err != nil {
+	correctedEndEnergy := cur.SuspectEndEnergyWh != nil
+	if err := mergeApprovedReviewIntoSource(cur, sourceReviewEntity{OriginalJSON: rv.Original, CorrectedJSON: rv.Corrected}); err != nil {
 		return err
 	}
-	if !equalJSONValues(curOrigRaw, rv.Original) {
-		return ErrConflict
-	}
-	var corr struct {
-		Meter pricing.Meter `json:"meter"`
-	}
-	if json.Unmarshal(rv.Corrected, &corr) != nil {
-		return ErrConflict
-	}
-	cur.Meter.Segments = corr.Meter.Segments
-	curCorrRaw, err := json.Marshal(cur)
-	if err != nil {
-		return err
-	}
-	if !equalJSONValues(curCorrRaw, rv.Corrected) {
-		return ErrConflict
-	}
-	return cur.ValidateReview()
+	return cur.ValidateReview(correctedEndEnergy)
 }
 
 // DecideMeterReviewCtx 在 ctx 事务中完成双人计量核实终审，批准时将计费任务重新入队。
@@ -495,6 +526,9 @@ func ResolveManualAmountCtx(ctx context.Context, input ManualAmount) (bool, erro
 	orig, err := ReadOriginalSourceCtx(ctx, id)
 	if err != nil {
 		return false, err
+	}
+	if orig.SuspectEndEnergyWh != nil {
+		return false, ErrConflict
 	}
 	limit, err := orig.OfferLimit()
 	if err != nil {
