@@ -393,11 +393,33 @@ func hashFileSHA256(ctx context.Context, r io.Reader) (string, error) {
 
 // OpenedArtifact 描述已完成范围/脱敏/摘要校验并保持打开状态的导出文件句柄。
 type OpenedArtifact struct {
+	proof    Proof
 	File     *os.File
 	Name     string
 	Size     int64
 	Modified time.Time
 	Mime     string
+}
+
+// allow 以当前范围与脱敏配置重新核验产物生成时的证明。
+func (proof Proof) allow(res *Resource, ds scope.DataScope, masks []string) error {
+	curScope := effectiveScopeProof(res.Name, proof.RequestedBy, ds)
+	var reqMasks []string
+	for _, c := range res.Columns {
+		if slices.Contains(masks, c.Field) {
+			reqMasks = append(reqMasks, c.Field)
+		}
+	}
+
+	if !curScope.covers(proof.Scope) {
+		return &ForbiddenError{Message: "当前数据范围无权下载该导出"}
+	}
+	for _, m := range reqMasks {
+		if !slices.Contains(proof.MaskedColumns, m) {
+			return &ForbiddenError{Message: "当前脱敏规则已变化，请重新导出"}
+		}
+	}
+	return nil
 }
 
 // OpenVerified 核验任务元数据、数据范围覆盖、脱敏列兼容性与文件 SHA-256 摘要，返回只读打开句柄。
@@ -440,14 +462,6 @@ func OpenVerified(ctx context.Context, dir *Directory, task *Task, res *Resource
 		}
 	}()
 
-	curScope := effectiveScopeProof(res.Name, task.RequestedBy, ds)
-	var reqMasks []string
-	for _, c := range res.Columns {
-		if slices.Contains(masks, c.Field) {
-			reqMasks = append(reqMasks, c.Field)
-		}
-	}
-
 	proofStat, pErr := root.Stat(proofName)
 	if pErr != nil {
 		if errors.Is(pErr, os.ErrNotExist) {
@@ -479,13 +493,8 @@ func OpenVerified(ctx context.Context, dir *Directory, task *Task, res *Resource
 		proof.RowCount != task.RowCount {
 		return nil, invalidErr
 	}
-	if !curScope.covers(proof.Scope) {
-		return nil, &ForbiddenError{Message: "当前数据范围无权下载该导出"}
-	}
-	for _, m := range reqMasks {
-		if !slices.Contains(proof.MaskedColumns, m) {
-			return nil, &ForbiddenError{Message: "当前脱敏规则已变化，请重新导出"}
-		}
+	if err := proof.allow(res, ds, masks); err != nil {
+		return nil, err
 	}
 	actualSHA, err := hashFileSHA256(ctx, dataFile)
 	if err != nil {
@@ -504,6 +513,7 @@ func OpenVerified(ctx context.Context, dir *Directory, task *Task, res *Resource
 	}
 	closeOnErr = false
 	return &OpenedArtifact{
+		proof:    proof,
 		File:     dataFile,
 		Name:     dataName,
 		Size:     stat.Size(),
@@ -537,5 +547,6 @@ func RemoveArtifacts(dir *Directory, task *Task) error {
 			return rErr
 		}
 	}
-	return nil
+	// 回收进程中断后遗留的任务专属暂存目录。
+	return root.RemoveAll("." + dataName + ".staging")
 }
