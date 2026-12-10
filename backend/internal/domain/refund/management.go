@@ -12,8 +12,10 @@ import (
 	"github.com/google/uuid"
 	"go.laravel.com/db"
 
+	"wattharbor/internal/domain/charging/orderscope"
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
+	"wattharbor/internal/domain/identity/scope"
 )
 
 // ManualRequest 描述管理员针对充电订单发起人工退款的参数。
@@ -109,11 +111,10 @@ func buildReviewSnapshot(ident refundIdentityEntity) ([]byte, error) {
 }
 
 // CreateManualCtx 在 ctx 事务中加锁订单、支付单与在途预占，按 request_id 幂等生成人工待审退款记录。
-func CreateManualCtx(ctx context.Context, actorID, orderID uint64, input ManualRequest) (ManualCreated, error) {
-	paymentID, err := db.Table("charge_order").
-		WhereEq("id", orderID).
-		WhereNull("deleted_at").
-		Value[sql.NullInt64](ctx, "payment_order_id")
+func CreateManualCtx(ctx context.Context, actorID, orderID uint64, input ManualRequest, ds scope.DataScope) (ManualCreated, error) {
+	orderQuery := orderscope.Apply(db.Table("charge_order as c"), ds, "c").
+		WhereEq("c.id", orderID).WhereNull("c.deleted_at")
+	paymentID, err := orderQuery.Value[sql.NullInt64](ctx, "c.payment_order_id")
 	if err != nil {
 		return ManualCreated{}, err
 	}
@@ -123,6 +124,9 @@ func CreateManualCtx(ctx context.Context, actorID, orderID uint64, input ManualR
 	payID := uint64(paymentID.Int64)
 	pay, err := loadPaymentRowCtx(ctx, payID, false)
 	if err != nil {
+		return ManualCreated{}, err
+	}
+	if err := orderscope.RequireCtx(ctx, orderID, ds); err != nil {
 		return ManualCreated{}, err
 	}
 
@@ -145,12 +149,10 @@ func CreateManualCtx(ctx context.Context, actorID, orderID uint64, input ManualR
 		return ManualCreated{}, err
 	}
 
-	ord, err := db.Table("charge_order").
+	ord, err := orderQuery.
 		Select("user_id").
 		SelectRaw("CAST(business_status AS CHAR) AS business_status").
 		Select("started_at", "payment_order_id").
-		WhereEq("id", orderID).
-		WhereNull("deleted_at").
 		LockForUpdate().
 		First[manualOrderRowEntity](ctx)
 	if err != nil {

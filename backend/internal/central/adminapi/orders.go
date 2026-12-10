@@ -13,12 +13,17 @@ import (
 
 	"wattharbor/internal/domain/charging"
 	"wattharbor/internal/domain/identity/rbac"
+	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/httpx"
 )
 
 func (s *Service) handleOrdersList(r *web.Request) *web.Response {
+	profile, _, authErr := s.currentAuth(r)
+	if authErr != nil {
+		return respondAuthFailure(r, authErr)
+	}
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
@@ -28,7 +33,11 @@ func (s *Service) handleOrdersList(r *web.Request) *web.Response {
 	if badMsg != "" {
 		return failInvalid(badMsg)
 	}
-	items, total, err := charging.ListAdminOrders(r.Context(), s.db, s.gateway, page, filters)
+	ds, err := scope.Read(r.Context(), s.db, profile.ID)
+	if err != nil {
+		return respondAdminOrderStorageErr(r, err)
+	}
+	items, total, err := charging.ListAdminOrders(r.Context(), s.db, s.gateway, page, filters, ds)
 	if err != nil {
 		slog.Warn("后台订单查询未完成", "error", err)
 		return web.Fail(storageUnavailableError())
@@ -117,7 +126,11 @@ func (s *Service) handleOrderDetail(r *web.Request) *web.Response {
 		id := profile.ID
 		applicant = &id
 	}
-	item, err := charging.GetAdminOrderDetail(r.Context(), s.db, s.gateway, orderID, applicant)
+	ds, err := scope.Read(r.Context(), s.db, profile.ID)
+	if err != nil {
+		return respondAdminOrderStorageErr(r, err)
+	}
+	item, err := charging.GetAdminOrderDetail(r.Context(), s.db, s.gateway, orderID, applicant, ds)
 	if err != nil {
 		return respondAdminOrderStorageErr(r, err)
 	}
@@ -125,11 +138,19 @@ func (s *Service) handleOrderDetail(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleOrderTimeline(r *web.Request) *web.Response {
+	profile, _, err := s.currentAuth(r)
+	if err != nil {
+		return respondAuthFailure(r, err)
+	}
 	orderID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
 		return failInvalid("ID 必须为正整数")
 	}
-	events, err := charging.GetAdminOrderTimeline(r.Context(), s.db, orderID)
+	ds, err := scope.Read(r.Context(), s.db, profile.ID)
+	if err != nil {
+		return respondAdminOrderStorageErr(r, err)
+	}
+	events, err := charging.GetAdminOrderTimeline(r.Context(), s.db, orderID, ds)
 	if err != nil {
 		return respondAdminOrderStorageErr(r, err)
 	}
@@ -140,6 +161,10 @@ func (s *Service) handleOrderTimeline(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleOrderProcess(r *web.Request) *web.Response {
+	profile, _, err := s.currentAuth(r)
+	if err != nil {
+		return respondAuthFailure(r, err)
+	}
 	orderID, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
 		return failInvalid("ID 必须为正整数")
@@ -148,10 +173,11 @@ func (s *Service) handleOrderProcess(r *web.Request) *web.Response {
 	if badMsg != "" {
 		return failInvalid(badMsg)
 	}
-	if s.gateway == nil {
-		return failAPI(http.StatusServiceUnavailable, 5003, "充电过程暂时无法读取，请稍后重试")
+	ds, err := scope.Read(r.Context(), s.db, profile.ID)
+	if err != nil {
+		return respondAdminOrderStorageErr(r, err)
 	}
-	proc, err := charging.GetAdminOrderProcess(r.Context(), s.db, s.gateway, orderID, afterID, limit)
+	proc, err := charging.GetAdminOrderProcess(r.Context(), s.db, s.gateway, orderID, afterID, limit, ds)
 	if errors.Is(err, sql.ErrNoRows) {
 		return web.Fail(notFoundError())
 	}

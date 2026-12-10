@@ -8,6 +8,8 @@ import (
 
 	"go.laravel.com/db"
 
+	"wattharbor/internal/domain/charging/orderscope"
+	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/mysql"
 )
@@ -166,15 +168,12 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, num
 }
 
 // ListForOrder 查询指定充电订单下的全部关联退款单明细。
-func ListForOrder(ctx context.Context, sqlDB *sql.DB, orderID uint64) ([]OrderRefundReply, error) {
+func ListForOrder(ctx context.Context, sqlDB *sql.DB, orderID uint64, ds scope.DataScope) ([]OrderRefundReply, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Table("charge_order").
-		WhereEq("id", orderID).
-		WhereNull("deleted_at").
-		Value[uint64](ctx, "id"); err != nil {
+	if err := orderscope.RequireCtx(ctx, orderID, ds); err != nil {
 		return nil, err
 	}
 	rows, err := db.Table("refund_record").

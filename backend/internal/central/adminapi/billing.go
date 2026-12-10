@@ -15,6 +15,7 @@ import (
 	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
+	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/domain/invoice"
 	"wattharbor/internal/domain/payment"
 	"wattharbor/internal/domain/refund"
@@ -130,7 +131,11 @@ func (s *Service) handleOrderRefundsList(r *web.Request) *web.Response {
 	if !profile.Permits(string(rbac.PermOrderRead)) {
 		return failAPI(http.StatusForbidden, 1003, "当前权限不足")
 	}
-	items, err := refund.ListForOrder(r.Context(), s.db, orderID)
+	ds, err := scope.Read(r.Context(), s.db, profile.ID)
+	if err != nil {
+		return respondBillingRefundErr(r, err, false)
+	}
+	items, err := refund.ListForOrder(r.Context(), s.db, orderID, ds)
 	if err != nil {
 		return respondBillingRefundErr(r, err, false)
 	}
@@ -168,7 +173,11 @@ func (s *Service) handleOrderRefundCreate(r *web.Request) *web.Response {
 		if err != nil {
 			return lockedProfileError(err)
 		}
-		res, err := refund.CreateManualCtx(txCtx, current.ID, orderID, input)
+		ds, err := scope.LockCtx(txCtx, current.ID)
+		if err != nil {
+			return err
+		}
+		res, err := refund.CreateManualCtx(txCtx, current.ID, orderID, input, ds)
 		if err != nil {
 			return err
 		}
