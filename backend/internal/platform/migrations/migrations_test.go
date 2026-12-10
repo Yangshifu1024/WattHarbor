@@ -43,6 +43,7 @@ func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
 		"0014_coupon_grant_user_quota",
 		"0015_user_live_phone",
 		"0016_device_live_port",
+		"0017_reconcile_charge_bill_refunds",
 	} {
 		if !seen[name] {
 			t.Fatalf("缺少已登记迁移 %s", name)

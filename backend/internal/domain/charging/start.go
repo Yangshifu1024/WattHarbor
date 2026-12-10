@@ -174,7 +174,7 @@ func AuthorizeStart(ctx context.Context, sqlDB *sql.DB, orderNo string) (*StartA
 	return &auth, nil
 }
 
-// ApplyStartResult 在 READ COMMITTED 事务中按钱包->卡会话->订单->支付次序加锁并持久化启动回执；精确重放返回 true。
+// ApplyStartResult 在 READ COMMITTED 事务中按钱包->卡会话->支付单->订单次序加锁并持久化启动回执；精确重放返回 true。
 func ApplyStartResult(ctx context.Context, sqlDB *sql.DB, res *StartReply) (bool, error) {
 	if res == nil || res.PortID > math.MaxInt64 || res.ResultCode > 3 || res.Success != (res.ResultCode == 0) {
 		return false, ErrConflict
@@ -209,6 +209,13 @@ func ApplyStartResult(ctx context.Context, sqlDB *sql.DB, res *StartReply) (bool
 		}
 		if err := lockCardCtx(ctx, res.ChargeOrderID); err != nil {
 			return false, err
+		}
+		var rejectedPay rejectPaymentRowEntity
+		if !res.Success {
+			rejectedPay, err = lockRejectedStartPaymentCtx(ctx, res.ChargeOrderID, payInfo)
+			if err != nil {
+				return false, err
+			}
 		}
 		order, err := lockOrderCtx(ctx, res.ChargeOrderID, res.OrderNo)
 		if db.IsNotFound(err) {
@@ -270,7 +277,7 @@ func ApplyStartResult(ctx context.Context, sqlDB *sql.DB, res *StartReply) (bool
 			eventName = "start_acked"
 			streamName = "charge_started_stream"
 		} else {
-			if err := rejectStartCtx(ctx, res, payInfo.ID, payInfo.UserID, payInfo.PayMethod, lockedWallet, occurredUTC); err != nil {
+			if err := rejectStartCtx(ctx, res, payInfo, rejectedPay, lockedWallet, occurredUTC); err != nil {
 				return false, err
 			}
 			eventName = "start_rejected"
@@ -339,7 +346,27 @@ func acceptStartCtx(ctx context.Context, res *StartReply, order *lockedOrderEnti
 	return nil
 }
 
-func rejectStartCtx(ctx context.Context, res *StartReply, payID, payUser uint64, payMethod string, lockedWallet *wallet.LockedWallet, at time.Time) error {
+// lockRejectedStartPaymentCtx 在锁定订单前读取退款所需的支付事实，沿用结算与渠道退款的锁序。
+func lockRejectedStartPaymentCtx(ctx context.Context, orderID uint64, pay startPaymentLockEntity) (rejectPaymentRowEntity, error) {
+	row, err := db.Table("payment_order").
+		Select("total_cents", "paid_cents", "refunded_cents", "wechat_transaction_id").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("id", pay.ID).
+		WhereEq("biz_type", "charge").
+		WhereEq("biz_id", orderID).
+		WhereEq("user_id", pay.UserID).
+		WhereEq("pay_method", pay.PayMethod).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		First[rejectPaymentRowEntity](ctx)
+	if db.IsNotFound(err) {
+		return rejectPaymentRowEntity{}, ErrConflict
+	}
+	return row, err
+}
+
+func rejectStartCtx(ctx context.Context, res *StartReply, pay startPaymentLockEntity, payRow rejectPaymentRowEntity, lockedWallet *wallet.LockedWallet, at time.Time) error {
+	payID, payUser, payMethod := pay.ID, pay.UserID, pay.PayMethod
 	reason := fmt.Sprintf("device START rejected: %d", res.ResultCode)
 	aff, err := db.Table("charge_order").
 		WhereEq("id", res.ChargeOrderID).
@@ -357,23 +384,6 @@ func rejectStartCtx(ctx context.Context, res *StartReply, payID, payUser uint64,
 		return ErrConflict
 	}
 
-	payRow, err := db.Table("payment_order").
-		Select("total_cents", "paid_cents", "refunded_cents", "wechat_transaction_id").
-		SelectRaw("CAST(status AS CHAR) AS status").
-		WhereEq("id", payID).
-		WhereEq("biz_type", "charge").
-		WhereEq("biz_id", res.ChargeOrderID).
-		WhereEq("user_id", payUser).
-		WhereEq("pay_method", payMethod).
-		WhereNull("deleted_at").
-		LockForUpdate().
-		First[rejectPaymentRowEntity](ctx)
-	if db.IsNotFound(err) {
-		return ErrConflict
-	}
-	if err != nil {
-		return err
-	}
 	if payRow.RefundedCents < 0 || payRow.RefundedCents > payRow.PaidCents || payRow.PaidCents > payRow.TotalCents {
 		return ErrConflict
 	}
