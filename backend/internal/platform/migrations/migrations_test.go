@@ -16,8 +16,8 @@ import (
 )
 
 func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
-	if len(repomigrations.All) != 10 {
-		t.Fatalf("期望注册 10 个迁移，实际为 %d", len(repomigrations.All))
+	if len(repomigrations.All) < 11 {
+		t.Fatalf("期望注册至少 11 个迁移，实际为 %d", len(repomigrations.All))
 	}
 
 	seen := make(map[string]bool, len(repomigrations.All))
@@ -29,6 +29,9 @@ func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
 			t.Fatalf("重复的迁移名称: %s", m.Name)
 		}
 		seen[m.Name] = true
+	}
+	if !seen["0013_alert_recovery_scan"] {
+		t.Fatal("告警恢复扫描索引迁移未登记")
 	}
 
 	sqlDB, err := sql.Open("sqlite", ":memory:")

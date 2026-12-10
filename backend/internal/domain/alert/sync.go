@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,6 +27,11 @@ import (
 
 const (
 	alertBatchLimit     = 100
+	recoverBatchLimit   = 24
+	faultBatchTimeout   = 12 * time.Second
+	recoverBatchTimeout = 5 * time.Second
+	recoverItemTimeout  = 700 * time.Millisecond
+	offlineBatchTimeout = 7 * time.Second
 	metricDeviceOffline = "device_offline"
 )
 
@@ -33,6 +39,11 @@ const (
 type Sync struct {
 	central *sql.DB
 	gateway *serviceclient.Client
+
+	// 进程内唯一恢复任务持有下面的游标。手工触发与定时任务重叠时继续各自的离线扫描。
+	recovering     atomic.Bool
+	recoverAfterID uint64
+	recoverEndID   uint64
 }
 
 // New 创建设备告警同步器。
@@ -184,26 +195,51 @@ func (s *Sync) Batch(ctx context.Context) (int, error) {
 }
 
 func (s *Sync) sweep(ctx context.Context) (int, error) {
+	faultCtx, cancel := context.WithTimeout(ctx, faultBatchTimeout)
+	raised, firstErr, ready := s.syncFaults(faultCtx)
+	cancel()
+	if !ready {
+		return raised, firstErr
+	}
+
+	recoverCtx, cancelRecovery := context.WithTimeout(ctx, recoverBatchTimeout)
+	recoverErr := s.recover(recoverCtx)
+	cancelRecovery()
+	if recoverErr != nil && firstErr == nil {
+		firstErr = recoverErr
+	}
+
+	offlineCtx, cancelOffline := context.WithTimeout(ctx, offlineBatchTimeout)
+	defer cancelOffline()
+	offRaised, offErr := s.syncOfflineAlerts(offlineCtx)
+	if offErr != nil && firstErr == nil {
+		firstErr = offErr
+	}
+	return raised + offRaised, firstErr
+}
+
+// syncFaults 返回摘要是否有效。无效批次不推进恢复窗口，避免漏掉尚未同步的新故障。
+func (s *Sync) syncFaults(ctx context.Context) (int, error, bool) {
 	req, err := s.gateway.BuildRequest(ctx, http.MethodGet, []string{"api", "v1", "internal", "device-faults"}, nil, nil)
 	if err != nil {
-		return 0, err
+		return 0, err, false
 	}
 	resp, err := s.gateway.Send(req)
 	if err != nil {
-		return 0, err
+		return 0, err, false
 	}
 	defer func() { _ = resp.Body.Close() }()
 	batch, err := serviceclient.BoundedJSON[faultBatchReply](resp, http.StatusOK, 2<<20)
 	if err != nil {
-		return 0, err
+		return 0, err, false
 	}
 	if len(batch.Reports) > alertBatchLimit {
-		return 0, errors.New("故障摘要批次数量超限")
+		return 0, errors.New("故障摘要批次数量超限"), false
 	}
 	seen := make(map[uint64]struct{}, len(batch.Reports))
 	for _, r := range batch.Reports {
 		if _, dup := seen[r.ID]; dup {
-			return 0, errors.New("故障摘要批次存在重复事件主键")
+			return 0, errors.New("故障摘要批次存在重复事件主键"), false
 		}
 		seen[r.ID] = struct{}{}
 	}
@@ -212,6 +248,9 @@ func (s *Sync) sweep(ctx context.Context) (int, error) {
 	var processed []uint64
 	var firstErr error
 	for _, r := range batch.Reports {
+		if ctx.Err() != nil {
+			return raised, errors.Join(firstErr, ctx.Err()), true
+		}
 		created, recErr := s.record(ctx, &r)
 		if recErr != nil {
 			if firstErr == nil {
@@ -229,15 +268,7 @@ func (s *Sync) sweep(ctx context.Context) (int, error) {
 			firstErr = markErr
 		}
 	}
-	if recovErr := s.recover(ctx); recovErr != nil && firstErr == nil {
-		firstErr = recovErr
-	}
-	offRaised, offErr := s.syncOfflineAlerts(ctx)
-	raised += offRaised
-	if offErr != nil && firstErr == nil {
-		firstErr = offErr
-	}
-	return raised, firstErr
+	return raised, firstErr, true
 }
 
 type alertEntity struct {
@@ -334,6 +365,10 @@ func (s *Sync) record(ctx context.Context, report *faultReport) (bool, error) {
 }
 
 func (s *Sync) recover(ctx context.Context) error {
+	if !s.recovering.CompareAndSwap(false, true) {
+		return nil
+	}
+	defer s.recovering.Store(false)
 	if !mysql.HasDB(ctx) {
 		var err error
 		ctx, err = mysql.EnsureContext(ctx, s.central)
@@ -341,32 +376,40 @@ func (s *Sync) recover(ctx context.Context) error {
 			return err
 		}
 	}
+	if s.recoverEndID == 0 {
+		end, err := db.SelectOne[uint64](ctx, "SELECT COALESCE(MAX(id),0) FROM alert_event")
+		if err != nil {
+			return err
+		}
+		s.recoverEndID = end
+	}
 	list, err := db.Table("alert_event").
-		Select("id", "device_id", "metric", "event_id", "created_at", "resolved_at").
-		SelectRaw("CAST(status AS CHAR) AS status").
-		WhereNull("rule_id").
-		WhereIn("status", []string{"active", "acknowledged"}).
-		WhereGroup(func(q *db.Query) *db.Query {
-			return q.WhereIn("metric", []string{"smoke", "high_temperature", "device_fault"}).
-				OrWhereRaw("metric LIKE 'port_fault_%'")
-		}).
+		Select("id", "device_id", "metric", "event_id").
+		WhereEq("recovery_marker", 1).
+		WhereGt("id", s.recoverAfterID).
+		WhereLe("id", s.recoverEndID).
+		OrderBy("id").
+		Limit(recoverBatchLimit).
 		Get[alertEntity](ctx)
 	if err != nil {
 		return err
 	}
-	for i := range list {
-		list[i].CreatedAt = list[i].CreatedAt.UTC()
-		if list[i].ResolvedAt != nil {
-			t := list[i].ResolvedAt.UTC()
-			list[i].ResolvedAt = &t
-		}
-	}
-
 	var firstErr error
 	for i := range list {
-		if err := s.recoverOne(ctx, &list[i]); err != nil && firstErr == nil {
+		if ctx.Err() != nil {
+			return errors.Join(firstErr, ctx.Err())
+		}
+		itemCtx, cancel := context.WithTimeout(ctx, recoverItemTimeout)
+		err := s.recoverOne(itemCtx, &list[i])
+		cancel()
+		// 失败水印下轮循环重试；当前页仍要推进，避免慢设备挡住后续告警。
+		s.recoverAfterID = list[i].ID
+		if err != nil && firstErr == nil {
 			firstErr = err
 		}
+	}
+	if len(list) < recoverBatchLimit || s.recoverAfterID == s.recoverEndID {
+		s.recoverAfterID, s.recoverEndID = 0, 0
 	}
 	return firstErr
 }

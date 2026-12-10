@@ -14,4 +14,5 @@ var All = []db.Migration{
 	{Name: "0008_coupons_ops", Run: createCouponOpsTables},
 	{Name: "0009_fee_outbox_scheduler", Run: createFeeOutboxSchedulerTables},
 	{Name: "0010_bootstrap_seeds", Run: seedBootstrapRows},
+	{Name: "0013_alert_recovery_scan", Run: addAlertRecoveryScanIndex},
 }
