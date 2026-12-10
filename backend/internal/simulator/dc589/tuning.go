@@ -91,6 +91,13 @@ func (d detection) deadline(rules chargingRules) (time.Duration, uint8, bool) {
 	return best, bestReason, found
 }
 
+func (rules chargingRules) ratioForBand(band uint8) uint64 {
+	if band == 0 || int(band) > len(rules.tierRatios) || rules.tierRatios[band-1] == 0 {
+		return 100
+	}
+	return uint64(rules.tierRatios[band-1])
+}
+
 // updateBand 对普通时长/电量订单检查是否需要升档，并按峰值功率调整剩余额度及生成 C2 报文。
 func (a *ActiveCharge) updateBand(power uint16, elapsed time.Duration, rules chargingRules) (*dc589.Frame, error) {
 	if (a.Authorization.Mode != 0 && a.Authorization.Mode != 1) || elapsed < time.Second {
@@ -110,15 +117,8 @@ func (a *ActiveCharge) updateBand(power uint16, elapsed time.Duration, rules cha
 		return nil, nil
 	}
 	before := a.meter(power, elapsed).RemainingSeconds / 60
-	ratioFor := func(b uint8) uint64 {
-		v := rules.tierRatios[b-1]
-		if v == 0 {
-			return 100
-		}
-		return uint64(v)
-	}
-	prevRatio := ratioFor(a.Band)
-	nextRatio := ratioFor(band)
+	prevRatio := rules.ratioForBand(a.Band)
+	nextRatio := rules.ratioForBand(band)
 	if a.Quota.IsEnergy {
 		delivered := new(big.Int).Quo(a.energyAt(power, elapsed), bigDeciwattNanosPerMwh)
 		target := new(big.Int).SetUint64(uint64(a.Quota.EnergyMwh))

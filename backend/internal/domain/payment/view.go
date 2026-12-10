@@ -25,6 +25,7 @@ const paymentLinkedOrderExpr = ` FROM charge_order c
 
 // ViewFilter 描述后台支付单分页查询条件。
 type ViewFilter struct {
+	Keyword       string
 	OwnerID       *uint64
 	OrderNo       string
 	BizType       string
@@ -80,6 +81,11 @@ func ViewList(ctx context.Context, sqlDB *sql.DB, page paging.Page, f ViewFilter
 	if f.OwnerID != nil {
 		where += " AND p.user_id = ?"
 		args = append(args, *f.OwnerID)
+	}
+	if f.Keyword != "" {
+		where += " AND (p.order_no LIKE ? ESCAPE '!' OR CAST(p.user_id AS CHAR) LIKE ? ESCAPE '!')"
+		match := paging.LikePattern(f.Keyword)
+		args = append(args, match, match)
 	}
 	if f.OrderNo != "" {
 		where += " AND p.order_no = ?"

@@ -119,7 +119,10 @@ func (s *adminSessionStore) ClearRate(ctx context.Context, ip string) {
 }
 
 func (s *adminSessionStore) AttemptSettingsRate(ctx context.Context, adminID uint64) error {
-	key := fmt.Sprintf("admin:mfa-settings:rate:%d", adminID)
+	return s.attemptAccountRate(ctx, fmt.Sprintf("admin:mfa-settings:rate:%d", adminID))
+}
+
+func (s *adminSessionStore) attemptAccountRate(ctx context.Context, key string) error {
 	_, err := rate.Attempt(s.rateContext(ctx), key, rate.PerMinute(adminRateBurstLimit))
 	if err == nil {
 		return nil

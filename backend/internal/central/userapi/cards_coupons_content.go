@@ -165,11 +165,12 @@ func (s *Service) handleFaultReport(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	if err := in.Validate(); err != nil {
-		return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, err.Error()))
-	}
 	reportID, err := fault.SaveUserReport(r.Context(), s.db, userID, in)
 	if err != nil {
+		var invalid fault.InputErr
+		if errors.As(err, &invalid) {
+			return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, invalid.Error()))
+		}
 		slog.Warn("用户报修保存未完成", "error", err)
 		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试"))
 	}

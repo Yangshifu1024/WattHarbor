@@ -53,6 +53,7 @@ type Review = {
   reason: string;
   reject_reason: string | null;
   original: Source;
+  zero_amount?: boolean;
   corrected: Source;
 };
 type Entry = {
@@ -194,18 +195,23 @@ export default function MeterReviews() {
     if (!selected || saving) return;
     try {
       const v = await amountForm.validateFields();
+      const electricCents = Math.round(v.electric * 100);
+      const serviceCents = Math.round(v.service * 100);
+      if (electricCents + serviceCents === 0 && Array.from(String(v.reason).trim()).length > 500) {
+        throw new Error('免单依据最多 500 字');
+      }
       if (epoch !== adminSession.epoch()) throw new Error('登录账号已变化，请重新打开');
       setSaving(true);
-      await apiPost(
+      const resolution = await apiPost<{ queued: boolean; awaiting_review: boolean }>(
         '/api/v1/admin/billing/meter-reviews/' + selected.charge_order_id + '/resolve-amount',
         {
           request_id: request,
           reason: v.reason,
-          electric_cents: Math.round(v.electric * 100),
-          service_cents: Math.round(v.service * 100),
+          electric_cents: electricCents,
+          service_cents: serviceCents,
         },
       );
-      message.success('最终收费依据已保存，系统将结算并退还剩余预付');
+      message.success(resolution.awaiting_review ? '已提交免单申请，等待另一名财务审核' : '最终收费依据已保存，系统将结算并退还剩余预付');
       setAmountOpen(false);
       setSelected(null);
       await load();
@@ -300,7 +306,7 @@ export default function MeterReviews() {
               type="info"
               showIcon
               message={selected.source.suspect_end_energy_wh == null
-                ? '可补充可靠分段读数，或依据设备原始记录填写最终收费金额。证据不足时可全额退款。最终实收不能超过预付金额。'
+                ? '可补充可靠分段读数，或依据设备原始记录填写最终收费金额。免单须由另一名财务审核。最终实收不能超过预付金额。'
                 : '请根据原始记录填写完整的实测分段电量，由另一名财务人员核实。'}
             />
             {selected.source.no_billable_interval && (
@@ -351,20 +357,20 @@ export default function MeterReviews() {
                   setAmountOpen(true);
                 }}
               >
-                填写最终收费 / 全额退款
+                填写最终收费 / 申请免单
               </Button>
             )}
             {selected.reviews.map((r) => (
               <div key={r.id} style={{ marginBottom: 16 }}>
                 <Typography.Text strong>
-                  {labels[r.status]} · 首次核实人 {r.first_reviewer_id} · 复核人{' '}
+                  {r.zero_amount ? '免单申请 · ' : ''}{labels[r.status]} · 首次核实人 {r.first_reviewer_id} · 复核人{' '}
                   {r.second_reviewer_id || '—'}
                 </Typography.Text>
                 <p>
                   依据：{r.reason}
                   {r.reject_reason ? `；拒绝：${r.reject_reason}` : ''}
                 </p>
-                <Table
+                {!r.zero_amount && <Table
                   size="middle"
                   pagination={TABLE_PAGINATION}
                   rowKey="started_at"
@@ -374,7 +380,7 @@ export default function MeterReviews() {
                     { title: '结束', dataIndex: 'ended_at', render: format },
                     { title: '电量 Wh', dataIndex: 'energy_wh' },
                   ]}
-                />
+                />}
               </div>
             ))}
             {canReview &&
@@ -391,7 +397,7 @@ export default function MeterReviews() {
               latest.first_reviewer_id !== actor && (
                 <Space>
                   <Button type="primary" loading={saving} onClick={() => void decide(true)}>
-                    确认读数并恢复计费
+                    {latest.zero_amount ? '确认免单并全额退款' : '确认读数并恢复计费'}
                   </Button>
                   <Button
                     danger
@@ -400,7 +406,7 @@ export default function MeterReviews() {
                       setRejecting(true);
                     }}
                   >
-                    拒绝读数
+                    {latest.zero_amount ? '拒绝免单' : '拒绝读数'}
                   </Button>
                 </Space>
               )}
@@ -474,7 +480,7 @@ export default function MeterReviews() {
         <Alert
           type="info"
           message={
-            '预付 ' + money(selected?.source.offer?.price_cents ?? 0) + '；两项均为0时全额退款。'
+            '预付 ' + money(selected?.source.offer?.price_cents ?? 0) + '。两项均为 0 时提交免单，复核通过后全额退款。'
           }
         />
         <Form form={amountForm} layout="vertical">

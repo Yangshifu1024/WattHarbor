@@ -79,19 +79,21 @@ type riskFreezeEntity struct {
 }
 
 // ListRisk 分页读取已触发风控冻结的钱包退款申请。
-func ListRisk(ctx context.Context, sqlDB *sql.DB, page paging.Page, reviewed bool, access RiskAccess) ([]RiskReply, int64, error) {
+func ListRisk(ctx context.Context, sqlDB *sql.DB, page paging.Page, reviewed bool, access RiskAccess, keyword string) ([]RiskReply, int64, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, 0, err
 	}
-	total, err := db.SelectOne[int64](
-		ctx,
-		`SELECT COUNT(*) FROM wallet_refund_request r
-		 JOIN wallet_risk_freeze_link l ON l.request_id = r.request_id
-		 LEFT JOIN wallet_risk_review v ON v.request_id = r.request_id
-		 WHERE (v.request_id IS NOT NULL) = ?`,
-		reviewed,
-	)
+	where := " WHERE (v.request_id IS NOT NULL) = ?"
+	args := []any{reviewed}
+	if keyword != "" {
+		where += " AND (r.request_id LIKE ? ESCAPE '!' OR CAST(r.user_id AS CHAR) LIKE ? ESCAPE '!')"
+		match := paging.LikePattern(keyword)
+		args = append(args, match, match)
+	}
+	total, err := db.SelectOne[int64](ctx, `SELECT COUNT(*) FROM wallet_refund_request r
+		JOIN wallet_risk_freeze_link l ON l.request_id = r.request_id
+		LEFT JOIN wallet_risk_review v ON v.request_id = r.request_id`+where, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -107,9 +109,8 @@ func ListRisk(ctx context.Context, sqlDB *sql.DB, page paging.Page, reviewed boo
 		 LEFT JOIN wallet_risk_review v ON v.request_id = r.request_id
 		 LEFT JOIN wallet_risk_release x ON x.request_id = r.request_id
 		 LEFT JOIN risk_freeze_log f ON f.id = l.freeze_id
-		 WHERE (v.request_id IS NOT NULL) = ?
-		 ORDER BY r.created_at DESC, r.request_id LIMIT ? OFFSET ?`,
-		reviewed, page.Size, page.Offset(),
+		 `+where+` ORDER BY r.created_at DESC, r.request_id LIMIT ? OFFSET ?`,
+		append(args, page.Size, page.Offset())...,
 	)
 	if err != nil {
 		return nil, 0, err
@@ -125,7 +126,7 @@ func ListRisk(ctx context.Context, sqlDB *sql.DB, page paging.Page, reviewed boo
 			FreezeLinked: true,
 			Review:       json.RawMessage("null"),
 			Release:      json.RawMessage("null"),
-			CanReview:    access.Review,
+			CanReview:    access.Review && !r.ReviewJSON.Valid,
 		}
 		if r.Reason.Valid {
 			v := r.Reason.String

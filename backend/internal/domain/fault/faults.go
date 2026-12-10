@@ -18,7 +18,9 @@ import (
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/kit/paging"
+	"wattharbor/internal/kit/weburl"
 	"wattharbor/internal/platform/mysql"
+	"wattharbor/internal/protocol/dc589"
 )
 
 // MaxNoteRunes 报修说明与处理备注最大字符数。
@@ -45,6 +47,7 @@ type Submission struct {
 
 // Report 描述用户可见的报修列表条目。
 type Report struct {
+	PortNo      *uint8     `json:"port_no"`
 	ID          string     `json:"id"`
 	DeviceID    string     `json:"device_id"`
 	FaultType   string     `json:"fault_type"`
@@ -89,6 +92,9 @@ func (s Submission) Validate() error {
 	if s.DeviceID == "" || len(s.DeviceID) > 64 {
 		return InputErr("设备或故障类型无效")
 	}
+	if s.PortNo > dc589.MaxPortCount {
+		return InputErr("端口编号超出范围")
+	}
 	switch s.FaultType {
 	case "mechanical", "electrical", "communication", "display", "other":
 	default:
@@ -100,11 +106,19 @@ func (s Submission) Validate() error {
 	if len(s.Images) > 9 {
 		return InputErr("图片最多 9 张")
 	}
+	for _, image := range s.Images {
+		if !weburl.ValidHTTPS(image, 512) {
+			return InputErr("报修图片必须为有效的 HTTPS 地址")
+		}
+	}
 	return nil
 }
 
 // SaveUserReport 在同一事务中持久化报修记录及首条用户可见事件（允许尚未纳管设备）。
 func SaveUserReport(ctx context.Context, sqlDB *sql.DB, userID uint64, sub Submission) (uint64, error) {
+	if err := sub.Validate(); err != nil {
+		return 0, err
+	}
 	if !mysql.HasDB(ctx) {
 		var err error
 		ctx, err = mysql.EnsureContext(ctx, sqlDB)
@@ -113,6 +127,15 @@ func SaveUserReport(ctx context.Context, sqlDB *sql.DB, userID uint64, sub Submi
 		}
 	}
 	return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (uint64, error) {
+		if sub.PortNo != 0 {
+			count, err := db.Table("device").WhereEq("live_device_id", sub.DeviceID).Value[uint8](ctx, "port_count")
+			if err != nil && !db.IsNotFound(err) {
+				return 0, err
+			}
+			if err == nil && sub.PortNo > count {
+				return 0, InputErr("端口编号超出该设备范围")
+			}
+		}
 		var imgJSON any
 		if sub.Images != nil {
 			b, err := json.Marshal(sub.Images)
@@ -121,8 +144,13 @@ func SaveUserReport(ctx context.Context, sqlDB *sql.DB, userID uint64, sub Submi
 			}
 			imgJSON = string(b)
 		}
+		var portNo *uint8
+		if sub.PortNo != 0 {
+			portNo = &sub.PortNo
+		}
 		reportID, err := db.Table("device_fault_report").InsertGetID(ctx, db.Values{
 			"device_id":     sub.DeviceID,
+			"port_no":       portNo,
 			"user_id":       userID,
 			"report_source": "user",
 			"fault_type":    sub.FaultType,
@@ -134,7 +162,7 @@ func SaveUserReport(ctx context.Context, sqlDB *sql.DB, userID uint64, sub Submi
 			return 0, err
 		}
 		note := "用户提交报修"
-		if err := insertEventCtx(ctx, uint64(reportID), userID, "reported", "", "open", &userID, &note, true); err != nil {
+		if err := insertEventCtx(ctx, uint64(reportID), userID, "reported", "", "open", nil, &note, true); err != nil {
 			return 0, err
 		}
 		return uint64(reportID), nil
@@ -170,7 +198,7 @@ func ListUser(ctx context.Context, sqlDB *sql.DB, userID uint64, page paging.Pag
 	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := q.Select("id", "device_id", "description", "resolved_at", "created_at").
+	rows, err := q.Select("id", "device_id", "port_no", "description", "resolved_at", "created_at").
 		SelectRaw("CAST(fault_type AS CHAR) AS fault_type").
 		SelectRaw("CAST(status AS CHAR) AS status").
 		OrderByDesc("id").
@@ -186,6 +214,7 @@ func ListUser(ctx context.Context, sqlDB *sql.DB, userID uint64, page paging.Pag
 		it := Report{
 			ID:          strconv.FormatUint(r.ID, 10),
 			DeviceID:    r.DeviceID,
+			PortNo:      r.PortNo,
 			FaultType:   r.FaultType,
 			Description: r.Description,
 			Status:      r.Status,
@@ -245,7 +274,7 @@ func HistoryUser(ctx context.Context, sqlDB *sql.DB, userID, reportID uint64) ([
 }
 
 // ListAdmin 按操作者数据范围与状态筛选分页读取后台报修列表。
-func ListAdmin(ctx context.Context, sqlDB *sql.DB, actorID uint64, page paging.Page, status string) ([]AdminReport, int64, error) {
+func ListAdmin(ctx context.Context, sqlDB *sql.DB, actorID uint64, page paging.Page, status, keyword string) ([]AdminReport, int64, error) {
 	if !mysql.HasDB(ctx) {
 		var err error
 		ctx, err = mysql.EnsureContext(ctx, sqlDB)
@@ -258,13 +287,17 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, actorID uint64, page paging.P
 		return nil, 0, err
 	}
 	q := adminFaultQuery(sc, status)
+	if keyword != "" {
+		match := paging.LikePattern(keyword)
+		q = q.WhereRaw("(f.device_id LIKE ? ESCAPE '!' OR f.description LIKE ? ESCAPE '!')", match, match)
+	}
 	total, err := q.Count(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
 	rows, err := q.LeftJoinOn("admin_user as assignee", func(j *db.Query) *db.Query {
 		return j.WhereColumn("assignee.id", "=", "f.assigned_to").WhereNull("assignee.deleted_at")
-	}).Select("f.id", "f.device_id", "f.user_id", "f.description", "f.images_json", "f.assigned_to", "f.resolved_at", "f.created_at", "f.updated_at", "f.deleted_at").
+	}).Select("f.id", "f.device_id", "f.port_no", "f.user_id", "f.description", "f.images_json", "f.assigned_to", "f.resolved_at", "f.created_at", "f.updated_at", "f.deleted_at").
 		SelectRaw("COALESCE(NULLIF(assignee.display_name, ''), assignee.username) AS assignee_name").
 		SelectRaw("CAST(f.report_source AS CHAR) AS report_source").
 		SelectRaw("CAST(f.fault_type AS CHAR) AS fault_type").
@@ -283,6 +316,7 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, actorID uint64, page paging.P
 			Report: Report{
 				ID:          strconv.FormatUint(row.ID, 10),
 				DeviceID:    row.DeviceID,
+				PortNo:      row.PortNo,
 				FaultType:   row.FaultType,
 				Description: row.Description,
 				Status:      row.Status,
@@ -576,6 +610,7 @@ func ResolveApply(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, reportI
 }
 
 type userFaultReportEntity struct {
+	PortNo      *uint8     `db:"port_no"`
 	ID          uint64     `db:"id"`
 	DeviceID    string     `db:"device_id"`
 	FaultType   string     `db:"fault_type"`
@@ -598,6 +633,7 @@ type faultProgressEntity struct {
 func (faultProgressEntity) TableName() string { return "device_fault_report_event" }
 
 type adminFaultReportEntity struct {
+	PortNo       *uint8     `db:"port_no"`
 	ID           uint64     `db:"id"`
 	DeviceID     string     `db:"device_id"`
 	UserID       *int64     `db:"user_id"`

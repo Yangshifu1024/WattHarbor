@@ -33,6 +33,7 @@ func (LogEntity) TableName() string { return "audit_log" }
 
 // LogQueryRequest 是审计日志筛选条件；空字符串或 nil 表示不过滤，Actor 按操作人名模糊匹配，From/To 为闭区间。
 type LogQueryRequest struct {
+	Keyword    string
 	Module     string
 	Action     string
 	Actor      string
@@ -67,6 +68,10 @@ func ListLogsCtx(ctx context.Context, page paging.Page, f LogQueryRequest) ([]Lo
 		if pair.val != "" {
 			q = q.WhereEq(pair.col, pair.val)
 		}
+	}
+	if f.Keyword != "" {
+		match := paging.LikePattern(f.Keyword)
+		q = q.WhereRaw("(actor_name LIKE ? ESCAPE '!' OR request_id LIKE ? ESCAPE '!' OR target_id LIKE ? ESCAPE '!')", match, match, match)
 	}
 	if f.Actor != "" {
 		q = q.WhereRaw("actor_name LIKE ? ESCAPE '!'", paging.LikePattern(f.Actor))

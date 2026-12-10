@@ -96,7 +96,7 @@ type orderRefundRowEntity struct {
 }
 
 // ListAdmin 分页查询后台退款队列及人工审核记录，兼容历史签署字段。
-func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, number string, reviewerID uint64) ([]AdminQueueReply, int64, error) {
+func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, number, keyword string, reviewerID uint64) ([]AdminQueueReply, int64, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, 0, err
@@ -106,6 +106,11 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, num
 	if status != "" {
 		where += " AND r.status = ?"
 		args = append(args, status)
+	}
+	if keyword != "" {
+		where += " AND (r.refund_no LIKE ? ESCAPE '!' OR CAST(r.user_id AS CHAR) LIKE ? ESCAPE '!')"
+		match := paging.LikePattern(keyword)
+		args = append(args, match, match)
 	}
 	if number != "" {
 		where += " AND r.refund_no = ?"

@@ -72,6 +72,7 @@ func (s *Service) handlePaymentOrdersList(r *web.Request) *web.Response {
 
 	items, total, err := payment.ViewList(r.Context(), s.db, page, payment.ViewFilter{
 		OrderNo:       orderNo,
+		Keyword:       strings.TrimSpace(q("keyword")),
 		BizType:       bizType,
 		PayMethod:     payMethod,
 		PaymentStatus: payStatus,
@@ -122,7 +123,7 @@ func (s *Service) handleBillingRefundsList(r *web.Request) *web.Response {
 	if profile.Role == string(rbac.CustomerFinance) && profile.Permits(string(rbac.PermOrderRefundReview)) {
 		reviewerID = profile.ID
 	}
-	items, total, err := refund.ListAdmin(r.Context(), s.db, page, status, refundNo, reviewerID)
+	items, total, err := refund.ListAdmin(r.Context(), s.db, page, status, refundNo, strings.TrimSpace(kw), reviewerID)
 	if err != nil {
 		return respondBillingRefundErr(r, err, false)
 	}
@@ -435,7 +436,7 @@ func (s *Service) handleWalletRiskList(r *web.Request) *web.Response {
 		Review:  profile.Role == string(rbac.CustomerFinance) || profile.Role == string(rbac.CustomerCS),
 		Release: profile.Role == string(rbac.CustomerFinance) && profile.Permits(string(rbac.PermFinanceWalletRiskRelease)),
 	}
-	items, total, err := wallet.ListRisk(r.Context(), s.db, page, status == "reviewed", access)
+	items, total, err := wallet.ListRisk(r.Context(), s.db, page, status == "reviewed", access, strings.TrimSpace(kw))
 	if err != nil {
 		return respondWalletRiskErr(r, err)
 	}

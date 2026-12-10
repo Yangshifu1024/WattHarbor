@@ -698,7 +698,8 @@ func ChangeAdminPassword(ctx context.Context, sqlDB *sql.DB, passwords *Password
 			return err
 		}
 	}
-	return db.Transaction(ctx, func(txCtx context.Context) error {
+	var proofFailed bool
+	err = db.Transaction(ctx, func(txCtx context.Context) error {
 		account, err := LockAdminAccountCtx(txCtx, profile.ID)
 		if err != nil {
 			return err
@@ -711,7 +712,8 @@ func ChangeAdminPassword(ctx context.Context, sqlDB *sql.DB, passwords *Password
 			return err
 		}
 		if !ok {
-			return ErrSettingsProof
+			proofFailed = true
+			return insertAuthAuditCtx(txCtx, account.ID, account.Username, "change_password_failed", ip)
 		}
 		if _, err := db.Table("admin_user").WhereEq("id", account.ID).Update(txCtx, db.Values{
 			"password_hash": newHash,
@@ -721,4 +723,8 @@ func ChangeAdminPassword(ctx context.Context, sqlDB *sql.DB, passwords *Password
 		}
 		return insertAuthAuditCtx(txCtx, account.ID, account.Username, "change_password", ip)
 	})
+	if err == nil && proofFailed {
+		return ErrSettingsProof
+	}
+	return err
 }

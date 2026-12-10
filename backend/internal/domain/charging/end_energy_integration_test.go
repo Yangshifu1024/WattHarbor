@@ -199,7 +199,7 @@ func TestEndEnergyBillingIntegration(t *testing.T) {
 					if err != nil || status != "manual_review" {
 						t.Fatalf("异常结束电量应进入复核: status=%q err=%v", status, err)
 					}
-					if _, err := ResolveManualAmountCtx(ctx, ManualAmount{
+					if _, _, err := ResolveManualAmountCtx(ctx, ManualAmount{
 						ChargeOrderID: id, RequestID: uuid.NewString(), ActorID: 1, ElectricCents: 6000, Reason: "测试跳过实测",
 					}); !errors.Is(err, ErrConflict) {
 						t.Fatalf("异常电量不能跳过实测复核: %v", err)

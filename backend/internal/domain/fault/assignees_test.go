@@ -100,7 +100,7 @@ func TestListAssigneesIntegration(t *testing.T) {
 		if err := DispatchApply(ctx, sqlDB, audit.Actor{ID: dispatcher}, report, prefix, DispatchRequest{AssignedTo: DispatchAssigneeID(valid)}); err != nil {
 			t.Fatalf("候选人应可接单: %v", err)
 		}
-		reports, _, err := ListAdmin(ctx, sqlDB, dispatcher, paging.Page{Number: 1, Size: 20}, "dispatched")
+		reports, _, err := ListAdmin(ctx, sqlDB, dispatcher, paging.Page{Number: 1, Size: 20}, "dispatched", "")
 		if err != nil {
 			t.Fatal(err)
 		}
