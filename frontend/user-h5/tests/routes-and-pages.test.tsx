@@ -1,6 +1,6 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { Link, MemoryRouter, useLocation } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { AppRoutes } from '../src/App';
 import { SessionProvider } from '../src/api/SessionContext';
@@ -24,6 +24,26 @@ function renderAt(initialEntry: string) {
 }
 
 describe('H5 路由与核心页面交互', () => {
+  it('离开报修扫码页后忽略迟到的识别结果', async () => {
+    let finish!: (value: Response) => void;
+    vi.stubGlobal('fetch', vi.fn((url: string) => url.includes('/scan/resolve')
+      ? new Promise<Response>((resolve) => { finish = resolve; })
+      : Promise.resolve(jsonResponse(200, { code: 0, data: {} }))));
+    function CurrentPath() { return <output data-testid="path">{useLocation().pathname}</output>; }
+    const user = userEvent.setup();
+    render(<SessionProvider><MemoryRouter initialEntries={['/scan?report_fault=1']}>
+      <CurrentPath /><Link to="/phone">离开报修</Link><AppRoutes />
+    </MemoryRouter></SessionProvider>);
+    await user.type(screen.getByLabelText('设备编号或端口码'), 'DEMO');
+    await user.click(screen.getByText('查询'));
+    // 使用不同页面，确保扫码组件确实卸载。
+    await user.click(screen.getByText('离开报修'));
+    const destination = screen.getByTestId('path').textContent;
+    expect(destination).not.toBe('/scan');
+    await act(async () => finish(jsonResponse(200, { code: 0, data: { device_id: 'DEMO' } })));
+    expect(screen.getByTestId('path').textContent).toBe(destination);
+  });
+
   it('首页加载公开站点与公告，并在已登录时展示进行中订单横幅', async () => {
     session.saveSession({ token: 'tok', refresh_token: 'ref' });
     vi.stubGlobal(
