@@ -99,7 +99,7 @@ func TestCSVAndXLSXWriteVerifyAndFormulaEscape(t *testing.T) {
 	_ = json.Valid
 }
 
-func TestOrderArtifactRequiresVendorCoverage(t *testing.T) {
+func TestScopedArtifactsRequireVendorCoverage(t *testing.T) {
 	sqlDB, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -123,46 +123,48 @@ func TestOrderArtifactRequiresVendorCoverage(t *testing.T) {
 		}
 		return ds
 	}
-	res, _ := FindResource("orders")
-	for _, tc := range []struct {
-		name             string
-		owner, requester uint64
-		wantAllowed      bool
-	}{
-		{name: "保留原厂商", owner: 1, requester: 1, wantAllowed: true},
-		{name: "不同厂商不能覆盖", owner: 1, requester: 2},
-		{name: "相同站点不能覆盖不同厂商", owner: 3, requester: 4},
-		{name: "厂商限定拒绝历史全局导出", owner: 5, requester: 1},
-		{name: "全局管理员可覆盖受限范围", owner: 1, requester: 5, wantAllowed: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := NewDirectory(t.TempDir())
-			task := &Task{TaskNo: "EXP5757", Resource: "orders", FileFormat: "csv", RequestedBy: tc.owner, RowCount: 1}
-			rows := [][]string{make([]string, len(res.Columns))}
-			rows[0][0] = "ORDER"
-			doc, err := NewDocument(task, res, read(tc.owner), nil, rows)
-			if err != nil {
-				t.Fatal(err)
-			}
-			filePath, err := doc.Write(ctx, dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			task.FilePath = &filePath
-			opened, err := OpenVerified(ctx, dir, task, res, read(tc.requester), nil)
-			if opened != nil {
-				_ = opened.File.Close()
-			}
-			if tc.wantAllowed {
-				if err != nil || opened == nil {
-					t.Fatalf("范围覆盖应允许下载: %v", err)
+	for _, resource := range []string{"orders", "stations"} {
+		res, _ := FindResource(resource)
+		for _, tc := range []struct {
+			name             string
+			owner, requester uint64
+			wantAllowed      bool
+		}{
+			{name: "保留原厂商", owner: 1, requester: 1, wantAllowed: true},
+			{name: "不同厂商不能覆盖", owner: 1, requester: 2},
+			{name: "相同站点不能覆盖不同厂商", owner: 3, requester: 4},
+			{name: "厂商限定拒绝历史全局导出", owner: 5, requester: 1},
+			{name: "全局管理员可覆盖受限范围", owner: 1, requester: 5, wantAllowed: true},
+		} {
+			t.Run(resource+"/"+tc.name, func(t *testing.T) {
+				dir := NewDirectory(t.TempDir())
+				task := &Task{TaskNo: "EXP5757", Resource: resource, FileFormat: "csv", RequestedBy: tc.owner, RowCount: 1}
+				rows := [][]string{make([]string, len(res.Columns))}
+				rows[0][0] = "测试导出"
+				doc, err := NewDocument(task, res, read(tc.owner), nil, rows)
+				if err != nil {
+					t.Fatal(err)
 				}
-				return
-			}
-			var denied *ForbiddenError
-			if !errors.As(err, &denied) {
-				t.Fatalf("厂商范围不足必须拒绝下载: %v", err)
-			}
-		})
+				filePath, err := doc.Write(ctx, dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				task.FilePath = &filePath
+				opened, err := OpenVerified(ctx, dir, task, res, read(tc.requester), nil)
+				if opened != nil {
+					_ = opened.File.Close()
+				}
+				if tc.wantAllowed {
+					if err != nil || opened == nil {
+						t.Fatalf("范围覆盖应允许下载: %v", err)
+					}
+					return
+				}
+				var denied *ForbiddenError
+				if !errors.As(err, &denied) {
+					t.Fatalf("厂商范围不足必须拒绝下载: %v", err)
+				}
+			})
+		}
 	}
 }

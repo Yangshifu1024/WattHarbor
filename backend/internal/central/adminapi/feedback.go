@@ -1,6 +1,7 @@
 package adminapi
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -11,6 +12,9 @@ import (
 
 	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/domain/feedback"
+	"wattharbor/internal/domain/identity"
+	"wattharbor/internal/domain/identity/rbac"
+	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/httpx"
 )
@@ -29,7 +33,11 @@ func (s *Service) handleFeedbackList(r *web.Request) *web.Response {
 		utf8.RuneCountInString(strings.TrimSpace(keyword)) > 128 {
 		return failInvalid("关键词过长或状态无效")
 	}
-	items, total, err := feedback.ListAdmin(r.Context(), s.db, page, status)
+	ds, denied := s.currentDataScope(r)
+	if denied != nil {
+		return denied
+	}
+	items, total, err := feedback.ListAdmin(r.Context(), s.db, page, status, ds)
 	if err != nil {
 		return web.Fail(storageUnavailableError())
 	}
@@ -57,12 +65,15 @@ func (s *Service) handleFeedbackReply(r *web.Request) *web.Response {
 	if !input.Validate() {
 		return failInvalid("请填写 1–2000 字回复或关闭反馈")
 	}
-	err = feedback.ApplyReply(r.Context(), s.db, audit.Actor{
-		ID:       profile.ID,
-		Username: profile.Username,
-		ClientIP: s.clientIP(r),
-	}, fbID, httpx.RequestID(r), input)
+	err = s.scopedAdminMutation(r, profile, rbac.PermFeedbackReply, func(ctx context.Context, current *identity.AdminProfile, ds scope.DataScope) error {
+		actor := audit.Actor{ID: current.ID, Username: current.Username, ClientIP: s.clientIP(r)}
+		return feedback.ApplyReply(ctx, s.db, actor, fbID, httpx.RequestID(r), input, ds)
+	})
 	if err != nil {
+		var apiErr *httpx.APIError
+		if errors.As(err, &apiErr) {
+			return web.Fail(apiErr)
+		}
 		if errors.Is(err, feedback.ErrConflict) {
 			return failAPI(http.StatusConflict, 2009, deviceConflictMsg)
 		}

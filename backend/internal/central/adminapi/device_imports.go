@@ -85,7 +85,11 @@ func (s *Service) handleDeviceImportsList(r *web.Request) *web.Response {
 	if status != "" && status != "pending" && status != "completed" && status != "failed" {
 		return failInvalid("导入批次状态无效")
 	}
-	items, total, err := device.ListImports(r.Context(), s.db, page, status)
+	ds, denied := s.currentDataScope(r)
+	if denied != nil {
+		return denied
+	}
+	items, total, err := device.ListImports(r.Context(), s.db, page, status, ds)
 	if err != nil {
 		return respondImportError(r, err)
 	}

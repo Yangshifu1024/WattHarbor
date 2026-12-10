@@ -164,9 +164,9 @@ func RegisterRoutes(route *routing.Router, svcs ...*Service) {
 	authed.Get("/dashboard", svc.handleDashboardRead).Middleware(perm(rbac.PermDashboardRead))
 
 	// 数据导出任务与受控下载（/exports/resources 静态段须先于参数段注册）。
-	authed.Get("/exports", svc.handleExportsList).Middleware(perm(rbac.PermFinanceRead))
+	authed.Get("/exports", svc.handleExportsList)
 	authed.Post("/exports", svc.handleExportsCreate).Middleware(perm(rbac.PermExportCreate))
 	authed.Get("/exports/resources", svc.handleExportsResources).Middleware(perm(rbac.PermExportCreate))
-	authed.Get("/exports/{id}", svc.handleExportsDetail).Middleware(perm(rbac.PermFinanceRead))
+	authed.Get("/exports/{id}", svc.handleExportsDetail)
 	authed.Get("/exports/{id}/download", svc.handleExportsDownload).Middleware(perm(rbac.PermExportCreate))
 }

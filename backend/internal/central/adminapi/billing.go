@@ -3,6 +3,7 @@ package adminapi
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -70,7 +71,12 @@ func (s *Service) handlePaymentOrdersList(r *web.Request) *web.Response {
 		return failInvalid("开始时间不能晚于结束时间")
 	}
 
+	ds, denied := s.currentDataScope(r)
+	if denied != nil {
+		return denied
+	}
 	items, total, err := payment.ViewList(r.Context(), s.db, page, payment.ViewFilter{
+		DataScope:     ds,
 		OrderNo:       orderNo,
 		BizType:       bizType,
 		PayMethod:     payMethod,
@@ -107,7 +113,11 @@ func (s *Service) handleBillingRefundsList(r *web.Request) *web.Response {
 	if len(refundNo) > 64 {
 		return failInvalid("退款单号过长")
 	}
-	items, total, err := refund.ListAdmin(r.Context(), s.db, page, status, refundNo)
+	ds, denied := s.currentDataScope(r)
+	if denied != nil {
+		return denied
+	}
+	items, total, err := refund.ListAdmin(r.Context(), s.db, page, status, refundNo, ds)
 	if err != nil {
 		return respondBillingRefundErr(r, err, false)
 	}
@@ -282,20 +292,24 @@ func (s *Service) handleBillingRefundAction(r *web.Request, kind string) *web.Re
 			return httpx.NewError(http.StatusForbidden, 1003, "须由拥有审核权限的客户财务人员执行")
 		}
 
+		ds, err := scope.LockCtx(txCtx, current.ID)
+		if err != nil {
+			return err
+		}
 		var (
 			recordID uint64
 			action   string
 			after    any
 		)
 		if isReview {
-			recordID, action, err = refund.ReviewManualCtx(txCtx, refundNo, current.ID, kind == "approve", revIn)
+			recordID, action, err = refund.ReviewManualCtx(txCtx, refundNo, current.ID, kind == "approve", revIn, ds)
 			if err != nil {
 				return err
 			}
 			after = revIn
 			reply = map[string]any{"review_status": action}
 		} else {
-			recordID, err = refund.RetryManualCtx(txCtx, refundNo)
+			recordID, err = refund.RetryManualCtx(txCtx, refundNo, ds)
 			if err != nil {
 				return err
 			}
@@ -429,11 +443,16 @@ func (s *Service) handleWalletRiskReview(r *web.Request) *web.Response {
 	if !ok {
 		return web.Fail(notFoundError())
 	}
-	reply, err := wallet.ReviewRisk(r.Context(), s.db, audit.Actor{
-		ID:       profile.ID,
-		Username: profile.Username,
-		ClientIP: s.clientIP(r),
-	}, reqID, *input.Approved, input.Comment)
+	var reply json.RawMessage
+	err = s.scopedAdminMutation(r, profile, rbac.PermFinanceWalletRiskReview, func(ctx context.Context, current *identity.AdminProfile, _ scope.DataScope) error {
+		if current.Role != string(rbac.CustomerFinance) && current.Role != string(rbac.CustomerCS) {
+			return httpx.NewError(http.StatusForbidden, 1003, "当前角色无权操作该风控申请")
+		}
+		actor := audit.Actor{ID: current.ID, Username: current.Username, ClientIP: s.clientIP(r)}
+		var err error
+		reply, err = wallet.ReviewRisk(ctx, s.db, actor, reqID, *input.Approved, input.Comment)
+		return err
+	})
 	if err != nil {
 		return respondWalletRiskErr(r, err)
 	}
@@ -459,11 +478,16 @@ func (s *Service) handleWalletRiskRelease(r *web.Request) *web.Response {
 	if !ok {
 		return web.Fail(notFoundError())
 	}
-	reply, err := wallet.ReleaseRisk(r.Context(), s.db, audit.Actor{
-		ID:       profile.ID,
-		Username: profile.Username,
-		ClientIP: s.clientIP(r),
-	}, reqID, input.Comment)
+	var reply json.RawMessage
+	err = s.scopedAdminMutation(r, profile, rbac.PermFinanceWalletRiskRelease, func(ctx context.Context, current *identity.AdminProfile, _ scope.DataScope) error {
+		if current.Role != string(rbac.CustomerFinance) {
+			return httpx.NewError(http.StatusForbidden, 1003, "当前角色无权操作该风控申请")
+		}
+		actor := audit.Actor{ID: current.ID, Username: current.Username, ClientIP: s.clientIP(r)}
+		var err error
+		reply, err = wallet.ReleaseRisk(ctx, s.db, actor, reqID, input.Comment)
+		return err
+	})
 	if err != nil {
 		return respondWalletRiskErr(r, err)
 	}
@@ -471,6 +495,10 @@ func (s *Service) handleWalletRiskRelease(r *web.Request) *web.Response {
 }
 
 func respondWalletRiskErr(_ *web.Request, err error) *web.Response {
+	var apiErr *httpx.APIError
+	if errors.As(err, &apiErr) {
+		return web.Fail(apiErr)
+	}
 	if errors.Is(err, wallet.ErrRefundConflict) {
 		return failAPI(http.StatusConflict, 2009, deviceConflictMsg)
 	}
@@ -501,8 +529,13 @@ func (s *Service) handleBillingInvoicesList(r *web.Request) *web.Response {
 	if utf8.RuneCountInString(keyword) > 128 {
 		return failInvalid("关键词过长")
 	}
+	ds, denied := s.currentDataScope(r)
+	if denied != nil {
+		return denied
+	}
 	items, total, err := invoice.ListAdmin(r.Context(), s.db, invoice.AdminListRequest{
 		Page:         page,
+		DataScope:    ds,
 		ReviewStatus: reviewStatus,
 		Keyword:      keyword,
 	})
@@ -559,14 +592,16 @@ func (s *Service) handleBillingInvoiceDecision(r *web.Request, approve bool) *we
 		return failInvalid("请填写 HTTPS 发票链接或拒绝原因")
 	}
 
-	nextStatus, err := invoice.DecideAdmin(r.Context(), s.db, audit.Actor{
-		ID:       profile.ID,
-		Username: profile.Username,
-		ClientIP: s.clientIP(r),
-	}, invoiceID, httpx.RequestID(r), invoice.Decision{
-		Approve: approve,
-		URL:     invURL,
-		Reason:  reason,
+	var nextStatus string
+	err = s.scopedAdminMutation(r, profile, rbac.PermInvoiceReview, func(ctx context.Context, current *identity.AdminProfile, ds scope.DataScope) error {
+		if current.Role != string(rbac.CustomerFinance) {
+			return httpx.NewError(http.StatusForbidden, 1003, "须由拥有审核权限的客户财务人员执行")
+		}
+		var err error
+		nextStatus, err = invoice.DecideAdmin(ctx, s.db, audit.Actor{
+			ID: current.ID, Username: current.Username, ClientIP: s.clientIP(r),
+		}, invoiceID, httpx.RequestID(r), invoice.Decision{Approve: approve, URL: invURL, Reason: reason}, ds)
+		return err
 	})
 	if err != nil {
 		return respondBillingInvoiceErr(r, err)
@@ -575,6 +610,10 @@ func (s *Service) handleBillingInvoiceDecision(r *web.Request, approve bool) *we
 }
 
 func respondBillingInvoiceErr(_ *web.Request, err error) *web.Response {
+	var apiErr *httpx.APIError
+	if errors.As(err, &apiErr) {
+		return web.Fail(apiErr)
+	}
 	if errors.Is(err, invoice.ErrConflict) {
 		return failAPI(http.StatusConflict, 2009, deviceConflictMsg)
 	}

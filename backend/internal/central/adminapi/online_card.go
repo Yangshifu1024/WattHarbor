@@ -1,6 +1,7 @@
 package adminapi
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,9 @@ import (
 	"go.laravel.com/web"
 
 	"wattharbor/internal/domain/card"
+	"wattharbor/internal/domain/identity"
+	"wattharbor/internal/domain/identity/rbac"
+	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/mysql"
 )
@@ -101,7 +105,12 @@ func (s *Service) handleOnlineCardBind(r *web.Request) *web.Response {
 	if !card.ValidCardNumber(cardNo) || !uOK || !rOK {
 		return failInvalid("请填写32位十进制卡号、用户及核验绑定依据")
 	}
-	cardID, err := card.AdminBind(r.Context(), s.db, profile.ID, cardNo, userID, reason)
+	var cardID uint64
+	err = s.scopedAdminMutation(r, profile, rbac.PermOnlineCardManage, func(ctx context.Context, current *identity.AdminProfile, _ scope.DataScope) error {
+		var err error
+		cardID, err = card.AdminBind(ctx, s.db, current.ID, cardNo, userID, reason)
+		return err
+	})
 	if err != nil {
 		return respondCardError(r, err)
 	}
@@ -129,13 +138,20 @@ func (s *Service) handleOnlineCardStatus(r *web.Request) *web.Response {
 	if (status != "active" && status != "lost" && status != "disabled" && status != "unbound") || !rOK {
 		return failInvalid("卡状态与依据无效")
 	}
-	if err := card.AdminChangeStatus(r.Context(), s.db, profile.ID, cardID, status, reason); err != nil {
+	err = s.scopedAdminMutation(r, profile, rbac.PermOnlineCardManage, func(ctx context.Context, current *identity.AdminProfile, _ scope.DataScope) error {
+		return card.AdminChangeStatus(ctx, s.db, current.ID, cardID, status, reason)
+	})
+	if err != nil {
 		return respondCardError(r, err)
 	}
 	return httpx.OK(r, map[string]any{"id": cardID})
 }
 
 func respondCardError(_ *web.Request, err error) *web.Response {
+	var apiErr *httpx.APIError
+	if errors.As(err, &apiErr) {
+		return web.Fail(apiErr)
+	}
 	if errors.Is(err, card.ErrCardBound) || errors.Is(err, card.ErrCardUnbound) {
 		return failAPI(http.StatusConflict, 2009, err.Error())
 	}

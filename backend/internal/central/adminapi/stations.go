@@ -122,10 +122,7 @@ func (s *Service) handleStationDetail(r *web.Request) *web.Response {
 	if err != nil {
 		return respondStationError(r, err)
 	}
-	if !ds.AllowsStation(stationID) {
-		return failAPI(http.StatusForbidden, 1003, "该站点不在您的数据范围内")
-	}
-	item, err := station.FindAdmin(r.Context(), s.db, stationID, false)
+	item, err := station.FindScopedAdmin(r.Context(), s.db, stationID, ds)
 	if err != nil {
 		return respondStationError(r, err)
 	}
@@ -178,29 +175,36 @@ func (s *Service) saveStation(r *web.Request, isUpdate bool) *web.Response {
 
 		var before any
 		if isUpdate {
-			ds, err := scope.ReadCtx(txCtx, current.ID)
+			ds, err := scope.LockCtx(txCtx, current.ID)
 			if err != nil {
 				return err
 			}
 			if !ds.AllowsStation(stationID) {
-				return httpx.NewError(http.StatusForbidden, 1003, "该站点不在您的数据范围内")
+				return sql.ErrNoRows
+			}
+			if len(ds.VendorIDs()) != 0 {
+				// 厂商账号只可查看符合设备归属的站点，范围外主键与不存在一致。
+				if _, err := station.FindScopedAdmin(txCtx, s.db, stationID, ds); err != nil {
+					return err
+				}
+				return httpx.NewError(http.StatusForbidden, 1003, "厂商范围不能修改站点公共资料")
 			}
 			prev, err := station.FindAdminCtx(txCtx, stationID, true)
 			if err != nil {
 				return err
-			}
-			dsLocked, err := scope.LockCtx(txCtx, current.ID)
-			if err != nil {
-				return err
-			}
-			if !dsLocked.AllowsStation(stationID) {
-				return httpx.NewError(http.StatusForbidden, 1003, "该站点不在您的数据范围内")
 			}
 			before = prev
 		}
 
 		action := "update"
 		if !isUpdate {
+			ds, err := scope.LockCtx(txCtx, current.ID)
+			if err != nil {
+				return err
+			}
+			if !ds.Unrestricted {
+				return httpx.NewError(http.StatusForbidden, 1003, "创建新站点需要全局数据范围")
+			}
 			action = "create"
 			id, err := station.InsertAdminCtx(txCtx, item)
 			if err != nil {

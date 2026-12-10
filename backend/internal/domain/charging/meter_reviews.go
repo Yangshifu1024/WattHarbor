@@ -14,6 +14,9 @@ import (
 	"github.com/google/uuid"
 	"go.laravel.com/db"
 
+	"wattharbor/internal/domain/charging/orderscope"
+	"wattharbor/internal/domain/identity/scope"
+
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/domain/pricing"
@@ -162,12 +165,13 @@ const selectReviewCols = `SELECT id, request_id, charge_order_id, original_json,
 	FROM charge_meter_review`
 
 // ListMeterReviews 分页查询人工计量核实任务清单及各自审核历史。
-func ListMeterReviews(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, keyword string) ([]MeterReviewJob, int64, error) {
+func ListMeterReviews(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, keyword string, ds scope.DataScope) ([]MeterReviewJob, int64, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, 0, err
 	}
-	q := db.Table("manual_fee_review")
+	q := orderscope.ApplyRelated(db.Table("manual_fee_review"), ds,
+		"scope_order.id=manual_fee_review.charge_order_id AND scope_order.order_no=manual_fee_review.order_no")
 	if status != "" {
 		q = q.WhereEq("status", status)
 	}

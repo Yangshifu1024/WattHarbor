@@ -40,3 +40,23 @@ func RequireCtx(ctx context.Context, orderID uint64, ds scope.DataScope) error {
 		WhereEq("c.id", orderID).WhereNull("c.deleted_at").Value[uint64](ctx, "c.id")
 	return err
 }
+
+// RelatedPredicate 核对业务记录所关联的订单。join 与 alias 一样由仓储传入固定 SQL，
+// 应包含业务表与订单的身份和所属用户条件。全局账号仍可查看无关联订单的业务。
+func RelatedPredicate(ds scope.DataScope, join string) (string, []any) {
+	if ds.Unrestricted || (len(ds.StationIDs()) == 0 && len(ds.VendorIDs()) == 0) {
+		return "", nil
+	}
+	filter, args := Predicate(ds, "scope_order")
+	return " AND EXISTS (SELECT 1 FROM charge_order scope_order WHERE scope_order.deleted_at IS NULL AND (" +
+		join + ")" + filter + ")", args
+}
+
+// ApplyRelated 将关联订单范围用于列表或锁定查询。
+func ApplyRelated(q *db.Query, ds scope.DataScope, join string) *db.Query {
+	filter, args := RelatedPredicate(ds, join)
+	if filter == "" {
+		return q
+	}
+	return q.WhereRaw(strings.TrimPrefix(filter, " AND "), args...)
+}

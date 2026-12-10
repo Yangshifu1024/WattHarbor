@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -13,8 +14,14 @@ import (
 	"go.laravel.com/db"
 
 	"wattharbor/internal/domain/charging"
+	"wattharbor/internal/domain/device"
 	"wattharbor/internal/domain/export"
+	"wattharbor/internal/domain/feedback"
+	"wattharbor/internal/domain/identity"
+	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/domain/identity/scope"
+	"wattharbor/internal/domain/invoice"
+	"wattharbor/internal/domain/payment"
 	"wattharbor/internal/domain/refund"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/mysql"
@@ -45,6 +52,7 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 			station uint64 = 17001
 			vendor  uint64 = 17002
 		)
+		now := time.Now().UTC().Truncate(time.Millisecond)
 		save := func(table string, values db.Values) uint64 {
 			t.Helper()
 			id, err := db.Table(table).InsertGetID(ctx, values)
@@ -53,11 +61,32 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 			}
 			return uint64(id)
 		}
+		save("admin_user", db.Values{"id": actorID, "username": "issue79-" + uuid.NewString(), "password_hash": "fixture"})
 		save("admin_data_scope", db.Values{"admin_user_id": actorID, "scope_type": "station", "scope_id": station, "created_by": actorID})
 		save("admin_data_scope", db.Values{"admin_user_id": actorID, "scope_type": "vendor", "scope_id": vendor, "created_by": actorID})
 		restricted, err := scope.LockCtx(ctx, actorID)
 		if err != nil {
 			t.Fatal(err)
+		}
+		save("user", db.Values{"id": userID, "openid": []byte(uuid.NewString()), "created_at": now})
+		for _, site := range []uint64{station, station + 1, station + 2} {
+			save("station", db.Values{"id": site, "name": "issue79-" + strconv.FormatUint(site, 10), "longitude": 0, "latitude": 0})
+		}
+		for _, entry := range []struct {
+			actor uint64
+			kind  string
+			value uint64
+		}{{actorID + 1, "station", station}, {actorID + 2, "vendor", vendor}} {
+			save("admin_user", db.Values{"id": entry.actor, "username": "issue79-" + uuid.NewString(), "password_hash": "fixture"})
+			save("admin_data_scope", db.Values{"admin_user_id": entry.actor, "scope_type": entry.kind, "scope_id": entry.value, "created_by": actorID})
+		}
+		stationOnly, err := scope.ReadCtx(ctx, actorID+1)
+		if err != nil {
+			return err
+		}
+		vendorOnly, err := scope.ReadCtx(ctx, actorID+2)
+		if err != nil {
+			return err
 		}
 
 		type fixture struct {
@@ -83,10 +112,15 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 		for _, item := range all {
 			key := uuid.NewString()
 			orderNo, deviceID := "C"+key, "I57-D-"+key
-			save("device_meta", db.Values{"device_id": deviceID, "vendor_id": item.vendor, "station_id": station})
+			site := item.station
+			if site == 0 {
+				site = station
+			}
+			save("device_meta", db.Values{"device_id": deviceID, "vendor_id": item.vendor, "station_id": site})
+			save("alert_event", db.Values{"device_id": deviceID, "metric": "device_fault"})
 			orderID := save("charge_order", db.Values{
 				"order_no": orderNo, "user_id": userID, "device_id": deviceID, "port_no": 1,
-				"business_status": "completed", "payment_status": "paid",
+				"business_status": "completed", "payment_status": "paid", "created_at": now,
 			})
 			payID := save("payment_order", db.Values{
 				"order_no": "P" + key, "biz_type": "charge", "biz_id": orderID, "user_id": userID,
@@ -114,6 +148,16 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 				}
 			}
 
+			feedbackID := save("feedback", db.Values{
+				"user_id": userID, "order_id": orderID, "device_id": deviceID, "category": "rating", "rating": 4,
+			})
+			invoiceNo := "I79" + key
+			save("invoice_request", db.Values{"invoice_no": invoiceNo, "user_id": userID, "biz_type": "charge",
+				"biz_id": orderID, "total_cents": 100, "invoice_type": "normal", "title": invoiceNo})
+			refundNo := "R79" + key
+			save("refund_record", db.Values{"refund_no": refundNo, "payment_order_id": payID, "user_id": userID,
+				"biz_type": "charge", "biz_id": orderID, "refund_cents": 10, "status": "rejected"})
+
 			for _, ds := range []scope.DataScope{restricted, {Unrestricted: true}} {
 				visible := ds.Unrestricted || item.visible
 				orders, total, err := charging.ListAdminOrders(ctx, pool, nil, paging.Page{Number: 1, Size: 10},
@@ -121,6 +165,26 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 				if err != nil || (len(orders) == 1 && total == 1) != visible {
 					t.Fatalf("%s 订单列表范围不符: total=%d items=%+v err=%v", item.name, total, orders, err)
 				}
+				n := int64(0)
+				if visible {
+					n = 1
+				}
+				page := paging.Page{Number: 1, Size: 10}
+				if pays, total, err := payment.ViewList(ctx, pool, page, payment.ViewFilter{OrderNo: "P" + key, DataScope: ds}); err != nil || total != n || int64(len(pays)) != n {
+					t.Fatalf("%s 支付单列表总数 %d，期望 %d，错误 %v", item.name, total, n, err)
+				}
+				if invoices, total, err := invoice.ListAdmin(ctx, pool, invoice.AdminListRequest{Page: page, Keyword: invoiceNo, DataScope: ds}); err != nil || total != n || int64(len(invoices)) != n {
+					t.Fatalf("%s 发票列表总数 %d，期望 %d，错误 %v", item.name, total, n, err)
+				}
+				if refunds, total, err := refund.ListAdmin(ctx, pool, page, "", refundNo, ds); err != nil || total != n || int64(len(refunds)) != n {
+					t.Fatalf("%s 退款列表总数 %d，期望 %d，错误 %v", item.name, total, n, err)
+				}
+				replies, _, err := feedback.ListAdmin(ctx, pool, page, "", ds)
+				got := slices.ContainsFunc(replies, func(reply feedback.Stored) bool { return reply.ID == strconv.FormatUint(feedbackID, 10) })
+				if err != nil || got != visible {
+					t.Fatalf("%s 反馈列表匹配=%t，期望 %t，错误 %v", item.name, got, visible, err)
+				}
+
 				_, err = charging.GetAdminOrderDetail(ctx, pool, nil, orderID, nil, ds)
 				assertOrderScope(t, item.name+"详情", visible, err)
 				_, err = charging.GetAdminOrderTimeline(ctx, pool, orderID, ds)
@@ -144,6 +208,55 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 			_, err := refund.CreateManualCtx(ctx, actorID, orderID,
 				refund.ManualRequest{RequestID: uuid.NewString(), AmountCents: 50, Reason: "订单范围真库测试"}, restricted)
 			assertOrderScope(t, item.name+"退款创建", item.visible, err)
+		}
+		for _, check := range []struct {
+			name                              string
+			ds                                scope.DataScope
+			orders, stations, devices, alerts int64
+		}{
+			{"站点", stationOnly, 2, 1, 5, 5}, {"厂商", vendorOnly, 5, 2, 5, 5}, {"交集", restricted, 1, 1, 4, 4},
+		} {
+			metrics, err := charging.GetDashboardMetrics(ctx, pool, now, check.ds)
+			if err != nil || metrics.TodayOrders != check.orders || metrics.StationCount != check.stations ||
+				metrics.DeviceCount != check.devices || metrics.ActiveAlerts != check.alerts || metrics.TotalUsers != 1 || metrics.NewUsers != 1 {
+				t.Fatalf("%s看板聚合不符: %+v，错误 %v", check.name, metrics, err)
+			}
+			stations, _ := export.FindResource("stations")
+			records, err := export.QueryRecordsCtx(ctx, stations, check.ds, nil, nil)
+			if err != nil || int64(len(records)) != check.stations || slices.ContainsFunc(records, func(row []string) bool { return row[0] == "issue79-17003" }) {
+				t.Fatalf("%s站点导出范围不符: %v，错误 %v", check.name, records, err)
+			}
+		}
+		batches := []string{`[{"station_id":17001,"vendor_id":17002}]`,
+			`[{"station_id":17001,"vendor_id":17002},{"station_id":17001,"vendor_id":17003}]`,
+			`[{"vendor_id":17002}]`, `[{"station_id":17001}]`}
+		for i, raw := range batches {
+			if err := db.Table("device_import").Insert(ctx, db.Values{"import_id": "issue79-" + strconv.Itoa(i), "actor_id": actorID, "request_json": raw}); err != nil {
+				return err
+			}
+		}
+		page := paging.Page{Number: 1, Size: 100}
+		imports, total, err := device.ListImports(ctx, pool, page, "", restricted)
+		if err != nil || total != 1 || len(imports) != 1 || imports[0].ImportID != "issue79-0" {
+			t.Fatalf("只有全部目标符合站点和厂商的批次可见，实际 %v，总数 %d，错误 %v", imports, total, err)
+		}
+		for _, owner := range []uint64{actorID, actorID + 1} {
+			save("export_task", db.Values{"task_no": "EXP79-" + strconv.FormatUint(owner, 10), "resource": "stations",
+				"requested_by": owner, "file_format": "csv", "row_count": 7, "filter_json": `{"station":17001}`})
+		}
+		for _, profile := range []identity.AdminProfile{
+			{ID: actorID, Permissions: []string{string(rbac.PermExportCreate)}},
+			{ID: actorID, Permissions: []string{string(rbac.PermAdminUserRead)}},
+			{ID: actorID + 3, Permissions: []string{string(rbac.PermAdminUserRead)}},
+		} {
+			tasks, count, err := export.ListTasks(ctx, pool, page, "", &profile)
+			want := int64(1)
+			if profile.ID != actorID {
+				want = 2
+			}
+			if err != nil || count != want || int64(len(tasks)) != want || (want == 1 && tasks[0].RequestedBy != actorID) {
+				t.Fatalf("导出任务元数据范围不符: %v，总数 %d，错误 %v", tasks, count, err)
+			}
 		}
 		return rollback
 	})

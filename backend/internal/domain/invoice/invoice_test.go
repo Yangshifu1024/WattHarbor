@@ -10,6 +10,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"wattharbor/internal/domain/audit"
+	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/mysql"
 )
@@ -112,20 +113,20 @@ func TestApplyListAndDecideInvoice(t *testing.T) {
 	st1, err := DecideAdmin(ctx, sqlDB, audit.Actor{ID: 10, Username: "fin1"}, applied.ID, "req-1", Decision{
 		Approve: true,
 		URL:     "https://example.com/inv.pdf",
-	})
+	}, scope.DataScope{Unrestricted: true})
 	if err != nil || st1 != "awaiting_second" {
 		t.Fatalf("一审异常: st=%q err=%v", st1, err)
 	}
 	if _, err := DecideAdmin(ctx, sqlDB, audit.Actor{ID: 10, Username: "fin1"}, applied.ID, "req-2", Decision{
 		Approve: true,
 		URL:     "https://example.com/inv.pdf",
-	}); !errors.Is(err, ErrConflict) {
+	}, scope.DataScope{Unrestricted: true}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("同一人二审应返回 ErrConflict，实际 %v", err)
 	}
 	st2, err := DecideAdmin(ctx, sqlDB, audit.Actor{ID: 11, Username: "fin2"}, applied.ID, "req-3", Decision{
 		Approve: true,
 		URL:     "https://example.com/inv.pdf",
-	})
+	}, scope.DataScope{Unrestricted: true})
 	if err != nil || st2 != "approved" {
 		t.Fatalf("二审异常: st=%q err=%v", st2, err)
 	}
@@ -149,7 +150,7 @@ func TestApplyListAndDecideInvoice(t *testing.T) {
 	stRej, err := DecideAdmin(ctx, sqlDB, audit.Actor{ID: 10, Username: "fin1"}, app2.ID, "req-4", Decision{
 		Approve: false,
 		Reason:  "税号不符",
-	})
+	}, scope.DataScope{Unrestricted: true})
 	if err != nil || stRej != "rejected" {
 		t.Fatalf("驳回异常: st=%q err=%v", stRej, err)
 	}
@@ -158,6 +159,7 @@ func TestApplyListAndDecideInvoice(t *testing.T) {
 		Page:         paging.Page{Number: 1, Size: 10},
 		ReviewStatus: "rejected",
 		Keyword:      "驳回",
+		DataScope:    scope.DataScope{Unrestricted: true},
 	})
 	if err != nil || aTotal != 1 || len(adminList) != 1 || adminList[0].InvoiceNo != app2.InvoiceNo {
 		t.Fatalf("ListAdmin 异常: list=%+v total=%d err=%v", adminList, aTotal, err)
