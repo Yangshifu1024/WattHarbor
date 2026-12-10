@@ -16,10 +16,6 @@ import (
 )
 
 func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
-	if len(repomigrations.All) != 10 {
-		t.Fatalf("期望注册 10 个迁移，实际为 %d", len(repomigrations.All))
-	}
-
 	seen := make(map[string]bool, len(repomigrations.All))
 	for _, m := range repomigrations.All {
 		if m.Name == "" || m.Run == nil {
@@ -29,6 +25,32 @@ func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
 			t.Fatalf("重复的迁移名称: %s", m.Name)
 		}
 		seen[m.Name] = true
+	}
+	for _, name := range []string{
+		"0001_identity_rbac",
+		"0002_stations_pricing",
+		"0003_device_gateway",
+		"0004_charging_core",
+		"0005_online_cards",
+		"0006_payments_refunds_invoices",
+		"0007_wallet_risk",
+		"0008_coupons_ops",
+		"0009_fee_outbox_scheduler",
+		"0010_bootstrap_seeds",
+		"0011_manual_refund_request_index",
+		"0012_invoice_active_application",
+		"0013_alert_recovery_scan",
+		"0014_coupon_grant_user_quota",
+		"0015_user_live_phone",
+		"0016_device_live_port",
+		"0017_reconcile_charge_bill_refunds",
+		"0018_coupon_grant_activity_rule",
+		"0019_fault_report_port",
+		"0020_admin_data_scope_owner",
+	} {
+		if !seen[name] {
+			t.Fatalf("缺少已登记迁移 %s", name)
+		}
 	}
 
 	sqlDB, err := sql.Open("sqlite", ":memory:")

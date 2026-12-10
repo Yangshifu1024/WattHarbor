@@ -97,6 +97,41 @@ type Event struct {
 	CardPort  *uint8
 }
 
+// deviceEventKey 保持已发布的资金帧哈希，配置与校时帧按各自序号口径区分。
+func deviceEventKey(device, eventType string, frame dc589.Frame, ev Event, received string) string {
+	switch ev.Kind {
+	// EventCard（刷卡与余额查询）有意使用每帧独立 EventUUID 而不走载荷摘要去重：
+	// DC589 刷卡帧不含事件序号，载荷或时间窗去重会误伤合法的“移开后同卡重刷加时”；
+	// 防重复扣款以设备固件保证“一次放卡只上报一次”为验收前提。
+	// EventBand 遥测同样按每帧独立事件落库。
+	case EventBand, EventCard:
+		return ev.EventUUID
+	default:
+		h := sha256.New()
+		h.Write([]byte("dc589\x00"))
+		h.Write([]byte(device))
+		h.Write([]byte{0})
+		h.Write([]byte(eventType))
+		// 配置事件的类别包含多个指令，帧会话号相同也必须保留各指令的回执。
+		if ev.Kind == EventClock || ev.Kind == EventConfiguration {
+			h.Write([]byte{frame.Command})
+		}
+		h.Write(frame.Session[:])
+		h.Write(frame.Data)
+		// 校时与零会话号配置帧没有事件序号，重复载荷可能来自不同上报。
+		if ev.Kind == EventHeartbeat || ev.Kind == EventClock ||
+			(ev.Kind == EventConfiguration && frame.Session == ([6]byte{})) {
+			h.Write([]byte{0})
+			h.Write([]byte(received))
+		}
+		if ev.Kind == EventFault {
+			h.Write([]byte(received))
+		}
+		return hex.EncodeToString(h.Sum(nil))
+	}
+
+}
+
 // RecordEvent 按既定幂等键与事件 JSON 格式持久化设备事件和 Outbox（及关联状态/过程采样），提交后方可应答设备。
 func RecordEvent(ctx context.Context, db *sql.DB, ob eventout.Table, device string, frame dc589.Frame, ev Event, now time.Time) ([]Snapshot, error) {
 	nowUTC := now.UTC()
@@ -143,31 +178,7 @@ func RecordEvent(ctx context.Context, db *sql.DB, ob eventout.Table, device stri
 		return nil, fmt.Errorf("未知设备事件类型: %d", ev.Kind)
 	}
 
-	var key string
-	switch ev.Kind {
-	// EventCard（刷卡与余额查询）有意使用每帧独立 EventUUID 而不走载荷摘要去重：
-	// DC589 刷卡帧不含事件序号，载荷或时间窗去重会误伤合法的“移开后同卡重刷加时”；
-	// 防重复扣款以设备固件保证“一次放卡只上报一次”为验收前提。
-	// EventBand 遥测同样按每帧独立事件落库。
-	case EventBand, EventCard:
-		key = ev.EventUUID
-	default:
-		h := sha256.New()
-		h.Write([]byte("dc589\x00"))
-		h.Write([]byte(device))
-		h.Write([]byte{0})
-		h.Write([]byte(eventType))
-		h.Write(frame.Session[:])
-		h.Write(frame.Data)
-		if ev.Kind == EventHeartbeat {
-			h.Write([]byte{0})
-			h.Write([]byte(received))
-		}
-		if ev.Kind == EventFault {
-			h.Write([]byte(received))
-		}
-		key = hex.EncodeToString(h.Sum(nil))
-	}
+	key := deviceEventKey(device, eventType, frame, ev, received)
 
 	dataObj := buildEventJSON(device, frame, eventType, received, ev)
 	dataBytes, err := json.Marshal(dataObj)

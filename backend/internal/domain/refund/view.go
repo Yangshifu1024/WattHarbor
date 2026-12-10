@@ -8,6 +8,8 @@ import (
 
 	"go.laravel.com/db"
 
+	"wattharbor/internal/domain/charging/orderscope"
+	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/mysql"
 )
@@ -42,6 +44,7 @@ type AdminQueueReply struct {
 	SecondSigner    *uint64    `json:"second_signer"`
 	SecondComment   *string    `json:"second_comment"`
 	ApprovedAt      *time.Time `json:"approved_at"`
+	CanReview       bool       `json:"-"`
 }
 
 // OrderRefundReply 描述订单维度下的只读退款明细条目。
@@ -92,17 +95,25 @@ type orderRefundRowEntity struct {
 	CreatedAt   sql.NullTime   `db:"created_at"`
 }
 
-// ListAdmin 分页查询后台退款队列及双签审核附表状态。
-func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, number string) ([]AdminQueueReply, int64, error) {
+const refundOrderScopeJoin = "r.biz_type='charge' AND scope_order.id=r.biz_id AND scope_order.payment_order_id=r.payment_order_id AND scope_order.user_id=r.user_id"
+
+// ListAdmin 分页查询后台退款队列及人工审核记录，兼容历史签署字段。
+func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, number, keyword string, reviewerID uint64, ds scope.DataScope) ([]AdminQueueReply, int64, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, 0, err
 	}
 	where := " FROM refund_record r LEFT JOIN refund_review v ON v.refund_record_id = r.id WHERE r.deleted_at IS NULL"
-	var args []any
+	scopeSQL, args := orderscope.RelatedPredicate(ds, refundOrderScopeJoin)
+	where += scopeSQL
 	if status != "" {
 		where += " AND r.status = ?"
 		args = append(args, status)
+	}
+	if keyword != "" {
+		where += " AND (r.refund_no LIKE ? ESCAPE '!' OR CAST(r.user_id AS CHAR) LIKE ? ESCAPE '!')"
+		match := paging.LikePattern(keyword)
+		args = append(args, match, match)
 	}
 	if number != "" {
 		where += " AND r.refund_no = ?"
@@ -120,7 +131,7 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, num
 		 r.claimed_by, r.claimed_at, r.completed_at, r.failure_reason, r.updated_at, r.deleted_at,
 		 r.deleted_by, CAST(r.execution_policy AS CHAR) AS execution_policy, r.next_attempt_at,
 		 v.refund_record_id, CAST(v.snapshot_json AS CHAR) AS snapshot_json, v.first_signer, v.first_comment,
-		 v.second_signer, v.second_comment, v.created_at, v.approved_at`+
+		 v.second_signer, v.second_comment, r.created_at, v.approved_at`+
 			where+` ORDER BY r.id DESC LIMIT ? OFFSET ?`,
 		append(slices.Clone(args), page.Size, page.Offset())...,
 	)
@@ -128,8 +139,21 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, num
 		return nil, 0, err
 	}
 
+	var eligible []string
+	if reviewerID != 0 {
+		for _, row := range rows {
+			if row.Status == "pending" && row.ExecutionPolicy == "manual_review" && !row.ApprovedAt.Valid && !row.SecondSigner.Valid {
+				eligible = append(eligible, row.RefundNo)
+			}
+		}
+	}
+	creators, err := manualRefundCreatorsCtx(ctx, eligible)
+	if err != nil {
+		return nil, 0, err
+	}
 	items := make([]AdminQueueReply, 0, len(rows))
 	for _, r := range rows {
+		creator := creators[r.RefundNo]
 		it := AdminQueueReply{
 			ID:              r.ID,
 			RefundNo:        r.RefundNo,
@@ -159,22 +183,47 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, num
 			SecondSigner:    nullUintPtr(r.SecondSigner),
 			SecondComment:   nullStrPtr(r.SecondComment),
 			ApprovedAt:      nullTimePtr(r.ApprovedAt),
+			CanReview:       creator != 0 && creator != reviewerID,
 		}
 		items = append(items, it)
 	}
 	return items, total, nil
 }
 
+// manualRefundCreatorsCtx 一次读取当前页可审核申请的发起人。缺失、无效或重复的申请均不开放审核。
+func manualRefundCreatorsCtx(ctx context.Context, refundNos []string) (map[string]uint64, error) {
+	if len(refundNos) == 0 {
+		return nil, nil
+	}
+	type creatorPayloadEntity struct {
+		RefundNo    string `db:"refund_no"`
+		PayloadJSON string `db:"payload_json"`
+	}
+	rows, err := db.Table("manual_refund_request").
+		Select("refund_no", "payload_json").
+		WhereIn("refund_no", refundNos).
+		Get[creatorPayloadEntity](ctx)
+	if err != nil {
+		return nil, err
+	}
+	creators := make(map[string]uint64, len(refundNos))
+	for _, row := range rows {
+		if _, duplicate := creators[row.RefundNo]; duplicate {
+			creators[row.RefundNo] = 0
+			continue
+		}
+		creators[row.RefundNo] = manualRefundPayloadCreator(row.PayloadJSON)
+	}
+	return creators, nil
+}
+
 // ListForOrder 查询指定充电订单下的全部关联退款单明细。
-func ListForOrder(ctx context.Context, sqlDB *sql.DB, orderID uint64) ([]OrderRefundReply, error) {
+func ListForOrder(ctx context.Context, sqlDB *sql.DB, orderID uint64, ds scope.DataScope) ([]OrderRefundReply, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Table("charge_order").
-		WhereEq("id", orderID).
-		WhereNull("deleted_at").
-		Value[uint64](ctx, "id"); err != nil {
+	if err := orderscope.RequireCtx(ctx, orderID, ds); err != nil {
 		return nil, err
 	}
 	rows, err := db.Table("refund_record").

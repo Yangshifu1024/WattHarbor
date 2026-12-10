@@ -306,7 +306,7 @@ export default function CouponsPage() {
 }
 
 const triggerLabel: Record<string, string> = {
-  first_recharge: '首充优惠', invite_reward: '邀请有奖', threshold_redeem: '满减满返', holiday: '节日活动',
+  first_recharge: '首充优惠', invite_reward: '邀请有奖（暂不可用）', threshold_redeem: '满减满返', holiday: '节日活动',
 };
 
 /** 活动规则列表行。时间来自接口的 RFC3339 字符串；金额字段单位为分。 */
@@ -550,16 +550,17 @@ function ActivityRules({ coupons, reloadCoupons }: { coupons: Coupon[]; reloadCo
   };
 
   const setStatus = async (row: ActivityRule, status: string) => {
-    if (!row.end_at) {
+    const endAt = row.end_at;
+    if (row.trigger_type !== 'invite_reward' && !endAt) {
       message.error('该活动缺少结束时间，请先点击编辑补全后再切换状态');
       return;
     }
     try {
-      await updateCouponActivity(row.id, {
+      await updateCouponActivity(row.id, row.trigger_type === 'invite_reward' ? { trigger_type: row.trigger_type, status } : {
         name: row.name, trigger_type: row.trigger_type, coupon_id: row.coupon_id,
         inviter_coupon_id: row.inviter_coupon_id ?? undefined, threshold_cents: row.threshold_cents,
         max_grants: row.max_grants, per_user_limit: row.per_user_limit, status,
-        start_at: new Date(row.start_at).toISOString(), end_at: new Date(row.end_at).toISOString(),
+        start_at: new Date(row.start_at).toISOString(), end_at: endAt ? new Date(endAt).toISOString() : undefined,
       });
       message.success(status === 'active' ? '已启用' : '已停用');
       void load();
@@ -586,7 +587,7 @@ function ActivityRules({ coupons, reloadCoupons }: { coupons: Coupon[]; reloadCo
       <Table size="middle" rowKey="id" loading={loading} dataSource={rows} scroll={{ x: 1100 }} pagination={{ ...tablePagination, total }}
         columns={[
           { title: '名称', dataIndex: 'name' },
-          { title: '触发', dataIndex: 'trigger_type', width: 110, render: (v: string) => triggerLabel[v] || v },
+          { title: '触发', dataIndex: 'trigger_type', width: 180, render: (v: string) => triggerLabel[v] || v },
           { title: '活动券', dataIndex: 'coupon_name', width: 180 },
           { title: '门槛', dataIndex: 'threshold_cents', width: 110,
             render: (v: number, r: ActivityRule) => r.trigger_type === 'threshold_redeem' ? `${v / 100} 元` : '—' },
@@ -598,10 +599,10 @@ function ActivityRules({ coupons, reloadCoupons }: { coupons: Coupon[]; reloadCo
           { title: '状态', dataIndex: 'status', width: 90,
             render: (s: string) => <Tag color={s === 'active' ? 'green' : 'default'}>{s === 'active' ? '启用' : '停用'}</Tag> },
           { title: '操作', key: 'actions', width: 170, render: (_: unknown, r: ActivityRule) => <Space>
-            <Button size="small" onClick={() => openActivity(r)}>编辑</Button>
+            {r.trigger_type !== 'invite_reward' && <Button size="small" onClick={() => openActivity(r)}>编辑</Button>}
             {r.status === 'active'
               ? <Button size="small" onClick={() => void setStatus(r, 'disabled')}>停用</Button>
-              : <Button size="small" onClick={() => void setStatus(r, 'active')}>启用</Button>}
+              : r.trigger_type !== 'invite_reward' && <Button size="small" onClick={() => void setStatus(r, 'active')}>启用</Button>}
           </Space> },
         ]} />
       {/* forceRender 提前挂载表单，避免首次打开弹窗前 resetFields/setFieldsValue 触发未连接警告。 */}
@@ -622,7 +623,12 @@ function ActivityRules({ coupons, reloadCoupons }: { coupons: Coupon[]; reloadCo
         <Form form={form} layout="vertical" initialValues={{ trigger_type: 'first_recharge', per_user_limit: 1, max_grants: 0, threshold_cents: 0 }}>
           <Form.Item name="name" label="名称" rules={[{ required: true, whitespace: true, max: 128, message: '请填写不超过 128 字的名称' }]}><Input maxLength={128} /></Form.Item>
           <Form.Item name="trigger_type" label="触发方式" extra={editing ? '触发类型创建后不可修改' : undefined} rules={[{ required: true }]}>
-            <Select disabled={editing !== null} options={Object.entries(triggerLabel).map(([value, label]) => ({ value, label }))} />
+            <Select
+              disabled={editing !== null}
+              options={Object.entries(triggerLabel)
+                .filter(([value]) => value !== 'invite_reward')
+                .map(([value, label]) => ({ value, label }))}
+            />
           </Form.Item>
           <Form.Item name="coupon_id" label="活动券" rules={[{ required: true, message: '请选择活动券' }, { validator: requireActiveCoupon }]}>
             <Select options={couponOptions} placeholder={couponOptions.some((option) => !option.disabled) ? '选择一张已启用的券' : '请先在“优惠券”页创建并启用一张券'} />

@@ -29,6 +29,12 @@ services:
 YAML
 
 "${compose[@]}" up -d --wait mysql redis-cache
+# 临时测试账号可读取锁等待，验证并发测试确实在目标主键上被阻塞。
+"${compose[@]}" exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' <<'SQL'
+GRANT SELECT ON performance_schema.data_locks TO 'wattharbor'@'%';
+GRANT SELECT ON performance_schema.data_lock_waits TO 'wattharbor'@'%';
+GRANT SELECT ON performance_schema.threads TO 'wattharbor'@'%';
+SQL
 mysql_addr="$("${compose[@]}" port mysql 3306)"
 redis_addr="$("${compose[@]}" port redis-cache 6379)"
 

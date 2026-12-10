@@ -260,10 +260,20 @@ func (s *Service) handleWechatCallback(r *web.Request) *web.Response {
 		return web.Fail(httpx.NewError(http.StatusBadRequest, 3001, "invalid payment notification"))
 	}
 	if _, err := payment.ApplyVerifiedPayment(r.Context(), s.db, verified); err != nil {
-		if errors.Is(err, payment.ErrConflict) {
-			return web.Fail(httpx.NewError(http.StatusConflict, 3001, "payment does not match intent"))
+		//nolint:errorlint // 回滚失败时返回聚合错误，对这类未知结果必须保留重试。
+		if mismatch, ok := err.(*payment.NotificationMismatchError); ok {
+			if auditErr := payment.AuditNotificationMismatch(r.Context(), s.db, verified, mismatch); auditErr != nil {
+				slog.Warn("支付通知拒绝审计写入失败", "notify_id", verified.NotifyID, "order_no", verified.OrderNo, "category", mismatch.Category())
+				return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "payment persistence unavailable"))
+			}
+			slog.Warn("支付通知与意向不一致，已接收且不入账",
+				"notify_id", verified.NotifyID,
+				"order_no", verified.OrderNo,
+				"category", mismatch.Category(),
+			)
+			return &web.Response{Status: http.StatusNoContent}
 		}
-		slog.Warn("支付通知到账失败", "error", err)
+		slog.Warn("支付通知到账失败，等待重试", "notify_id", verified.NotifyID, "order_no", verified.OrderNo)
 		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5001, "payment persistence unavailable"))
 	}
 	return &web.Response{Status: http.StatusNoContent}

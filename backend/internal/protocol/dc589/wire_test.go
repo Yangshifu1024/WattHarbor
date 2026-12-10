@@ -2,12 +2,75 @@ package dc589
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"math"
+	"slices"
 	"testing"
 	"time"
 )
+
+func TestLargeBoardUsesPortNumberForTwoTelemetryPackets(t *testing.T) {
+	identity := DeviceIdentity{BoardID: "0000000000000012", ModuleID: "00abcdef00000000"}
+	for _, tc := range []struct {
+		name   string
+		states []uint8
+		ports  []uint8
+		groups [2][]uint8
+	}{
+		{"低端口空闲", make([]uint8, 16), []uint8{11, 16}, [2][]uint8{nil, {11, 16}}},
+		{"后一包含所有高端口", make([]uint8, 24), []uint8{24, 1, 11, 10, 21}, [2][]uint8{{1, 10}, {24, 11, 21}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			meters := make([]PortMeter, 0, len(tc.ports))
+			for _, port := range tc.ports {
+				meters = append(meters, PortMeter{Port: port})
+			}
+			device := DeviceTelemetry{TemperatureC: 20}
+			pings, err := PortHeartbeatsWithTelemetry(identity, device, tc.states, meters)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replies, err := AllPortsReply(Frame{Command: CmdAllPortsQuery, Data: []byte{0}}, device, tc.states, meters)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, frames := range [][]Frame{pings, replies} {
+				if len(frames) != 2 {
+					t.Fatalf("应固定两包，得到 %d 包", len(frames))
+				}
+				for j, frame := range frames {
+					if _, err := Encode(frame); err != nil {
+						t.Fatal(err)
+					}
+					data := frame.Data
+					if i == 0 {
+						data = data[17:]
+					}
+					telemetry, err := parseTelemetry(data)
+					if err != nil || telemetry.ChargingPortCount != uint8(len(tc.ports)) || !slices.Equal(telemetry.PortStates, tc.states) {
+						t.Fatalf("两包均应携带整机计量总数和端口状态: %+v %v", telemetry, err)
+					}
+					var ports []uint8
+					for _, meter := range telemetry.Meters {
+						ports = append(ports, meter.Port)
+					}
+					if !slices.Equal(ports, tc.groups[j]) {
+						t.Fatalf("第 %d 包端口为 %v，期望 %v", j+1, ports, tc.groups[j])
+					}
+				}
+			}
+		})
+	}
+	meters := make([]PortMeter, 16)
+	for i := range meters {
+		meters[i].Port = uint8(i + 11)
+	}
+	if _, err := PortHeartbeatsWithTelemetry(identity, DeviceTelemetry{}, make([]uint8, 26), meters); !errors.Is(err, ErrLength) {
+		t.Fatalf("超出最大帧载荷时应拒绝发送: %v", err)
+	}
+}
 
 // 由历史 Go DC589 Build* 与 Encode 生成的静态十六进制字节夹具（对齐 go_wire.rs）。
 // 平台时间固定为 2026-11-28 13:30:00 UTC，会话号固定为 010203040506。
@@ -294,6 +357,17 @@ func TestPlatformFaultAndChargeEndAcrossMidnight(t *testing.T) {
 	}
 	if !bytes.Equal(mustEncode(t, EndReportReply(endFrame.Session, rpt.Port)), wireBytes(t, "EE0ABC0000000000000001B7")) {
 		t.Fatal("BC 编码不符")
+	}
+}
+
+func TestChargeEndEnergyPreservesUint16Bounds(t *testing.T) {
+	frame := mustDecode(t, "EE34BB0000000000000101001234567890123426112823595026112900012000001E0001001E02000003000000000000000702DC05E7")
+	for _, wh := range []uint16{math.MaxUint16 - 1, math.MaxUint16} {
+		binary.LittleEndian.PutUint16(frame.Data[32:34], wh)
+		report, err := ParseEndReport(frame)
+		if err != nil || report.ChargedWh != wh {
+			t.Fatalf("结束帧电量应保留 %d Wh，实际 %d: %v", wh, report.ChargedWh, err)
+		}
 	}
 }
 

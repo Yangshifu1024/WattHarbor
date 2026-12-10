@@ -3,6 +3,8 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -129,5 +131,83 @@ func TestDualPoolPreopenedDriverAndReadCommittedFallback(t *testing.T) {
 	gotSingle, err := db.Table("marker").Value[string](ReadCommitted(singleCtx), "pool")
 	if err != nil || gotSingle != "rr" {
 		t.Fatalf("单池回退异常: got=%q err=%v", gotSingle, err)
+	}
+	if _, err := RequireReadCommitted(singleCtx); !errors.Is(err, ErrReadCommittedUnavailable) {
+		t.Fatalf("强制读已提交不得回退到单池，实际 %v", err)
+	}
+	if _, _, err := (preopenedDriver{rrDB: rrDB, dialect: db.SQLite}).Open(db.Config{URL: "sqlite:wattharbor-rc"}); !errors.Is(err, ErrReadCommittedUnavailable) {
+		t.Fatalf("请求不存在的预打开读已提交池应失败，实际 %v", err)
+	}
+}
+
+func TestRequireReadCommittedMySQL(t *testing.T) {
+	dsn := os.Getenv("TEST_MYSQL_URL")
+	if dsn == "" {
+		t.Skip("缺少 TEST_MYSQL_URL，跳过事务隔离真库测试")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	connect := func(isolation Isolation) *sql.DB {
+		t.Helper()
+		pool, err := Connect(ctx, dsn, DefaultPoolLimits(), isolation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = pool.Close() })
+		return pool
+	}
+	rrPool := connect(IsolationRepeatableRead)
+	rcPool := connect(IsolationReadCommitted)
+	app, err := laravel.New(laravel.Options{
+		Drivers: []db.Driver{NewPreopenedDriver(rrPool, rcPool, db.MySQL)},
+		Configure: func(cfg *config.Config, _ *config.Env) {
+			cfg.Database.URL = "mysql://wattharbor"
+			cfg.Database.Connections = map[string]config.Connection{
+				RCConnectionName: {URL: "mysql://wattharbor-rc"},
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+	ctx = app.Context(ctx)
+	readIsolation := func(tx context.Context) (string, error) {
+		var isolation string
+		err := db.From(tx).QueryRowContext(tx, "SELECT @@transaction_isolation").Scan(&isolation)
+		return isolation, err
+	}
+	rr, err := db.TransactionValue(ctx, func(tx context.Context) (string, error) {
+		if _, err := RequireReadCommitted(tx); !errors.Is(err, ErrReadCommittedUnavailable) {
+			t.Errorf("不得替换活动 RR 事务，实际 %v", err)
+		}
+		return readIsolation(tx)
+	})
+	if err != nil || rr != "REPEATABLE-READ" {
+		t.Fatalf("默认事务隔离应为 RR，实际 %q，错误 %v", rr, err)
+	}
+	rcCtx, err := RequireReadCommitted(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, err := db.TransactionValue(rcCtx, func(tx context.Context) (string, error) {
+		nested, err := RequireReadCommitted(tx)
+		if err != nil {
+			return "", err
+		}
+		if db.From(tx) != db.From(nested) || !db.InTransaction(nested) {
+			t.Error("应继续复用活动 RC 事务")
+		}
+		return readIsolation(nested)
+	})
+	if err != nil || rc != "READ-COMMITTED" {
+		t.Fatalf("命名事务隔离应为 RC，实际 %q，错误 %v", rc, err)
+	}
+	standalone, err := WrapLaravelDB(rrPool, db.MySQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RequireReadCommitted(standalone.Context(context.Background())); !errors.Is(err, ErrReadCommittedUnavailable) {
+		t.Fatalf("单池真库不应静默切到 RR，实际 %v", err)
 	}
 }

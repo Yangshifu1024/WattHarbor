@@ -165,6 +165,16 @@ func (d DataScope) ApplyDevicesQuery(q *db.Query, alias string) *db.Query {
 	return d.ApplyVendorQuery(d.ApplyQuery(q, prefix+"station_id"), prefix+"vendor_id")
 }
 
+// ApplyStationsQuery 要求站点在指定集合内；限定厂商时，站点还须有该厂商的有效设备。
+func (d DataScope) ApplyStationsQuery(q *db.Query, alias string) *db.Query {
+	q = d.ApplyQuery(q, alias+".id")
+	if filter, args := d.RestrictVendors("station_device.vendor_id"); filter != "" {
+		q = q.WhereRaw("EXISTS (SELECT 1 FROM device_meta station_device WHERE station_device.station_id="+alias+
+			".id AND station_device.deleted_at IS NULL"+filter+")", args...)
+	}
+	return q
+}
+
 // ApplyModel 按数据范围的站点限制向 *model.Builder[T] 追加 `stationCol IN (...)` 条件；无站点限制时原样返回。
 func ApplyModel[T any](d DataScope, q *model.Builder[T], stationCol string) *model.Builder[T] {
 	if q == nil || len(d.stations) == 0 || stationCol == "" {

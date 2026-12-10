@@ -70,6 +70,19 @@ func TestBatch32InputValidatorsAndParsers(t *testing.T) {
 	if _, _, ok := act.parse(now); ok {
 		t.Fatalf("threshold_redeem 门槛为 0 时必须拒绝")
 	}
+	// 只有历史邀请活动的显式停用请求可以通过写入前的类型与状态校验。
+	invite := activityRequest{TriggerType: "invite_reward", Status: "disabled"}
+	if invite.allowsWrite(false) || !invite.allowsWrite(true) {
+		t.Fatal("邀请活动不可新建，但历史记录可以停用")
+	}
+	invite.Status = ""
+	if invite.allowsWrite(true) {
+		t.Fatal("未明确提供停用状态的邀请规则更新应拒绝")
+	}
+	invite.Status = "active"
+	if invite.allowsWrite(false) || invite.allowsWrite(true) {
+		t.Fatal("邀请活动不可创建为启用或通过更新启用")
+	}
 
 	// 5. 充值记录严格分页参数校验。
 	if _, bad := parseStrictPageOnly("page=1&foo=bar"); bad == "" {
@@ -132,6 +145,7 @@ func TestBatch32RoutesMountedWithoutAmbiguity(t *testing.T) {
 		{http.MethodGet, "/api/v1/admin/announcements", nil},
 		{http.MethodGet, "/api/v1/admin/alerts", nil},
 		{http.MethodGet, "/api/v1/admin/device-fault-reports", nil},
+		{http.MethodGet, "/api/v1/admin/device-fault-reports/1/assignees", nil},
 		{http.MethodGet, "/api/v1/admin/feedback", nil},
 		{http.MethodGet, "/api/v1/admin/coupons", nil},
 		{http.MethodGet, "/api/v1/admin/coupon-activities", nil},

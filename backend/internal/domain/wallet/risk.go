@@ -79,19 +79,21 @@ type riskFreezeEntity struct {
 }
 
 // ListRisk 分页读取已触发风控冻结的钱包退款申请。
-func ListRisk(ctx context.Context, sqlDB *sql.DB, page paging.Page, reviewed bool, access RiskAccess) ([]RiskReply, int64, error) {
+func ListRisk(ctx context.Context, sqlDB *sql.DB, page paging.Page, reviewed bool, access RiskAccess, keyword string) ([]RiskReply, int64, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, 0, err
 	}
-	total, err := db.SelectOne[int64](
-		ctx,
-		`SELECT COUNT(*) FROM wallet_refund_request r
-		 JOIN wallet_risk_freeze_link l ON l.request_id = r.request_id
-		 LEFT JOIN wallet_risk_review v ON v.request_id = r.request_id
-		 WHERE (v.request_id IS NOT NULL) = ?`,
-		reviewed,
-	)
+	where := " WHERE (v.request_id IS NOT NULL) = ?"
+	args := []any{reviewed}
+	if keyword != "" {
+		where += " AND (r.request_id LIKE ? ESCAPE '!' OR CAST(r.user_id AS CHAR) LIKE ? ESCAPE '!')"
+		match := paging.LikePattern(keyword)
+		args = append(args, match, match)
+	}
+	total, err := db.SelectOne[int64](ctx, `SELECT COUNT(*) FROM wallet_refund_request r
+		JOIN wallet_risk_freeze_link l ON l.request_id = r.request_id
+		LEFT JOIN wallet_risk_review v ON v.request_id = r.request_id`+where, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -107,9 +109,8 @@ func ListRisk(ctx context.Context, sqlDB *sql.DB, page paging.Page, reviewed boo
 		 LEFT JOIN wallet_risk_review v ON v.request_id = r.request_id
 		 LEFT JOIN wallet_risk_release x ON x.request_id = r.request_id
 		 LEFT JOIN risk_freeze_log f ON f.id = l.freeze_id
-		 WHERE (v.request_id IS NOT NULL) = ?
-		 ORDER BY r.created_at DESC, r.request_id LIMIT ? OFFSET ?`,
-		reviewed, page.Size, page.Offset(),
+		 `+where+` ORDER BY r.created_at DESC, r.request_id LIMIT ? OFFSET ?`,
+		append(args, page.Size, page.Offset())...,
 	)
 	if err != nil {
 		return nil, 0, err
@@ -125,7 +126,7 @@ func ListRisk(ctx context.Context, sqlDB *sql.DB, page paging.Page, reviewed boo
 			FreezeLinked: true,
 			Review:       json.RawMessage("null"),
 			Release:      json.RawMessage("null"),
-			CanReview:    access.Review,
+			CanReview:    access.Review && !r.ReviewJSON.Valid,
 		}
 		if r.Reason.Valid {
 			v := r.Reason.String
@@ -166,7 +167,7 @@ func ReviewRisk(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, reqID str
 		return nil, err
 	}
 	return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (json.RawMessage, error) {
-		app, err := lockRiskApplicationCtx(ctx, reqID)
+		app, w, err := lockRiskApplicationCtx(ctx, reqID, approved)
 		if err != nil {
 			return nil, err
 		}
@@ -198,10 +199,6 @@ func ReviewRisk(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, reqID str
 			return nil, ErrRefundConflict
 		}
 		if approved {
-			w, err := LockCtx(ctx, app.UserID)
-			if err != nil {
-				return nil, err
-			}
 			if err := ReserveRefundSourcesCtx(ctx, w, reqID, app.AmountCents, "wallet risk approved"); err != nil {
 				return nil, err
 			}
@@ -246,7 +243,7 @@ func ReleaseRisk(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, reqID, c
 		return nil, err
 	}
 	return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (json.RawMessage, error) {
-		app, err := lockRiskApplicationCtx(ctx, reqID)
+		app, w, err := lockRiskApplicationCtx(ctx, reqID, true)
 		if err != nil {
 			return nil, err
 		}
@@ -271,11 +268,6 @@ func ReleaseRisk(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, reqID, c
 		if !reviewed {
 			return nil, ErrRefundConflict
 		}
-		w, err := LockCtx(ctx, app.UserID)
-		if err != nil {
-			return nil, err
-		}
-
 		// 先按关联表定位 freeze_id 再单独 FOR UPDATE 锁定 risk_freeze_log，保持与原 FOR UPDATE OF f 一致的锁范围。
 		freezeID, err := db.Table("wallet_risk_freeze_link").
 			WhereEq("request_id", reqID).
@@ -362,10 +354,23 @@ func ReleaseRisk(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, reqID, c
 	})
 }
 
-func lockRiskApplicationCtx(ctx context.Context, reqID string) (riskAppEntity, error) {
-	return db.Table("wallet_refund_request").
-		Select("user_id", "amount_cents").
-		WhereEq("request_id", reqID).
-		LockForUpdate().
-		First[riskAppEntity](ctx)
+func lockRiskApplicationCtx(ctx context.Context, reqID string, lockWallet bool) (riskAppEntity, *LockedWallet, error) {
+	q := db.Table("wallet_refund_request").WhereEq("request_id", reqID)
+	var w *LockedWallet
+	if lockWallet {
+		// 和退款申请一样先锁钱包，随后校验锁定申请仍归属该钱包。
+		userID, err := q.Value[uint64](ctx, "user_id")
+		if err != nil {
+			return riskAppEntity{}, nil, err
+		}
+		w, err = LockCtx(ctx, userID)
+		if err != nil {
+			return riskAppEntity{}, nil, err
+		}
+	}
+	app, err := q.Select("user_id", "amount_cents").LockForUpdate().First[riskAppEntity](ctx)
+	if err == nil && w != nil && app.UserID != w.UserID {
+		return riskAppEntity{}, nil, ErrRefundConflict
+	}
+	return app, w, err
 }

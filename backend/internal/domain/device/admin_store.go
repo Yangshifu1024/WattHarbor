@@ -348,7 +348,7 @@ type deviceOwnerEntity struct {
 func (deviceOwnerEntity) TableName() string { return "device_meta" }
 
 // ListImports 按状态分页返回导入批次（无数据时为空切片）。
-func ListImports(ctx context.Context, sqlDB *sql.DB, page paging.Page, status string) ([]ImportJobEntity, int64, error) {
+func ListImports(ctx context.Context, sqlDB *sql.DB, page paging.Page, status string, ds scope.DataScope) ([]ImportJobEntity, int64, error) {
 	if !mysql.HasDB(ctx) {
 		var err error
 		ctx, err = mysql.EnsureContext(ctx, sqlDB)
@@ -357,6 +357,14 @@ func ListImports(ctx context.Context, sqlDB *sql.DB, page paging.Page, status st
 		}
 	}
 	q := db.Table("device_import")
+	if filter, args := ds.RestrictDevices("targets"); filter != "" {
+		// 批次只在所有已登记目标都处于当前范围时可见。
+		q = q.WhereRaw(`JSON_TYPE(request_json)='ARRAY' AND JSON_LENGTH(request_json)>0 AND
+			(SELECT COUNT(*) FROM JSON_TABLE(
+			request_json, '$[*]' COLUMNS(station_id BIGINT UNSIGNED PATH '$.station_id',
+			vendor_id BIGINT UNSIGNED PATH '$.vendor_id')) AS targets
+			WHERE 1=1`+filter+`) = JSON_LENGTH(request_json)`, args...)
+	}
 	if status != "" {
 		q = q.WhereEq("status", status)
 	}

@@ -25,8 +25,11 @@
       </button>
     </view>
     <button wx:if="{{hasMore}}" class="account-action" bindtap="loadMore" loading="{{loadingMore}}" disabled="{{loading || loadingMore || loadingDetail || submitting}}">加载更多</button>
-    <view wx:if="{{loadingDetail}}" class="text-secondary">正在核对实付金额…</view>
-    <view wx:if="{{selected}}" class="invoice-amount-bar">订单实付金额：¥{{selected.amountText}}</view>
+    <view wx:if="{{loadingDetail}}" class="text-secondary">正在读取计费金额…</view>
+    <view wx:if="{{selected}}" class="invoice-amount-bar">
+      <view>订单计费金额：¥{{selected.amountText}}</view>
+      <view class="text-secondary">开票金额由系统核定，优惠和退款会影响金额。</view>
+    </view>
     <view class="invoice-step-title">2. 填写抬头信息</view>
     <view style="margin: 6px 0 4px;">
       <view class="text-secondary" style="font-weight: 600; margin-bottom: 6px;">发票类型</view>

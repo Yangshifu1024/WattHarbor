@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -32,6 +33,7 @@ const (
 	clockWindowSec   = 300
 	certRefreshEvery = 12 * time.Hour
 	certRetryBackoff = 20 * time.Second
+	certFetchTimeout = 7 * time.Second
 )
 
 // WechatConfig 描述微信直连商户私钥、证书序号、APIv3 密钥与通知地址。
@@ -71,10 +73,11 @@ type WechatClient struct {
 	origin     *url.URL
 	httpClient *http.Client
 
-	mu          sync.Mutex
+	mu          sync.RWMutex
 	certs       map[string]platformCert
 	updatedAt   time.Time
-	lastAttempt time.Time
+	lastFailure time.Time
+	refreshDone chan struct{}
 }
 
 // OpenWechat 读取商户配置、私钥并首次拉取微信平台证书，初始化直连客户端。
@@ -111,9 +114,7 @@ func OpenWechat(ctx context.Context, appID string, cfg WechatConfig) (*WechatCli
 	if err != nil {
 		return nil, err
 	}
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	if err := client.refreshCertsLocked(ctx, ""); err != nil {
+	if err := client.refreshCerts(ctx, nil); err != nil {
 		return nil, err
 	}
 	return client, nil
@@ -140,7 +141,7 @@ func NewWechatClient(appID, mchid, serial string, apiv3Key []byte, notifyURL str
 	tr.Proxy = nil
 	hc := &http.Client{
 		Transport: tr,
-		Timeout:   7 * time.Second,
+		Timeout:   certFetchTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -241,6 +242,7 @@ func (w *WechatClient) VerifyPayment(ctx context.Context, headers http.Header, b
 		return VerifiedPayment{}, err
 	}
 	var env struct {
+		ID        string            `json:"id"`
 		EventType string            `json:"event_type"`
 		Resource  encryptedResource `json:"resource"`
 	}
@@ -286,6 +288,7 @@ func (w *WechatClient) VerifyPayment(ctx context.Context, headers http.Header, b
 		OpenID:      txn.Payer.OpenID,
 		Cents:       txn.Amount.Total,
 		At:          txn.SuccessTime.UTC(),
+		NotifyID:    env.ID,
 	}, nil
 }
 
@@ -392,7 +395,7 @@ type wechatHTTPReply struct {
 }
 
 func (w *WechatClient) doSignedRequest(ctx context.Context, method string, segments []string, body []byte) (wechatHTTPReply, error) {
-	w.mu.Lock()
+	w.mu.RLock()
 	var bestSerial string
 	var bestExp time.Time
 	now := time.Now().UTC()
@@ -402,7 +405,7 @@ func (w *WechatClient) doSignedRequest(ctx context.Context, method string, segme
 			bestExp = cert.expires
 		}
 	}
-	w.mu.Unlock()
+	w.mu.RUnlock()
 	return w.sendHTTP(ctx, method, segments, body, bestSerial)
 }
 
@@ -545,23 +548,63 @@ func (w *WechatClient) verifySignature(ctx context.Context, h http.Header, body 
 		return err
 	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	cert, known := w.certs[hdr.serial]
-	activeKnown := known && cert.active(hdr.at)
+	active := known && cert.active(hdr.at)
 	stale := w.updatedAt.IsZero() || time.Since(w.updatedAt) >= certRefreshEvery
-	if (!activeKnown || stale) && (w.lastAttempt.IsZero() || time.Since(w.lastAttempt) >= certRetryBackoff) {
-		if err := w.refreshCertsLocked(ctx, hdr.serial); err != nil {
-			if !activeKnown {
-				return err
-			}
-			slog.Warn("微信平台证书暂未刷新，仍使用有效平台证书")
-		}
+	if (active && !stale) || (!w.lastFailure.IsZero() && time.Since(w.lastFailure) < certRetryBackoff) {
+		w.mu.Unlock()
+		return verifyWithCert(cert, hdr, body)
 	}
-	return verifyWithSlots(w.certs, hdr, body)
+	done := w.refreshDone
+	if done == nil {
+		done = make(chan struct{})
+		w.refreshDone = done
+		// 刷新服务于所有请求，单个验签取消时只停止自己的等待。
+		go w.refreshShared(context.WithoutCancel(ctx), maps.Clone(w.certs), done)
+	}
+	w.mu.Unlock()
+	if active {
+		return verifyWithCert(cert, hdr, body)
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-done:
+		return w.verifyFromCurrentCerts(hdr, body)
+	}
 }
 
-func (w *WechatClient) refreshCertsLocked(ctx context.Context, wanted string) error {
-	w.lastAttempt = time.Now()
+func (w *WechatClient) refreshShared(ctx context.Context, previous map[string]platformCert, done chan struct{}) {
+	ctx, cancel := context.WithTimeout(ctx, certFetchTimeout)
+	defer cancel()
+	var refreshErr error
+	defer func() {
+		if recover() != nil {
+			refreshErr = errors.New("微信平台证书刷新异常终止")
+		}
+		w.mu.Lock()
+		if refreshErr != nil {
+			w.lastFailure = time.Now()
+		}
+		w.refreshDone = nil
+		close(done)
+		w.mu.Unlock()
+		if refreshErr != nil {
+			slog.Warn("微信平台证书暂未刷新")
+		}
+	}()
+	refreshErr = w.refreshCerts(ctx, previous)
+}
+
+func (w *WechatClient) verifyFromCurrentCerts(hdr parsedSignatureHeaders, body []byte) error {
+	w.mu.RLock()
+	cert := w.certs[hdr.serial]
+	w.mu.RUnlock()
+	return verifyWithCert(cert, hdr, body)
+}
+
+// refreshCerts 通过证书快照验签并解析响应，网络请求完成后才加锁发布新证书。
+func (w *WechatClient) refreshCerts(ctx context.Context, previous map[string]platformCert) error {
 	resp, err := w.sendHTTP(ctx, http.MethodGet, []string{"v3", "certificates"}, nil, "")
 	if err != nil {
 		return err
@@ -612,7 +655,7 @@ func (w *WechatClient) refreshCertsLocked(ctx context.Context, wanted string) er
 			if err := verifyWithSlots(slots, sigHdr, resp.body); err != nil {
 				return err
 			}
-		} else if err := verifyWithSlots(w.certs, sigHdr, resp.body); err != nil {
+		} else if err := verifyWithSlots(previous, sigHdr, resp.body); err != nil {
 			return err
 		}
 	}
@@ -627,26 +670,24 @@ func (w *WechatClient) refreshCertsLocked(ctx context.Context, wanted string) er
 	if !hasActive {
 		return errors.New("微信平台暂无有效证书")
 	}
-	for s, old := range w.certs {
-		if old.expires.After(now) {
-			if _, exists := slots[s]; !exists {
-				slots[s] = old
-			}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for serial, old := range w.certs {
+		if _, exists := slots[serial]; !exists && old.expires.After(now) {
+			slots[serial] = old
 		}
 	}
 	w.certs = slots
 	w.updatedAt = time.Now()
-	if wanted != "" {
-		if _, ok := w.certs[strings.ToUpper(wanted)]; !ok {
-			return errors.New("微信响应的平台证书未知")
-		}
-	}
 	return nil
 }
 
 func verifyWithSlots(slots map[string]platformCert, hdr parsedSignatureHeaders, body []byte) error {
-	cert, ok := slots[hdr.serial]
-	if !ok || !cert.active(hdr.at) {
+	return verifyWithCert(slots[hdr.serial], hdr, body)
+}
+
+func verifyWithCert(cert platformCert, hdr parsedSignatureHeaders, body []byte) error {
+	if cert.pub == nil || !cert.active(hdr.at) {
 		return errors.New("微信签名平台证书无效或过期")
 	}
 	var msg bytes.Buffer

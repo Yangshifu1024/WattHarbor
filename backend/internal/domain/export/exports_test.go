@@ -2,6 +2,7 @@ package export
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,7 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"go.laravel.com/db"
+	_ "modernc.org/sqlite"
+
 	"wattharbor/internal/domain/identity/scope"
+	"wattharbor/internal/platform/mysql"
 )
 
 func TestCSVAndXLSXWriteVerifyAndFormulaEscape(t *testing.T) {
@@ -85,11 +90,82 @@ func TestCSVAndXLSXWriteVerifyAndFormulaEscape(t *testing.T) {
 	}
 
 	// 验证账单 31 天时间区间校验。
-	if _, _, ok := ParseBillPeriod(map[string]any{"from": "2026-01-01", "to": "2026-01-31"}); !ok {
-		t.Fatal("31 天闭区间应合法")
+	from, to, ok := ParseBillPeriod(map[string]any{"from": "2026-01-01", "to": "2026-01-31"})
+	if !ok || from.Format(time.RFC3339) != "2025-12-31T16:00:00Z" || to.Format(time.RFC3339) != "2026-01-31T16:00:00Z" {
+		t.Fatalf("31 天闭区间应按北京时间零点换算，实际 %v 至 %v，合法=%t", from, to, ok)
 	}
 	if _, _, ok := ParseBillPeriod(map[string]any{"from": "2026-01-01", "to": "2026-02-01"}); ok {
 		t.Fatal("32 天区间应拒绝")
 	}
 	_ = json.Valid
+}
+
+func TestScopedArtifactsRequireVendorCoverage(t *testing.T) {
+	sqlDB, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	if _, err := sqlDB.Exec(`CREATE TABLE admin_data_scope (admin_user_id INTEGER, scope_type TEXT, scope_id INTEGER);
+		INSERT INTO admin_data_scope VALUES (1,'vendor',11), (2,'vendor',12),
+		(3,'vendor',11), (3,'station',21), (4,'vendor',12), (4,'station',21)`); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := mysql.WrapLaravelDB(sqlDB, db.SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := mysql.AttachContext(context.Background(), connection)
+	read := func(actor uint64) scope.DataScope {
+		t.Helper()
+		ds, err := scope.ReadCtx(ctx, actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ds
+	}
+	for _, resource := range []string{"orders", "stations"} {
+		res, _ := FindResource(resource)
+		for _, tc := range []struct {
+			name             string
+			owner, requester uint64
+			wantAllowed      bool
+		}{
+			{name: "保留原厂商", owner: 1, requester: 1, wantAllowed: true},
+			{name: "不同厂商不能覆盖", owner: 1, requester: 2},
+			{name: "相同站点不能覆盖不同厂商", owner: 3, requester: 4},
+			{name: "厂商限定拒绝历史全局导出", owner: 5, requester: 1},
+			{name: "全局管理员可覆盖受限范围", owner: 1, requester: 5, wantAllowed: true},
+		} {
+			t.Run(resource+"/"+tc.name, func(t *testing.T) {
+				dir := NewDirectory(t.TempDir())
+				task := &Task{TaskNo: "EXP5757", Resource: resource, FileFormat: "csv", RequestedBy: tc.owner, RowCount: 1}
+				rows := [][]string{make([]string, len(res.Columns))}
+				rows[0][0] = "测试导出"
+				doc, err := NewDocument(task, res, read(tc.owner), nil, rows)
+				if err != nil {
+					t.Fatal(err)
+				}
+				filePath, err := doc.Write(ctx, dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				task.FilePath = &filePath
+				opened, err := OpenVerified(ctx, dir, task, res, read(tc.requester), nil)
+				if opened != nil {
+					_ = opened.File.Close()
+				}
+				if tc.wantAllowed {
+					if err != nil || opened == nil {
+						t.Fatalf("范围覆盖应允许下载: %v", err)
+					}
+					return
+				}
+				var denied *ForbiddenError
+				if !errors.As(err, &denied) {
+					t.Fatalf("厂商范围不足必须拒绝下载: %v", err)
+				}
+			})
+		}
+	}
 }

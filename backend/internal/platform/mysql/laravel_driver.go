@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -14,6 +15,9 @@ import (
 
 // RCConnectionName 为 Laravel Go 中注册 READ COMMITTED 隔离级别连接池的命名连接名。
 const RCConnectionName = "rc"
+
+// ErrReadCommittedUnavailable 表示没有读已提交连接，或当前事务使用了其他连接。
+var ErrReadCommittedUnavailable = errors.New("缺少可用的读已提交连接")
 
 type preopenedDriver struct {
 	rrDB    *sql.DB
@@ -26,7 +30,10 @@ func (d preopenedDriver) Schemes() []string {
 }
 
 func (d preopenedDriver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
-	if strings.Contains(cfg.URL, "wattharbor-rc") && d.rcDB != nil {
+	if strings.Contains(cfg.URL, "wattharbor-rc") {
+		if d.rcDB == nil {
+			return nil, 0, ErrReadCommittedUnavailable
+		}
 		return d.rcDB, d.dialect, nil
 	}
 	if d.rrDB == nil {
@@ -122,23 +129,50 @@ func HasDB(ctx context.Context) (ok bool) {
 	return d != nil && (d.Pool() != nil || db.InTransaction(ctx))
 }
 
-// ReadCommitted 返回绑定至 READ COMMITTED 连接池（命名连接 "rc"）的上下文；
-// 若当前 ctx 已处于事务中，或运行环境（如 SQLite 单测）未配置 "rc" 连接，则安全回退原 ctx。
-func ReadCommitted(ctx context.Context) (rcCtx context.Context) {
+// ReadCommitted 优先选择读已提交连接。仅用于单池或沿用外层事务也能保证正确性的调用。
+// 依赖读已提交语义的调用必须使用 RequireReadCommitted。
+func ReadCommitted(ctx context.Context) context.Context {
 	if ctx == nil || db.InTransaction(ctx) {
 		return ctx
 	}
-	rcCtx = ctx
-	defer func() {
-		if recover() != nil {
-			rcCtx = ctx
-		}
-	}()
-	c := db.Connection(ctx, RCConnectionName)
-	if !HasDB(c) {
+	rcCtx, err := namedReadCommitted(ctx)
+	if err != nil {
 		return ctx
 	}
-	return c
+	return rcCtx
+}
+
+// RequireReadCommitted 选择读已提交连接或返回显式错误。已有事务只允许复用同一读已提交池。
+func RequireReadCommitted(ctx context.Context) (context.Context, error) {
+	rcCtx, err := namedReadCommitted(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !db.InTransaction(ctx) {
+		return rcCtx, nil
+	}
+	if db.From(ctx).Pool() != db.From(rcCtx).Pool() {
+		return nil, fmt.Errorf("%w，当前事务使用其他连接", ErrReadCommittedUnavailable)
+	}
+	return ctx, nil
+}
+
+func namedReadCommitted(ctx context.Context) (rcCtx context.Context, err error) {
+	if ctx == nil {
+		return nil, ErrReadCommittedUnavailable
+	}
+	// Laravel 的命名连接查找在缺少应用作用域或配置时会 panic。
+	defer func() {
+		if cause := recover(); cause != nil {
+			rcCtx = nil
+			err = fmt.Errorf("%w: %v", ErrReadCommittedUnavailable, cause)
+		}
+	}()
+	rcCtx = db.Connection(ctx, RCConnectionName)
+	if db.From(rcCtx).Pool() == nil {
+		return nil, ErrReadCommittedUnavailable
+	}
+	return rcCtx, nil
 }
 
 // IsUniqueViolation 判断错误是否为底层 MySQL 唯一索引冲突（errno 1062）或 Laravel db 分类结果。

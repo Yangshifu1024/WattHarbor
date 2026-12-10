@@ -15,19 +15,13 @@ interface Refund {
   status: string;
   reason: string | null;
   failure_reason: string | null;
-  created_at: string;
+  created_at: string | null;
   completed_at: string | null;
   can_retry: boolean;
-  task: null | { stage: string; attempts: number; last_error: string | null; scheduled_at: string };
+  execution_policy: string;
+  approved_at: string | null;
   can_approve: boolean;
   can_reject: boolean;
-  review?: {
-    status: string;
-    first_signer: string;
-    second_signer: string | null;
-    first_comment: string;
-    second_comment: string | null;
-  };
 }
 export default function Refunds() {
   const [query, setQuery] = useState({
@@ -77,7 +71,7 @@ export default function Refunds() {
     setSubmitting(true);
     setRetryError('');
     try {
-      const result = await apiPost<{ review_status?: string }>(
+      await apiPost(
         '/api/v1/admin/billing/refunds/' + encodeURIComponent(selected.refund_no) + '/' + action,
         action === 'approve' ? { approve_comment: reason.trim() } : { reason: reason.trim() },
       );
@@ -88,9 +82,7 @@ export default function Refunds() {
           ? '已拒绝退款申请，并保存审核原因。'
           : action === 'retry'
             ? '已安排重试原退款任务，请刷新查看处理结果。'
-            : result.review_status === 'approved'
-              ? '双签审核通过，已交由退款任务处理。'
-              : '第一签已记录，等待另一名财务人员审核。',
+            : '审核通过，已交由退款任务处理。',
       );
       setReload((v) => v + 1);
     } catch (e: unknown) {
@@ -194,18 +186,17 @@ export default function Refunds() {
           },
           { title: '申请原因', dataIndex: 'reason', width: 200 },
           { title: '异常说明', dataIndex: 'failure_reason', width: 240 },
-          { title: '任务异常', width: 220, render: (_, row) => row.task?.last_error || '—' },
           {
             title: '审核状态',
             width: 120,
             render: (_, row) =>
-              row.review
-                ? row.review.status === 'rejected'
-                  ? '已拒绝'
-                  : row.review.status === 'approved'
-                    ? '双签已通过'
-                    : '等待第二签'
-                : '未人工审核',
+              row.status === 'rejected'
+                ? '已拒绝'
+                : row.approved_at
+                  ? '审核通过'
+                  : row.execution_policy === 'manual_review'
+                    ? '待审核'
+                    : '—',
           },
           {
             title: '操作',
@@ -232,7 +223,7 @@ export default function Refunds() {
             title: '创建时间',
             dataIndex: 'created_at',
             width: 180,
-            render: (v: string) => new Date(v).toLocaleString(),
+            render: (v: string | null) => (v ? new Date(v).toLocaleString() : '—'),
           },
           {
             title: '完成时间',
@@ -265,14 +256,7 @@ export default function Refunds() {
         {action === 'reject' ? (
           <p>拒绝后此申请不再执行退款，请填写具体原因。</p>
         ) : action === 'approve' ? (
-          <>
-            <p>需要两名不同的客户财务人员分别审核，通过后安排退款。</p>
-            {selected?.review && (
-              <p>
-                第一签账号：{selected.review.first_signer}；意见：{selected.review.first_comment}
-              </p>
-            )}
-          </>
+          <p>由发起人以外的财务人员审核。通过后安排退款，请以实际到账状态为准。</p>
         ) : (
           <p>继续处理这笔退款。操作受理后，请以实际到账状态为准。</p>
         )}

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+
 	"strings"
 	"testing"
 
@@ -145,6 +147,11 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 			status TEXT NOT NULL DEFAULT 'active',
 			mfa_enabled INTEGER NOT NULL DEFAULT 0,
 			auth_version INTEGER NOT NULL DEFAULT 1,
+			locked_until DATETIME NULL,
+			failed_login_count INTEGER NOT NULL DEFAULT 0,
+			mfa_secret TEXT NULL,
+			mfa_secret_version INTEGER NOT NULL DEFAULT 0,
+			mfa_last_step INTEGER NULL,
 			deleted_at TEXT NULL
 		)`,
 		`CREATE TABLE role (
@@ -163,6 +170,21 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 			scopeable_type TEXT NULL,
 			scopeable_id INTEGER NULL
 		)`,
+		`CREATE TABLE coupon_activity_rule (
+			id INTEGER PRIMARY KEY, name TEXT NOT NULL, trigger_type TEXT NOT NULL, coupon_id INTEGER NOT NULL,
+			inviter_coupon_id INTEGER NULL, threshold_cents INTEGER NOT NULL, max_grants INTEGER NOT NULL,
+			per_user_limit INTEGER NOT NULL, status TEXT NOT NULL, start_at DATETIME NOT NULL, end_at DATETIME NOT NULL,
+			created_at DATETIME NOT NULL, deleted_at DATETIME NULL
+		)`,
+		`INSERT INTO coupon_activity_rule (
+			id, name, trigger_type, coupon_id, threshold_cents, max_grants, per_user_limit, status, start_at, end_at, created_at
+		) VALUES (1, '旧邀请活动', 'invite_reward', 99, 20, 7, 2, 'active',
+			'2026-01-01 00:00:00', '2036-01-01 00:00:00', '2026-01-01 00:00:00')`,
+		`CREATE TABLE charge_bill (id INTEGER PRIMARY KEY, bill_no TEXT, charge_order_id INTEGER, user_id INTEGER,
+			payment_order_id INTEGER, total_cents INTEGER, prepaid_cents INTEGER, refund_cents INTEGER, shortfall_cents INTEGER, issued_at DATETIME)`,
+		`CREATE TABLE charge_order (id INTEGER PRIMARY KEY, user_id INTEGER, device_id TEXT, order_no TEXT, discount_cents INTEGER)`,
+		`CREATE TABLE charge_payment_intent (charge_order_id INTEGER, user_id INTEGER, device_id TEXT, station_id INTEGER)`,
+		`CREATE TABLE payment_order (id INTEGER PRIMARY KEY, user_id INTEGER, biz_id INTEGER, biz_type TEXT, deleted_at DATETIME, refunded_cents INTEGER)`,
 		`CREATE TABLE announcement (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			title TEXT NOT NULL,
@@ -183,11 +205,17 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 			action TEXT NOT NULL,
 			target_type TEXT NOT NULL,
 			target_id TEXT NOT NULL,
-			request_id TEXT NOT NULL,
+			request_id TEXT NULL,
 			before_json TEXT NULL,
 			after_json TEXT NULL,
 			client_ip TEXT NOT NULL
 		)`,
+		`CREATE TABLE admin_data_scope (admin_user_id INTEGER, scope_type TEXT, scope_id INTEGER)`,
+		`CREATE TABLE station (id INTEGER PRIMARY KEY, name TEXT, address TEXT, longitude REAL, latitude REAL,
+			status TEXT, contact_phone TEXT, deleted_at DATETIME)`,
+		`CREATE TABLE device_meta (station_id INTEGER, vendor_id INTEGER, deleted_at DATETIME)`,
+		`INSERT INTO station (id,name,longitude,latitude,status) VALUES (1,'可见',0,0,'active'), (2,'范围外',0,0,'active')`,
+		`INSERT INTO device_meta (station_id,vendor_id) VALUES (1,101), (2,102)`,
 		`INSERT INTO role (id, code, active_code, name, is_builtin) VALUES (1, 'customer_admin', 'customer_admin', '主管理员', 1), (4, 'customer_finance', 'customer_finance', '财务', 1)`,
 		`INSERT INTO admin_user (id, username, display_name, password_hash, role_id, status, auth_version) VALUES (7, 'admin', '主管理员', 'h', 1, 'active', 1), (8, 'fin', '财务', 'h', 4, 'active', 1)`,
 		`INSERT INTO role_assignments (user_id, role) VALUES (7, 'customer_admin'), (8, 'customer_finance')`,
@@ -205,7 +233,15 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 	if err != nil {
 		t.Fatalf("JWT 初始化失败: %v", err)
 	}
-	svc, err := NewService(Dependencies{DB: sqlDB, JWT: jwtSvc})
+	passwords := identity.NewPasswords()
+	hash, err := passwords.Hash(context.Background(), "before-password-87")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sqlDB.Exec("UPDATE admin_user SET password_hash=? WHERE id IN (7,8)", hash); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := NewService(Dependencies{DB: sqlDB, JWT: jwtSvc, Passwords: passwords})
 	if err != nil {
 		t.Fatalf("NewService 失败: %v", err)
 	}
@@ -242,6 +278,26 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 					Post("/_test/finance-announcement", svc.handleAnnouncementCreate)
 				route.Middleware(injectActor(7), RequirePerm{Service: svc, Perm: rbac.PermAnnouncementCreate}).
 					Post("/_test/admin-announcement", svc.handleAnnouncementCreate)
+				route.Middleware(injectActor(7), RequirePerm{Service: svc, Perm: rbac.PermCouponActivityManage}).
+					Post("/_test/admin-coupon-activity", svc.handleCouponActivityCreate)
+				route.Middleware(injectActor(7), RequirePerm{Service: svc, Perm: rbac.PermCouponActivityManage}).
+					Put("/_test/admin-coupon-activity/{id}", svc.handleCouponActivityUpdate)
+				route.Middleware(injectActor(7)).Post("/_test/change-password", svc.handleChangePassword)
+				route.Middleware(injectActor(8)).Post("/_test/finance-password", svc.handleChangePassword)
+				route.Middleware(injectActor(7)).Post("/_test/mfa-rate", func(r *web.Request) *web.Response {
+					if err := svc.sessionRepo.AttemptSettingsRate(r.Context(), 7); err != nil {
+						return respondMFASettingsFailure(r, err)
+					}
+					return httpx.OK(r, nil)
+				})
+				route.Middleware(injectActor(7), RequirePerm{Service: svc, Perm: rbac.PermStationUpdate}).
+					Put("/_test/stations/{id}", svc.handleStationUpdate)
+				route.Middleware(injectActor(7), RequirePerm{Service: svc, Perm: rbac.PermAnnouncementCreate}).
+					Put("/_test/admin-announcement/{id}", svc.handleAnnouncementUpdate)
+				route.Middleware(injectActor(7), RequirePerm{Service: svc, Perm: rbac.PermAnnouncementCreate}).
+					Post("/_test/admin-announcement/{id}/withdraw", svc.handleAnnouncementWithdraw)
+				route.Middleware(injectActor(8), RequirePerm{Service: svc, Perm: rbac.PermFinanceRead}).
+					Get("/_test/bills", svc.handleBillsList)
 			},
 		},
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
@@ -323,6 +379,157 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 	if err := sqlDB.QueryRow(`SELECT COUNT(*), MAX(client_ip) FROM audit_log WHERE module = 'announcement' AND action = 'create'`).Scan(&auditCount, &auditIP); err != nil || auditCount != 1 || auditIP != "203.0.113.55" {
 		t.Fatalf("审计记录异常: count=%d ip=%q err=%v", auditCount, auditIP, err)
 	}
+	// 夹具刻意没有券模板表，且旧邀请规则缺少邀请人券。停用只允许改状态。
+	for _, step := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{http.MethodPost, "/_test/admin-coupon-activity", `{"trigger_type":"invite_reward","status":"disabled"}`, http.StatusBadRequest},
+		{http.MethodPut, "/_test/admin-coupon-activity/1", `{"trigger_type":"invite_reward","status":"active"}`, http.StatusBadRequest},
+		{http.MethodPut, "/_test/admin-coupon-activity/1", `{"trigger_type":"invite_reward","status":"disabled"}`, http.StatusOK},
+		{http.MethodPut, "/_test/admin-coupon-activity/1", `{"trigger_type":"invite_reward","status":"active"}`, http.StatusBadRequest},
+	} {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(step.method, step.path, strings.NewReader(step.body)))
+		if rec.Code != step.want {
+			t.Fatalf("邀请活动操作状态 %d，预期 %d，响应 %s", rec.Code, step.want, rec.Body)
+		}
+	}
+	var name, activityStatus string
+	var couponID, maxGrants int
+	if err := sqlDB.QueryRow("SELECT name,coupon_id,max_grants,status FROM coupon_activity_rule WHERE id=1").
+		Scan(&name, &couponID, &maxGrants, &activityStatus); err != nil ||
+		name != "旧邀请活动" || couponID != 99 || maxGrants != 7 || activityStatus != "disabled" {
+		t.Fatalf("停用应保留邀请配置，得到 %q %d %d %q，错误 %v", name, couponID, maxGrants, activityStatus, err)
+	}
+	if err := sqlDB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE module='coupon_activity' AND action='update'").
+		Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("成功停用应写一条审计，实际 %d，错误 %v", auditCount, err)
+	}
+
+	changePassword := func() *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/_test/change-password",
+			strings.NewReader(`{"old_password":"wrong-password-87","new_password":"after-password-87"}`))
+		app.ServeHTTP(response, request)
+		return response
+	}
+	wrongPassword := changePassword()
+	if wrongPassword.Code != http.StatusBadRequest || decodeEnvelope(t, wrongPassword).Code != 1002 {
+		t.Fatalf("错误旧密码应返回 400/1002，实际 %d %s", wrongPassword.Code, wrongPassword.Body)
+	}
+	// 用同一缓存上下文填满限流窗口，避免密码哈希耗时影响限流断言。
+	rateCtx := app.Context(context.Background())
+	for range adminRateBurstLimit {
+		err := svc.sessionRepo.attemptAccountRate(rateCtx, "admin:change-password:rate:7")
+		if errors.Is(err, errSettingsRate) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	blocked := changePassword()
+	if blocked.Code != http.StatusTooManyRequests || decodeEnvelope(t, blocked).Code != 4291 {
+		t.Fatalf("达到改密限流后应返回 429/4291，实际 %d %s", blocked.Code, blocked.Body)
+	}
+	mfa := httptest.NewRecorder()
+	app.ServeHTTP(mfa, httptest.NewRequest(http.MethodPost, "/_test/mfa-rate", nil))
+	if mfa.Code != http.StatusOK {
+		t.Fatalf("改密与 MFA 限流独立: %d %s", mfa.Code, mfa.Body)
+	}
+	response := httptest.NewRecorder()
+	app.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/_test/finance-password",
+		strings.NewReader(`{"old_password":"before-password-87","new_password":"after-password-87"}`)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("正确旧密码应成功修改: %d %s", response.Code, response.Body)
+	}
+	for _, expected := range []struct {
+		action string
+		actor  uint64
+		count  int
+	}{{"change_password_failed", 7, 1}, {"change_password_rate_limited", 7, 1}, {"change_password", 8, 1}} {
+		if err := sqlDB.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE module='auth' AND action=? AND actor_id=?`, expected.action, expected.actor).
+			Scan(&auditCount); err != nil || auditCount != expected.count {
+			t.Fatalf("%s 应留下 %d 条审计，实际 %d %v", expected.action, expected.count, auditCount, err)
+		}
+	}
+
+	if _, err := sqlDB.Exec("INSERT INTO admin_data_scope VALUES (7,'vendor',101)"); err != nil {
+		t.Fatal(err)
+	}
+	var notFound string
+	for _, test := range []struct {
+		path   string
+		status int
+		code   uint16
+	}{{"/_test/stations/1", http.StatusForbidden, 1003}, {"/_test/stations/2", http.StatusNotFound, 1004}, {"/_test/stations/3", http.StatusNotFound, 1004}} {
+		reply := httptest.NewRecorder()
+		body := `{"name":"不应改写","longitude":0,"latitude":0,"status":"active"}`
+		app.ServeHTTP(reply, httptest.NewRequest(http.MethodPut, test.path, strings.NewReader(body)))
+		envelope := decodeEnvelope(t, reply)
+		if reply.Code != test.status || envelope.Code != test.code {
+			t.Fatalf("%s 响应 %d/%d，期望 %d/%d", test.path, reply.Code, envelope.Code, test.status, test.code)
+		}
+		if test.status == http.StatusNotFound {
+			if notFound != "" && notFound != envelope.Message {
+				t.Fatal("范围外与不存在的站点必须返回同一文案")
+			}
+			notFound = envelope.Message
+		}
+	}
+
+	if _, err := sqlDB.Exec("DELETE FROM admin_data_scope WHERE admin_user_id=7"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sqlDB.Exec("UPDATE announcement SET created_by=8 WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, step := range []struct {
+		method, path, body string
+	}{
+		{http.MethodPut, "/_test/admin-announcement/1", `{"title":"维护时间调整","content":"延后两小时","scope":"global","start_at":"2026-10-01T02:00:00Z"}`},
+		{http.MethodPost, "/_test/admin-announcement/1/withdraw", ""},
+	} {
+		reply := httptest.NewRecorder()
+		app.ServeHTTP(reply, httptest.NewRequest(step.method, step.path, strings.NewReader(step.body)))
+		if reply.Code != http.StatusOK {
+			t.Fatalf("公告操作应成功: %s %s 响应 %d %s", step.method, step.path, reply.Code, reply.Body)
+		}
+	}
+	var title, status string
+	if err := sqlDB.QueryRow("SELECT title,status FROM announcement WHERE id=1").Scan(&title, &status); err != nil ||
+		title != "维护时间调整" || status != "expired" {
+		t.Fatalf("公告更新后应下线，实际 %q %q 错误 %v", title, status, err)
+	}
+	if err := sqlDB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE module='announcement' AND action IN ('update','withdraw')").
+		Scan(&auditCount); err != nil || auditCount != 2 {
+		t.Fatalf("编辑和下线均应留审计，实际 %d 错误 %v", auditCount, err)
+	}
+	for _, action := range []string{"update", "withdraw"} {
+		var creator, auditActor int
+		if err := sqlDB.QueryRow("SELECT json_extract(after_json,'$.created_by'),actor_id FROM audit_log WHERE module='announcement' AND action=?", action).
+			Scan(&creator, &auditActor); err != nil || creator != 8 || auditActor != 7 {
+			t.Fatalf("%s 应保留创建人 8 和实际操作者 7，得到 %d %d，错误 %v", action, creator, auditActor, err)
+		}
+	}
+	query := url.Values{"number": {"B-40"}, "station_id": {"40"},
+		"issued_from": {"2026-12-29T00:00:00+08:00"}, "issued_to": {"2027-01-01T00:00:00+08:00"}}
+	bills := httptest.NewRecorder()
+	app.ServeHTTP(bills, httptest.NewRequest(http.MethodGet, "/_test/bills?"+query.Encode(), nil))
+	if bills.Code != http.StatusOK {
+		t.Fatalf("账单查询失败: %d %s", bills.Code, bills.Body)
+	}
+	var number, from, to string
+	var site uint64
+	if err := sqlDB.QueryRow(`SELECT json_extract(after_json,'$.number'),json_extract(after_json,'$.issued_from'),
+		json_extract(after_json,'$.issued_to'),json_extract(after_json,'$.station_id')
+		FROM audit_log WHERE module='billing' AND action='list_bills' AND actor_id=8`).Scan(&number, &from, &to, &site); err != nil ||
+		number != query.Get("number") || from != query.Get("issued_from") || to != query.Get("issued_to") || site != 40 {
+		t.Fatalf("账单审计应保留单号、站点和签发时间范围，实际 %s %d %s %s，错误 %v", number, site, from, to, err)
+	}
+
 }
 
 func TestPreservedErrorContracts(t *testing.T) {

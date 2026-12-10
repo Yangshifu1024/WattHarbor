@@ -7,12 +7,15 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"go.laravel.com/db"
 
+	"wattharbor/internal/domain/charging/orderscope"
+	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/kit/paging"
@@ -21,10 +24,9 @@ import (
 )
 
 const (
-	adminOrdersBase = ` FROM charge_order c
-		LEFT JOIN payment_order p ON p.id=c.payment_order_id AND p.user_id=c.user_id AND p.deleted_at IS NULL
-		LEFT JOIN charge_payment_intent i ON i.charge_order_id=c.id`
-	adminStartSource = `(CASE
+	adminOrderPaymentJoin = ` LEFT JOIN payment_order p ON p.id=c.payment_order_id AND p.user_id=c.user_id AND p.deleted_at IS NULL`
+	adminOrderIntentJoin  = ` LEFT JOIN charge_payment_intent i ON i.charge_order_id=c.id AND i.user_id=c.user_id AND i.device_id=c.device_id`
+	adminStartSource      = `(CASE
 		WHEN EXISTS (SELECT 1 FROM card_charge cc WHERE cc.charge_order_id=c.id) THEN 'card'
 		WHEN p.pay_method='balance' THEN 'balance'
 		WHEN p.pay_method='wechat' THEN 'payment' ELSE NULL END)`
@@ -348,7 +350,7 @@ func appendBounds(b *strings.Builder, args *[]any, col string, from, to *time.Ti
 	}
 }
 
-func adminOrderRowsSQL(where string) string {
+func adminOrderRowsSQL(from string) string {
 	return `SELECT c.id AS order_id,c.order_no,c.user_id,c.device_id,c.port_no,i.station_id,s.name AS station_name,
 		CAST(c.business_status AS CHAR) AS business_status,
 		CAST(c.payment_status AS CHAR) AS payment_status,` +
@@ -362,24 +364,42 @@ func adminOrderRowsSQL(where string) string {
 		WHEN c.payment_status='refunded' THEN 'refunded'
 		WHEN p.refunded_cents>0 OR c.payment_status='partial_refunded' THEN 'partial_refunded'
 		ELSE 'none' END AS refund_status` +
-		adminOrdersBase + adminStationJoin + ` WHERE c.deleted_at IS NULL` + where
+		from + adminOrderPaymentJoin + adminOrderIntentJoin + adminStationJoin
 }
 
 // ListAdminOrders 分页查询管理端充电订单并为进行中订单填充实时估算费用。
-func ListAdminOrders(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, page paging.Page, filters AdminOrderFilters) ([]AdminOrder, int64, error) {
+func ListAdminOrders(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, page paging.Page, filters AdminOrderFilters, ds scope.DataScope) ([]AdminOrder, int64, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, 0, err
 	}
 	where, args := filters.buildWhere()
-	total, err := db.SelectOne[int64](ctx, "SELECT COUNT(*)"+adminOrdersBase+" WHERE c.deleted_at IS NULL"+where, args...)
+	scopeSQL, scopeArgs := orderscope.Predicate(ds, "c")
+	where += scopeSQL
+	args = append(args, scopeArgs...)
+	search := " FROM charge_order c"
+	if filters.StartSource != "" {
+		search += adminOrderPaymentJoin
+	}
+	if filters.StationID != nil {
+		search += adminOrderIntentJoin
+	}
+	search += " WHERE c.deleted_at IS NULL" + where
+	// OFFSET 只作用在符合条件的订单 ID 上，支付、站点、退款等详情投影仅对这一页读取。
+	from := " FROM (SELECT c.id" + search + " ORDER BY c.created_at DESC,c.id DESC LIMIT ? OFFSET ?) AS requested_page" +
+		" JOIN charge_order c ON c.id=requested_page.id"
+	qArgs := append(append([]any{}, args...), int(page.Size), int(page.Offset()))
+	rows, err := db.Select[adminOrderRowEntity](ctx, adminOrderRowsSQL(from)+" ORDER BY c.created_at DESC,c.id DESC", qArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
-	qArgs := append(append([]any{}, args...), int(page.Size), int(page.Offset()))
-	rows, err := db.Select[adminOrderRowEntity](ctx, adminOrderRowsSQL(where)+" ORDER BY c.created_at DESC,c.id DESC LIMIT ? OFFSET ?", qArgs...)
-	if err != nil {
-		return nil, 0, err
+	// 非空尾页以及空的第一页可以直接推导总数，满页与超出末页的请求仍保留精确计数。
+	total := int64(page.Offset()) + int64(len(rows))
+	if len(rows) == int(page.Size) || (len(rows) == 0 && page.Offset() != 0) {
+		total, err = db.SelectOne[int64](ctx, "SELECT COUNT(*)"+search, args...)
+		if err != nil {
+			return nil, 0, err
+		}
 	}
 
 	items := make([]AdminOrder, 0, len(rows))
@@ -402,12 +422,14 @@ func ListAdminOrders(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Clien
 }
 
 // GetAdminOrderDetail 查询单个管理端充电订单详情（含冻结套餐、刷卡摘要、计费单号及实时估费）。
-func GetAdminOrderDetail(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, orderID uint64, refundApplicantID *uint64) (*AdminOrder, error) {
+func GetAdminOrderDetail(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, orderID uint64, refundApplicantID *uint64, ds scope.DataScope) (*AdminOrder, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
 	}
-	row, err := db.SelectOne[adminOrderRowEntity](ctx, adminOrderRowsSQL(" AND c.id=?")+" LIMIT 1", orderID)
+	scopeSQL, args := orderscope.Predicate(ds, "c")
+	stmt := adminOrderRowsSQL(" FROM charge_order c") + " WHERE c.deleted_at IS NULL AND c.id=?" + scopeSQL + " LIMIT 1"
+	row, err := db.SelectOne[adminOrderRowEntity](ctx, stmt, append([]any{orderID}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -628,15 +650,12 @@ func fillSelectedNames(o *AdminOrder, sel *AdminOrderSelectedPackage) {
 }
 
 // GetAdminOrderTimeline 查询订单事件时间线；订单不存在返回 sql.ErrNoRows。
-func GetAdminOrderTimeline(ctx context.Context, sqlDB *sql.DB, orderID uint64) ([]AdminOrderEvent, error) {
+func GetAdminOrderTimeline(ctx context.Context, sqlDB *sql.DB, orderID uint64, ds scope.DataScope) ([]AdminOrderEvent, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Table("charge_order").
-		WhereEq("id", orderID).
-		WhereNull("deleted_at").
-		Value[string](ctx, "order_no"); err != nil {
+	if err := orderscope.RequireCtx(ctx, orderID, ds); err != nil {
 		return nil, err
 	}
 	items, err := db.Table("charge_event_log").
@@ -658,15 +677,15 @@ func GetAdminOrderTimeline(ctx context.Context, sqlDB *sql.DB, orderID uint64) (
 }
 
 // GetAdminOrderProcess 从 Gateway 读取管理端完整计量采样过程。
-func GetAdminOrderProcess(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, orderID uint64, afterID uint64, limit uint16) (*AdminProcessReply, error) {
+func GetAdminOrderProcess(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, orderID uint64, afterID uint64, limit uint16, ds scope.DataScope) (*AdminProcessReply, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
 	}
-	ord, err := db.Table("charge_order").
-		Select("order_no", "device_id", "port_no").
-		WhereEq("id", orderID).
-		WhereNull("deleted_at").
+	ord, err := orderscope.Apply(db.Table("charge_order as c"), ds, "c").
+		Select("c.order_no", "c.device_id", "c.port_no").
+		WhereEq("c.id", orderID).
+		WhereNull("c.deleted_at").
 		First[adminProcessOrderEntity](ctx)
 	if err != nil {
 		return nil, err
@@ -729,7 +748,7 @@ func GetAdminOrderProcess(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.
 }
 
 // GetDashboardMetrics 按北京时间日界归集运营看板核心指标与近 7 日成交趋势。
-func GetDashboardMetrics(ctx context.Context, sqlDB *sql.DB, nowUTC time.Time) (*DashboardMetrics, error) {
+func GetDashboardMetrics(ctx context.Context, sqlDB *sql.DB, nowUTC time.Time, ds scope.DataScope) (*DashboardMetrics, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
@@ -745,20 +764,34 @@ func GetDashboardMetrics(ctx context.Context, sqlDB *sql.DB, nowUTC time.Time) (
 	endStr := dbtime.FormatMySQLParam(endUTC)
 	firstStr := dbtime.FormatMySQLParam(firstUTC)
 
-	head, err := db.SelectOne[dashboardHeadEntity](
-		ctx,
-		`SELECT
-		 (SELECT COUNT(*) FROM charge_order WHERE deleted_at IS NULL AND business_status='charging') AS charging_orders,
-		 (SELECT COUNT(*) FROM charge_order WHERE deleted_at IS NULL AND created_at>=? AND created_at<?) AS today_orders,
-		 (SELECT COUNT(DISTINCT user_id) FROM charge_order WHERE deleted_at IS NULL AND created_at>=? AND created_at<?) AS today_order_users,
-		 (SELECT COUNT(DISTINCT user_id) FROM charge_order WHERE deleted_at IS NULL AND started_at>=? AND started_at<?) AS today_charging_users,
-		 (SELECT COUNT(*) FROM user WHERE deleted_at IS NULL) AS total_users,
-		 (SELECT COUNT(*) FROM user WHERE deleted_at IS NULL AND created_at>=? AND created_at<?) AS new_users,
-		 (SELECT COUNT(*) FROM station WHERE deleted_at IS NULL) AS station_count,
-		 (SELECT COUNT(*) FROM device_meta WHERE deleted_at IS NULL) AS device_count,
-		 (SELECT COUNT(*) FROM alert_event WHERE status IN ('active','acknowledged')) AS active_alerts`,
-		startStr, endStr, startStr, endStr, startStr, endStr, startStr, endStr,
-	)
+	// 站点与厂商范围由订单与设备各自的归属规则判定。范围账号的用户指标仅统计有可见订单的用户。
+	orderSQL, orderArgs := orderscope.Predicate(ds, "o")
+	deviceSQL, deviceArgs := ds.RestrictDevices("d")
+	stationSQL, stationArgs := ds.RestrictStations("s.id")
+	visibleUsers := ""
+	visibleAlerts := ""
+	if !ds.Unrestricted {
+		visibleUsers = " AND EXISTS (SELECT 1 FROM visible_orders o WHERE o.user_id=u.id)"
+		visibleAlerts = " AND EXISTS (SELECT 1 FROM visible_devices d WHERE d.device_id=a.device_id)"
+		if len(ds.VendorIDs()) != 0 {
+			stationSQL += " AND EXISTS (SELECT 1 FROM visible_devices d WHERE d.station_id=s.id)"
+		}
+	}
+	headSQL := `WITH visible_orders AS (SELECT o.id,o.user_id,o.business_status,o.created_at,o.started_at
+		FROM charge_order o WHERE o.deleted_at IS NULL` + orderSQL + `),
+		visible_devices AS (SELECT d.device_id,d.station_id FROM device_meta d WHERE d.deleted_at IS NULL` + deviceSQL + `)
+		SELECT
+		 (SELECT COUNT(*) FROM visible_orders WHERE business_status='charging') AS charging_orders,
+		 (SELECT COUNT(*) FROM visible_orders WHERE created_at>=? AND created_at<?) AS today_orders,
+		 (SELECT COUNT(DISTINCT user_id) FROM visible_orders WHERE created_at>=? AND created_at<?) AS today_order_users,
+		 (SELECT COUNT(DISTINCT user_id) FROM visible_orders WHERE started_at>=? AND started_at<?) AS today_charging_users,
+		 (SELECT COUNT(*) FROM user u WHERE u.deleted_at IS NULL` + visibleUsers + `) AS total_users,
+		 (SELECT COUNT(*) FROM user u WHERE u.deleted_at IS NULL AND u.created_at>=? AND u.created_at<?` + visibleUsers + `) AS new_users,
+		 (SELECT COUNT(*) FROM station s WHERE s.deleted_at IS NULL` + stationSQL + `) AS station_count,
+		 (SELECT COUNT(*) FROM visible_devices) AS device_count,
+		 (SELECT COUNT(*) FROM alert_event a WHERE a.status IN ('active','acknowledged')` + visibleAlerts + `) AS active_alerts`
+	headArgs := append(append(slices.Clone(orderArgs), deviceArgs...), startStr, endStr, startStr, endStr, startStr, endStr, startStr, endStr)
+	head, err := db.SelectOne[dashboardHeadEntity](ctx, headSQL, append(headArgs, stationArgs...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -766,10 +799,9 @@ func GetDashboardMetrics(ctx context.Context, sqlDB *sql.DB, nowUTC time.Time) (
 	trendRows, err := db.Select[dashboardTrendEntity](
 		ctx,
 		`SELECT DATE_FORMAT(DATE_ADD(ended_at, INTERVAL 8 HOUR), '%Y-%m-%d') AS day,
-		 COUNT(*) AS orders, CAST(SUM(total_cents) AS CHAR) AS cents_str FROM charge_order
-		 WHERE deleted_at IS NULL AND ended_at>=? AND ended_at<? AND total_cents IS NOT NULL
-		 GROUP BY day`,
-		firstStr, endStr,
+		 COUNT(*) AS orders, CAST(SUM(total_cents) AS CHAR) AS cents_str FROM charge_order o
+		 WHERE o.deleted_at IS NULL AND o.ended_at>=? AND o.ended_at<? AND o.total_cents IS NOT NULL`+orderSQL+` GROUP BY day`,
+		append([]any{firstStr, endStr}, orderArgs...)...,
 	)
 	if err != nil {
 		return nil, err

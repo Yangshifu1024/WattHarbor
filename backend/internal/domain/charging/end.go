@@ -319,7 +319,7 @@ func applyEndEventDelivery(ctx context.Context, sqlDB *sql.DB, gw *serviceclient
 		return nil, "unknown", errors.New("start command mismatch")
 	}
 
-	segs, paged, err := readEndSegments(ctx, gw, cmd.AckAt, row.ID, &endEv)
+	evidence, err := readEndSegments(ctx, gw, cmd.AckAt, row.ID, &endEv)
 	if err != nil {
 		return nil, "retry", err
 	}
@@ -332,14 +332,15 @@ func applyEndEventDelivery(ctx context.Context, sqlDB *sql.DB, gw *serviceclient
 		PortNo:         endEv.Port,
 		PortID:         uint64(*cmd.PortID),
 		Meter: EndMeter{
-			Segments:       segs,
+			Segments:       evidence.segments,
 			ChargedWh:      endEv.EnergyWh,
 			ChargedSeconds: endEv.ChargedSeconds,
 			EndedAt:        endEv.EndedAt,
 			StopReason:     endEv.StopReason,
+			EnergySuspect:  evidence.energySuspect,
 		},
 	}
-	frozenRes, err := freezeEndDelivery(ctx, gw, row.ID, candidate, paged)
+	frozenRes, err := freezeEndDelivery(ctx, gw, row.ID, candidate, evidence.paged)
 	if err != nil {
 		return nil, "retry", err
 	}
@@ -396,16 +397,23 @@ func releaseSettledPort(ctx context.Context, gw *serviceclient.Client, eventID, 
 	return nil, fmt.Errorf("Gateway 释放结束端口失败: HTTP %d", resp.StatusCode)
 }
 
-func readEndSegments(ctx context.Context, gw *serviceclient.Client, ack *time.Time, eventID uint64, endEv *Event) ([]pricing.MeterSegment, bool, error) {
+type endEvidenceReply struct {
+	segments      []pricing.MeterSegment
+	paged         bool
+	energySuspect bool
+}
+
+func readEndSegments(ctx context.Context, gw *serviceclient.Client, ack *time.Time, eventID uint64, endEv *Event) (endEvidenceReply, error) {
 	zero := pricing.GoZeroTime()
 	if ack == nil || endEv.StartedAt.IsZero() || endEv.StartedAt.UTC().Equal(zero) {
-		return nil, false, nil
+		return endEvidenceReply{}, nil
 	}
 	ackUTC := ack.UTC()
 	endRecvUTC := endEv.ReceivedAt.UTC()
 	meter, meterOK := NewMeasurementsForEnd(ackUTC, endEv)
 	var after uint64
 	count := 0
+	var evidence endEvidenceReply
 	for {
 		q := url.Values{}
 		q.Set("ack_at", ackUTC.Format(time.RFC3339Nano))
@@ -418,43 +426,45 @@ func readEndSegments(ctx context.Context, gw *serviceclient.Client, ack *time.Ti
 			q, nil,
 		)
 		if err != nil {
-			return nil, false, fmt.Errorf("读取设备会话的计量样本失败: %w", err)
+			return endEvidenceReply{}, fmt.Errorf("读取设备会话的计量样本失败: %w", err)
 		}
 		count += len(page.Items)
-		paged := page.NextAfterID != nil
-		if !paged && after != 0 {
-			return nil, false, errors.New("计量分页能力在读取期间改变")
+		evidence.paged = page.NextAfterID != nil
+		if !evidence.paged && after != 0 {
+			return endEvidenceReply{}, errors.New("计量分页能力在读取期间改变")
 		}
-		if count > MaxSessionSamples || (!paged && count > MaxPageSamples) {
-			return nil, paged, nil
+		if count > MaxSessionSamples || (!evidence.paged && count > MaxPageSamples) {
+			return evidence, nil
 		}
 		last := after
 		for _, item := range page.Items {
 			if item.ID <= last || item.ID > eventID {
-				return nil, paged, errors.New("计量页包含越界或乱序的事件")
+				return endEvidenceReply{}, errors.New("计量页包含越界或乱序的事件")
 			}
 			last = item.ID
 			var sample Event
 			if err := json.Unmarshal([]byte(item.Payload), &sample); err != nil {
-				return nil, paged, fmt.Errorf("解码设备会话的计量样本失败: %w", err)
+				return endEvidenceReply{}, fmt.Errorf("解码设备会话的计量样本失败: %w", err)
 			}
-			if meterOK && !meter.Push(&sample) {
+			if meter != nil && !meter.Push(&sample) {
 				meterOK = false
+			}
+			if meter != nil && meter.endEnergySuspect {
+				evidence.energySuspect = true
 			}
 		}
 		if page.NextAfterID != nil && *page.NextAfterID != 0 {
 			next := *page.NextAfterID
 			if next != last || next <= after {
-				return nil, paged, errors.New("计量游标未前进")
+				return endEvidenceReply{}, errors.New("计量游标未前进")
 			}
 			after = next
 			continue
 		}
-		if !meterOK {
-			return nil, paged, nil
+		if meterOK {
+			evidence.segments, _ = meter.Finish()
 		}
-		segs, _ := meter.Finish()
-		return segs, paged, nil
+		return evidence, nil
 	}
 }
 

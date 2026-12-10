@@ -152,8 +152,18 @@ func taskQuery() *db.Query {
 		SelectRaw("CAST(filter_json AS CHAR) AS filter_json")
 }
 
+// TaskVisible 判断管理员是否可以查看自己的任务或具有跨账号查看权限。
+func TaskVisible(task *Task, profile *identity.AdminProfile, ds scope.DataScope) bool {
+	return task.RequestedBy == profile.ID || canReadOthersTasks(profile, ds)
+}
+
+func canReadOthersTasks(profile *identity.AdminProfile, ds scope.DataScope) bool {
+	// 任务列表和筛选元数据也会透露导出范围。只有全局范围有管理权限的账号可以跨创建人查看。
+	return ds.Unrestricted && profile.Permits(string(rbac.PermAdminUserRead))
+}
+
 // ListTasks 分页查询导出任务列表，可选按 status 过滤。
-func ListTasks(ctx context.Context, sqlDB *sql.DB, page paging.Page, status string) ([]Task, int64, error) {
+func ListTasks(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, keyword string, profile *identity.AdminProfile) ([]Task, int64, error) {
 	if !mysql.HasDB(ctx) {
 		var err error
 		ctx, err = mysql.EnsureContext(ctx, sqlDB)
@@ -161,17 +171,24 @@ func ListTasks(ctx context.Context, sqlDB *sql.DB, page paging.Page, status stri
 			return nil, 0, err
 		}
 	}
-	base := db.Table("export_task")
-	if status != "" {
-		base = base.WhereEq("status", status)
-	}
-	total, err := base.Count(ctx)
+	ds, err := scope.ReadCtx(ctx, profile.ID)
 	if err != nil {
 		return nil, 0, err
 	}
 	q := taskQuery()
+	if !canReadOthersTasks(profile, ds) {
+		q = q.WhereEq("requested_by", profile.ID)
+	}
+	if keyword != "" {
+		match := paging.LikePattern(keyword)
+		q = q.WhereRaw("(task_no LIKE ? ESCAPE '!' OR resource LIKE ? ESCAPE '!')", match, match)
+	}
 	if status != "" {
 		q = q.WhereEq("status", status)
+	}
+	total, err := q.Count(ctx)
+	if err != nil {
+		return nil, 0, err
 	}
 	rows, err := q.OrderByDesc("id").
 		Limit(int(page.Size)).
@@ -567,16 +584,16 @@ func OpenForDownload(ctx context.Context, sqlDB *sql.DB, dir *Directory, profile
 		if err != nil {
 			return nil, err
 		}
-		if row.RequestedBy != current.ID && !current.Permits(string(rbac.PermAdminUserRead)) {
-			return nil, &ForbiddenError{Message: "只能下载自己创建的导出文件"}
+		ds, err := scope.LockCtx(ctx, current.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !TaskVisible(row, current, ds) {
+			return nil, sql.ErrNoRows
 		}
 		res, ok := FindResource(row.Resource)
 		if !ok || !current.Permits(string(res.Permission)) {
 			return nil, &ForbiddenError{Message: "没有下载该导出的权限"}
-		}
-		ds, err := scope.LockCtx(ctx, current.ID)
-		if err != nil {
-			return nil, err
 		}
 		if res.Name == "bills" && !ds.Unrestricted {
 			return nil, &ForbiddenError{Message: "当前数据范围无权下载该财务导出"}

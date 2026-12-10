@@ -156,16 +156,8 @@ func StartCheckout(
 		if err != nil {
 			return StartReply{}, err
 		}
-		intent, err = reserveCheckoutIntentCtx(ctx, userID, in, quote)
-		if errors.Is(err, ErrConflict) {
-			intent, found, err = replayCheckoutIntentCtx(ctx, userID, in)
-			if err != nil {
-				return StartReply{}, err
-			}
-			if !found {
-				return StartReply{}, ErrConflict
-			}
-		} else if err != nil {
+		intent, err = reserveOrReplayCheckoutIntentCtx(ctx, userID, in, quote)
+		if err != nil {
 			return StartReply{}, err
 		}
 	}
@@ -341,6 +333,23 @@ func replayCheckoutIntentCtx(ctx context.Context, userID uint64, in CheckoutRequ
 	}, true, nil
 }
 
+func reserveOrReplayCheckoutIntentCtx(ctx context.Context, userID uint64, in CheckoutRequest, quote *pricing.CheckoutQuote) (checkoutIntentEntity, error) {
+	intent, err := reserveCheckoutIntentCtx(ctx, userID, in, quote)
+	var held *HoldErr
+	if !errors.Is(err, ErrConflict) && !errors.As(err, &held) {
+		return intent, err
+	}
+	// 同一请求并发重试可能先看到对方占券。核对请求身份后优先重放已提交的意图。
+	replay, found, replayErr := replayCheckoutIntentCtx(ctx, userID, in)
+	if replayErr != nil {
+		return checkoutIntentEntity{}, replayErr
+	}
+	if found {
+		return replay, nil
+	}
+	return intent, err
+}
+
 func reserveCheckoutIntentCtx(ctx context.Context, userID uint64, in CheckoutRequest, quote *pricing.CheckoutQuote) (checkoutIntentEntity, error) {
 	return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (checkoutIntentEntity, error) {
 		expiresAt := dbtime.UTCMillis(time.Now().UTC().Add(5 * time.Minute))
@@ -484,13 +493,13 @@ func startBalanceCheckout(
 		return StartReply{}, err
 	}
 	reply, err := reserveBalanceCheckoutCtx(ctx, userID, in, quote)
-	if errors.Is(err, ErrConflict) {
+	var held *HoldErr
+	if errors.Is(err, ErrConflict) || errors.As(err, &held) {
 		if replayed, found, rErr := replayBalanceCheckoutCtx(ctx, userID, in); rErr != nil {
 			return StartReply{}, rErr
 		} else if found {
 			return replayed, nil
 		}
-		return StartReply{}, ErrConflict
 	}
 	return reply, err
 }

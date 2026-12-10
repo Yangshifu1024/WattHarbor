@@ -46,7 +46,8 @@ func (s *Service) handleFaultsList(r *web.Request) *web.Response {
 	if badMsg != "" {
 		return failInvalid(badMsg)
 	}
-	items, total, err := fault.ListAdmin(r.Context(), s.db, profile.ID, page, status)
+	keyword, _ := paging.QueryFirst(r.Request.URL.RawQuery, "keyword")
+	items, total, err := fault.ListAdmin(r.Context(), s.db, profile.ID, page, status, strings.TrimSpace(keyword))
 	if err != nil {
 		return web.Fail(storageUnavailableError())
 	}
@@ -108,6 +109,22 @@ func (s *Service) handleFaultDispatch(r *web.Request) *web.Response {
 		return respondFaultError(r, err)
 	}
 	return httpx.OK(r, map[string]any{"assigned_to": input.AssignedTo, "status": "dispatched"})
+}
+
+func (s *Service) handleFaultAssignees(r *web.Request) *web.Response {
+	profile, _, err := s.currentAuth(r)
+	if err != nil {
+		return respondAuthFailure(r, err)
+	}
+	reportID, ok := httpx.PathPositiveUint64(r, "id")
+	if !ok {
+		return failInvalid("ID 必须为正整数")
+	}
+	items, err := fault.ListAssignees(r.Context(), s.db, profile.ID, reportID)
+	if err != nil {
+		return respondFaultError(r, err)
+	}
+	return httpx.OK(r, map[string]any{"items": items})
 }
 
 func (s *Service) handleFaultResolve(r *web.Request) *web.Response {

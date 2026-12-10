@@ -11,7 +11,8 @@ function payableCents(order) {
 }
 function invoiceOrder(order) {
   return !!order && typeof order.order_no === 'string' && order.order_no.length > 0
-    && order.business_status === INVOICEABLE_BUSINESS_STATUS && payableCents(order) != null;
+    && order.business_status === INVOICEABLE_BUSINESS_STATUS && order.payment_status !== 'refunded'
+    && payableCents(order) != null;
 }
 function orderAmountText(order) {
   const paid = Number(order?.total_cents ?? order?.total_fee_cents);
@@ -131,8 +132,8 @@ Page({
       this.setData({ loadingDetail: false, error: '未找到要开票的订单' });
       return;
     }
-    if (detail.business_status !== INVOICEABLE_BUSINESS_STATUS || paid == null) {
-      this.setData({ loadingDetail: false, error: '该订单尚未完成计费或费用为零，暂不能申请发票' });
+    if (!invoiceOrder(detail)) {
+      this.setData({ loadingDetail: false, error: '该订单尚未完成计费、费用为零或已全额退款，暂不能申请发票' });
       return;
     }
     const pinned = { order_id: detail.order_id, order_no: detail.order_no, station_name: detail.station_name, device_id: detail.device_id, port_no: detail.port_no, business_status: detail.business_status, total_cents: paid };
@@ -161,8 +162,8 @@ Page({
       const detail = prefetched || await invoiceApp.request('GET', `/user/charge/${encodeURIComponent(order.order_no)}`);
       if (this._gone || generation !== this._generation) return;
       const paid = Number(detail?.total_cents ?? detail?.total_fee_cents);
-      if (!detail || detail.order_no !== order.order_no || detail.business_status !== INVOICEABLE_BUSINESS_STATUS || !Number.isSafeInteger(paid) || paid <= 0) {
-        throw new Error('该订单尚未完成计费或费用为零，暂不能申请发票');
+      if (!detail || detail.order_no !== order.order_no || !invoiceOrder(detail)) {
+        throw new Error('该订单尚未完成计费、费用为零或已全额退款，暂不能申请发票');
       }
       this._invoiceRequestId = newRequestId();
       this._invoiceRequest = null;

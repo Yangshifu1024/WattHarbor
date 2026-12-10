@@ -103,11 +103,15 @@ func RegisterRoutes(route *routing.Router, svcs ...*Service) {
 	// 公告、告警、报修、评价、优惠券与在线卡。
 	authed.Get("/announcements", svc.handleAnnouncementsList).Middleware(perm(rbac.PermAnnouncementRead))
 	authed.Post("/announcements", svc.handleAnnouncementCreate).Middleware(perm(rbac.PermAnnouncementCreate))
+	authed.Put("/announcements/{id}", svc.handleAnnouncementUpdate).Middleware(perm(rbac.PermAnnouncementCreate))
+	authed.Post("/announcements/{id}/withdraw", svc.handleAnnouncementWithdraw).Middleware(perm(rbac.PermAnnouncementCreate))
+	authed.Get("/bills", svc.handleBillsList).Middleware(perm(rbac.PermFinanceRead))
 	authed.Get("/alerts", svc.handleAlertsList).Middleware(perm(rbac.PermAlertRead))
 	authed.Post("/alerts/{id}/ack", svc.handleAlertAck).Middleware(perm(rbac.PermAlertAck))
 
 	authed.Get("/device-fault-reports", svc.handleFaultsList).Middleware(perm(rbac.PermFaultRead))
 	authed.Get("/device-fault-reports/{id}/history", svc.handleFaultHistory).Middleware(perm(rbac.PermFaultRead))
+	authed.Get("/device-fault-reports/{id}/assignees", svc.handleFaultAssignees).Middleware(perm(rbac.PermFaultDispatch))
 	authed.Post("/device-fault-reports/{id}/dispatch", svc.handleFaultDispatch).Middleware(perm(rbac.PermFaultDispatch))
 	authed.Post("/device-fault-reports/{id}/resolve", svc.handleFaultResolve).Middleware(perm(rbac.PermFaultResolve))
 
@@ -164,9 +168,9 @@ func RegisterRoutes(route *routing.Router, svcs ...*Service) {
 	authed.Get("/dashboard", svc.handleDashboardRead).Middleware(perm(rbac.PermDashboardRead))
 
 	// 数据导出任务与受控下载（/exports/resources 静态段须先于参数段注册）。
-	authed.Get("/exports", svc.handleExportsList).Middleware(perm(rbac.PermFinanceRead))
+	authed.Get("/exports", svc.handleExportsList)
 	authed.Post("/exports", svc.handleExportsCreate).Middleware(perm(rbac.PermExportCreate))
 	authed.Get("/exports/resources", svc.handleExportsResources).Middleware(perm(rbac.PermExportCreate))
-	authed.Get("/exports/{id}", svc.handleExportsDetail).Middleware(perm(rbac.PermFinanceRead))
+	authed.Get("/exports/{id}", svc.handleExportsDetail)
 	authed.Get("/exports/{id}/download", svc.handleExportsDownload).Middleware(perm(rbac.PermExportCreate))
 }

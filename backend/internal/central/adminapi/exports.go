@@ -15,12 +15,28 @@ import (
 
 	"wattharbor/internal/domain/export"
 	"wattharbor/internal/domain/identity"
+	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/httpx"
 )
 
+func (s *Service) exportReader(r *web.Request) (*identity.AdminProfile, *web.Response) {
+	profile, _, err := s.currentAuth(r)
+	if err != nil {
+		return nil, respondAuthFailure(r, err)
+	}
+	if !profile.Permits(string(rbac.PermExportCreate)) && !profile.Permits(string(rbac.PermFinanceRead)) {
+		return nil, respondAuthFailure(r, identity.ErrPermission)
+	}
+	return profile, nil
+}
+
 func (s *Service) handleExportsList(r *web.Request) *web.Response {
+	profile, denied := s.exportReader(r)
+	if denied != nil {
+		return denied
+	}
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
@@ -36,7 +52,7 @@ func (s *Service) handleExportsList(r *web.Request) *web.Response {
 	default:
 		return failInvalid("关键词过长或状态无效")
 	}
-	items, total, err := export.ListTasks(r.Context(), s.db, page, status)
+	items, total, err := export.ListTasks(r.Context(), s.db, page, status, strings.TrimSpace(keyword), profile)
 	if err != nil {
 		return respondExportStorageError(r, err)
 	}
@@ -49,6 +65,10 @@ func (s *Service) handleExportsList(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleExportsDetail(r *web.Request) *web.Response {
+	profile, denied := s.exportReader(r)
+	if denied != nil {
+		return denied
+	}
 	id, ok := httpx.PathPositiveUint64(r, "id")
 	if !ok {
 		return failInvalid("ID 必须为正整数")
@@ -56,6 +76,13 @@ func (s *Service) handleExportsDetail(r *web.Request) *web.Response {
 	task, err := export.GetTaskByID(r.Context(), s.db, id, false)
 	if err != nil {
 		return respondExportStorageError(r, err)
+	}
+	ds, err := scope.Read(r.Context(), s.db, profile.ID)
+	if err != nil {
+		return respondExportStorageError(r, err)
+	}
+	if !export.TaskVisible(task, profile, ds) {
+		return web.Fail(notFoundError())
 	}
 	return httpx.OK(r, task)
 }

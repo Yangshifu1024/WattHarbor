@@ -22,8 +22,9 @@ import (
 )
 
 const (
-	meterReviewReason = "实际计量或计费快照需核实"
-	billingRetryMsg   = "计费依赖暂不可用，等待重试"
+	meterReviewReason     = "实际计量或计费快照需核实"
+	endEnergyReviewReason = "结束电量达到协议上限或低于有效心跳，需核对实际分段电量"
+	billingRetryMsg       = "计费依赖暂不可用，等待重试"
 )
 
 type frozenResultEntity struct {
@@ -191,23 +192,41 @@ func prepareOneCtx(ctx context.Context, orderID, generation uint64) error {
 }
 
 func queueMeterReviewCtx(ctx context.Context, src *Source) error {
+	reason := meterReviewReason
+	if src.SuspectEndEnergyWh != nil {
+		reason = endEnergyReviewReason
+	}
+	return queueBillingReviewCtx(ctx, src, reason)
+}
+
+func queueBillingReviewCtx(ctx context.Context, src *Source, reason string) error {
 	srcRaw, err := json.Marshal(src)
 	if err != nil {
 		return err
+	}
+	energyWh := src.Meter.ChargedWh
+	if src.SuspectEndEnergyWh != nil {
+		energyWh = *src.SuspectEndEnergyWh
 	}
 	if _, err := db.Exec(
 		ctx,
 		`INSERT INTO manual_fee_review (charge_order_id, order_no, reason, energy_wh, created_month, source_json)
 		 VALUES (?, ?, ?, ?, DATE_FORMAT(UTC_DATE(), '%Y-%m'), ?) ON DUPLICATE KEY UPDATE id = id`,
-		src.ChargeOrderID, src.OrderNo, meterReviewReason, src.Meter.ChargedWh, string(srcRaw),
+		src.ChargeOrderID, src.OrderNo, reason, energyWh, string(srcRaw),
 	); err != nil {
 		return err
+	}
+	if reason != meterReviewReason {
+		if _, err := db.Table("manual_fee_review").WhereEq("charge_order_id", src.ChargeOrderID).
+			WhereEq("status", "pending").Update(ctx, db.Values{"reason": reason, "source_json": string(srcRaw), "energy_wh": energyWh}); err != nil {
+			return err
+		}
 	}
 	_, err = db.Table("charge_billing_job").WhereEq("charge_order_id", src.ChargeOrderID).Update(ctx, db.Values{
 		"status":          "manual_review",
 		"generation":      db.Raw("generation + 1"),
 		"attempts":        db.Raw("attempts + 1"),
-		"last_error":      meterReviewReason,
+		"last_error":      reason,
 		"next_attempt_at": db.Raw("UTC_TIMESTAMP(3) + INTERVAL 1 MINUTE"),
 	})
 	return err
@@ -418,12 +437,46 @@ func applyFeeDelivery(ctx context.Context, orderID uint64) (bool, error) {
 		}
 
 		var frozen frozenResultEntity
-		if err := json.Unmarshal(delivery.PayloadJSON, &frozen); err != nil {
-			return false, err
-		}
+		decodeErr := json.Unmarshal(delivery.PayloadJSON, &frozen)
+		validFrozen := decodeErr == nil && frozen.Source != nil && frozen.Source.ChargeOrderID == orderID &&
+			frozen.Source.UserID == order.userID && frozen.Source.OrderNo == target.OrderNo &&
+			frozen.CalculationNo == CalculationNumber(target.OrderNo, orderID)
 		src, err := ReadSourceCtx(ctx, orderID)
 		if err != nil {
 			return false, err
+		}
+		if !hasExisting && src.SuspectEndEnergyWh != nil {
+			return false, parkUnpostedCalculationCtx(ctx, src, endEnergyReviewReason)
+		}
+		if !validFrozen {
+			if hasExisting {
+				return false, ErrConflict
+			}
+			return false, parkUnpostedCalculationCtx(ctx, src, "冻结计费载荷与订单不一致，需重新核实")
+		}
+		if !hasExisting && jobStatus.Valid && jobStatus.String == "manual_review" {
+			// 旧投递可能先于复核入队。保留财务已看到的原因，审核后可重新冻结费用。
+			reason, err := db.Table("manual_fee_review").WhereEq("charge_order_id", orderID).
+				WhereEq("status", "pending").Value[string](ctx, "reason")
+			if db.IsNotFound(err) {
+				reason = meterReviewReason
+			} else if err != nil {
+				return false, err
+			}
+			return false, parkUnpostedCalculationCtx(ctx, src, reason)
+		}
+		if !hasExisting {
+			validCalculation, err := db.SelectOne[bool](ctx, `SELECT EXISTS (
+				SELECT 1 FROM fee_receipt r JOIN fee_calculation c ON c.id=r.calculation_id
+				WHERE r.charge_order_id=? AND c.charge_order_id=r.charge_order_id
+				AND c.order_no=? AND c.user_id=? AND c.calculation_no=?)`,
+				orderID, target.OrderNo, order.userID, frozen.CalculationNo)
+			if err != nil {
+				return false, err
+			}
+			if !validCalculation {
+				return false, parkUnpostedCalculationCtx(ctx, src, "未入账计费缺少对应计算记录，需重新核实")
+			}
 		}
 		srcRaw, err := json.Marshal(src)
 		if err != nil {
@@ -435,13 +488,18 @@ func applyFeeDelivery(ctx context.Context, orderID uint64) (bool, error) {
 		}
 		recalcFee, err := src.CalculateFee()
 		if err != nil {
+			if !hasExisting && (errors.Is(err, pricing.ErrMeter) || errors.Is(err, pricing.ErrInvalid)) {
+				return false, parkUnpostedCalculationCtx(ctx, src, meterReviewReason)
+			}
 			return false, err
 		}
-		if frozen.CalculationNo != CalculationNumber(src.OrderNo, orderID) ||
-			!equalJSONValues(frozenSrcRaw, srcRaw) ||
+		if !equalJSONValues(frozenSrcRaw, srcRaw) ||
 			frozen.Fee.ElectricCents != recalcFee.ElectricCents ||
 			frozen.Fee.ServiceCents != recalcFee.ServiceCents ||
 			frozen.Fee.TotalCents != recalcFee.TotalCents {
+			if !hasExisting {
+				return false, parkUnpostedCalculationCtx(ctx, src, "冻结费用与当前计量不一致，需重新核实")
+			}
 			return false, ErrConflict
 		}
 
@@ -454,39 +512,61 @@ func applyFeeDelivery(ctx context.Context, orderID uint64) (bool, error) {
 			if err != nil {
 				return false, err
 			}
-			surplus, err := CashRefundCents(pay.paid, pay.refunded, frozen.Fee.TotalCents, discount)
+			due, err := CashDueCents(frozen.Fee.TotalCents, discount)
 			if err != nil {
 				return false, err
 			}
-			if jobStatus.Valid && jobStatus.String == "manual_review" {
-				return false, ErrConflict
+			remaining := pay.paid - pay.refunded
+			shortfall := max(due-remaining, 0)
+			surplus := max(remaining-due, 0)
+			if shortfall > 0 {
+				approved, err := db.Table("charge_manual_settlement").WhereEq("charge_order_id", orderID).
+					WhereEq("request_id", src.ReviewID).Exists(ctx)
+				if err != nil {
+					return false, err
+				}
+				if !approved {
+					reason := fmt.Sprintf("计费应收 %d 分，剩余实付 %d 分（电费 %d 分，服务费 %d 分），需财务核对收费金额",
+						due, remaining, frozen.Fee.ElectricCents, frozen.Fee.ServiceCents)
+					return false, parkUnpostedCalculationCtx(ctx, src, reason)
+				}
 			}
 			now := time.Now().UTC()
 			if err := db.Table("charge_fee_receipt").Insert(ctx, db.Values{
 				"charge_order_id": orderID,
 				"calculation_no":  frozen.CalculationNo,
 				"result_json":     string(delivery.PayloadJSON),
-				"shortfall_cents": 0,
+				"shortfall_cents": shortfall,
 			}); err != nil {
 				return false, err
 			}
-			if _, err := db.Table("charge_order").WhereEq("id", orderID).Update(ctx, db.Values{
+			orderValues := db.Values{
 				"electric_cents": frozen.Fee.ElectricCents,
 				"service_cents":  frozen.Fee.ServiceCents,
 				"total_cents":    frozen.Fee.TotalCents,
-			}); err != nil {
+			}
+			if src.CorrectedEndEnergy {
+				// 账单读取订单累计电量。原始结束读数仍保留在设备回执和复核快照中。
+				wh := src.Meter.ChargedWh
+				orderValues["charged_kwh"] = fmt.Sprintf("%d.%03d", wh/1000, wh%1000)
+			}
+			if _, err := db.Table("charge_order").WhereEq("id", orderID).Update(ctx, orderValues); err != nil {
 				return false, err
 			}
 			evKey := "order:" + target.OrderNo
+			grantCents := frozen.Fee.TotalCents
+			if shortfall > 0 {
+				grantCents = remaining
+			}
 			for _, trigger := range []string{"threshold_redeem", "holiday"} {
-				if err := marketing.GrantForCtx(ctx, trigger, target.UserID, evKey, frozen.Fee.TotalCents, now); err != nil {
+				if err := marketing.GrantForCtx(ctx, trigger, target.UserID, evKey, grantCents, now); err != nil {
 					return false, err
 				}
 			}
 			if err := refundSurplusCtx(ctx, src, frozen.CalculationNo, pay, surplus, lockedWallet); err != nil {
 				return false, err
 			}
-			if err := enqueueSettledEventCtx(ctx, src, frozen.CalculationNo, frozen.Fee, surplus, now); err != nil {
+			if err := enqueueSettledEventCtx(ctx, src, frozen.CalculationNo, frozen.Fee, surplus, shortfall, now); err != nil {
 				return false, err
 			}
 		}
@@ -514,6 +594,25 @@ func applyFeeDelivery(ctx context.Context, orderID uint64) (bool, error) {
 		}
 		return true, nil
 	})
+}
+
+// parkUnpostedCalculationCtx 回收同一订单未入账的冻结计算并等待财务复核。
+// 调用者持有支付单、订单、计费任务和待投递行锁，并已确认不存在正式回执。
+func parkUnpostedCalculationCtx(ctx context.Context, src *Source, reason string) error {
+	id := src.ChargeOrderID
+	if _, err := db.Table("fee_delivery").WhereEq("charge_order_id", id).WhereEq("delivered", false).Delete(ctx); err != nil {
+		return err
+	}
+	if _, err := db.Table("fee_receipt").WhereEq("charge_order_id", id).Delete(ctx); err != nil {
+		return err
+	}
+	// 用订单身份定位自己的阶段计算，避免沿异常回执中的计算指针更新其他订单。
+	if _, err := db.Table("fee_calculation").WhereEq("charge_order_id", id).WhereEq("user_id", src.UserID).
+		WhereEq("order_no", src.OrderNo).WhereEq("calculation_no", CalculationNumber(src.OrderNo, id)).
+		Delete(ctx); err != nil {
+		return err
+	}
+	return queueBillingReviewCtx(ctx, src, reason)
 }
 
 func lockBillingPaymentCtx(ctx context.Context, payID, orderID, userID uint64, method string) (billingPayment, error) {
@@ -653,9 +752,9 @@ func refundSurplusCtx(ctx context.Context, src *Source, calcNo string, pay billi
 	})
 }
 
-func enqueueSettledEventCtx(ctx context.Context, src *Source, calcNo string, fee pricing.Fee, refundCents int64, now time.Time) error {
+func enqueueSettledEventCtx(ctx context.Context, src *Source, calcNo string, fee pricing.Fee, refundCents, shortfallCents int64, now time.Time) error {
 	evID := EventIDFor("billing-complete", calcNo)
-	detail := fmt.Sprintf("electric=%d service=%d total=%d shortfall=0", fee.ElectricCents, fee.ServiceCents, fee.TotalCents)
+	detail := fmt.Sprintf("electric=%d service=%d total=%d shortfall=%d", fee.ElectricCents, fee.ServiceCents, fee.TotalCents, shortfallCents)
 	if err := db.Table("charge_event_log").Insert(ctx, db.Values{
 		"charge_order_id": src.ChargeOrderID,
 		"event_id":        evID,
@@ -681,6 +780,7 @@ func enqueueSettledEventCtx(ctx context.Context, src *Source, calcNo string, fee
 	if disp.ShowFeeOnEnd {
 		data["total_cents"] = fee.TotalCents
 		data["refund_cents"] = refundCents
+		data["shortfall_cents"] = shortfallCents
 		if disp.ShowFeeSplit {
 			data["electric_cents"] = fee.ElectricCents
 			data["service_cents"] = fee.ServiceCents

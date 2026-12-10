@@ -224,11 +224,6 @@ type grantReplayRowEntity struct {
 // TableName 指定 grantReplayRowEntity 对应的数据库表名。
 func (grantReplayRowEntity) TableName() string { return "coupon_grant_request" }
 
-type manualGrantCountsEntity struct {
-	TotalCount int64 `db:"total_count"`
-	UserCount  int64 `db:"user_count"`
-}
-
 // GrantCouponOrReplayCtx 在 Laravel 事务上下文内按既定锁序幂等人工发券并返回 coupon_grant 编号。
 func GrantCouponOrReplayCtx(ctx context.Context, couponID, userID uint64, reqID string) (uint64, error) {
 	if id, hit, err := checkCouponGrantReplayCtx(ctx, couponID, userID, reqID); hit || err != nil {
@@ -254,21 +249,23 @@ func GrantCouponOrReplayCtx(ctx context.Context, couponID, userID uint64, reqID 
 		return id, err
 	}
 
-	counts, err := db.SelectOne[manualGrantCountsEntity](
-		ctx,
-		"SELECT COUNT(*) AS total_count, CAST(COALESCE(SUM(user_id = ?), 0) AS SIGNED) AS user_count FROM coupon_grant WHERE coupon_id = ?",
-		userID, couponID,
-	)
-	if err != nil {
-		return 0, err
-	}
 	now := time.Now().UTC()
 	if userRow.Status != "active" ||
 		c.Status != "active" ||
 		(c.StartAt != nil && now.Before(*c.StartAt)) ||
 		(c.EndAt != nil && !now.Before(*c.EndAt)) ||
-		(c.TotalQuota > 0 && counts.TotalCount >= int64(c.TotalQuota)) ||
-		counts.UserCount >= int64(c.PerUserQuota) {
+		c.PerUserQuota == 0 {
+		return 0, ErrManualGrantConflict
+	}
+	// 模板锁覆盖所有发券入口。读已提交事务只探查第 N 条发放记录；历史发放依然计入额度。
+	quotaReached, err := db.SelectOne[bool](ctx, `SELECT
+		EXISTS (SELECT 1 FROM coupon_grant WHERE coupon_id=? AND user_id=? LIMIT 1 OFFSET ?)
+		OR (? AND EXISTS (SELECT 1 FROM coupon_grant WHERE coupon_id=? LIMIT 1 OFFSET ?))`,
+		couponID, userID, c.PerUserQuota-1, c.TotalQuota > 0, couponID, max(int64(c.TotalQuota)-1, 0))
+	if err != nil {
+		return 0, err
+	}
+	if quotaReached {
 		return 0, ErrManualGrantConflict
 	}
 	expires := now.Add(time.Duration(c.ValidHours) * time.Hour)
@@ -350,6 +347,7 @@ type ActivityWriteRequest struct {
 }
 
 type activityRowEntity struct {
+	GrantedCount    int64      `db:"granted_count"`
 	ID              uint64     `db:"id"`
 	Name            string     `db:"name"`
 	TriggerType     string     `db:"trigger_type"`
@@ -370,6 +368,7 @@ func (activityRowEntity) TableName() string { return "coupon_activity_rule" }
 
 func (e activityRowEntity) toReply() ActivityReply {
 	v := ActivityReply{
+		GrantedCount:    e.GrantedCount,
 		ID:              e.ID,
 		Name:            e.Name,
 		TriggerType:     e.TriggerType,
@@ -394,11 +393,6 @@ func (e activityRowEntity) toReply() ActivityReply {
 		v.CreatedAt = dbtime.UTCMillis(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC))
 	}
 	return v
-}
-
-type couponGrantCountEntity struct {
-	CouponID uint64 `db:"coupon_id"`
-	Count    int64  `db:"cnt"`
 }
 
 const activitySelectRawCols = `r.id, r.name, CAST(r.trigger_type AS CHAR) AS trigger_type, r.coupon_id,
@@ -430,7 +424,9 @@ func ListAdminActivities(ctx context.Context, sqlDB *sql.DB, page paging.Page, s
 		return nil, 0, err
 	}
 	rows, err := base.
-		SelectRaw(activitySelectRawCols + ", c.name AS coupon_name, r.created_at").
+		SelectRaw(activitySelectRawCols + `, c.name AS coupon_name, r.created_at,
+			(SELECT COUNT(*) FROM coupon_grant g WHERE g.coupon_id=r.coupon_id AND g.grant_source='activity'
+				AND g.deleted_at IS NULL AND (g.activity_rule_id=r.id OR g.activity_rule_id IS NULL)) AS granted_count`).
 		OrderByDesc("r.id").
 		Limit(int(page.Size)).
 		Offset(int(page.Offset())).
@@ -440,35 +436,8 @@ func ListAdminActivities(ctx context.Context, sqlDB *sql.DB, page paging.Page, s
 	}
 
 	items := make([]ActivityReply, 0, len(rows))
-	cIDSet := make(map[uint64]struct{})
-	var cIDs []uint64
 	for _, r := range rows {
-		item := r.toReply()
-		items = append(items, item)
-		if _, seen := cIDSet[item.CouponID]; !seen {
-			cIDSet[item.CouponID] = struct{}{}
-			cIDs = append(cIDs, item.CouponID)
-		}
-	}
-
-	if len(cIDs) > 0 {
-		gRows, err := db.Table("coupon_grant").
-			SelectRaw("coupon_id, COUNT(*) AS cnt").
-			WhereNull("deleted_at").
-			WhereIn("grant_source", []string{"activity", "invite_reward"}).
-			WhereIn("coupon_id", cIDs).
-			GroupBy("coupon_id").
-			Get[couponGrantCountEntity](ctx)
-		if err != nil {
-			return nil, 0, err
-		}
-		counts := make(map[uint64]int64, len(gRows))
-		for _, gr := range gRows {
-			counts[gr.CouponID] = gr.Count
-		}
-		for i := range items {
-			items[i].GrantedCount = counts[items[i].CouponID]
-		}
+		items = append(items, r.toReply())
 	}
 	return items, int64(totalInt), nil
 }
@@ -508,6 +477,13 @@ func LockCouponUsabilityCtx(ctx context.Context, couponIDs []uint64) (map[uint64
 		}
 	}
 	return usable, nil
+}
+
+// DisableActivityCtx 在调用方持有规则行锁时仅停用规则。
+func DisableActivityCtx(ctx context.Context, id uint64) error {
+	_, err := db.Table("coupon_activity_rule").WhereEq("id", id).WhereNull("deleted_at").
+		Update(ctx, db.Values{"status": "disabled"})
+	return err
 }
 
 // UpdateActivityCtx 在 Laravel 事务上下文内更新未删除活动规则并返回受影响行数。

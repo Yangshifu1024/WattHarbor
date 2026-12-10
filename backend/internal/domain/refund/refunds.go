@@ -1,4 +1,4 @@
-// Package refund 实现自动/人工退款队列扫描、渠道对账与提交、双签人工退款审核及退款视图。
+// Package refund 实现自动与人工退款队列、渠道对账与提交、人工退款审核及退款视图。
 package refund
 
 import (
@@ -93,8 +93,9 @@ type walletRefundPartEntity struct {
 }
 
 type claimEntity struct {
-	refund  refundEntity
-	request paychannel.RefundRequest
+	refund    refundEntity
+	request   paychannel.RefundRequest
+	queryOnly bool // 已有渠道尝试但仍待入账，只能查询历史结果。
 }
 
 // Worker 执行待处理自动退款批次并与支付渠道对齐终态。
@@ -185,11 +186,11 @@ func (w *Worker) executeOne(ctx context.Context, id uint64) (bool, error) {
 	c, ok, err := claimRefundCtx(ctx, id, w.provider.Name())
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			_ = markMissingReferenceCtx(ctx, id)
-			return false, errors.New("退款依赖的支付单或钱包记录已不存在")
+			const reason = "退款关联数据缺失，保留退款号等待核查"
+			return false, errors.Join(errors.New(reason), deferRefundCtx(ctx, id, reason))
 		}
 		if errors.Is(err, ErrConflict) {
-			_ = deferConflictRefundCtx(ctx, id)
+			err = errors.Join(err, deferRefundCtx(ctx, id, "退款领取条件冲突，等待重新核对"))
 		}
 		return false, err
 	}
@@ -206,8 +207,8 @@ func (w *Worker) executeOne(ctx context.Context, id uint64) (bool, error) {
 		return false, err
 	}
 	if receipt == nil {
-		if err := requireSettlementCtx(attemptCtx, c.refund); err != nil {
-			return false, err
+		if c.queryOnly {
+			return false, nil
 		}
 		created, err := w.provider.CreateRefund(attemptCtx, c.request)
 		if err != nil {
@@ -235,7 +236,7 @@ func dueRefundIDsCtx(ctx context.Context) ([]uint64, error) {
 		Pluck[uint64](ctx, "id")
 }
 
-func deferConflictRefundCtx(ctx context.Context, id uint64) error {
+func deferRefundCtx(ctx context.Context, id uint64, reason string) error {
 	_, err := db.Table("refund_record").
 		WhereEq("id", id).
 		WhereEq("execution_policy", "automatic").
@@ -244,19 +245,7 @@ func deferConflictRefundCtx(ctx context.Context, id uint64) error {
 		WhereRaw("next_attempt_at <= UTC_TIMESTAMP(3)").
 		Update(ctx, db.Values{
 			"next_attempt_at": db.Raw("UTC_TIMESTAMP(3) + INTERVAL 1 MINUTE"),
-			"failure_reason":  "退款领取条件冲突，等待重新核对",
-		})
-	return err
-}
-
-func markMissingReferenceCtx(ctx context.Context, id uint64) error {
-	_, err := db.Table("refund_record").
-		WhereEq("id", id).
-		WhereIn("status", []string{"pending", "processing"}).
-		WhereNull("deleted_at").
-		Update(ctx, db.Values{
-			"status":         "failed",
-			"failure_reason": "退款依赖的支付单或钱包记录已不存在",
+			"failure_reason":  reason,
 		})
 	return err
 }
@@ -272,6 +261,8 @@ func markUnknownOutcomeCtx(ctx context.Context, id uint64) error {
 }
 
 func loadRefundRowCtx(ctx context.Context, id uint64, lock bool) (refundEntity, error) {
+	// 退款没有软删入口。锁定读取仍排除 deleted_at，与到期扫描和未锁定读取一致，
+	// 避免以后补上删除后，领取、确认或关单仍处理该行。
 	q := db.Table("refund_record").
 		Select("refund_no", "payment_order_id", "user_id").
 		SelectRaw("CAST(biz_type AS CHAR) AS biz_type").
@@ -279,11 +270,10 @@ func loadRefundRowCtx(ctx context.Context, id uint64, lock bool) (refundEntity, 
 		SelectRaw("CAST(execution_policy AS CHAR) AS policy, CAST(status AS CHAR) AS status").
 		Select("retry_count").
 		SelectRaw("next_attempt_at <= UTC_TIMESTAMP(3) AS ready").
-		WhereEq("id", id)
+		WhereEq("id", id).
+		WhereNull("deleted_at")
 	if lock {
 		q = q.LockForUpdate()
-	} else {
-		q = q.WhereNull("deleted_at")
 	}
 	row, err := q.First[refundRowDBEntity](ctx)
 	if err != nil {
@@ -366,12 +356,18 @@ func claimRefundCtx(ctx context.Context, id uint64, providerName string) (claimE
 		if err != nil {
 			return claimResEntity{}, err
 		}
-		if _, err := lockRefundWalletCtx(ctx, initial); err != nil {
-			return claimResEntity{}, err
-		}
-		pay, err := loadPaymentRowCtx(ctx, initial.identity.payment, false)
+		w, err := lockRefundWalletCtx(ctx, initial)
 		if err != nil {
 			return claimResEntity{}, err
+		}
+		pay, payErr := loadPaymentRowCtx(ctx, initial.identity.payment, false)
+		if payErr != nil && !db.IsNotFound(payErr) {
+			return claimResEntity{}, payErr
+		}
+		// 与计费入账共用支付单、订单、退款行的顺序。未入账时只推迟下一次检查。
+		settlementErr := requireSettlementCtx(ctx, initial)
+		if settlementErr != nil && !errors.Is(settlementErr, ErrUnsettled) {
+			return claimResEntity{}, settlementErr
 		}
 		ref, err := loadRefundRowCtx(ctx, id, true)
 		if err != nil {
@@ -383,9 +379,23 @@ func claimRefundCtx(ctx context.Context, id uint64, providerName string) (claimE
 		if initial.identity != ref.identity ||
 			ref.policy != "automatic" ||
 			(ref.status != "pending" && ref.status != "processing") ||
-			(ref.identity.bizType != "charge" && ref.identity.bizType != "wallet_recharge") ||
-			(pay.status != "paid" && pay.status != "partial_refunded") ||
-			!validPaymentForRefund(pay, ref.identity) {
+			(ref.identity.bizType != "charge" && ref.identity.bizType != "wallet_recharge") {
+			return claimResEntity{}, ErrConflict
+		}
+		if payErr != nil {
+			// 渠道未受理过的充值退款可以原子释放预占。已经尝试的退款保留原编号和预占。
+			if w == nil || ref.status != "pending" || ref.attempts != 0 {
+				return claimResEntity{}, payErr
+			}
+			if err := finishRefundWalletCtx(ctx, ref, w, false); err != nil {
+				return claimResEntity{}, err
+			}
+			_, err := db.Table("refund_record").WhereEq("id", ref.id).Update(ctx, db.Values{
+				"status": "failed", "failure_reason": "原充值支付单缺失，已释放钱包退款预占",
+			})
+			return claimResEntity{}, err
+		}
+		if (pay.status != "paid" && pay.status != "partial_refunded") || !validPaymentForRefund(pay, ref.identity) {
 			return claimResEntity{}, ErrConflict
 		}
 		if !pay.transaction.Valid || pay.transaction.String == "" ||
@@ -418,6 +428,22 @@ func claimRefundCtx(ctx context.Context, id uint64, providerName string) (claimE
 			TransactionID:   pay.transaction.String,
 			TotalCents:      pay.total,
 			RefundCents:     ref.identity.cents,
+		}
+		if errors.Is(settlementErr, ErrUnsettled) {
+			rows, err := db.Table("refund_record").WhereEq("id", id).Update(ctx, db.Values{
+				"next_attempt_at": db.Raw("UTC_TIMESTAMP(3) + INTERVAL 1 MINUTE"),
+				"failure_reason":  "充电费用尚未结算，保留原退款号等待费用回执",
+			})
+			if err != nil {
+				return claimResEntity{}, err
+			}
+			if rows != 1 {
+				return claimResEntity{}, ErrConflict
+			}
+			if ref.status == "processing" || ref.attempts > 0 {
+				return claimResEntity{c: claimEntity{refund: ref, request: req, queryOnly: true}, ok: true}, nil
+			}
+			return claimResEntity{}, nil
 		}
 		shift := min(ref.attempts, 7)
 		backoff := uint32(30) << shift
@@ -476,6 +502,26 @@ func sumReservedRefundsCtx(ctx context.Context, paymentID uint64, excluding *uin
 	return sumAmountsChecked(amounts)
 }
 
+// LockChargeNetPaidCtx 在调用方事务内锁定归属一致的支付单并返回扣除成功及在途退款的实付净额（分）。
+// 调用方在加锁充电订单前取得该锁，与结算和退款使用同一支付单加锁顺序。
+func LockChargeNetPaidCtx(ctx context.Context, paymentID, orderID, userID uint64) (int64, error) {
+	pay, err := loadPaymentRowCtx(ctx, paymentID, false)
+	if err != nil {
+		return 0, err
+	}
+	if pay.kind != "charge" || pay.bizID != orderID || pay.userID != userID {
+		return 0, sql.ErrNoRows
+	}
+	if pay.status != "paid" && pay.status != "partial_refunded" {
+		return 0, nil
+	}
+	reserved, err := sumReservedRefundsCtx(ctx, paymentID, nil)
+	if err != nil {
+		return 0, err
+	}
+	return max(pay.paid-pay.refunded-reserved, 0), nil
+}
+
 func lockedOrderSettlementCtx(ctx context.Context, orderID uint64, bizStatus string, started bool) error {
 	if started && bizStatus == "completed" {
 		_, err := db.Table("charge_fee_receipt").
@@ -490,38 +536,26 @@ func lockedOrderSettlementCtx(ctx context.Context, orderID uint64, bizStatus str
 	return nil
 }
 
+// requireSettlementCtx 在已持有支付单锁时核对正式费用回执。
 func requireSettlementCtx(ctx context.Context, ref refundEntity) error {
 	if ref.identity.bizType != "charge" || ref.identity.bizID == 0 {
 		return nil
 	}
-	settledErr, err := db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (error, error) {
-		if _, err := loadPaymentRowCtx(ctx, ref.identity.payment, false); err != nil {
-			return nil, err
-		}
-		ord, err := db.Table("charge_order").
-			SelectRaw("CAST(business_status AS CHAR) AS business_status").
-			Select("started_at").
-			WhereEq("id", ref.identity.bizID).
-			WhereNull("deleted_at").
-			SharedLock().
-			First[chargeSettlementRowEntity](ctx)
-		if err != nil {
-			return nil, err
-		}
-		return lockedOrderSettlementCtx(ctx, ref.identity.bizID, ord.BusinessStatus, ord.StartedAt.Valid), nil
-	})
+	ord, err := db.Table("charge_order").
+		SelectRaw("CAST(business_status AS CHAR) AS business_status").
+		Select("started_at").
+		WhereEq("id", ref.identity.bizID).
+		WhereNull("deleted_at").
+		SharedLock().
+		First[chargeSettlementRowEntity](ctx)
+	if db.IsNotFound(err) {
+		// 缺少订单时继续保留原退款身份。已尝试的渠道结果仍允许查询。
+		return ErrUnsettled
+	}
 	if err != nil {
 		return err
 	}
-	if errors.Is(settledErr, ErrUnsettled) {
-		_, _ = db.Table("refund_record").
-			WhereEq("id", ref.id).
-			WhereEq("status", "processing").
-			Update(ctx, db.Values{
-				"failure_reason": "充电费用尚未结算，保留原退款号等待费用回执",
-			})
-	}
-	return settledErr
+	return lockedOrderSettlementCtx(ctx, ref.identity.bizID, ord.BusinessStatus, ord.StartedAt.Valid)
 }
 
 func applyReceiptCtx(ctx context.Context, c claimEntity, receipt paychannel.RefundReceipt) error {
@@ -683,9 +717,18 @@ func confirmChannelRefundCtx(ctx context.Context, c claimEntity, providerRefundI
 		// payment_status 不设 refunding 枚举，在途退款进度由查询层根据 refund_record 实时派生。
 		if ref.identity.bizType == "charge" {
 			if _, err := db.Table("charge_order").
+				WhereEq("id", ref.identity.bizID).
 				WhereEq("payment_order_id", ref.identity.payment).
 				WhereEq("user_id", ref.identity.userID).
 				Update(ctx, db.Values{"payment_status": status}); err != nil {
+				return err
+			}
+			// 签发账单与渠道确认先锁同一支付单。已签发时同步累计退款，后签发时读取新累计额。
+			if _, err := db.Table("charge_bill").
+				WhereEq("charge_order_id", ref.identity.bizID).
+				WhereEq("payment_order_id", ref.identity.payment).
+				WhereEq("user_id", ref.identity.userID).
+				Update(ctx, db.Values{"refund_cents": refunded}); err != nil {
 				return err
 			}
 		}

@@ -11,12 +11,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"go.laravel.com/db"
 
-	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/platform/diagnostics"
 	"wattharbor/internal/platform/mysql"
@@ -26,13 +27,30 @@ import (
 
 const (
 	alertBatchLimit     = 100
+	recoverBatchLimit   = 24
+	faultBatchTimeout   = 12 * time.Second
+	recoverBatchTimeout = 5 * time.Second
+	recoverItemTimeout  = 700 * time.Millisecond
+	offlineBatchTimeout = 7 * time.Second
+	offlinePageSize     = 128
 	metricDeviceOffline = "device_offline"
 )
+
+var errFaultWatermarkChanged = errors.New("前序故障已变化，等待重新读取水位")
 
 // Sync 封装设备告警拉取同步与自动恢复所需的中央库与网关客户端。
 type Sync struct {
 	central *sql.DB
 	gateway *serviceclient.Client
+
+	// 进程内唯一恢复任务持有下面的游标。手工触发与定时任务重叠时继续各自的离线扫描。
+	recovering     atomic.Bool
+	recoverAfterID uint64
+	recoverEndID   uint64
+
+	offlineScanning atomic.Bool
+	offlineAfterID  uint64
+	offlineThrough  uint64
 }
 
 // New 创建设备告警同步器。
@@ -75,6 +93,8 @@ type offlineStatusReply struct {
 	Ready           bool                 `json:"ready"`
 	OfflineDevices  []offlineDeviceReply `json:"offline_devices"`
 	OnlineDeviceIDs []string             `json:"online_device_ids"`
+	ThroughID       *uint64              `json:"through_id"`
+	NextAfterID     *uint64              `json:"next_after_id"`
 }
 
 type portStatesReply struct {
@@ -117,12 +137,11 @@ type deviceAlertEvent struct {
 }
 
 func (e *deviceAlertEvent) validate(kind, device string, at time.Time) error {
-	zero := pricing.GoZeroTime()
 	if e.Protocol != "dc589" ||
 		e.Type != kind ||
 		e.DeviceID != device ||
-		at.Equal(zero) ||
-		e.ReceivedAt.Equal(zero) ||
+		at.IsZero() ||
+		e.ReceivedAt.IsZero() ||
 		absDuration(e.ReceivedAt.Sub(at)) >= time.Millisecond {
 		return errors.New("设备告警证据身份或时间不一致")
 	}
@@ -184,26 +203,51 @@ func (s *Sync) Batch(ctx context.Context) (int, error) {
 }
 
 func (s *Sync) sweep(ctx context.Context) (int, error) {
+	faultCtx, cancel := context.WithTimeout(ctx, faultBatchTimeout)
+	raised, firstErr, ready := s.syncFaults(faultCtx)
+	cancel()
+	if !ready {
+		return raised, firstErr
+	}
+
+	recoverCtx, cancelRecovery := context.WithTimeout(ctx, recoverBatchTimeout)
+	recoverErr := s.recover(recoverCtx)
+	cancelRecovery()
+	if recoverErr != nil && firstErr == nil {
+		firstErr = recoverErr
+	}
+
+	offlineCtx, cancelOffline := context.WithTimeout(ctx, offlineBatchTimeout)
+	defer cancelOffline()
+	offRaised, offErr := s.syncOfflineAlerts(offlineCtx)
+	if offErr != nil && firstErr == nil {
+		firstErr = offErr
+	}
+	return raised + offRaised, firstErr
+}
+
+// syncFaults 返回摘要是否有效。无效批次不推进恢复窗口，避免漏掉尚未同步的新故障。
+func (s *Sync) syncFaults(ctx context.Context) (int, error, bool) {
 	req, err := s.gateway.BuildRequest(ctx, http.MethodGet, []string{"api", "v1", "internal", "device-faults"}, nil, nil)
 	if err != nil {
-		return 0, err
+		return 0, err, false
 	}
 	resp, err := s.gateway.Send(req)
 	if err != nil {
-		return 0, err
+		return 0, err, false
 	}
 	defer func() { _ = resp.Body.Close() }()
 	batch, err := serviceclient.BoundedJSON[faultBatchReply](resp, http.StatusOK, 2<<20)
 	if err != nil {
-		return 0, err
+		return 0, err, false
 	}
 	if len(batch.Reports) > alertBatchLimit {
-		return 0, errors.New("故障摘要批次数量超限")
+		return 0, errors.New("故障摘要批次数量超限"), false
 	}
 	seen := make(map[uint64]struct{}, len(batch.Reports))
 	for _, r := range batch.Reports {
 		if _, dup := seen[r.ID]; dup {
-			return 0, errors.New("故障摘要批次存在重复事件主键")
+			return 0, errors.New("故障摘要批次存在重复事件主键"), false
 		}
 		seen[r.ID] = struct{}{}
 	}
@@ -212,6 +256,9 @@ func (s *Sync) sweep(ctx context.Context) (int, error) {
 	var processed []uint64
 	var firstErr error
 	for _, r := range batch.Reports {
+		if ctx.Err() != nil {
+			return raised, errors.Join(firstErr, ctx.Err()), true
+		}
 		created, recErr := s.record(ctx, &r)
 		if recErr != nil {
 			if firstErr == nil {
@@ -229,15 +276,7 @@ func (s *Sync) sweep(ctx context.Context) (int, error) {
 			firstErr = markErr
 		}
 	}
-	if recovErr := s.recover(ctx); recovErr != nil && firstErr == nil {
-		firstErr = recovErr
-	}
-	offRaised, offErr := s.syncOfflineAlerts(ctx)
-	raised += offRaised
-	if offErr != nil && firstErr == nil {
-		firstErr = offErr
-	}
-	return raised, firstErr
+	return raised, firstErr, true
 }
 
 type alertEntity struct {
@@ -275,46 +314,52 @@ func (s *Sync) record(ctx context.Context, report *faultReport) (bool, error) {
 	}
 	metric, severity, note := dc589.AlertDescription(ev.Port, ev.FaultCode)
 
-	return db.TransactionValue(ctx, func(ctx context.Context) (bool, error) {
-		prev, err := latestAlert(ctx, report.DeviceID, metric)
+	receivedUTC := report.ReceivedAt.UTC()
+	before, err := latestAlert(ctx, report.DeviceID, metric, nil)
+	if err != nil || skipFault(before, report.EventKey, receivedUTC) {
+		return false, err
+	}
+	var after time.Time
+	if before != nil {
+		if before.EventID == nil || *before.EventID == "" {
+			return false, errors.New("旧告警缺少故障事件键")
+		}
+		hb, err := fetchLatestHeartbeat(ctx, s.gateway, before.DeviceID, *before.EventID)
 		if err != nil {
 			return false, err
 		}
-		receivedUTC := report.ReceivedAt.UTC()
+		if hb.AfterReceivedAt == nil {
+			return false, errors.New("旧告警缺少接收时间证据")
+		}
+		after = hb.AfterReceivedAt.UTC()
+	}
+
+	// Gateway 请求不持有告警行锁。写入前若遇并发写入则重新拉水位，避免在锁上等待后使用旧证据。
+	return db.TransactionValue(ctx, func(ctx context.Context) (bool, error) {
+		prev, err := latestAlert(ctx, report.DeviceID, metric, func(q *db.Query) *db.Query { return q.LockForUpdate().NoWait() })
+		if db.FailureOf(err) == db.LockTimeout {
+			return false, errFaultWatermarkChanged
+		}
+		if err != nil || skipFault(prev, report.EventKey, receivedUTC) {
+			return false, err
+		}
 		if prev != nil {
-			if prev.EventID != nil && *prev.EventID == report.EventKey {
-				return false, nil
+			if before == nil || prev.ID != before.ID || prev.EventID == nil || *prev.EventID != *before.EventID {
+				return false, errFaultWatermarkChanged
 			}
-			if receivedUTC.Before(prev.CreatedAt) {
-				return false, nil
-			}
-			if prev.ResolvedAt != nil && !receivedUTC.After(*prev.ResolvedAt) {
-				return false, nil
-			}
-			if prev.EventID == nil || *prev.EventID == "" {
-				return false, errors.New("旧告警缺少故障事件键")
-			}
-			hb, err := fetchLatestHeartbeat(ctx, s.gateway, prev.DeviceID, *prev.EventID)
-			if err != nil {
-				return false, err
-			}
-			if hb.AfterReceivedAt == nil {
-				return false, errors.New("旧告警缺少接收时间证据")
-			}
-			if !receivedUTC.After(hb.AfterReceivedAt.UTC()) {
+			if !receivedUTC.After(after) {
 				return false, nil
 			}
 			if prev.Status == "active" || prev.Status == "acknowledged" {
 				if _, err := db.Table("alert_event").
 					WhereEq("id", prev.ID).
-					Update(ctx, db.Values{
-						"event_id": report.EventKey,
-						"value":    ev.FaultCode,
-					}); err != nil {
+					Update(ctx, db.Values{"event_id": report.EventKey, "value": ev.FaultCode}); err != nil {
 					return false, err
 				}
 				return false, nil
 			}
+		} else if before != nil {
+			return false, errFaultWatermarkChanged
 		}
 
 		if err := db.Table("alert_event").Insert(ctx, db.Values{
@@ -333,7 +378,16 @@ func (s *Sync) record(ctx context.Context, report *faultReport) (bool, error) {
 	})
 }
 
+func skipFault(prev *alertEntity, key string, received time.Time) bool {
+	return prev != nil && ((prev.EventID != nil && *prev.EventID == key) ||
+		received.Before(prev.CreatedAt) || (prev.ResolvedAt != nil && !received.After(*prev.ResolvedAt)))
+}
+
 func (s *Sync) recover(ctx context.Context) error {
+	if !s.recovering.CompareAndSwap(false, true) {
+		return nil
+	}
+	defer s.recovering.Store(false)
 	if !mysql.HasDB(ctx) {
 		var err error
 		ctx, err = mysql.EnsureContext(ctx, s.central)
@@ -341,32 +395,40 @@ func (s *Sync) recover(ctx context.Context) error {
 			return err
 		}
 	}
+	if s.recoverEndID == 0 {
+		end, err := db.SelectOne[uint64](ctx, "SELECT COALESCE(MAX(id),0) FROM alert_event")
+		if err != nil {
+			return err
+		}
+		s.recoverEndID = end
+	}
 	list, err := db.Table("alert_event").
-		Select("id", "device_id", "metric", "event_id", "created_at", "resolved_at").
-		SelectRaw("CAST(status AS CHAR) AS status").
-		WhereNull("rule_id").
-		WhereIn("status", []string{"active", "acknowledged"}).
-		WhereGroup(func(q *db.Query) *db.Query {
-			return q.WhereIn("metric", []string{"smoke", "high_temperature", "device_fault"}).
-				OrWhereRaw("metric LIKE 'port_fault_%'")
-		}).
+		Select("id", "device_id", "metric", "event_id").
+		WhereEq("recovery_marker", 1).
+		WhereGt("id", s.recoverAfterID).
+		WhereLe("id", s.recoverEndID).
+		OrderBy("id").
+		Limit(recoverBatchLimit).
 		Get[alertEntity](ctx)
 	if err != nil {
 		return err
 	}
-	for i := range list {
-		list[i].CreatedAt = list[i].CreatedAt.UTC()
-		if list[i].ResolvedAt != nil {
-			t := list[i].ResolvedAt.UTC()
-			list[i].ResolvedAt = &t
-		}
-	}
-
 	var firstErr error
 	for i := range list {
-		if err := s.recoverOne(ctx, &list[i]); err != nil && firstErr == nil {
+		if ctx.Err() != nil {
+			return errors.Join(firstErr, ctx.Err())
+		}
+		itemCtx, cancel := context.WithTimeout(ctx, recoverItemTimeout)
+		err := s.recoverOne(itemCtx, &list[i])
+		cancel()
+		// 失败水印下轮循环重试；当前页仍要推进，避免慢设备挡住后续告警。
+		s.recoverAfterID = list[i].ID
+		if err != nil && firstErr == nil {
 			firstErr = err
 		}
+	}
+	if len(list) < recoverBatchLimit || s.recoverAfterID == s.recoverEndID {
+		s.recoverAfterID, s.recoverEndID = 0, 0
 	}
 	return firstErr
 }
@@ -419,7 +481,16 @@ func (s *Sync) recoverOne(ctx context.Context, a *alertEntity) error {
 }
 
 func (s *Sync) syncOfflineAlerts(ctx context.Context) (int, error) {
-	req, err := s.gateway.BuildRequest(ctx, http.MethodGet, []string{"api", "v1", "internal", "device-offline-status"}, nil, nil)
+	if !s.offlineScanning.CompareAndSwap(false, true) {
+		return 0, nil
+	}
+	defer s.offlineScanning.Store(false)
+	query := url.Values{"page_size": {strconv.Itoa(offlinePageSize)}}
+	if s.offlineAfterID != 0 {
+		query.Set("after_id", strconv.FormatUint(s.offlineAfterID, 10))
+		query.Set("through_id", strconv.FormatUint(s.offlineThrough, 10))
+	}
+	req, err := s.gateway.BuildRequest(ctx, http.MethodGet, []string{"api", "v1", "internal", "device-offline-status"}, query, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -431,6 +502,14 @@ func (s *Sync) syncOfflineAlerts(ctx context.Context) (int, error) {
 	st, err := serviceclient.BoundedJSON[offlineStatusReply](resp, http.StatusOK, 2<<20)
 	if err != nil {
 		return 0, err
+	}
+	if st.ThroughID != nil && (len(st.OfflineDevices)+len(st.OnlineDeviceIDs) > offlinePageSize || st.CheckedAt.IsZero() ||
+		*st.ThroughID < s.offlineAfterID || (s.offlineThrough != 0 && *st.ThroughID != s.offlineThrough) ||
+		(st.NextAfterID != nil && (*st.NextAfterID <= s.offlineAfterID || *st.NextAfterID >= *st.ThroughID))) {
+		return 0, errors.New("设备离线扫描页的水位、记录数或游标无效")
+	}
+	if st.ThroughID == nil && st.NextAfterID != nil {
+		return 0, errors.New("设备离线扫描页缺少主键上界")
 	}
 
 	if !mysql.HasDB(ctx) {
@@ -475,8 +554,15 @@ func (s *Sync) syncOfflineAlerts(ctx context.Context) (int, error) {
 		}
 	}
 
-	if recovErr := recoverOfflineAlerts(ctx, onlineSet, checkedAt); recovErr != nil && firstErr == nil {
+	if recovErr := recoverOfflineAlerts(ctx, onlineSet, checkedAt, st.NextAfterID != nil); recovErr != nil && firstErr == nil {
 		firstErr = recovErr
+	}
+	// 只有 Gateway 已度过启动宽限且页内写入成功，才提交游标。重试仍读取本页最新状态。
+	if st.Ready && firstErr == nil && ctx.Err() == nil {
+		s.offlineAfterID, s.offlineThrough = 0, 0
+		if st.NextAfterID != nil {
+			s.offlineAfterID, s.offlineThrough = *st.NextAfterID, *st.ThroughID
+		}
 	}
 	return raised, firstErr
 }
@@ -499,7 +585,7 @@ func recordOfflineAlert(ctx context.Context, c offlineDeviceReply, graceSecs int
 			return false, err
 		}
 
-		prev, err := latestAlert(ctx, c.DeviceID, metricDeviceOffline)
+		prev, err := latestAlert(ctx, c.DeviceID, metricDeviceOffline, (*db.Query).LockForUpdate)
 		if err != nil {
 			return false, err
 		}
@@ -528,73 +614,36 @@ func recordOfflineAlert(ctx context.Context, c offlineDeviceReply, graceSecs int
 	})
 }
 
-func recoverOfflineAlerts(ctx context.Context, onlineSet map[string]struct{}, checkedAt time.Time) error {
-	list, err := db.Table("alert_event").
-		Select("id", "device_id", "metric", "event_id", "created_at", "resolved_at").
-		SelectRaw("CAST(status AS CHAR) AS status").
+func recoverOfflineAlerts(ctx context.Context, onlineSet map[string]struct{}, checkedAt time.Time, partialPage bool) error {
+	q := db.Table("alert_event").
 		WhereNull("rule_id").
 		WhereEq("metric", metricDeviceOffline).
-		WhereIn("status", []string{"active", "acknowledged"}).
-		Get[alertEntity](ctx)
-	if err != nil {
-		return err
+		WhereIn("status", []string{"active", "acknowledged"})
+	at := dbtime.FormatMySQLParam(checkedAt)
+	if len(onlineSet) != 0 {
+		onlineIDs := make([]string, 0, len(onlineSet))
+		for id := range onlineSet {
+			onlineIDs = append(onlineIDs, id)
+		}
+		// 查询时可能已创建更新的离线告警。只有早于本页水位的告警可凭在线事实恢复。
+		if _, err := q.WhereIn("device_id", onlineIDs).WhereLe("created_at", at).
+			Update(ctx, db.Values{"status": "auto_resolved", "resolved_at": at}); err != nil {
+			return err
+		}
 	}
-	if len(list) == 0 {
+	if partialPage {
 		return nil
 	}
-
-	ids := make([]string, 0, len(list))
-	seen := make(map[string]struct{}, len(list))
-	for _, a := range list {
-		if _, ok := seen[a.DeviceID]; !ok {
-			seen[a.DeviceID] = struct{}{}
-			ids = append(ids, a.DeviceID)
-		}
-	}
-	enabledRows, err := db.Table("device_meta").
-		Select("device_id").
-		WhereIn("device_id", ids).
-		WhereNull("deleted_at").
-		WhereEq("status", "enabled").
-		Get[struct {
-		DeviceID string `db:"device_id"`
-	}](ctx)
-	if err != nil {
-		return err
-	}
-	enabledSet := make(map[string]struct{}, len(enabledRows))
-	for _, row := range enabledRows {
-		enabledSet[row.DeviceID] = struct{}{}
-	}
-
-	var firstErr error
-	for i := range list {
-		a := &list[i]
-		_, isOnline := onlineSet[a.DeviceID]
-		_, isEnabled := enabledSet[a.DeviceID]
-		if !isOnline && isEnabled {
-			continue
-		}
-		resolvedAt := checkedAt
-		createdUTC := a.CreatedAt.UTC()
-		if resolvedAt.Before(createdUTC) {
-			resolvedAt = createdUTC
-		}
-		if _, err := db.Table("alert_event").
-			WhereEq("id", a.ID).
-			WhereEq("metric", metricDeviceOffline).
-			WhereIn("status", []string{"active", "acknowledged"}).
-			Update(ctx, db.Values{
-				"status":      "auto_resolved",
-				"resolved_at": dbtime.FormatMySQLParam(resolvedAt),
-			}); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	// 配置撤销也应消警。每轮末尾执行一次，避免每页扫描全部活动离线告警。
+	_, err := q.WhereRaw(`NOT EXISTS (SELECT 1 FROM device_meta d WHERE d.device_id=alert_event.device_id
+		AND d.deleted_at IS NULL AND d.status='enabled')`).Update(ctx, db.Values{
+		"status":      "auto_resolved",
+		"resolved_at": db.Raw("CASE WHEN created_at > ? THEN created_at ELSE ? END", at, at),
+	})
+	return err
 }
 
-func latestAlert(ctx context.Context, device, metric string) (*alertEntity, error) {
+func latestAlert(ctx context.Context, device, metric string, lock func(*db.Query) *db.Query) (*alertEntity, error) {
 	q := db.Table("alert_event").
 		Select("id", "device_id", "metric", "event_id", "created_at", "resolved_at").
 		SelectRaw("CAST(status AS CHAR) AS status").
@@ -604,8 +653,8 @@ func latestAlert(ctx context.Context, device, metric string) (*alertEntity, erro
 		OrderByDesc("created_at").
 		OrderByDesc("id").
 		Limit(1)
-	if db.From(ctx).Dialect() != db.SQLite {
-		q = q.LockForUpdate()
+	if lock != nil && db.From(ctx).Dialect() != db.SQLite {
+		q = lock(q)
 	}
 	a, err := q.First[alertEntity](ctx)
 	if db.IsNotFound(err) {

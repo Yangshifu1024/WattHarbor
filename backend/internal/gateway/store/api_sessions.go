@@ -142,7 +142,7 @@ func ListPendingFaults(ctx context.Context, db *sql.DB, limit int) ([]FaultEvent
 	return reports, nil
 }
 
-// MarkDeviceEventsProcessed 把给定主键中尚未处理的设备事件标记为已处理（UTC 当前时间），返回影响行数。
+// MarkDeviceEventsProcessed 把给定主键中尚未处理的 DC589 故障事件标记为已处理（UTC 当前时间），返回影响行数。
 // ids 须非空，IN 列表逐值绑定。
 func MarkDeviceEventsProcessed(ctx context.Context, db *sql.DB, ids []uint64) (int64, error) {
 	placeholders := make([]string, len(ids))
@@ -151,7 +151,7 @@ func MarkDeviceEventsProcessed(ctx context.Context, db *sql.DB, ids []uint64) (i
 		placeholders[i] = "?"
 		args[i] = id
 	}
-	q := fmt.Sprintf("UPDATE device_event SET processed_at = UTC_TIMESTAMP(3) WHERE processed_at IS NULL AND id IN (%s)", strings.Join(placeholders, ", "))
+	q := fmt.Sprintf("UPDATE device_event SET processed_at = UTC_TIMESTAMP(3) WHERE processed_at IS NULL AND protocol_name='dc589' AND event_type='fault' AND id IN (%s)", strings.Join(placeholders, ", "))
 	res, err := db.ExecContext(ctx, q, args...)
 	if err != nil {
 		return 0, err

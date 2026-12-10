@@ -365,13 +365,38 @@ func extendSwipeCtx(ctx context.Context, sess cardChargeLockEntity, pkg pricing.
 	if sess.CardID != cardID {
 		return 0, 0, DeclinedError{Message: declinedMsg}
 	}
+	// 支付主键先无锁定位，再按支付单、订单顺序加锁。订单加锁后复核身份及原支付单。
+	paymentID, err := db.Table("charge_order").
+		WhereEq("id", sess.ChargeOrderID).
+		WhereEq("user_id", userID).
+		WhereEq("business_status", "charging").
+		WhereNull("deleted_at").
+		WhereNotNull("payment_order_id").
+		Value[uint64](ctx, "payment_order_id")
+	if db.IsNotFound(err) {
+		return 0, 0, DeclinedError{Message: declinedMsg}
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	if _, err := db.Table("payment_order").
+		WhereEq("id", paymentID).
+		WhereEq("biz_type", "charge").
+		WhereEq("biz_id", sess.ChargeOrderID).
+		WhereEq("user_id", userID).
+		WhereEq("pay_method", "balance").
+		WhereNull("deleted_at").LockForUpdate().Value[uint64](ctx, "id"); db.IsNotFound(err) {
+		return 0, 0, DeclinedError{Message: declinedMsg}
+	} else if err != nil {
+		return 0, 0, err
+	}
 	ord, err := db.Table("charge_order").
 		Select("payment_order_id", "started_at").
 		WhereEq("id", sess.ChargeOrderID).
 		WhereEq("user_id", userID).
 		WhereEq("business_status", "charging").
 		WhereNull("deleted_at").
-		WhereNotNull("payment_order_id").
+		WhereEq("payment_order_id", paymentID).
 		WhereNotNull("started_at").
 		LockForUpdate().
 		First[extendOrderEntity](ctx)
@@ -789,7 +814,8 @@ func decideCardEvent(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Clien
 			return cardGatewayReply{}, err
 		}
 		if !port.Found || port.PortCode == "" {
-			return cardGatewayReply{}, errors.New("刷卡端口尚未开通")
+			reply.Invalid = true
+			return reply, nil
 		}
 		recv := ev.ReceivedAt.UTC()
 		op, err := ApplySwipe(ctx, sqlDB, gw, Swipe{

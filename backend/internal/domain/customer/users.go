@@ -125,12 +125,17 @@ func RequireUser(ctx context.Context, sqlDB *sql.DB, cache *goredis.Client, jwtS
 	if !ok {
 		return 0, AuthErrInvalidToken
 	}
-	exists, err := UserLayout.Exists(ctx, cache, sid)
+	// 键存在不够：会话体里的 uid 必须与 JWT sub 一致，避免只凭 sid 放行。
+	// Redis 故障保持不可用，不退回只信任 JWT。
+	record, found, err := session.Read[StoredSession](ctx, UserLayout, cache, sid)
 	if err != nil {
 		return 0, AuthErrSessionUnavailable
 	}
-	if !exists {
+	if !found {
 		return 0, AuthErrExpired
+	}
+	if uint64(record.UID) != userID {
+		return 0, AuthErrInvalidToken
 	}
 	active, err := IsActive(ctx, sqlDB, userID)
 	if err != nil {

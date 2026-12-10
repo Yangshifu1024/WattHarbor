@@ -28,6 +28,7 @@ interface Feedback {
 interface Fault {
   id: string;
   device_id: string;
+  port_no?: number | null;
   user_id: string | null;
   report_source: string;
   fault_type: string;
@@ -35,6 +36,7 @@ interface Fault {
   images: string[];
   status: 'open' | 'dispatched' | 'fixed' | 'closed';
   assigned_to: string | null;
+  assignee_name: string | null;
   created_at: string;
 }
 
@@ -50,7 +52,7 @@ interface FaultEvent {
   user_visible?: boolean;
 }
 
-interface AdminUser { id: number; username: string; display_name: string | null; status: string; }
+interface Assignee { id: string; name: string; }
 interface ListResult<T> { items: T[]; total: number; page: number; page_size: number; }
 
 const feedbackStatus: Record<string, string> = { pending: '待处理', processed: '已回复', closed: '已关闭' };
@@ -84,10 +86,11 @@ export default function CaseworkPage() {
   const [historyFault, setHistoryFault] = useState<Fault | null>(null);
   const [history, setHistory] = useState<FaultEvent[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
-  const [admins, setAdmins] = useState<AdminUser[]>([]);
+  const [assignees, setAssignees] = useState<Assignee[]>([]);
+  const [assigneesLoading, setAssigneesLoading] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [faultError, setFaultError] = useState<string | null>(null);
-  const [adminsError, setAdminsError] = useState<string | null>(null);
+  const [assigneesError, setAssigneesError] = useState<string | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [form] = Form.useForm();
   const [dispatchForm] = Form.useForm();
@@ -97,6 +100,7 @@ export default function CaseworkPage() {
   const feedbackController = useRef<AbortController | null>(null);
   const faultController = useRef<AbortController | null>(null);
   const historyController = useRef<AbortController | null>(null);
+  const assigneeController = useRef<AbortController | null>(null);
   const { profile, hasPermission } = useAdminSession();
   const currentAdminId = String(profile?.admin_user_id || '');
 
@@ -146,6 +150,7 @@ export default function CaseworkPage() {
 
   const canFeedback = hasPermission('feedback.read');
   const canFaults = hasPermission('fault.read');
+  const canDispatch = hasPermission('fault.dispatch');
   const activeTab = (tab === 'feedback' && canFeedback) || (tab === 'faults' && canFaults)
     ? tab
     : canFeedback ? 'feedback' : canFaults ? 'faults' : '';
@@ -162,7 +167,10 @@ export default function CaseworkPage() {
     void loadFaults();
     return () => { faultController.current?.abort(); };
   }, [activeTab, faultStatusFilter, faultPage, faultPageSize]);
-  useEffect(() => () => historyController.current?.abort(), []);
+  useEffect(() => () => {
+    historyController.current?.abort();
+    assigneeController.current?.abort();
+  }, []);
 
   const submitReply = async () => {
     if (!replying || saving) return;
@@ -191,31 +199,45 @@ export default function CaseworkPage() {
     },
   });
 
-  // 管理员候选单独加载并显示错误，避免将加载失败误认为无人可指派。
-  const loadAdmins = async () => {
+  const loadAssignees = async (item: Fault) => {
+    assigneeController.current?.abort();
+    const controller = new AbortController();
+    assigneeController.current = controller;
+    setAssignees([]);
+    setAssigneesError(null);
+    setAssigneesLoading(true);
     try {
-      const result = await apiGet<{ items: AdminUser[] }>('/api/v1/admin/admin-users?page_size=100');
-      setAdmins((result.items || []).filter((user) => user.status === 'active'));
-      setAdminsError(null);
+      const result = await apiGet<{ items: Assignee[] }>(`${faultsEndpoint}/${item.id}/assignees`, undefined, controller.signal);
+      if (controller.signal.aborted) return;
+      const items = result.items || [];
+      setAssignees(items);
+      dispatchForm.setFieldsValue({ assigned_to: items.find((candidate) => candidate.id === item.assigned_to)?.id });
     } catch (error: unknown) {
-      setAdmins([]); setAdminsError(errorText(error, '巡检人员列表读取失败'));
+      if (isAbortError(error) || controller.signal.aborted) return;
+      setAssigneesError(errorText(error, '巡检人员列表读取失败'));
+    } finally {
+      if (!controller.signal.aborted) setAssigneesLoading(false);
     }
   };
 
-  const openDispatch = async (item: Fault) => {
+  const openDispatch = (item: Fault) => {
     setAssigning(item);
     dispatchForm.resetFields();
-    dispatchForm.setFieldsValue({ assigned_to: item.assigned_to ? Number(item.assigned_to) : undefined });
-    await loadAdmins();
+    void loadAssignees(item);
+  };
+
+  const closeDispatch = () => {
+    assigneeController.current?.abort();
+    setAssigning(null);
   };
 
   const submitDispatch = async () => {
-    if (!assigning || saving) return;
+    if (!assigning || saving || assigneesLoading || assignees.length === 0) return;
     try {
       const values = await dispatchForm.validateFields();
       setSaving(true);
       await apiPost(`${faultsEndpoint}/${assigning.id}/dispatch`, { assigned_to: values.assigned_to, note: values.note?.trim() || null });
-      message.success('报修已派单'); setAssigning(null); await loadFaults();
+      message.success('报修已派单'); closeDispatch(); await loadFaults();
     } catch (error: unknown) { if (!isFormValidationError(error)) message.error(errorText(error, '派单失败')); }
     finally { setSaving(false); }
   };
@@ -267,12 +289,12 @@ export default function CaseworkPage() {
 
   const faultColumns = [
     { title: '提交时间', dataIndex: 'created_at', width: 190, render: formatTime },
-    { title: '设备 / 用户', render: (_: unknown, row: Fault) => <><div>{row.device_id}</div><Text type="secondary">用户 {row.user_id || '巡检/监控'}</Text></> },
+    { title: '设备 / 用户', render: (_: unknown, row: Fault) => <><div>{row.device_id}{row.port_no ? ` · ${row.port_no} 号端口` : ''}</div><Text type="secondary">用户 {row.user_id || '巡检/监控'}</Text></> },
     { title: '故障', render: (_: unknown, row: Fault) => <><div>{faultType[row.fault_type] || row.fault_type}</div><Text type="secondary">{row.report_source}</Text></> },
     { title: '说明 / 图片', dataIndex: 'description', render: (content: string | null, row: Fault) => <><div style={{ maxWidth: 300, whiteSpace: 'pre-wrap' }}>{content || '—'}</div>{row.images?.length ? imageLinks(row.images) : null}</> },
-    { title: '指派人员', dataIndex: 'assigned_to', width: 120, render: (id: string | null) => admins.find((user) => String(user.id) === id)?.display_name || admins.find((user) => String(user.id) === id)?.username || id || '未指派' },
+    { title: '指派人员', dataIndex: 'assigned_to', width: 120, render: (id: string | null, row: Fault) => row.assignee_name || id || '未指派' },
     { title: '状态', dataIndex: 'status', width: 100, render: (status: string) => <Tag color={status === 'open' ? 'orange' : status === 'dispatched' ? 'blue' : status === 'fixed' ? 'green' : 'default'}>{faultStatus[status] || status}</Tag> },
-    { title: '操作', width: 240, render: (_: unknown, row: Fault) => <Space wrap><Button type="link" onClick={() => void openFaultHistory(row)}>处理记录</Button>{['open', 'dispatched'].includes(row.status) && <Button type="link" onClick={() => void openDispatch(row)}>{row.assigned_to ? '改派' : '派单'}</Button>}{row.status === 'dispatched' && row.assigned_to === currentAdminId && <Button type="link" onClick={() => resolveFault(row, 'fixed')}>标记修复</Button>}{row.status === 'fixed' && row.assigned_to === currentAdminId && <Button type="link" danger onClick={() => resolveFault(row, 'closed')}>关闭</Button>}</Space> },
+    { title: '操作', width: 240, render: (_: unknown, row: Fault) => <Space wrap><Button type="link" onClick={() => void openFaultHistory(row)}>处理记录</Button>{canDispatch && ['open', 'dispatched'].includes(row.status) && <Button type="link" onClick={() => openDispatch(row)}>{row.assigned_to ? '改派' : '派单'}</Button>}{row.status === 'dispatched' && row.assigned_to === currentAdminId && <Button type="link" onClick={() => resolveFault(row, 'fixed')}>标记修复</Button>}{row.status === 'fixed' && row.assigned_to === currentAdminId && <Button type="link" danger onClick={() => resolveFault(row, 'closed')}>关闭</Button>}</Space> },
   ];
 
   const tabItems = [
@@ -286,8 +308,8 @@ export default function CaseworkPage() {
     <Modal title="回复用户反馈" open={!!replying} onCancel={() => setReplying(null)} onOk={() => void submitReply()} confirmLoading={saving} destroyOnHidden>
       {replying && <><Text type="secondary">用户 {replying.user_id} · {category[replying.category] || replying.category}</Text><p style={{ whiteSpace: 'pre-wrap' }}>{replying.content || '未填写文字'}</p>{replying.images?.length ? imageLinks(replying.images) : null}<Form form={form} layout="vertical" style={{ marginTop: 16 }}><Form.Item name="reply_content" label="回复内容" rules={[{ required: true, whitespace: true, max: 2000 }]}><Input.TextArea rows={5} maxLength={2000} showCount /></Form.Item></Form></>}
     </Modal>
-    <Modal title="指派巡检人员" open={!!assigning} onCancel={() => setAssigning(null)} onOk={() => void submitDispatch()} confirmLoading={saving} destroyOnHidden>
-      {assigning && <><Text type="secondary">设备 {assigning.device_id} · {faultType[assigning.fault_type] || assigning.fault_type}</Text><Form form={dispatchForm} layout="vertical" style={{ marginTop: 16 }}>{adminsError && <LoadError title="巡检人员列表加载失败" detail={adminsError} onRetry={() => void loadAdmins()} />}<Form.Item name="assigned_to" label="指派账号" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={admins.map((user) => ({ value: user.id, label: `${user.display_name || user.username} · ${user.username}` }))} /></Form.Item><Form.Item name="note" label="处理备注（报修人可见）" rules={[{ max: 2000 }]}><Input.TextArea rows={3} maxLength={2000} showCount /></Form.Item></Form></>}
+    <Modal title="指派巡检人员" open={!!assigning} onCancel={closeDispatch} onOk={() => void submitDispatch()} confirmLoading={saving} okButtonProps={{ disabled: assigneesLoading || assignees.length === 0 }} destroyOnHidden>
+      {assigning && <><Text type="secondary">设备 {assigning.device_id} · {faultType[assigning.fault_type] || assigning.fault_type}</Text><Form form={dispatchForm} layout="vertical" style={{ marginTop: 16 }}>{assigneesError && <LoadError title="巡检人员列表加载失败" detail={assigneesError} onRetry={() => void loadAssignees(assigning)} />}<Form.Item name="assigned_to" label="指派账号" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" loading={assigneesLoading} options={assignees.map(({ id, name }) => ({ value: id, label: name }))} /></Form.Item><Form.Item name="note" label="处理备注（报修人可见）" rules={[{ max: 2000 }]}><Input.TextArea rows={3} maxLength={2000} showCount /></Form.Item></Form></>}
     </Modal>
     <Modal title={resolving?.status === 'fixed' ? '记录现场修复' : '关闭报修'} open={!!resolving} onCancel={() => setResolving(null)} onOk={() => void submitResolution()} confirmLoading={saving} destroyOnHidden>
       {resolving && <><Text type="secondary">设备 {resolving.fault.device_id} · 处理备注会显示给报修人</Text><Form form={resolveForm} layout="vertical" style={{ marginTop: 16 }}><Form.Item name="note" label={resolving.status === 'fixed' ? '修复说明' : '关闭说明'} rules={[{ required: resolving.status === 'fixed', whitespace: true, max: 2000 }]}><Input.TextArea rows={4} maxLength={2000} showCount /></Form.Item></Form></>}

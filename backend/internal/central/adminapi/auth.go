@@ -3,6 +3,8 @@ package adminapi
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"unicode/utf8"
 
@@ -10,9 +12,11 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
+	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/token"
 	"wattharbor/internal/platform/httpx"
+	"wattharbor/internal/platform/mysql"
 )
 
 type accessReply struct {
@@ -204,6 +208,21 @@ func (s *Service) handleChangePassword(r *web.Request) *web.Response {
 		req.OldPassword == req.NewPassword {
 		return failInvalid("新密码须与旧密码不同且长度为 12–72 字节")
 	}
+	if err := s.sessionRepo.attemptAccountRate(r.Context(), fmt.Sprintf("admin:change-password:rate:%d", profile.ID)); err != nil {
+		if errors.Is(err, errSettingsRate) {
+			ctx, auditErr := mysql.EnsureContext(r, s.db)
+			if auditErr == nil {
+				auditErr = audit.AppendCtx(ctx, audit.Actor{ID: profile.ID, Username: profile.Username, ClientIP: s.clientIP(r)}, audit.Change{
+					Module: "auth", Action: "change_password_rate_limited", TargetID: profile.ID,
+					RequestID: httpx.RequestID(r),
+				})
+			}
+			if auditErr != nil {
+				slog.Warn("管理员改密限流审计未写入")
+			}
+		}
+		return respondMFASettingsFailure(r, err)
+	}
 	ip := s.clientIP(r)
 	err = identity.ChangeAdminPassword(r.Context(), s.db, s.passwords, profile, req.OldPassword, req.NewPassword, ip)
 	if err == nil {
@@ -260,7 +279,7 @@ func (s *Service) completeLogin(ctx context.Context, ident identity.AdminIdentit
 }
 
 func (s *Service) issueReply(ctx context.Context, profile *identity.AdminProfile, sid, refresh string) (*accessReply, error) {
-	access, err := s.jwt.SignAdmin(profile.ID, profile.RoleID, sid)
+	access, err := s.jwt.SignAdmin(profile.ID, sid)
 	if err != nil {
 		s.sessionRepo.Revoke(ctx, refresh)
 		return nil, err

@@ -14,6 +14,7 @@ import (
 
 	"go.laravel.com/db"
 
+	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/mysql"
 )
@@ -42,9 +43,10 @@ func (AnnouncementEntity) TableName() string { return "announcement" }
 
 // AdminListRequest 描述后台公告分页与筛选条件。
 type AdminListRequest struct {
-	Page   paging.Page
-	Status string
-	Scope  string
+	DataScope scope.DataScope
+	Page      paging.Page
+	Status    string
+	Scope     string
 }
 
 func activeAnnouncementQuery() *db.Query {
@@ -97,7 +99,7 @@ func (p *PublishRequest) Validate() (time.Time, error) {
 	}
 	if !validText(p.Title, 128) ||
 		!validText(p.Content, 20_000) ||
-		(p.Scope != "global" && p.Scope != "station" && p.Scope != "city") ||
+		(p.Scope != "global" && p.Scope != "station") ||
 		(p.EndAt != nil && !p.EndAt.UTC().After(start)) ||
 		(p.Scope != "global" && len(targets) == 0) {
 		return time.Time{}, errors.New(required)
@@ -198,15 +200,14 @@ func ListActive(ctx context.Context, sqlDB *sql.DB, limit, offset uint32, statio
 func ListActiveCtx(ctx context.Context, limit, offset uint32, stationID *uint64) ([]Public, error) {
 	q := activeAnnouncementQuery()
 	if stationID != nil {
-		q = q.WhereIn("scope", []string{"global", "station"})
+		// 公告目标以十进制字符串存储，匹配当前站点后才对可见公告分页。
+		q = q.WhereRaw("(scope = 'global' OR (scope = 'station' AND ? MEMBER OF (target_ids)))", strconv.FormatUint(*stationID, 10))
 	} else {
 		q = q.WhereEq("scope", "global")
 	}
 
 	rows, err := q.
-		Select("id", "title", "content").
-		SelectRaw("CAST(scope AS CHAR) AS scope").
-		Select("target_ids", "start_at", "end_at").
+		Select("id", "title", "content", "start_at", "end_at").
 		OrderByDesc("start_at").
 		OrderByDesc("id").
 		Limit(int(limit)).
@@ -216,10 +217,6 @@ func ListActiveCtx(ctx context.Context, limit, offset uint32, stationID *uint64)
 		return nil, err
 	}
 
-	var stationStr string
-	if stationID != nil {
-		stationStr = strconv.FormatUint(*stationID, 10)
-	}
 	items := make([]Public, 0, len(rows))
 	for _, r := range rows {
 		item := Public{
@@ -232,26 +229,7 @@ func ListActiveCtx(ctx context.Context, limit, offset uint32, stationID *uint64)
 			t := r.EndAt.UTC()
 			item.EndAt = &t
 		}
-		visible := false
-		switch r.Scope {
-		case "global":
-			visible = true
-		case "station":
-			if stationID != nil && r.TargetIDs != nil {
-				var vals []*string
-				if json.Unmarshal([]byte(*r.TargetIDs), &vals) == nil {
-					for _, s := range vals {
-						if s != nil && *s == stationStr {
-							visible = true
-							break
-						}
-					}
-				}
-			}
-		}
-		if visible {
-			items = append(items, item)
-		}
+		items = append(items, item)
 	}
 	return items, nil
 }
@@ -270,7 +248,7 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, req AdminListRequest) ([]Admi
 
 // ListAdminCtx 基于 ctx 携带的数据库连接按状态与范围分页返回未删除的后台公告列表。
 func ListAdminCtx(ctx context.Context, req AdminListRequest) ([]Admin, int64, error) {
-	q := db.Table("announcement").WhereNull("deleted_at")
+	q := scopedAnnouncements(req.DataScope)
 	if req.Status != "" {
 		q = q.WhereEq("status", req.Status)
 	}
@@ -325,4 +303,57 @@ func ListAdminCtx(ctx context.Context, req AdminListRequest) ([]Admin, int64, er
 
 func validText(s string, maxRunes int) bool {
 	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxRunes
+}
+
+// AllowsPublish 判断新目标是否全部属于操作者。厂商范围无法单独限制公告受众。
+func (p PublishRequest) AllowsPublish(ds scope.DataScope) bool {
+	if p.Scope == "global" {
+		return ds.Unrestricted
+	}
+	if len(ds.VendorIDs()) != 0 || p.TargetIDs == nil {
+		return false
+	}
+	for _, target := range *p.TargetIDs {
+		id, err := strconv.ParseUint(target, 10, 64)
+		if err != nil || id == 0 || strconv.FormatUint(id, 10) != target || !ds.AllowsStation(id) {
+			return false
+		}
+	}
+	return true
+}
+
+func scopedAnnouncements(ds scope.DataScope) *db.Query {
+	q := db.Table("announcement").WhereNull("deleted_at")
+	if len(ds.VendorIDs()) != 0 {
+		return q.WhereRaw("1=0")
+	}
+	if filter, args := ds.RestrictStations("targets.station_id"); filter != "" {
+		return q.WhereEq("scope", "station").WhereRaw(`JSON_LENGTH(target_ids)>0 AND NOT EXISTS (
+			SELECT 1 FROM JSON_TABLE(target_ids, '$[*]' COLUMNS(station_id BIGINT UNSIGNED PATH '$')) targets
+			WHERE NOT COALESCE((1=1`+filter+`), FALSE))`, args...)
+	}
+	return q
+}
+
+// LockAdminCtx 在事务中锁定并返回操作者可管理的公告及原状态。
+func LockAdminCtx(ctx context.Context, id uint64, ds scope.DataScope) (AnnouncementEntity, error) {
+	return scopedAnnouncements(ds).WhereEq("id", id).
+		Select("id", "title", "content", "target_ids", "start_at", "end_at", "created_by").
+		SelectRaw("CAST(scope AS CHAR) AS scope, CAST(status AS CHAR) AS status").
+		LockForUpdate().First[AnnouncementEntity](ctx)
+}
+
+// UpdateAdminCtx 修改已锁定公告的内容或将其下线，保留创建人和原定时窗口的历史审计。
+func UpdateAdminCtx(ctx context.Context, id uint64, p *PublishRequest, start time.Time) error {
+	values := db.Values{"status": "expired"}
+	if p != nil {
+		targets, end, err := p.insertParams(start)
+		if err != nil {
+			return err
+		}
+		values = db.Values{"title": p.Title, "content": p.Content, "scope": p.Scope, "target_ids": targets,
+			"start_at": start, "end_at": end}
+	}
+	_, err := db.Table("announcement").WhereEq("id", id).Update(ctx, values)
+	return err
 }

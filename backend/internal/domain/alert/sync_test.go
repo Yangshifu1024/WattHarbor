@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -46,7 +48,13 @@ func setupAlertSyncDB(t *testing.T) *sql.DB {
 			resolved_at DATETIME NULL,
 			note TEXT NULL,
 			event_id TEXT NULL,
-			created_at DATETIME NOT NULL
+			created_at DATETIME NOT NULL,
+			recovery_marker INTEGER GENERATED ALWAYS AS (
+				CASE WHEN rule_id IS NULL AND status IN ('active','acknowledged')
+					AND event_id IS NOT NULL AND event_id<>'' AND
+					(metric IN ('smoke','high_temperature','device_fault') OR SUBSTR(metric,1,11)='port_fault_')
+					THEN 1 END
+			) VIRTUAL
 		)`,
 	}
 	for _, ddl := range ddls {
@@ -60,6 +68,198 @@ func setupAlertSyncDB(t *testing.T) *sql.DB {
 type fakeAlertGateway struct {
 	mu      sync.Mutex
 	offline offlineStatusReply
+}
+
+func TestRecoveryPagesKeepEachWatermarkAndLeaveOfflineBudget(t *testing.T) {
+	sqlDB := setupAlertSyncDB(t)
+	ldb, err := mysql.WrapLaravelDB(sqlDB, ldbDriver())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := mysql.AttachContext(context.Background(), ldb)
+	const deviceID = "DEV-RECOVERY"
+	at := time.Date(2026, 9, 27, 1, 0, 0, 0, time.UTC)
+	insert := func(index int, status, metric string) {
+		t.Helper()
+		if _, err := sqlDB.Exec(`INSERT INTO alert_event (device_id, severity, metric, status, event_id, created_at)
+			VALUES (?,'warning',?,?,?,?)`, deviceID, metric, status, fmt.Sprintf("watermark-%d", index), at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i <= recoverBatchLimit+2; i++ {
+		insert(i, "active", "port_fault_1")
+	}
+	insert(100, "resolved", "port_fault_1")
+	insert(101, "active", "device_offline")
+
+	var mu sync.Mutex
+	var seen []string
+	var offlineCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload any
+		switch r.URL.Path {
+		case "/api/v1/internal/device-faults":
+			payload = faultBatchReply{}
+		case "/api/v1/internal/device-offline-status":
+			mu.Lock()
+			offlineCalls++
+			mu.Unlock()
+			payload = offlineStatusReply{}
+		case "/api/v1/internal/devices/" + deviceID + "/latest-heartbeat":
+			watermark := r.URL.Query().Get("after_key")
+			mu.Lock()
+			seen = append(seen, watermark)
+			mu.Unlock()
+			switch watermark {
+			case "watermark-1":
+				<-r.Context().Done()
+				return
+			case fmt.Sprintf("watermark-%d", recoverBatchLimit+2):
+				later := at.Add(time.Minute)
+				raw, err := json.Marshal(map[string]any{
+					"Protocol": "dc589", "Type": "heartbeat", "DeviceID": deviceID,
+					"ReceivedAt": later, "PortStates": []int{0},
+				})
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				payload = heartbeatReply{Found: true, AfterReceivedAt: &at, ReceivedAt: &later, Payload: new(string(raw))}
+			default:
+				payload = heartbeatReply{}
+			}
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": payload})
+	}))
+	defer server.Close()
+	gateway, err := serviceclient.New(server.URL, "test-internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncer := New(sqlDB, gateway)
+	checkWatermarks := func(from, to, offline int) {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(seen) != to-from+1 || offlineCalls != offline {
+			t.Fatalf("恢复请求和离线扫描次数不符: 请求=%v 离线=%d", seen, offlineCalls)
+		}
+		for i, key := range seen {
+			if key != fmt.Sprintf("watermark-%d", from+i) {
+				t.Fatalf("恢复使用了错误的告警水印: 请求=%v", seen)
+			}
+		}
+		seen = nil
+	}
+	if _, err := syncer.Batch(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("超时恢复请求应报告错误，实际 %v", err)
+	}
+	checkWatermarks(1, recoverBatchLimit, 1)
+	// 扫描期间到达的告警留到下一个循环，避免持续新增拖延旧告警的重试。
+	insert(recoverBatchLimit+3, "active", "port_fault_1")
+	if _, err := syncer.Batch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkWatermarks(recoverBatchLimit+1, recoverBatchLimit+2, 2)
+	var status string
+	if err := sqlDB.QueryRow(`SELECT status FROM alert_event WHERE event_id=?`,
+		fmt.Sprintf("watermark-%d", recoverBatchLimit+2)).Scan(&status); err != nil || status != "auto_resolved" {
+		t.Fatalf("后页的健康心跳应消警，状态 %q，错误 %v", status, err)
+	}
+	if _, err := syncer.Batch(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("新循环应重试过期的水印，实际 %v", err)
+	}
+	checkWatermarks(1, recoverBatchLimit, 3)
+	if _, err := syncer.Batch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 || seen[0] != fmt.Sprintf("watermark-%d", recoverBatchLimit+1) ||
+		seen[1] != fmt.Sprintf("watermark-%d", recoverBatchLimit+3) || offlineCalls != 4 {
+		t.Fatalf("新循环应扫描新到达的告警并跳过已恢复事件: 请求=%v 离线=%d", seen, offlineCalls)
+	}
+}
+
+func TestOfflinePagesAdvanceAndHonorPageWatermarks(t *testing.T) {
+	sqlDB := setupAlertSyncDB(t)
+	if _, err := sqlDB.Exec("INSERT INTO device_meta (device_id,status) VALUES ('DEV-A','enabled'),('DEV-B','enabled')"); err != nil {
+		t.Fatal(err)
+	}
+	ldb, err := mysql.WrapLaravelDB(sqlDB, ldbDriver())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := mysql.AttachContext(context.Background(), ldb)
+	at := time.Date(2026, 9, 27, 1, 0, 0, 0, time.UTC)
+	offline := func(id string, checkedAt time.Time) []offlineDeviceReply {
+		return []offlineDeviceReply{{DeviceID: id, OfflineSince: checkedAt.Add(-3 * time.Minute), OfflineSecs: 180}}
+	}
+	pages := []offlineStatusReply{
+		{CheckedAt: at.Add(-time.Second), GraceSecs: 180, Ready: false, ThroughID: new(uint64(2)), NextAfterID: new(uint64(1))},
+		{CheckedAt: at, GraceSecs: 180, Ready: true, ThroughID: new(uint64(2)), NextAfterID: new(uint64(1)), OfflineDevices: offline("DEV-A", at)},
+		{CheckedAt: at, GraceSecs: 180, Ready: true, ThroughID: new(uint64(2)), NextAfterID: new(uint64(1)), OfflineDevices: offline("DEV-A", at)},
+		{CheckedAt: at.Add(time.Second), GraceSecs: 180, Ready: true, ThroughID: new(uint64(2)), OfflineDevices: offline("DEV-B", at.Add(time.Second))},
+		{CheckedAt: at.Add(-time.Second), GraceSecs: 180, Ready: true, ThroughID: new(uint64(2)), NextAfterID: new(uint64(1)), OnlineDeviceIDs: []string{"DEV-A"}},
+		{CheckedAt: at.Add(2 * time.Second), GraceSecs: 180, Ready: true, ThroughID: new(uint64(2)), OnlineDeviceIDs: []string{"DEV-B"}},
+		{CheckedAt: at.Add(3 * time.Second), GraceSecs: 180, Ready: true, ThroughID: new(uint64(2)), NextAfterID: new(uint64(1)), OnlineDeviceIDs: []string{"DEV-A"}},
+	}
+	var mu sync.Mutex
+	index := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		query := r.URL.Query()
+		toNext := index > 1 && index%2 == 1
+		if index >= len(pages) || query.Get("page_size") != fmt.Sprint(offlinePageSize) ||
+			(toNext && (query.Get("after_id") != "1" || query.Get("through_id") != "2")) ||
+			(!toNext && (query.Has("after_id") || query.Has("through_id"))) {
+			http.Error(w, "游标不匹配", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": pages[index]})
+		index++
+	}))
+	defer server.Close()
+	gateway, err := serviceclient.New(server.URL, "test-internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncer := New(sqlDB, gateway)
+	if n, err := syncer.syncOfflineAlerts(ctx); err != nil || n != 0 || syncer.offlineAfterID != 0 {
+		t.Fatalf("Gateway 尚未就绪时应保留首页，新增 %d，游标 %d，错误 %v", n, syncer.offlineAfterID, err)
+	}
+	if _, err := sqlDB.Exec(`CREATE TRIGGER reject_offline_fixture BEFORE INSERT ON alert_event
+		BEGIN SELECT RAISE(ABORT, '离线夹具临时拒绝写入'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := syncer.syncOfflineAlerts(ctx); err == nil || n != 0 || syncer.offlineAfterID != 0 {
+		t.Fatalf("当前页写入失败时应保留游标，新增 %d，游标 %d，错误 %v", n, syncer.offlineAfterID, err)
+	}
+	if _, err := sqlDB.Exec("DROP TRIGGER reject_offline_fixture"); err != nil {
+		t.Fatal(err)
+	}
+	for i, wantCount := range []int{1, 1, 0, 0, 0} {
+		n, err := syncer.syncOfflineAlerts(ctx)
+		if err != nil || n != wantCount {
+			t.Fatalf("离线扫描第 %d 页应新增 %d 条，实际 %d，错误 %v", i+1, wantCount, n, err)
+		}
+		if i == 2 {
+			var active int
+			if err := sqlDB.QueryRow("SELECT COUNT(*) FROM alert_event WHERE status='active'").Scan(&active); err != nil || active != 2 {
+				t.Fatalf("过期水位不应消警，活动数 %d 错误 %v", active, err)
+			}
+		}
+	}
+	var resolved int
+	if err := sqlDB.QueryRow("SELECT COUNT(*) FROM alert_event WHERE status='auto_resolved'").Scan(&resolved); err != nil || resolved != 2 {
+		t.Fatalf("应按各自页面的在线事实恢复两条告警，实际 %d 错误 %v", resolved, err)
+	}
 }
 
 func (f *fakeAlertGateway) server() *httptest.Server {
@@ -83,6 +283,36 @@ func (f *fakeAlertGateway) server() *httptest.Server {
 			http.NotFound(w, r)
 		}
 	}))
+}
+
+func TestDeviceAlertEventValidateTime(t *testing.T) {
+	at := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	ev := &deviceAlertEvent{
+		Protocol:   "dc589",
+		DeviceID:   "dev-1",
+		Type:       "fault",
+		ReceivedAt: at,
+	}
+	if err := ev.validate("fault", "dev-1", at); err != nil {
+		t.Fatalf("合法时间应通过: %v", err)
+	}
+
+	if err := ev.validate("fault", "dev-1", time.Time{}); err == nil {
+		t.Fatal("零值证据时间应拒绝")
+	}
+	ev.ReceivedAt = time.Time{}
+	if err := ev.validate("fault", "dev-1", at); err == nil {
+		t.Fatal("零值接收时间应拒绝")
+	}
+
+	ev.ReceivedAt = at.Add(time.Millisecond)
+	if err := ev.validate("fault", "dev-1", at); err == nil {
+		t.Fatal("超出容差的时间应拒绝")
+	}
+	ev.ReceivedAt = at.Add(time.Millisecond - time.Nanosecond)
+	if err := ev.validate("fault", "dev-1", at); err != nil {
+		t.Fatalf("亚毫秒偏差应通过: %v", err)
+	}
 }
 
 func TestSyncOfflineAlertsLifecycle(t *testing.T) {

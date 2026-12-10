@@ -27,6 +27,8 @@ import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
 type Segment = { started_at: string; ended_at: string; energy_wh: number };
 type Source = {
   offer?: { price_cents: number };
+  suspect_end_energy_wh?: number;
+  no_billable_interval?: boolean;
   meter: {
     started_at: string;
     ended_at: string;
@@ -50,6 +52,8 @@ type Review = {
   second_reviewer_id: number | null;
   reason: string;
   reject_reason: string | null;
+  original: Source;
+  zero_amount?: boolean;
   corrected: Source;
 };
 type Entry = {
@@ -115,7 +119,11 @@ export default function MeterReviews() {
     void load(controller.signal);
     return () => controller.abort();
   }, [page, pageSize, status]);
-  const latest = selected?.reviews[0];
+  const latest = selected?.reviews.find((review) =>
+    selected.source?.suspect_end_energy_wh == null ||
+    review.status !== 'approved' ||
+    review.original?.suspect_end_energy_wh != null,
+  );
   function open(row: Entry) {
     setSelected(row);
     setEditing(false);
@@ -129,9 +137,9 @@ export default function MeterReviews() {
       reason: '',
       segments: [
         {
-          started_at: format(selected.source.meter.started_at),
-          ended_at: format(selected.source.meter.ended_at),
-          energy_wh: selected.source.meter.charged_wh,
+          started_at: dayjs(selected.source.meter.started_at).format('YYYY-MM-DD HH:mm:ss.SSS'),
+          ended_at: dayjs(selected.source.meter.ended_at).format('YYYY-MM-DD HH:mm:ss.SSS'),
+          energy_wh: selected.source.suspect_end_energy_wh == null ? selected.source.meter.charged_wh : undefined,
         },
       ],
     });
@@ -187,18 +195,23 @@ export default function MeterReviews() {
     if (!selected || saving) return;
     try {
       const v = await amountForm.validateFields();
+      const electricCents = Math.round(v.electric * 100);
+      const serviceCents = Math.round(v.service * 100);
+      if (electricCents + serviceCents === 0 && Array.from(String(v.reason).trim()).length > 500) {
+        throw new Error('免单依据最多 500 字');
+      }
       if (epoch !== adminSession.epoch()) throw new Error('登录账号已变化，请重新打开');
       setSaving(true);
-      await apiPost(
+      const resolution = await apiPost<{ queued: boolean; awaiting_review: boolean }>(
         '/api/v1/admin/billing/meter-reviews/' + selected.charge_order_id + '/resolve-amount',
         {
           request_id: request,
           reason: v.reason,
-          electric_cents: Math.round(v.electric * 100),
-          service_cents: Math.round(v.service * 100),
+          electric_cents: electricCents,
+          service_cents: serviceCents,
         },
       );
-      message.success('最终收费依据已保存，系统将结算并退还剩余预付');
+      message.success(resolution.awaiting_review ? '已提交免单申请，等待另一名财务审核' : '最终收费依据已保存，系统将结算并退还剩余预付');
       setAmountOpen(false);
       setSelected(null);
       await load();
@@ -255,7 +268,9 @@ export default function MeterReviews() {
         columns={[
           { title: '订单号', dataIndex: 'order_no' },
           { title: '原因', dataIndex: 'reason' },
-          { title: '实际电量', render: (_, r) => `${r.source?.meter?.charged_wh ?? '—'} Wh` },
+          { title: '结束电量', render: (_, r) => r.source?.suspect_end_energy_wh == null
+            ? `${r.source?.meter?.charged_wh ?? '—'} Wh`
+            : `${r.source.suspect_end_energy_wh} Wh（原始读数）` },
           {
             title: '状态',
             render: (_, r) => (
@@ -290,9 +305,14 @@ export default function MeterReviews() {
             <Alert
               type="info"
               showIcon
-              message="可补充可靠分段读数，或依据设备原始记录填写最终收费金额。证据不足时可全额退款；最终实收不能超过预付金额。"
+              message={selected.source.suspect_end_energy_wh == null
+                ? '可补充可靠分段读数，或依据设备原始记录填写最终收费金额。免单须由另一名财务审核。最终实收不能超过预付金额。'
+                : '请根据原始记录填写完整的实测分段电量，由另一名财务人员核实。'}
             />
-            {!selected.source.rule.spec.electric?.periods?.length && (
+            {selected.source.no_billable_interval && (
+              <Alert type="info" message="计费截止不晚于启动时间。请核实原会话的电量，审核通过后按零费用结算。" />
+            )}
+            {selected.source.suspect_end_energy_wh == null && !selected.source.rule.spec.electric?.periods?.length && (
               <Alert
                 type="info"
                 message="本订单不使用分时电量计费，或缺少可靠计量；可填写最终收费金额及核对依据。"
@@ -314,8 +334,8 @@ export default function MeterReviews() {
                 },
                 {
                   key: 'wh',
-                  label: '实际总电量',
-                  children: `${selected.source.meter.charged_wh} Wh`,
+                  label: selected.source.suspect_end_energy_wh == null ? '实际总电量' : '待核实的原始结束电量',
+                  children: `${selected.source.suspect_end_energy_wh ?? selected.source.meter.charged_wh} Wh`,
                 },
                 {
                   key: 'rates',
@@ -329,7 +349,7 @@ export default function MeterReviews() {
                 },
               ]}
             />
-            {canReview && selected.status === 'pending' && (
+            {canReview && selected.status === 'pending' && selected.source.suspect_end_energy_wh == null && (
               <Button
                 onClick={() => {
                   setRequest(crypto.randomUUID());
@@ -337,20 +357,20 @@ export default function MeterReviews() {
                   setAmountOpen(true);
                 }}
               >
-                填写最终收费 / 全额退款
+                填写最终收费 / 申请免单
               </Button>
             )}
             {selected.reviews.map((r) => (
               <div key={r.id} style={{ marginBottom: 16 }}>
                 <Typography.Text strong>
-                  {labels[r.status]} · 首次核实人 {r.first_reviewer_id} · 复核人{' '}
+                  {r.zero_amount ? '免单申请 · ' : ''}{labels[r.status]} · 首次核实人 {r.first_reviewer_id} · 复核人{' '}
                   {r.second_reviewer_id || '—'}
                 </Typography.Text>
                 <p>
                   依据：{r.reason}
                   {r.reject_reason ? `；拒绝：${r.reject_reason}` : ''}
                 </p>
-                <Table
+                {!r.zero_amount && <Table
                   size="middle"
                   pagination={TABLE_PAGINATION}
                   rowKey="started_at"
@@ -360,13 +380,13 @@ export default function MeterReviews() {
                     { title: '结束', dataIndex: 'ended_at', render: format },
                     { title: '电量 Wh', dataIndex: 'energy_wh' },
                   ]}
-                />
+                />}
               </div>
             ))}
             {canReview &&
               selected.status === 'pending' &&
               !editing &&
-              (selected.source.rule.spec.electric?.periods?.length ?? 0) > 0 &&
+              (selected.source.suspect_end_energy_wh != null || (selected.source.rule.spec.electric?.periods?.length ?? 0) > 0) &&
               (!latest || latest.status === 'rejected') && (
                 <Button type="primary" onClick={propose}>
                   填写分段读数
@@ -377,7 +397,7 @@ export default function MeterReviews() {
               latest.first_reviewer_id !== actor && (
                 <Space>
                   <Button type="primary" loading={saving} onClick={() => void decide(true)}>
-                    确认读数并恢复计费
+                    {latest.zero_amount ? '确认免单并全额退款' : '确认读数并恢复计费'}
                   </Button>
                   <Button
                     danger
@@ -386,7 +406,7 @@ export default function MeterReviews() {
                       setRejecting(true);
                     }}
                   >
-                    拒绝读数
+                    {latest.zero_amount ? '拒绝免单' : '拒绝读数'}
                   </Button>
                 </Space>
               )}
@@ -431,7 +451,7 @@ export default function MeterReviews() {
                           <Button onClick={() => remove(field.name)}>删除该段</Button>
                         </Space>
                       ))}
-                      <Button onClick={() => add({ energy_wh: 0 })}>添加计量分段</Button>
+                      <Button onClick={() => add(selected.source.suspect_end_energy_wh == null ? { energy_wh: 0 } : {})}>添加计量分段</Button>
                     </>
                   )}
                 </Form.List>
@@ -460,7 +480,7 @@ export default function MeterReviews() {
         <Alert
           type="info"
           message={
-            '预付 ' + money(selected?.source.offer?.price_cents ?? 0) + '；两项均为0时全额退款。'
+            '预付 ' + money(selected?.source.offer?.price_cents ?? 0) + '。两项均为 0 时提交免单，复核通过后全额退款。'
           }
         />
         <Form form={amountForm} layout="vertical">
