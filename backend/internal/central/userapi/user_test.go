@@ -166,7 +166,8 @@ func TestUserScanResolvePortAndRoutes(t *testing.T) {
 	}
 }
 
-// startStubRedis 启动仅处理 EXISTS/PING/QUIT 的最小 RESP2 服务，供离线验证 UserAuthMiddleware。
+// startStubRedis 启动处理 GET/PING/QUIT 的最小 RESP2 服务，供离线验证 UserAuthMiddleware。
+// sessionExists 为假时 GET 返回空，表示会话已失效；为真时按 sid 返回 uid 与令牌一致的会话体。
 func startStubRedis(t *testing.T, sessionExists *atomic.Bool) *goredis.Client {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -194,12 +195,17 @@ func startStubRedis(t *testing.T, sessionExists *atomic.Bool) *goredis.Client {
 						_, _ = io.WriteString(c, "-ERR unknown command 'HELLO'\r\n")
 					case "PING":
 						_, _ = io.WriteString(c, "+PONG\r\n")
-					case "EXISTS":
-						if sessionExists.Load() {
-							_, _ = io.WriteString(c, ":1\r\n")
-						} else {
-							_, _ = io.WriteString(c, ":0\r\n")
+					case "GET":
+						if !sessionExists.Load() || len(args) < 2 {
+							_, _ = io.WriteString(c, "$-1\r\n")
+							continue
 						}
+						uid := "1001"
+						if strings.HasSuffix(args[1], "sid-1002") {
+							uid = "1002"
+						}
+						body := `{"uid":"` + uid + `","openid":"oid-` + uid + `"}`
+						_, _ = io.WriteString(c, "$"+strconv.Itoa(len(body))+"\r\n"+body+"\r\n")
 					case "QUIT":
 						_, _ = io.WriteString(c, "+OK\r\n")
 						return
