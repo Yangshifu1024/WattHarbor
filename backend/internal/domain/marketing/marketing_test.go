@@ -61,6 +61,7 @@ func openMarketingTestDB(t *testing.T) (context.Context, *sql.DB) {
 			coupon_id INTEGER NOT NULL,
 			user_id INTEGER NOT NULL,
 			grant_source TEXT NOT NULL,
+			activity_rule_id INTEGER NULL,
 			status TEXT NOT NULL DEFAULT 'unused',
 			expired_at TEXT NOT NULL,
 			source_event_id TEXT NULL UNIQUE,

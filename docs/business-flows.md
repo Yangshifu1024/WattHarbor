@@ -270,3 +270,7 @@ flowchart TD
 ```
 
 Central 按业务用例处理刷卡、待启动、启动与结束回执、自动停机、计费和退款。Central 与 Gateway 分别发布各自的 Outbox，按稳定事件 ID 重放与去重。调度器登记表为空，Webhook、通用 DLQ 和监管投递为预留能力。[Central 装配](../backend/internal/central/app.go) · [Gateway 装配](../backend/internal/gateway/app.go) · [Outbox 发布](../backend/internal/platform/outbox/outbox.go)
+
+配置 Redis Stream 后，Central 发布用户与后台 Outbox，生产 Compose 已配置该连接。刷卡识别到未开通的端口时回复设备拒绝。告警入库先从 Gateway 读取前序故障的接收时间，写入时按告警行锁下的当前事件键复核该证据。
+
+活动发券在模板锁内同时检查模板总额度、模板个人额度和各活动规则的额度。历史发放若缺少活动规则归属，同模板的活动仍会将这部分历史计入各自规则限额。
