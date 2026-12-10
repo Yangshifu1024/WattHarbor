@@ -466,3 +466,15 @@ test('charge detail formats order feedback and updates local feedback summary af
   assert.equal(detailPage.data.order.feedback.content, '速度很快');
 });
 
+
+test('附近站点追加后续页，刷新重置为第一页', async () => {
+  const page = loadPage('pages/stations/nearby.js', {
+    request: async (_method, _url, query) => ({ items: [{ id: query.page ?? 1 }], has_more: !query.page }),
+  });
+  await page.load();
+  await page.loadMore();
+  assert.equal(page.data.items.map(item => item.id).join(','), '1,2');
+  assert.equal(page.data.hasMore, false);
+  await page.load();
+  assert.equal(page.data.items.length, 1);
+});

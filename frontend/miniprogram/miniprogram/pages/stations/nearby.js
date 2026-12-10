@@ -35,6 +35,8 @@ Page({
     items: [],
     latitude: null,
     longitude: null,
+    page: 1,
+    hasMore: false,
     loading: false,
     error: '',
     radiusIndex: 1,
@@ -75,14 +77,20 @@ Page({
     this.setData({ radiusIndex: idx });
     this.load();
   },
-  async load() {
+  loadMore() {
+    if (!this.data.loading && this.data.hasMore) return this.load(this.data.page + 1);
+  },
+  async load(targetPage = 1) {
+    // 直接由重试按钮调用时，微信会传入事件对象。
+    if (!Number.isInteger(targetPage)) targetPage = 1;
     const generation = ++this._generation;
-    this.setData({ loading: true, error: '', items: [] });
+    this.setData({ loading: true, error: '', ...(targetPage === 1 ? { items: [], page: 1, hasMore: false } : {}) });
     try {
       const query = this.data.latitude == null ? {} : { latitude: this.data.latitude, longitude: this.data.longitude, radius_km: this.data.radii[this.data.radiusIndex] };
-      const result = await stationApp.request('GET', '/user/station/nearby', query, false);
+      const result = await stationApp.request('GET', '/user/station/nearby', targetPage === 1 ? query : { ...query, page: targetPage }, false);
       if (this._gone || generation !== this._generation) return;
-      this.setData({ items: (result.items || []).map(decorateNearby) });
+      const next = (result.items || []).map(decorateNearby);
+      this.setData({ items: targetPage === 1 ? next : this.data.items.concat(next), page: targetPage, hasMore: result.has_more === true });
     } catch (e) {
       if (!this._gone && generation === this._generation) this.setData({ error: e.message || '站点查询失败' });
     } finally {

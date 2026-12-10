@@ -30,7 +30,7 @@
   <view wx:if="{{loading}}" class="card text-secondary">正在查询附近电站…</view>
 
   <view wx:if="{{!loading && !error}}" class="nearby-list-meta">
-    <text>找到 {{items.length}} 座可用电站</text>
+    <text>已显示 {{items.length}} 座站点</text>
     <text>{{latitude != null ? '按距离升序' : '按最新排序'}}</text>
   </view>
 
@@ -71,6 +71,7 @@
     </view>
   </button>
 
+  <button wx:if="{{hasMore}}" bindtap="loadMore" disabled="{{loading}}">加载更多</button>
   <view wx:if="{{!loading && !error && !items.length}}" class="card text-secondary">
     暂无可显示的电站，可重新定位或扩大搜索范围。
   </view>

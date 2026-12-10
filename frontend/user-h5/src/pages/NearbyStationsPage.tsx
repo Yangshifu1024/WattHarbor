@@ -24,6 +24,8 @@ export function NearbyStationsPage() {
   const [latitude, setLatitude] = useState<number | null>(null);
   const [longitude, setLongitude] = useState<number | null>(null);
   const [radiusIndex, setRadiusIndex] = useState(1);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [locationNotice, setLocationNotice] = useState('');
@@ -39,18 +41,21 @@ export function NearbyStationsPage() {
     };
   }, []);
 
-  const load = useCallback(async (lat: number | null, lng: number | null, rIdx: number) => {
+  const load = useCallback(async (lat: number | null, lng: number | null, rIdx: number, targetPage = 1) => {
     const generation = ++generationRef.current;
     setLoading(true);
     setError('');
-    setItems([]);
+    if (targetPage === 1) {
+      setItems([]);
+      setPage(1);
+      setHasMore(false);
+    }
     try {
       const query =
         lat == null || lng == null ? {} : { latitude: lat, longitude: lng, radius_km: RADII[rIdx] };
-      const result = await session.request('GET', '/user/station/nearby', query, false);
+      const result = await session.request('GET', '/user/station/nearby', targetPage === 1 ? query : { ...query, page: targetPage }, false);
       if (!mountedRef.current || generation !== generationRef.current) return;
-      setItems(
-        (result.items || []).map((s: any) => {
+      const next = (result.items || []).map((s: any) => {
           const id = s.id_text ?? s.id;
           return {
             ...s,
@@ -58,8 +63,10 @@ export function NearbyStationsPage() {
             coverIndex: Number(String(id).slice(-1)) % 3,
             distanceText: typeof s.distance_km === 'number' ? `${s.distance_km.toFixed(2)} km` : '距离未知',
           };
-        }),
-      );
+        });
+      setItems((current) => targetPage === 1 ? next : current.concat(next));
+      setPage(targetPage);
+      setHasMore(result.has_more === true);
     } catch (e) {
       if (mountedRef.current && generation === generationRef.current) {
         setError((e as Error).message || '站点查询失败');
@@ -166,7 +173,7 @@ export function NearbyStationsPage() {
 
       {!loading && !error && (
         <div className="nearby-list-meta">
-          <span>找到 {items.length} 座可用电站</span>
+          <span>已显示 {items.length} 座站点</span>
           <span>{located ? '按距离升序' : '按最新排序'}</span>
         </div>
       )}
@@ -221,6 +228,8 @@ export function NearbyStationsPage() {
         );
       })}
 
+      {hasMore && <button type="button" className="account-action" disabled={loading}
+        onClick={() => load(latitude, longitude, radiusIndex, page + 1)}>加载更多</button>}
       {!loading && !error && !items.length && (
         <div className="card text-secondary">暂无可显示的电站，可重新定位或扩大搜索范围。</div>
       )}
