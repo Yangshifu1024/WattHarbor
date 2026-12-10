@@ -23,10 +23,9 @@ import (
 )
 
 const (
-	adminOrdersBase = ` FROM charge_order c
-		LEFT JOIN payment_order p ON p.id=c.payment_order_id AND p.user_id=c.user_id AND p.deleted_at IS NULL
-		LEFT JOIN charge_payment_intent i ON i.charge_order_id=c.id AND i.user_id=c.user_id AND i.device_id=c.device_id`
-	adminStartSource = `(CASE
+	adminOrderPaymentJoin = ` LEFT JOIN payment_order p ON p.id=c.payment_order_id AND p.user_id=c.user_id AND p.deleted_at IS NULL`
+	adminOrderIntentJoin  = ` LEFT JOIN charge_payment_intent i ON i.charge_order_id=c.id AND i.user_id=c.user_id AND i.device_id=c.device_id`
+	adminStartSource      = `(CASE
 		WHEN EXISTS (SELECT 1 FROM card_charge cc WHERE cc.charge_order_id=c.id) THEN 'card'
 		WHEN p.pay_method='balance' THEN 'balance'
 		WHEN p.pay_method='wechat' THEN 'payment' ELSE NULL END)`
@@ -350,7 +349,7 @@ func appendBounds(b *strings.Builder, args *[]any, col string, from, to *time.Ti
 	}
 }
 
-func adminOrderRowsSQL(where string) string {
+func adminOrderRowsSQL(from string) string {
 	return `SELECT c.id AS order_id,c.order_no,c.user_id,c.device_id,c.port_no,i.station_id,s.name AS station_name,
 		CAST(c.business_status AS CHAR) AS business_status,
 		CAST(c.payment_status AS CHAR) AS payment_status,` +
@@ -364,7 +363,7 @@ func adminOrderRowsSQL(where string) string {
 		WHEN c.payment_status='refunded' THEN 'refunded'
 		WHEN p.refunded_cents>0 OR c.payment_status='partial_refunded' THEN 'partial_refunded'
 		ELSE 'none' END AS refund_status` +
-		adminOrdersBase + adminStationJoin + ` WHERE c.deleted_at IS NULL` + where
+		from + adminOrderPaymentJoin + adminOrderIntentJoin + adminStationJoin
 }
 
 // ListAdminOrders 分页查询管理端充电订单并为进行中订单填充实时估算费用。
@@ -377,14 +376,29 @@ func ListAdminOrders(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Clien
 	scopeSQL, scopeArgs := orderscope.Predicate(ds, "c")
 	where += scopeSQL
 	args = append(args, scopeArgs...)
-	total, err := db.SelectOne[int64](ctx, "SELECT COUNT(*)"+adminOrdersBase+" WHERE c.deleted_at IS NULL"+where, args...)
+	search := " FROM charge_order c"
+	if filters.StartSource != "" {
+		search += adminOrderPaymentJoin
+	}
+	if filters.StationID != nil {
+		search += adminOrderIntentJoin
+	}
+	search += " WHERE c.deleted_at IS NULL" + where
+	// OFFSET 只作用在符合条件的订单 ID 上，支付、站点、退款等详情投影仅对这一页读取。
+	from := " FROM (SELECT c.id" + search + " ORDER BY c.created_at DESC,c.id DESC LIMIT ? OFFSET ?) AS requested_page" +
+		" JOIN charge_order c ON c.id=requested_page.id"
+	qArgs := append(append([]any{}, args...), int(page.Size), int(page.Offset()))
+	rows, err := db.Select[adminOrderRowEntity](ctx, adminOrderRowsSQL(from)+" ORDER BY c.created_at DESC,c.id DESC", qArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
-	qArgs := append(append([]any{}, args...), int(page.Size), int(page.Offset()))
-	rows, err := db.Select[adminOrderRowEntity](ctx, adminOrderRowsSQL(where)+" ORDER BY c.created_at DESC,c.id DESC LIMIT ? OFFSET ?", qArgs...)
-	if err != nil {
-		return nil, 0, err
+	// 非空尾页以及空的第一页可以直接推导总数，满页与超出末页的请求仍保留精确计数。
+	total := int64(page.Offset()) + int64(len(rows))
+	if len(rows) == int(page.Size) || (len(rows) == 0 && page.Offset() != 0) {
+		total, err = db.SelectOne[int64](ctx, "SELECT COUNT(*)"+search, args...)
+		if err != nil {
+			return nil, 0, err
+		}
 	}
 
 	items := make([]AdminOrder, 0, len(rows))
@@ -413,7 +427,8 @@ func GetAdminOrderDetail(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.C
 		return nil, err
 	}
 	scopeSQL, args := orderscope.Predicate(ds, "c")
-	row, err := db.SelectOne[adminOrderRowEntity](ctx, adminOrderRowsSQL(" AND c.id=?"+scopeSQL)+" LIMIT 1", append([]any{orderID}, args...)...)
+	stmt := adminOrderRowsSQL(" FROM charge_order c") + " WHERE c.deleted_at IS NULL AND c.id=?" + scopeSQL + " LIMIT 1"
+	row, err := db.SelectOne[adminOrderRowEntity](ctx, stmt, append([]any{orderID}, args...)...)
 	if err != nil {
 		return nil, err
 	}
