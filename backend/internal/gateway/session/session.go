@@ -112,7 +112,7 @@ func exchangeLoop(
 	audit *store.SessionAudit,
 	charging bool,
 ) string {
-	period := heartbeatPeriodSecs(charging)
+	heartbeat := heartbeatSettings{readPeriod: idleHeartbeatSecs}
 	regReply, err := dc589.RegistrationReply(audit.ID, time.Now().UTC())
 	if err != nil {
 		slog.Debug("编码 A1 失败", "error", err)
@@ -121,16 +121,12 @@ func exchangeLoop(
 	if err := sendSessionFrame(sessCtx, conn, audit, regReply); err != nil {
 		return closeReasonFromCtx(parentCtx, sessCtx, "protocol_error")
 	}
-	hbSetting, err := dc589.SetHeartbeat(audit.ID, period, true)
-	if err != nil {
-		slog.Debug("编码 A6 失败", "error", err)
-		return "protocol_error"
-	}
-	if err := sendSessionFrame(sessCtx, conn, audit, hbSetting); err != nil {
+	if err := heartbeat.request(sessCtx, conn, audit, heartbeatPeriodSecs(charging), time.Now()); err != nil {
+		slog.Debug("下发 A6 失败", "error", err)
 		return closeReasonFromCtx(parentCtx, sessCtx, "protocol_error")
 	}
 
-	readTimer := time.NewTimer(sessionReadTimeout(period))
+	readTimer := time.NewTimer(sessionReadTimeout(heartbeat.readPeriod))
 	defer readTimer.Stop()
 
 	for {
@@ -144,13 +140,11 @@ func exchangeLoop(
 		audit.BytesIn += uint64(len(frame.Data))
 		audit.LastActive = now
 
-		nextPeriod, err := handleInboundFrame(sessCtx, conn, rt, board, audit, frame, period, now)
-		if err != nil {
+		if err := handleInboundFrame(sessCtx, conn, rt, board, audit, frame, &heartbeat, now); err != nil {
 			slog.Debug("处理设备报文失败", "device", board, "cmd", fmt.Sprintf("0x%02x", frame.Command), "error", err)
 			return closeReasonFromCtx(parentCtx, sessCtx, "protocol_error")
 		}
-		period = nextPeriod
-		readTimer.Reset(sessionReadTimeout(period))
+		readTimer.Reset(sessionReadTimeout(heartbeat.readPeriod))
 	}
 }
 
@@ -235,81 +229,73 @@ func handleInboundFrame(
 	board string,
 	audit *store.SessionAudit,
 	frame dc589.Frame,
-	period uint16,
+	heartbeat *heartbeatSettings,
 	now time.Time,
-) (uint16, error) {
+) error {
 	switch frame.Command {
 	case dc589.CmdHeartbeat:
 		hb, err := dc589.ParseHeartbeat(frame)
 		if err != nil {
-			return period, err
+			return err
 		}
 		if hb.BoardID != board {
-			return period, errors.New("A4 板号与注册会话不一致")
+			return errors.New("A4 板号与注册会话不一致")
 		}
 		samples, err := store.RecordEvent(ctx, rt.DB, rt.Outbox, board, frame, store.Event{
 			Kind:      store.EventHeartbeat,
 			Heartbeat: &hb,
 		}, now)
 		if err != nil {
-			return period, err
+			return err
 		}
 		if rt.Latest != nil {
 			rt.Latest.Record(samples, time.Now().UTC())
 		}
 		if err := sendSessionFrame(ctx, conn, audit, dc589.HeartbeatReply(frame.Session)); err != nil {
-			return period, err
+			return err
 		}
 		if hb.Telemetry != nil {
 			isCh := len(hb.Telemetry.Meters) > 0 || slices.Contains(hb.Telemetry.PortStates, 1)
-			next := heartbeatPeriodSecs(isCh)
-			if next != period {
-				setHb, err := dc589.SetHeartbeat(audit.ID, next, true)
-				if err != nil {
-					return period, err
-				}
-				if err := sendSessionFrame(ctx, conn, audit, setHb); err != nil {
-					return period, err
-				}
-				period = next
+			if err := heartbeat.request(ctx, conn, audit, heartbeatPeriodSecs(isCh), now); err != nil {
+				return err
 			}
 		}
 
 	case dc589.CmdTimeRequest:
 		if len(frame.Data) != 6 {
-			return period, errors.New("A8 校时载荷必须为六字节")
+			return errors.New("A8 校时载荷必须为六字节")
 		}
 		if _, err := store.RecordEvent(ctx, rt.DB, rt.Outbox, board, frame, store.Event{Kind: store.EventClock}, now); err != nil {
-			return period, err
+			return err
 		}
 		clk, err := dc589.ClockReply(frame.Session, time.Now().UTC())
 		if err != nil {
-			return period, err
+			return err
 		}
 		if err := sendSessionFrame(ctx, conn, audit, clk); err != nil {
-			return period, err
+			return err
 		}
 
 	case dc589.CmdFault:
 		rep, err := dc589.ParseFault(frame)
 		if err != nil {
-			return period, err
+			return err
 		}
 		if _, err := store.RecordEvent(ctx, rt.DB, rt.Outbox, board, frame, store.Event{
 			Kind: store.EventFault,
 			Port: rep.Port,
 			Code: rep.Code,
 		}, now); err != nil {
-			return period, err
+			return err
 		}
 		if err := sendSessionFrame(ctx, conn, audit, dc589.FaultReply(frame.Session, rep.Port)); err != nil {
-			return period, err
+			return err
 		}
 
 	case dc589.CmdStartReceipt, dc589.CmdStopReceipt:
 		rep, err := dc589.ParseCommandReceipt(frame)
 		if err != nil {
-			return period, err
+			return err
 		}
 		kind := store.EventStop
 		if frame.Command == dc589.CmdStartReceipt {
@@ -320,22 +306,22 @@ func handleInboundFrame(
 			Port: rep.Port,
 			Code: rep.Code,
 		}, now); err != nil {
-			return period, err
+			return err
 		}
 
 	case dc589.CmdChargeEnded:
 		rep, err := dc589.ParseEndReport(frame)
 		if err != nil {
-			return period, err
+			return err
 		}
 		if _, err := store.RecordEvent(ctx, rt.DB, rt.Outbox, board, frame, store.Event{
 			Kind: store.EventEnd,
 			End:  &rep,
 		}, now); err != nil {
-			return period, err
+			return err
 		}
 		if err := sendSessionFrame(ctx, conn, audit, dc589.EndReportReply(frame.Session, rep.Port)); err != nil {
-			return period, err
+			return err
 		}
 
 	case dc589.CmdCardSwipe, dc589.CmdCardBalanceRequest:
@@ -344,7 +330,7 @@ func handleInboundFrame(
 		if frame.Command == dc589.CmdCardSwipe {
 			swipe, err := dc589.ParseCardSwipe(frame)
 			if err != nil {
-				return period, err
+				return err
 			}
 			num = swipe.Number
 			p := swipe.Port
@@ -352,7 +338,7 @@ func handleInboundFrame(
 		} else {
 			n, err := dc589.ParseCardBalance(frame)
 			if err != nil {
-				return period, err
+				return err
 			}
 			num = n
 		}
@@ -363,32 +349,32 @@ func handleInboundFrame(
 			CardNo:    num,
 			CardPort:  portPtr,
 		}, now); err != nil {
-			return period, err
+			return err
 		}
 
 	case dc589.CmdRemoteControlResult:
 		code, err := dc589.ParseRemoteResult(frame)
 		if err != nil {
-			return period, err
+			return err
 		}
 		if _, err := store.RecordEvent(ctx, rt.DB, rt.Outbox, board, frame, store.Event{
 			Kind: store.EventRemote,
 			Code: code,
 		}, now); err != nil {
-			return period, err
+			return err
 		}
 
 	case dc589.CmdBandReport:
 		meter, err := dc589.ParseBandMeter(frame)
 		if err != nil {
-			return period, err
+			return err
 		}
 		if _, err := store.RecordEvent(ctx, rt.DB, rt.Outbox, board, frame, store.Event{
 			Kind:      store.EventBand,
 			EventUUID: uuid.NewString(),
 			Meter:     &meter,
 		}, now); err != nil {
-			return period, err
+			return err
 		}
 
 	default:
@@ -397,13 +383,14 @@ func handleInboundFrame(
 				Kind: store.EventConfiguration,
 				Code: code,
 			}, now); err != nil {
-				return period, err
+				return err
 			}
+			heartbeat.accept(frame, code, now)
 		} else {
 			slog.Debug("设备指令暂未接入", "command", fmt.Sprintf("0x%02x", frame.Command))
 		}
 	}
-	return period, nil
+	return nil
 }
 
 func sendSessionFrame(ctx context.Context, conn tcp.SessionConn, audit *store.SessionAudit, frame dc589.Frame) error {

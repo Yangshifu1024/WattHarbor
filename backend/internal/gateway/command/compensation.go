@@ -6,13 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
+	"time"
 
 	"wattharbor/internal/gateway/session"
 	"wattharbor/internal/protocol/dc589"
 )
 
 type compJob struct {
+	dueAt time.Time
 	id    string
 	board string
 	wire  dc589.Frame
@@ -150,28 +151,19 @@ func reserveCompensation(ctx context.Context, db *sql.DB, order, cmdID string) (
 }
 
 func retryCompensationBatch(ctx context.Context, db *sql.DB, registry *session.Registry) error {
-	online := registry.OnlineDevices()
-	if len(online) == 0 {
-		return nil
-	}
-	placeholders := make([]string, len(online))
-	args := make([]any, 0, len(online))
-	for i, d := range online {
-		placeholders[i] = "?"
-		args = append(args, d)
-	}
-	q := fmt.Sprintf(
-		`SELECT c.command_id, c.device_id, c.port_no, c.stop_session_id FROM charge_command c
+	var jobs []compJob
+	if err := scanOnlineDeviceBatches(registry.OnlineDevices(), func(placeholders string, args []any) error {
+		q := fmt.Sprintf(
+			`SELECT c.command_id, c.device_id, c.port_no, c.stop_session_id, COALESCE(c.stop_sent_at, c.updated_at) AS due_at FROM charge_command c
 		 JOIN device_port p ON p.id = c.port_id AND p.device_id = c.device_id AND p.port_no = c.port_no
 		   AND p.current_order_id = c.order_no
 		 WHERE p.status IN ('idle', 'charging')
 		   AND (%s OR (c.status = 'stopping' AND (c.stop_sent_at IS NULL OR c.stop_sent_at < TIMESTAMPADD(SECOND, -10, UTC_TIMESTAMP(3)))))
 		   AND c.device_id IN (%s)
-		 ORDER BY COALESCE(c.stop_sent_at, c.updated_at), c.command_id LIMIT 50`,
-		startAckOverdueSQL, strings.Join(placeholders, ", "),
-	)
-	var jobs []compJob
-	if err := func() error {
+		 ORDER BY COALESCE(c.stop_sent_at, c.updated_at), c.command_id LIMIT %d`,
+			startAckOverdueSQL, placeholders, retryJobLimit,
+		)
+
 		rows, err := db.QueryContext(ctx, q, args...)
 		if err != nil {
 			return err
@@ -181,7 +173,8 @@ func retryCompensationBatch(ctx context.Context, db *sql.DB, registry *session.R
 			var cmdID, board string
 			var portNo uint8
 			var stopSessHex sql.NullString
-			if err := rows.Scan(&cmdID, &board, &portNo, &stopSessHex); err != nil {
+			var dueAt time.Time
+			if err := rows.Scan(&cmdID, &board, &portNo, &stopSessHex, &dueAt); err != nil {
 				return err
 			}
 			sess, sErr := decodeSessionHex(stopSessHex)
@@ -192,13 +185,17 @@ func retryCompensationBatch(ctx context.Context, db *sql.DB, registry *session.R
 			if wErr != nil {
 				continue
 			}
-			jobs = append(jobs, compJob{id: cmdID, board: board, wire: wire})
+			jobs = append(jobs, compJob{dueAt: dueAt, id: cmdID, board: board, wire: wire})
 		}
 		return rows.Err()
-	}(); err != nil {
+	}); err != nil {
 		return err
 	}
 
+	// 各批只读取最早到期的任务。合并后仍按原顺序限制每轮的发送量。
+	jobs = earliestRetryJobs(jobs, func(job compJob) (time.Time, string) {
+		return job.dueAt, job.id
+	})
 	for _, job := range jobs {
 		select {
 		case <-ctx.Done():
