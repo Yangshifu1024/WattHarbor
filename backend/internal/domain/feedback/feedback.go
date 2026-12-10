@@ -345,7 +345,7 @@ func ListUser(ctx context.Context, sqlDB *sql.DB, userID uint64, page paging.Pag
 }
 
 // ListAdmin 分页查询未删除的反馈评价列表。
-func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status string) ([]Stored, int64, error) {
+func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, keyword string) ([]Stored, int64, error) {
 	if !mysql.HasDB(ctx) {
 		var err error
 		ctx, err = mysql.EnsureContext(ctx, sqlDB)
@@ -357,6 +357,11 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status stri
 	if status != "" {
 		q = q.WhereEq("status", status)
 	}
+	if keyword != "" {
+		match := paging.LikePattern(keyword)
+		q = q.WhereRaw("(device_id LIKE ? ESCAPE '!' OR content LIKE ? ESCAPE '!')", match, match)
+	}
+
 	total, err := q.Count(ctx)
 	if err != nil {
 		return nil, 0, err

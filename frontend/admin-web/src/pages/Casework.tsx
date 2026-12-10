@@ -28,6 +28,7 @@ interface Feedback {
 interface Fault {
   id: string;
   device_id: string;
+  port_no?: number | null;
   user_id: string | null;
   report_source: string;
   fault_type: string;
@@ -267,7 +268,7 @@ export default function CaseworkPage() {
 
   const faultColumns = [
     { title: '提交时间', dataIndex: 'created_at', width: 190, render: formatTime },
-    { title: '设备 / 用户', render: (_: unknown, row: Fault) => <><div>{row.device_id}</div><Text type="secondary">用户 {row.user_id || '巡检/监控'}</Text></> },
+    { title: '设备 / 用户', render: (_: unknown, row: Fault) => <><div>{row.device_id}{row.port_no ? ` · ${row.port_no} 号端口` : ''}</div><Text type="secondary">用户 {row.user_id || '巡检/监控'}</Text></> },
     { title: '故障', render: (_: unknown, row: Fault) => <><div>{faultType[row.fault_type] || row.fault_type}</div><Text type="secondary">{row.report_source}</Text></> },
     { title: '说明 / 图片', dataIndex: 'description', render: (content: string | null, row: Fault) => <><div style={{ maxWidth: 300, whiteSpace: 'pre-wrap' }}>{content || '—'}</div>{row.images?.length ? imageLinks(row.images) : null}</> },
     { title: '指派人员', dataIndex: 'assigned_to', width: 120, render: (id: string | null) => admins.find((user) => String(user.id) === id)?.display_name || admins.find((user) => String(user.id) === id)?.username || id || '未指派' },

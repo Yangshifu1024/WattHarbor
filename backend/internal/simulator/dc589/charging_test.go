@@ -175,6 +175,27 @@ func TestBandIncreaseScalesRemainingTimeAndEnergyOnlyOnce(t *testing.T) {
 	}
 }
 
+func TestEndReceiptRestoresRemainingMinutesBeforeDiscount(t *testing.T) {
+	start := time.Now().UTC()
+	charging := NewCharging(1, 1500, ScenarioByTime)
+	charging.Start(testStartCommandFrame(0, 100), start, start)
+	active := charging.Active[1]
+	if active == nil {
+		t.Fatal("模拟订单未启动")
+	}
+	// 折扣后的授权共 50 分钟，已充 20 分钟，BB 应回报基准剩余 60 分钟。
+	active.Band = 2
+	active.Quota.Duration = 50 * time.Minute
+	charging.Rules.tierRatios[0], charging.Rules.tierRatios[1] = 100, 50
+	if err := charging.finish(1, 20*time.Minute, 3); err != nil {
+		t.Fatal(err)
+	}
+	frame := charging.Pending[1].Frame
+	if frame.Command != dc589.CmdChargeEnded || binary.LittleEndian.Uint16(frame.Data[22:24]) != 60 {
+		t.Fatalf("BB 应还原剩余 60 分钟: %x", frame.Data)
+	}
+}
+
 func TestRemovalWindowResetsAfterReplugAndSkipsLongModes(t *testing.T) {
 	at := time.Unix(1795874400, 0).UTC()
 	now := time.Now()

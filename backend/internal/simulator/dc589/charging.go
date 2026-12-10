@@ -551,6 +551,11 @@ func (c *Charging) Restart(now time.Time) error {
 func (c *Charging) finish(port uint8, elapsed time.Duration, reason uint8) error {
 	active := c.Active[port]
 	meter := active.meter(c.effectivePower(port), elapsed)
+	baseRatio, bandRatio := c.Rules.ratioForBand(1), c.Rules.ratioForBand(active.Band)
+	if active.Band > 1 && bandRatio < baseRatio {
+		// BB 上报基准档的剩余时长，实时遥测与实际结束条件仍按折扣后的余额。
+		meter.RemainingSeconds = uint32(min(uint64(meter.RemainingSeconds)*baseRatio/bandRatio, maxWireSeconds))
+	}
 	auth := active.Authorization
 	var amountCents uint16
 	if auth.Consumer == 0 || auth.Consumer == 1 {

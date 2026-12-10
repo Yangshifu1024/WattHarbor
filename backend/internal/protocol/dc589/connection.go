@@ -179,7 +179,7 @@ func PortHeartbeats(id DeviceIdentity, states []uint8, meters []PortMeter) ([]Fr
 	return PortHeartbeatsWithTelemetry(id, DefaultDeviceTelemetry(), states, meters)
 }
 
-// PortHeartbeatsWithTelemetry 构造携带实际整机读数与端口计量的 A4 扩展心跳（每帧至多 10 条计量）。
+// PortHeartbeatsWithTelemetry 构造携带整机读数和端口计量的 A4 扩展心跳。
 func PortHeartbeatsWithTelemetry(id DeviceIdentity, device DeviceTelemetry, states []uint8, meters []PortMeter) ([]Frame, error) {
 	prefix, err := heartbeatPrefix(id)
 	if err != nil {
@@ -207,9 +207,12 @@ func AllPortsReply(req Frame, device DeviceTelemetry, states []uint8, meters []P
 	case 0:
 		packets, err = portTelemetryPackets(nil, device, states, meters)
 	case 0xfe:
-		packets, err = portTelemetryPackets(nil, device, states, nil)
-		if err == nil && len(packets) > 0 && len(packets[0]) > 0 {
-			packets[0] = packets[0][:len(packets[0])-1]
+		var brief []byte
+		brief, err = encodePortTelemetry(nil, device, states, 0, nil)
+		if err == nil && len(states) >= 1 && len(states) <= 64 {
+			packets = [][]byte{brief[:len(brief)-1]}
+		} else if err == nil {
+			err = payloadErr("B1 端口数")
 		}
 	default:
 		return nil, nil
@@ -236,20 +239,33 @@ func portTelemetryPackets(prefix []byte, device DeviceTelemetry, states []uint8,
 		}
 		seen[m.Port-1] = true
 	}
-	if len(meters) == 0 {
-		pkt, err := encodePortTelemetry(append([]byte(nil), prefix...), device, states, 0, nil)
+	total := uint8(len(meters))
+	var groups [][]PortMeter
+	if ports > 12 {
+		// 大于 12 路时按物理端口固定两包，即便一组没有充电也保留共同前缀。
+		groups = make([][]PortMeter, 2)
+		for _, meter := range meters {
+			group := 0
+			if meter.Port > 10 {
+				group = 1
+			}
+			groups[group] = append(groups[group], meter)
+		}
+	} else {
+		// 12 路及以下沿用既有计量分片，空载时只发一个共同前缀。
+		groups = append(groups, meters[:min(10, len(meters))])
+		if len(meters) > 10 {
+			groups = append(groups, meters[10:])
+		}
+	}
+	packets := make([][]byte, 0, len(groups))
+	for _, group := range groups {
+		pkt, err := encodePortTelemetry(append([]byte(nil), prefix...), device, states, total, group)
 		if err != nil {
 			return nil, err
 		}
-		return [][]byte{pkt}, nil
-	}
-	total := uint8(len(meters))
-	packets := make([][]byte, 0, (len(meters)+9)/10)
-	for start := 0; start < len(meters); start += 10 {
-		end := min(start+10, len(meters))
-		pkt, err := encodePortTelemetry(append([]byte(nil), prefix...), device, states, total, meters[start:end])
-		if err != nil {
-			return nil, err
+		if len(pkt) > maxPayloadLen {
+			return nil, ErrLength
 		}
 		packets = append(packets, pkt)
 	}

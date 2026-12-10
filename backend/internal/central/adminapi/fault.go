@@ -46,7 +46,8 @@ func (s *Service) handleFaultsList(r *web.Request) *web.Response {
 	if badMsg != "" {
 		return failInvalid(badMsg)
 	}
-	items, total, err := fault.ListAdmin(r.Context(), s.db, profile.ID, page, status)
+	keyword, _ := paging.QueryFirst(r.Request.URL.RawQuery, "keyword")
+	items, total, err := fault.ListAdmin(r.Context(), s.db, profile.ID, page, status, strings.TrimSpace(keyword))
 	if err != nil {
 		return web.Fail(storageUnavailableError())
 	}

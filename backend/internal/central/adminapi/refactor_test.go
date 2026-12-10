@@ -145,6 +145,11 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 			status TEXT NOT NULL DEFAULT 'active',
 			mfa_enabled INTEGER NOT NULL DEFAULT 0,
 			auth_version INTEGER NOT NULL DEFAULT 1,
+			locked_until DATETIME NULL,
+			failed_login_count INTEGER NOT NULL DEFAULT 0,
+			mfa_secret TEXT NULL,
+			mfa_secret_version INTEGER NOT NULL DEFAULT 0,
+			mfa_last_step INTEGER NULL,
 			deleted_at TEXT NULL
 		)`,
 		`CREATE TABLE role (
@@ -183,7 +188,7 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 			action TEXT NOT NULL,
 			target_type TEXT NOT NULL,
 			target_id TEXT NOT NULL,
-			request_id TEXT NOT NULL,
+			request_id TEXT NULL,
 			before_json TEXT NULL,
 			after_json TEXT NULL,
 			client_ip TEXT NOT NULL
@@ -205,7 +210,15 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 	if err != nil {
 		t.Fatalf("JWT 初始化失败: %v", err)
 	}
-	svc, err := NewService(Dependencies{DB: sqlDB, JWT: jwtSvc})
+	passwords := identity.NewPasswords()
+	hash, err := passwords.Hash(context.Background(), "before-password-87")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sqlDB.Exec("UPDATE admin_user SET password_hash=? WHERE id IN (7,8)", hash); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := NewService(Dependencies{DB: sqlDB, JWT: jwtSvc, Passwords: passwords})
 	if err != nil {
 		t.Fatalf("NewService 失败: %v", err)
 	}
@@ -242,6 +255,14 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 					Post("/_test/finance-announcement", svc.handleAnnouncementCreate)
 				route.Middleware(injectActor(7), RequirePerm{Service: svc, Perm: rbac.PermAnnouncementCreate}).
 					Post("/_test/admin-announcement", svc.handleAnnouncementCreate)
+				route.Middleware(injectActor(7)).Post("/_test/change-password", svc.handleChangePassword)
+				route.Middleware(injectActor(8)).Post("/_test/finance-password", svc.handleChangePassword)
+				route.Middleware(injectActor(7)).Post("/_test/mfa-rate", func(r *web.Request) *web.Response {
+					if err := svc.sessionRepo.AttemptSettingsRate(r.Context(), 7); err != nil {
+						return respondMFASettingsFailure(r, err)
+					}
+					return httpx.OK(r, nil)
+				})
 			},
 		},
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
@@ -322,6 +343,41 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 	}
 	if err := sqlDB.QueryRow(`SELECT COUNT(*), MAX(client_ip) FROM audit_log WHERE module = 'announcement' AND action = 'create'`).Scan(&auditCount, &auditIP); err != nil || auditCount != 1 || auditIP != "203.0.113.55" {
 		t.Fatalf("审计记录异常: count=%d ip=%q err=%v", auditCount, auditIP, err)
+	}
+
+	for i := range adminRateBurstLimit + 1 {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/_test/change-password",
+			strings.NewReader(`{"old_password":"wrong-password-87","new_password":"after-password-87"}`))
+		app.ServeHTTP(response, request)
+		status, code := http.StatusBadRequest, uint16(1002)
+		if i == adminRateBurstLimit {
+			status, code = http.StatusTooManyRequests, 4291
+		}
+		if response.Code != status || decodeEnvelope(t, response).Code != code {
+			t.Fatalf("第 %d 次改密尝试预期 %d/%d，实际 %d %s", i+1, status, code, response.Code, response.Body)
+		}
+	}
+	mfa := httptest.NewRecorder()
+	app.ServeHTTP(mfa, httptest.NewRequest(http.MethodPost, "/_test/mfa-rate", nil))
+	if mfa.Code != http.StatusOK {
+		t.Fatalf("改密与 MFA 限流独立: %d %s", mfa.Code, mfa.Body)
+	}
+	response := httptest.NewRecorder()
+	app.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/_test/finance-password",
+		strings.NewReader(`{"old_password":"before-password-87","new_password":"after-password-87"}`)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("正确旧密码应成功修改: %d %s", response.Code, response.Body)
+	}
+	for _, expected := range []struct {
+		action string
+		actor  uint64
+		count  int
+	}{{"change_password_failed", 7, adminRateBurstLimit}, {"change_password_rate_limited", 7, 1}, {"change_password", 8, 1}} {
+		if err := sqlDB.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE module='auth' AND action=? AND actor_id=?`, expected.action, expected.actor).
+			Scan(&auditCount); err != nil || auditCount != expected.count {
+			t.Fatalf("%s 应留下 %d 条审计，实际 %d %v", expected.action, expected.count, auditCount, err)
+		}
 	}
 }
 

@@ -29,7 +29,7 @@ func (s *Service) handleFeedbackList(r *web.Request) *web.Response {
 		utf8.RuneCountInString(strings.TrimSpace(keyword)) > 128 {
 		return failInvalid("关键词过长或状态无效")
 	}
-	items, total, err := feedback.ListAdmin(r.Context(), s.db, page, status)
+	items, total, err := feedback.ListAdmin(r.Context(), s.db, page, status, strings.TrimSpace(keyword))
 	if err != nil {
 		return web.Fail(storageUnavailableError())
 	}
