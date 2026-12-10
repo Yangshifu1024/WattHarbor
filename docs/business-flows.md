@@ -104,6 +104,8 @@ sequenceDiagram
 
 实现入口：[付款回调](../backend/internal/central/userapi/wallet_payments.go)、[付款后启动派发](../backend/internal/domain/charging/start.go)、[网关启动](../backend/internal/gateway/internalapi/start_stop.go)、[启动结果](../backend/internal/domain/charging/sync.go)。启动受理及 TCP 写入成功均不代表设备已开始充电。
 
+付款通知验签、解密并核对商户及应用后，若其金额或付款人明确与本地单据不符，记录通知编号、支付单号及拒绝原因后向微信返回空响应 `204`，款项不入账。找不到单据、状态异常及落库失败返回 `503` 以保留重试。
+
 ## 4. 停止、结束同步与计费
 
 用户停止经 user 调用 gateway；自动停止由 worker 触发 central 判断，再请求 gateway。预算、时长或主动停止首次确定计费截止点，迟到的物理停机不增加截止点之后的费用。设备也可自行结束并上报。

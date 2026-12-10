@@ -241,6 +241,7 @@ func (w *WechatClient) VerifyPayment(ctx context.Context, headers http.Header, b
 		return VerifiedPayment{}, err
 	}
 	var env struct {
+		ID        string            `json:"id"`
 		EventType string            `json:"event_type"`
 		Resource  encryptedResource `json:"resource"`
 	}
@@ -286,6 +287,7 @@ func (w *WechatClient) VerifyPayment(ctx context.Context, headers http.Header, b
 		OpenID:      txn.Payer.OpenID,
 		Cents:       txn.Amount.Total,
 		At:          txn.SuccessTime.UTC(),
+		NotifyID:    env.ID,
 	}, nil
 }
 

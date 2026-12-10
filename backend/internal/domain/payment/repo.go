@@ -13,6 +13,7 @@ import (
 
 	"go.laravel.com/db"
 
+	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/domain/marketing"
 	"wattharbor/internal/domain/wallet"
 	"wattharbor/internal/integration/paychannel"
@@ -27,6 +28,35 @@ var (
 	// ErrOrderNumber 表示充电订单号冲突或设备编号非法。
 	ErrOrderNumber = errors.New("充电订单号冲突或设备编号无效")
 )
+
+// NotificationMismatchError 表示已核对本地单据，确认通知中的金额或付款身份与之不一致。
+type NotificationMismatchError struct {
+	paymentID uint64
+	category  string
+}
+
+func (e *NotificationMismatchError) Error() string { return ErrConflict.Error() }
+
+func (e *NotificationMismatchError) Unwrap() error { return ErrConflict }
+
+// AuditNotificationMismatch 在入账事务退出后登记拒绝原因，供运营按通知和支付单对账。
+// 记录成功后回调才可以向微信确认接收，明文报文与付款身份不进入审计。
+func AuditNotificationMismatch(ctx context.Context, sqlDB *sql.DB, verified paychannel.VerifiedPayment, mismatch *NotificationMismatchError) error {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return err
+	}
+	return audit.WriteCtx(ctx, audit.Actor{Username: "system"}, audit.Change{
+		Module:    "payment",
+		Action:    "wechat_notification_mismatch",
+		TargetID:  mismatch.paymentID,
+		RequestID: verified.NotifyID,
+		After:     map[string]string{"order_no": verified.OrderNo, "category": mismatch.category},
+	})
+}
+
+// Category 返回可用于结构化日志的固定冲突类别。
+func (e *NotificationMismatchError) Category() string { return e.category }
 
 // CallbackReply 描述支付回调入账完成后的结果。
 type CallbackReply struct {
@@ -106,16 +136,16 @@ func ApplyVerifiedPayment(ctx context.Context, sqlDB *sql.DB, verified paychanne
 			if err != nil {
 				return CallbackReply{}, err
 			}
-			alreadyPaid, err := verifyPaymentPreconditions(payment, initPay, verified, func() (sql.NullString, bool, error) {
+			replayDigest, err := verifyPaymentPreconditions(payment, initPay, verified, func() (sql.NullString, bool, error) {
 				return loadCallbackDigestCtx(ctx, verified.Transaction)
-			}, dig)
+			})
 			if err != nil {
 				return CallbackReply{}, err
 			}
 			if payment.BizType != "charge" {
 				return CallbackReply{}, ErrConflict
 			}
-			return applyChargePaymentCtx(ctx, payment, verified, dig, at, alreadyPaid)
+			return applyChargePaymentCtx(ctx, payment, verified, dig, at, replayDigest)
 		})
 	case "wallet_recharge":
 		return applyRechargePaymentCtx(ctx, initPay, verified, dig, at)
@@ -142,27 +172,43 @@ func verifyPaymentPreconditions(
 	initPay initialPaymentEntity,
 	verified paychannel.VerifiedPayment,
 	loadDigest func() (sql.NullString, bool, error),
-	dig string,
-) (bool, error) {
-	if payment.UserID != initPay.UserID || payment.BizType != initPay.BizType || payment.TotalCents != verified.Cents {
-		return false, ErrConflict
+) (sql.NullString, error) {
+	if payment.UserID != initPay.UserID || payment.BizType != initPay.BizType {
+		return sql.NullString{}, ErrConflict
 	}
 	savedDigest, hasPrev, err := loadDigest()
 	if err != nil {
-		return false, err
-	}
-	if hasPrev && (!savedDigest.Valid || savedDigest.String != dig) {
-		return false, ErrConflict
+		return sql.NullString{}, err
 	}
 	alreadyPaid := payment.Status == "paid" || payment.Status == "partial_refunded" || payment.Status == "refunded"
 	if alreadyPaid {
-		if !hasPrev || !payment.Transaction.Valid || payment.Transaction.String != verified.Transaction || payment.PaidCents != verified.Cents {
-			return false, ErrConflict
+		if !savedDigest.Valid || !payment.Transaction.Valid || payment.Transaction.String != verified.Transaction || payment.PaidCents != payment.TotalCents {
+			return sql.NullString{}, ErrConflict
 		}
-	} else if payment.Status != "initiated" || payment.BizID != 0 || payment.PaidCents != 0 || hasPrev {
-		return false, ErrConflict
+		return savedDigest, nil
 	}
-	return alreadyPaid, nil
+	if payment.Status != "initiated" || payment.BizID != 0 || payment.PaidCents != 0 || hasPrev {
+		return sql.NullString{}, ErrConflict
+	}
+	return sql.NullString{}, nil
+}
+
+func checkPaymentNotification(paymentID uint64, verified paychannel.VerifiedPayment, cents int64, openID string, replayDigest sql.NullString) error {
+	if replayDigest.Valid {
+		// 已入账时先确认本地凭据与原交易一致，才能把重放中的金额或付款人差异认定为永久冲突。
+		expected := verified
+		expected.Cents, expected.OpenID = cents, openID
+		if replayDigest.String != VerifiedPaymentDigest(expected) {
+			return ErrConflict
+		}
+	}
+	if verified.Cents != cents {
+		return &NotificationMismatchError{paymentID: paymentID, category: "amount_mismatch"}
+	}
+	if verified.OpenID != openID {
+		return &NotificationMismatchError{paymentID: paymentID, category: "payer_mismatch"}
+	}
+	return nil
 }
 
 func lockPaymentOrderCtx(ctx context.Context, id uint64, orderNo string) (lockedPaymentEntity, error) {
@@ -200,24 +246,32 @@ func lockPaymentIntentCtx(ctx context.Context, merchantOrderNo string) (lockedIn
 	return it, nil
 }
 
-func applyChargePaymentCtx(ctx context.Context, payment lockedPaymentEntity, verified paychannel.VerifiedPayment, dig string, at time.Time, alreadyPaid bool) (CallbackReply, error) {
+func applyChargePaymentCtx(ctx context.Context, payment lockedPaymentEntity, verified paychannel.VerifiedPayment, dig string, at time.Time, replayDigest sql.NullString) (CallbackReply, error) {
 	intent, err := lockPaymentIntentCtx(ctx, verified.OrderNo)
 	if err != nil {
 		return CallbackReply{}, err
 	}
 	payable, ok := PayableCents(intent.TotalCents, intent.Discount)
 	if !ok || intent.PaymentID != payment.ID || intent.UserID != payment.UserID ||
-		string(intent.OpenID) != verified.OpenID || payable != payment.TotalCents ||
-		verified.Cents != payable || intent.Quantity == 0 || intent.PortNo == 0 {
+		payable != payment.TotalCents || len(intent.OpenID) == 0 || intent.Quantity == 0 || intent.PortNo == 0 {
 		return CallbackReply{}, ErrConflict
 	}
-
-	if alreadyPaid {
-		if intent.Status == "refund_required" && !intent.OrderID.Valid && payment.BizID == 0 {
-			return CallbackReply{RefundRequired: true, Replayed: true}, nil
-		}
-		if intent.Status != "paid" || !intent.OrderID.Valid || uint64(intent.OrderID.Int64) != payment.BizID || payment.BizID == 0 {
+	refundRequired := intent.Status == "refund_required" && !intent.OrderID.Valid && payment.BizID == 0
+	if replayDigest.Valid {
+		paidOrder := intent.Status == "paid" && intent.OrderID.Valid && uint64(intent.OrderID.Int64) == payment.BizID && payment.BizID != 0
+		if !refundRequired && !paidOrder {
 			return CallbackReply{}, ErrConflict
+		}
+	} else if (intent.Status != "initiated" && intent.Status != "expired") || intent.OrderID.Valid {
+		return CallbackReply{}, ErrConflict
+	}
+	if err := checkPaymentNotification(payment.ID, verified, payable, string(intent.OpenID), replayDigest); err != nil {
+		return CallbackReply{}, err
+	}
+
+	if replayDigest.Valid {
+		if refundRequired {
+			return CallbackReply{RefundRequired: true, Replayed: true}, nil
 		}
 		ordNo, err := db.Table("charge_order").
 			WhereEq("id", payment.BizID).
@@ -454,9 +508,9 @@ func applyRechargePaymentCtx(ctx context.Context, initPay initialPaymentEntity, 
 			return CallbackReply{}, err
 		}
 
-		_, err = verifyPaymentPreconditions(payment, initPay, verified, func() (sql.NullString, bool, error) {
+		replayDigest, err := verifyPaymentPreconditions(payment, initPay, verified, func() (sql.NullString, bool, error) {
 			return loadCallbackDigestCtx(ctx, verified.Transaction)
-		}, dig)
+		})
 		if err != nil {
 			return CallbackReply{}, err
 		}
@@ -479,17 +533,23 @@ func applyRechargePaymentCtx(ctx context.Context, initPay initialPaymentEntity, 
 			WhereEq("id", req.UserID).
 			WhereNull("deleted_at").
 			Value[[]byte](ctx, "openid")
-		if err != nil && !db.IsNotFound(err) {
+		if db.IsNotFound(err) {
+			return CallbackReply{}, ErrConflict
+		}
+		if err != nil {
 			return CallbackReply{}, err
 		}
-		if payment.UserID != req.UserID || req.AmountCents != verified.Cents || string(openIDBytes) != verified.OpenID {
+		if payment.UserID != req.UserID || req.AmountCents != payment.TotalCents || len(openIDBytes) == 0 {
 			return CallbackReply{}, ErrConflict
 		}
-		if payment.Status != "initiated" {
+		if !replayDigest.Valid && lockedW == nil {
+			return CallbackReply{}, ErrConflict
+		}
+		if err := checkPaymentNotification(payment.ID, verified, req.AmountCents, string(openIDBytes), replayDigest); err != nil {
+			return CallbackReply{}, err
+		}
+		if replayDigest.Valid {
 			return CallbackReply{Replayed: true}, nil
-		}
-		if lockedW == nil {
-			return CallbackReply{}, ErrConflict
 		}
 
 		if err := markPaymentPaidCtx(ctx, payment, verified, dig, at); err != nil {
