@@ -32,6 +32,15 @@ func (e *BusinessError) Error() string {
 	return fmt.Sprintf("内部服务返回业务错误 %d", e.Code)
 }
 
+// HTTPStatusError 表示内部服务返回了不符合请求预期的 HTTP 状态。
+type HTTPStatusError struct {
+	StatusCode int
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("内部服务返回 HTTP %d", e.StatusCode)
+}
+
 // Client 封装向固定内部服务发起请求所需的安全 HTTP 客户端与服务令牌。
 // 禁用代理与自动重定向，所有请求均附带 X-Service-Token。
 type Client struct {
@@ -139,7 +148,7 @@ func DoJSON[T any](ctx context.Context, c *Client, method string, segments []str
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return zero, fmt.Errorf("内部服务返回 HTTP %d", resp.StatusCode)
+		return zero, &HTTPStatusError{StatusCode: resp.StatusCode}
 	}
 	return BoundedJSON[T](resp, resp.StatusCode, 4<<20)
 }
@@ -148,7 +157,7 @@ func DoJSON[T any](ctx context.Context, c *Client, method string, segments []str
 func BoundedJSON[T any](resp *http.Response, expectedStatus int, maxBytes int64) (T, error) {
 	var zero T
 	if resp.StatusCode != expectedStatus {
-		return zero, fmt.Errorf("内部服务返回 HTTP %d", resp.StatusCode)
+		return zero, &HTTPStatusError{StatusCode: resp.StatusCode}
 	}
 	env, err := BoundedDecode[envelope[T]](resp, maxBytes)
 	if err != nil {

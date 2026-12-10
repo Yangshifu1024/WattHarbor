@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"wattharbor/internal/platform/serviceclient"
 )
@@ -53,6 +54,110 @@ func TestSynchronizeEndEventsFailsWhenMarkProcessedFails(t *testing.T) {
 	}
 	if len(deferred) != 0 {
 		t.Fatalf("成功事件不应被推迟，实际 %v", deferred)
+	}
+}
+
+func TestSynchronizeEndEventsFailsWhenGatewayBecomesUnavailable(t *testing.T) {
+	payload, err := json.Marshal(Event{OrderNumber: "123", ConsumerType: 2, EndedAt: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name        string
+		deferStatus int
+	}{
+		{name: "退避也不可用", deferStatus: http.StatusServiceUnavailable},
+		{name: "退避仍可写入", deferStatus: http.StatusOK},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/internal/end-events":
+					writeEnvelope(w, map[string]any{"items": []map[string]any{{"id": 11, "payload": string(payload)}}})
+				case "/api/v1/internal/charge-commands/by-order/123":
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				case "/api/v1/internal/sync-deliveries/defer":
+					if test.deferStatus != http.StatusOK {
+						http.Error(w, "unavailable", test.deferStatus)
+						return
+					}
+					writeEnvelope(w, map[string]any{"deferred": true})
+				default:
+					t.Errorf("非预期请求: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			gw, err := serviceclient.New(srv.URL, "0123456789abcdef0123456789abcdef")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := SynchronizeEndEvents(context.Background(), nil, gw); err == nil {
+				t.Fatal("列表成功后读取启动命令返回 503，批次应失败")
+			}
+		})
+	}
+}
+
+func TestSynchronizeEndEventsFailsOnUnconfirmedDeferralAndStillMarksOthers(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		status int
+	}{
+		{name: "退避接口不可用", status: http.StatusServiceUnavailable},
+		{name: "退避未确认", status: http.StatusOK},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			marked := make(chan []uint64, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/internal/end-events":
+					writeEnvelope(w, map[string]any{"items": []map[string]any{{"id": 11, "payload": "{}"}, {"id": 22, "payload": "{}"}}})
+				case "/api/v1/internal/sync-deliveries/defer":
+					if test.status != http.StatusOK {
+						http.Error(w, "unavailable", test.status)
+						return
+					}
+					writeEnvelope(w, map[string]any{"deferred": false})
+				case "/api/v1/internal/device-events/mark-processed":
+					var body struct {
+						IDs []uint64 `json:"ids"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Errorf("解码补标请求失败: %v", err)
+						http.Error(w, "bad json", http.StatusBadRequest)
+						return
+					}
+					marked <- body.IDs
+					writeEnvelope(w, map[string]any{})
+				default:
+					t.Errorf("非预期请求: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			gw, err := serviceclient.New(srv.URL, "0123456789abcdef0123456789abcdef")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = synchronizeEndEvents(context.Background(), nil, gw, func(_ context.Context, _ *sql.DB, _ *serviceclient.Client, row queuedEndEvent) (*releasePortReply, string, error) {
+				if row.ID == 11 {
+					return nil, "dependency", errors.New("missing start command")
+				}
+				return &releasePortReply{Released: true}, "", nil
+			})
+			if err == nil {
+				t.Error("首条退避未确认，批次应失败")
+			}
+			select {
+			case ids := <-marked:
+				if len(ids) != 1 || ids[0] != 22 {
+					t.Fatalf("只应补标处理成功的事件，实际 %v", ids)
+				}
+			default:
+				t.Fatal("首条退避失败后，第二条仍应补标")
+			}
+		})
 	}
 }
 
@@ -145,7 +250,7 @@ func TestReleaseSettledPortRecognizesConfirmFailure(t *testing.T) {
 		t.Fatalf("serviceclient 初始化失败: %v", err)
 	}
 	_, err = releaseSettledPort(context.Background(), gw, 9, 3, "C1")
-	if err == nil || errors.Is(err, errEndEventConfirm) {
+	if err == nil || errors.Is(err, errEndEventConfirm) || errors.Is(err, errEndEventGateway) {
 		t.Fatalf("普通端口释放失败应保持可重试错误: %v", err)
 	}
 }

@@ -587,7 +587,9 @@ func StartSyncResults(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Clie
 			}
 		}
 		failed++
-		DeferSyncDelivery(ctx, gw, "start", row.CommandID, category)
+		if err := DeferSyncDelivery(ctx, gw, "start", row.CommandID, category); err != nil {
+			slog.Warn("Gateway 未确认启动回执退避", "command_id", row.CommandID, "category", category, "error", err)
+		}
 	}
 	if len(reported) > 0 {
 		if _, err := serviceclient.DoJSON[any](
