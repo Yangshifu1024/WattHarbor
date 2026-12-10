@@ -477,6 +477,26 @@ func sumReservedRefundsCtx(ctx context.Context, paymentID uint64, excluding *uin
 	return sumAmountsChecked(amounts)
 }
 
+// LockChargeNetPaidCtx 在调用方事务内锁定归属一致的支付单并返回扣除成功及在途退款的实付净额（分）。
+// 调用方在加锁充电订单前取得该锁，与结算和退款使用同一支付单加锁顺序。
+func LockChargeNetPaidCtx(ctx context.Context, paymentID, orderID, userID uint64) (int64, error) {
+	pay, err := loadPaymentRowCtx(ctx, paymentID, false)
+	if err != nil {
+		return 0, err
+	}
+	if pay.kind != "charge" || pay.bizID != orderID || pay.userID != userID {
+		return 0, sql.ErrNoRows
+	}
+	if pay.status != "paid" && pay.status != "partial_refunded" {
+		return 0, nil
+	}
+	reserved, err := sumReservedRefundsCtx(ctx, paymentID, nil)
+	if err != nil {
+		return 0, err
+	}
+	return max(pay.paid-pay.refunded-reserved, 0), nil
+}
+
 func lockedOrderSettlementCtx(ctx context.Context, orderID uint64, bizStatus string, started bool) error {
 	if started && bizStatus == "completed" {
 		_, err := db.Table("charge_fee_receipt").

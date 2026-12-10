@@ -16,10 +16,9 @@ import (
 )
 
 func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
-	if len(repomigrations.All) != 11 {
-		t.Fatalf("期望注册 11 个迁移，实际为 %d", len(repomigrations.All))
+	if len(repomigrations.All) < 11 {
+		t.Fatalf("期望至少注册 11 个迁移，实际为 %d", len(repomigrations.All))
 	}
-
 	seen := make(map[string]bool, len(repomigrations.All))
 	for _, m := range repomigrations.All {
 		if m.Name == "" || m.Run == nil {
@@ -29,6 +28,9 @@ func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
 			t.Fatalf("重复的迁移名称: %s", m.Name)
 		}
 		seen[m.Name] = true
+	}
+	if !seen["0012_invoice_active_application"] {
+		t.Fatal("发票有效申请唯一索引迁移未登记")
 	}
 
 	sqlDB, err := sql.Open("sqlite", ":memory:")

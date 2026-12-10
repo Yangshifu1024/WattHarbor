@@ -389,7 +389,7 @@ describe('H5 路由与核心页面交互', () => {
     expect(await screen.findByText('充电状态')).toBeInTheDocument();
   });
 
-  it('发票申请页使用订单详情中的实付金额，不提交客户端总额', async () => {
+  it('发票申请页显示订单计费金额，不提交客户端总额', async () => {
     const user = userEvent.setup();
     session.saveSession({ token: 'tok', refresh_token: 'ref' });
     vi.spyOn(window, 'alert').mockImplementation(() => {});
@@ -440,7 +440,7 @@ describe('H5 路由与核心页面交互', () => {
       expect(select.querySelectorAll('option').length).toBeGreaterThan(1);
     });
     await user.selectOptions(select, '0');
-    expect(await screen.findByText('订单实付金额：¥6.50')).toBeInTheDocument();
+    expect(await screen.findByText('订单计费金额：¥6.50')).toBeInTheDocument();
 
     await user.type(screen.getByPlaceholderText('发票抬头'), '张三');
     await user.click(screen.getByRole('button', { name: '提交申请' }));
