@@ -80,17 +80,28 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 		if !ok {
 			t.Fatal("订单导出资源未注册")
 		}
-		for _, item := range all {
+		var allOrderIDs, stationOrderIDs, balanceOrderIDs []uint64
+		createdAt := time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)
+		for index, item := range all {
 			key := uuid.NewString()
 			orderNo, deviceID := "C"+key, "I57-D-"+key
 			save("device_meta", db.Values{"device_id": deviceID, "vendor_id": item.vendor, "station_id": station})
 			orderID := save("charge_order", db.Values{
 				"order_no": orderNo, "user_id": userID, "device_id": deviceID, "port_no": 1,
-				"business_status": "completed", "payment_status": "paid",
+				"business_status": "completed", "payment_status": "paid", "created_at": createdAt,
 			})
+			allOrderIDs = append(allOrderIDs, orderID)
+			if item.station == station && item.owner == userID && !item.wrongDevice {
+				stationOrderIDs = append(stationOrderIDs, orderID)
+			}
+			payMethod := "wechat"
+			if index%2 != 0 {
+				payMethod = "balance"
+				balanceOrderIDs = append(balanceOrderIDs, orderID)
+			}
 			payID := save("payment_order", db.Values{
 				"order_no": "P" + key, "biz_type": "charge", "biz_id": orderID, "user_id": userID,
-				"pay_method": "wechat", "status": "paid", "total_cents": 100, "paid_cents": 100,
+				"pay_method": payMethod, "status": "paid", "total_cents": 100, "paid_cents": 100,
 			})
 			if _, err := db.Table("charge_order").WhereEq("id", orderID).
 				Update(ctx, db.Values{"payment_order_id": payID}); err != nil {
@@ -144,6 +155,34 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 			_, err := refund.CreateManualCtx(ctx, actorID, orderID,
 				refund.ManualRequest{RequestID: uuid.NewString(), AmountCents: 50, Reason: "订单范围真库测试"}, restricted)
 			assertOrderScope(t, item.name+"退款创建", item.visible, err)
+		}
+		// 夹具创建时间相同，跨页必须按主键降序。逐页覆盖满页、尾页与超出总数的页码。
+		for _, tc := range []struct {
+			name   string
+			filter charging.AdminOrderFilters
+			ids    []uint64
+		}{
+			{"时间范围", charging.AdminOrderFilters{}, allOrderIDs},
+			{"站点", charging.AdminOrderFilters{StationID: new(station)}, stationOrderIDs},
+			{"启动来源", charging.AdminOrderFilters{StartSource: "balance"}, balanceOrderIDs},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tc.filter.StartedFrom, tc.filter.StartedTo = &createdAt, &createdAt
+				slices.Reverse(tc.ids)
+				const size = 2
+				for offset := 0; offset < len(tc.ids)+size; offset += size {
+					want := tc.ids[min(offset, len(tc.ids)):min(offset+size, len(tc.ids))]
+					page := paging.Page{Number: uint32(offset/size + 1), Size: size}
+					orders, total, err := charging.ListAdminOrders(ctx, pool, nil, page, tc.filter, scope.DataScope{Unrestricted: true})
+					var got []uint64
+					for _, order := range orders {
+						got = append(got, order.OrderID)
+					}
+					if err != nil || total != int64(len(tc.ids)) || !slices.Equal(want, got) {
+						t.Fatalf("第 %d 页得到 %v，总计 %d，预期 %v，总计 %d，错误 %v", page.Number, got, total, want, len(tc.ids), err)
+					}
+				}
+			})
 		}
 		return rollback
 	})
