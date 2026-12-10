@@ -25,6 +25,8 @@ var (
 	ErrAdminRoleInvalid = errors.New("角色不存在或没有任何权限")
 	// ErrAdminGrantExceeds 表示操作者试图授予自己未拥有的权限。
 	ErrAdminGrantExceeds = errors.New("不能授予自己未拥有的权限")
+	// ErrAdminTargetExceeds 表示目标账号超出操作者的账号管理权限。
+	ErrAdminTargetExceeds = errors.New("无权操作该管理员账号")
 	// ErrLastCustomerAdmin 表示操作会导致系统不再保留有效的客户管理员账号。
 	ErrLastCustomerAdmin = errors.New("必须保留至少一个有效的客户管理员账号")
 )
@@ -214,6 +216,9 @@ func MutateAdminUserCtx(
 		if err != nil {
 			return nil, err
 		}
+		if err := authorizeAdminTargetCtx(txCtx, actor, before); err != nil {
+			return nil, err
+		}
 		action, reply, after, err := fn(txCtx, actor, before)
 		if err != nil {
 			return nil, err
@@ -234,6 +239,30 @@ func MutateAdminUserCtx(
 		}
 		return reply, nil
 	})
+}
+
+// authorizeAdminTargetCtx 在目标账号已锁定后检查其当前角色。客户管理员可修复角色缺失的账号。
+func authorizeAdminTargetCtx(ctx context.Context, actor *AdminProfile, target *AdminSnapshotEntity) error {
+	if actor.Role == string(rbac.CustomerAdmin) {
+		return nil
+	}
+	if target.RoleID == nil {
+		return ErrAdminTargetExceeds
+	}
+	code, err := db.Table("role").WhereEq("id", *target.RoleID).WhereNull("deleted_at").SharedLock().Value[string](ctx, "code")
+	if db.IsNotFound(err) {
+		return ErrAdminTargetExceeds
+	}
+	if err != nil {
+		return err
+	}
+	if code == string(rbac.CustomerAdmin) {
+		return ErrAdminTargetExceeds
+	}
+	if _, err := validateAssignedRole(actor, code, false); err != nil {
+		return ErrAdminTargetExceeds
+	}
+	return nil
 }
 
 func lockAdminSnapshotCtx(ctx context.Context, id uint64) (*AdminSnapshotEntity, error) {

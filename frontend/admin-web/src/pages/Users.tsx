@@ -178,7 +178,7 @@ export default function UsersPage() {
     }
   };
 
-  // 服务端可能随登记结果返回当前验证码。确认框不能预填它，否则第二步不能证明操作者持有验证器。
+  // 确认时输入验证器生成的验证码。更换已启用的验证器时，原验证器保留到确认成功。
   const enrolMFA = async (row: AdminUser) => {
     if (saving || rowBusy) return;
     setRowBusy({ id: row.id, action: 'mfa' });

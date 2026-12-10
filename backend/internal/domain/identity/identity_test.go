@@ -160,6 +160,23 @@ func openIdentityTestDB(t *testing.T, withApp bool) (context.Context, *sql.DB) {
 	return mysql.AttachContext(app.Context(context.Background()), laraDB), sqlDB
 }
 
+func TestAdminTargetPermissionCoversCurrentRole(t *testing.T) {
+	ctx, _ := openIdentityTestDB(t, true)
+	adminID, opsID := uint64(1), uint64(2)
+	actor := &AdminProfile{
+		Role: string(rbac.CustomerOps), Permissions: []string{string(rbac.PermAdminUserUpdate), string(rbac.PermAdminUserResetPassword)},
+	}
+	for _, target := range []*uint64{nil, &adminID, &opsID} {
+		if err := authorizeAdminTargetCtx(ctx, actor, &AdminSnapshotEntity{RoleID: target}); !errors.Is(err, ErrAdminTargetExceeds) {
+			t.Fatalf("目标权限超出操作者时应拒绝管理: %v", err)
+		}
+	}
+	actor.Permissions = rbac.PermissionCodes(rbac.CustomerOps)
+	if err := authorizeAdminTargetCtx(ctx, actor, &AdminSnapshotEntity{RoleID: &opsID}); err != nil {
+		t.Fatalf("权限覆盖目标角色的管理应通过: %v", err)
+	}
+}
+
 func TestIdentityBootstrapLoginLockoutMFAAndAccounts(t *testing.T) {
 	ctx, sqlDB := openIdentityTestDB(t, true)
 	pw := NewPasswords()

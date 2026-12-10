@@ -3,13 +3,16 @@ package adminapi
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	goredis "github.com/redis/go-redis/v9"
 	"go.laravel.com/web"
 
 	"wattharbor/internal/domain/identity"
@@ -347,91 +350,102 @@ func (s *Service) handleAdminUserMFA(r *web.Request) *web.Response {
 			if err != nil {
 				return "", nil, nil, err
 			}
-			now := time.Now().UTC()
-			var action string
-			var out any
-			var nextSecret *string
-			var nextEnabled bool
-			var step *int64
-			var revoke bool
-
-			switch *req.Action {
-			case "enrol":
+			if *req.Action == "disable" {
+				genInc := uint8(0)
+				if account.MFASecret != nil {
+					genInc = 1
+				}
+				// 提升认证版本，同时使尚未确认的管理端绑定失效。
+				if err := identity.WriteAdminUserMFACtx(txCtx, before.ID, nil, false, nil, genInc, 1); err != nil {
+					return "", nil, nil, err
+				}
+				return "mfa_disable", map[string]any{"id": before.ID, "mfa_enabled": false}, nil, nil
+			}
+			if s.cache == nil {
+				return "", nil, nil, errSettingsUnavailable
+			}
+			pendingKey := "admin:mfa-managed:pending:" + strconv.FormatUint(account.ID, 10)
+			if *req.Action == "enrol" {
 				secret, err := identity.NewTOTPSecret()
 				if err != nil {
 					return "", nil, nil, err
 				}
-				uri := identity.OTPAuthURI(account.Username, secret)
-				code, ok := identity.TOTPCode(secret, now)
-				if !ok {
-					return "", nil, nil, errors.New("生成验证码失败")
+				secretVersion := account.MFASecretVersion
+				if !account.MFAEnabled && account.MFASecret != nil {
+					// 新登记替代升级前尚未确认的密钥，避免候选记录到期后恢复旧密钥。
+					if err := identity.WriteAdminUserMFACtx(txCtx, before.ID, nil, false, nil, 1, 0); err != nil {
+						return "", nil, nil, err
+					}
+					secretVersion++
 				}
-				action = "mfa_enrol"
-				out = map[string]any{
-					"secret":      secret,
-					"otpauth_uri": uri,
-					"code":        code,
-					"enabled":     false,
+				pending, err := json.Marshal(managedMFAPendingEntity{ //nolint:gosec // 仅写入受控 Redis 的短期绑定记录。
+					Secret: secret, AuthVersion: account.AuthVersion, SecretVersion: secretVersion,
+				})
+				if err != nil {
+					return "", nil, nil, err
 				}
-				nextSecret = &secret
-				nextEnabled = false
-				step = nil
-				revoke = account.MFAEnabled
-
-			case "confirm":
-				stored := ""
-				if account.MFASecret != nil {
-					stored = *account.MFASecret
+				// 先保存短期候选密钥，原验证器继续使用到确认事务提交。
+				if err := s.cache.Set(txCtx, pendingKey, pending, mfaEnrollmentTTL).Err(); err != nil {
+					return "", nil, nil, errSettingsUnavailable
 				}
-				proof := *req.Secret
-				matchedStep, ok := identity.TOTPStep(proof, *req.Code, now)
-				if !ok ||
-					(account.MFALastStep != nil && matchedStep <= *account.MFALastStep) ||
-					subtle.ConstantTimeCompare([]byte(stored), []byte(proof)) != 1 {
-					return "", nil, nil, &codedAccountErr{status: http.StatusBadRequest, code: 1005, message: "验证码校验失败"}
-				}
-				action = "mfa_enable"
-				out = map[string]any{"id": before.ID, "mfa_enabled": true}
-				nextSecret = account.MFASecret
-				nextEnabled = true
-				step = &matchedStep
-				revoke = !account.MFAEnabled
-
-			case "disable":
-				action = "mfa_disable"
-				out = map[string]any{"id": before.ID, "mfa_enabled": false}
-				nextSecret = nil
-				nextEnabled = false
-				step = nil
-				revoke = account.MFAEnabled || account.MFASecret != nil
+				return "mfa_enrol", map[string]any{
+					"secret": secret, "otpauth_uri": identity.OTPAuthURI(account.Username, secret), "enabled": account.MFAEnabled,
+				}, nil, nil
 			}
-
-			genChanged := !equalOptionalStr(nextSecret, account.MFASecret)
-			var lastStepToWrite any
-			if genChanged {
-				lastStepToWrite = nil
-			} else if step != nil {
-				lastStepToWrite = *step
-			} else if account.MFALastStep != nil {
-				lastStepToWrite = *account.MFALastStep
-			}
-			genInc := uint8(0)
-			if genChanged {
-				genInc = 1
-			}
-			revInc := uint8(0)
-			if revoke {
-				revInc = 1
-			}
-			if err := identity.WriteAdminUserMFACtx(txCtx, before.ID, nextSecret, nextEnabled, lastStepToWrite, genInc, revInc); err != nil {
+			secret, err := s.pendingManagedMFASecret(txCtx, pendingKey, account)
+			if err != nil {
 				return "", nil, nil, err
 			}
-			return action, out, nil, nil
+			matchedStep, ok := identity.TOTPStep(secret, *req.Code, time.Now().UTC())
+			sameSecret := account.MFASecret != nil && subtle.ConstantTimeCompare([]byte(*account.MFASecret), []byte(secret)) == 1
+			if !ok || subtle.ConstantTimeCompare([]byte(secret), []byte(*req.Secret)) != 1 ||
+				(sameSecret && account.MFALastStep != nil && matchedStep <= *account.MFALastStep) {
+				return "", nil, nil, invalidManagedMFAProof()
+			}
+			genInc := uint8(1)
+			if sameSecret {
+				genInc = 0
+			}
+			// 同事务启用新密钥，记住确认已消耗的步长，并撤销旧会话及候选绑定。
+			if err := identity.WriteAdminUserMFACtx(txCtx, before.ID, &secret, true, matchedStep, genInc, 1); err != nil {
+				return "", nil, nil, err
+			}
+			return "mfa_enable", map[string]any{"id": before.ID, "mfa_enabled": true}, nil, nil
 		})
 	if err != nil {
 		return respondAccountError(r, err)
 	}
 	return httpx.OK(r, reply)
+}
+
+type managedMFAPendingEntity struct {
+	Secret        string `json:"secret"`
+	AuthVersion   uint64 `json:"auth_version"`
+	SecretVersion uint64 `json:"secret_version"`
+}
+
+func invalidManagedMFAProof() error {
+	return &codedAccountErr{status: http.StatusBadRequest, code: 1005, message: "绑定申请已失效或验证码校验失败"}
+}
+
+func (s *Service) pendingManagedMFASecret(ctx context.Context, key string, account *identity.AdminAccount) (string, error) {
+	raw, err := s.cache.Get(ctx, key).Bytes()
+	if errors.Is(err, goredis.Nil) {
+		// 兼容升级前已登记、从未启用且尚未确认的密钥。
+		if !account.MFAEnabled && account.MFASecret != nil && *account.MFASecret != "" {
+			return *account.MFASecret, nil
+		}
+		return "", invalidManagedMFAProof()
+	}
+	if err != nil {
+		return "", errSettingsUnavailable
+	}
+	var pending managedMFAPendingEntity
+	if err := json.Unmarshal(raw, &pending); err != nil || pending.Secret == "" ||
+		pending.AuthVersion != account.AuthVersion || pending.SecretVersion != account.MFASecretVersion {
+		return "", invalidManagedMFAProof()
+	}
+	return pending.Secret, nil
 }
 
 func respondAccountError(r *web.Request, err error) *web.Response {
@@ -447,7 +461,7 @@ func respondAccountError(r *web.Request, err error) *web.Response {
 		return failAPI(http.StatusNotFound, 1004, err.Error())
 	case errors.Is(err, identity.ErrAdminRoleInvalid):
 		return failInvalid(err.Error())
-	case errors.Is(err, identity.ErrAdminGrantExceeds):
+	case errors.Is(err, identity.ErrAdminGrantExceeds), errors.Is(err, identity.ErrAdminTargetExceeds):
 		return failAPI(http.StatusForbidden, 1003, err.Error())
 	case errors.Is(err, identity.ErrAdminUserConflict), errors.Is(err, identity.ErrLastCustomerAdmin):
 		return failAPI(http.StatusConflict, 2009, err.Error())
@@ -474,14 +488,4 @@ func validAdminUsername(u string) bool {
 
 func validAdminPassword(p string) bool {
 	return len(p) >= 12 && len(p) <= 72
-}
-
-func equalOptionalStr(a, b *string) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return *a == *b
 }
