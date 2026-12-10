@@ -16,9 +16,6 @@ import (
 )
 
 func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
-	if len(repomigrations.All) < 11 {
-		t.Fatalf("期望至少注册 11 个迁移，实际为 %d", len(repomigrations.All))
-	}
 	seen := make(map[string]bool, len(repomigrations.All))
 	for _, m := range repomigrations.All {
 		if m.Name == "" || m.Run == nil {
@@ -29,14 +26,27 @@ func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
 		}
 		seen[m.Name] = true
 	}
-	if !seen["0012_invoice_active_application"] {
-		t.Fatal("发票有效申请唯一索引迁移未登记")
-	}
-	if !seen["0013_alert_recovery_scan"] {
-		t.Fatal("告警恢复扫描索引迁移未登记")
-	}
-	if !seen["0014_coupon_grant_user_quota"] {
-		t.Fatal("人工发券额度索引迁移未登记")
+	for _, name := range []string{
+		"0001_identity_rbac",
+		"0002_stations_pricing",
+		"0003_device_gateway",
+		"0004_charging_core",
+		"0005_online_cards",
+		"0006_payments_refunds_invoices",
+		"0007_wallet_risk",
+		"0008_coupons_ops",
+		"0009_fee_outbox_scheduler",
+		"0010_bootstrap_seeds",
+		"0011_manual_refund_request_index",
+		"0012_invoice_active_application",
+		"0013_alert_recovery_scan",
+		"0014_coupon_grant_user_quota",
+		"0015_user_live_phone",
+		"0016_device_live_port",
+	} {
+		if !seen[name] {
+			t.Fatalf("缺少已登记迁移 %s", name)
+		}
 	}
 
 	sqlDB, err := sql.Open("sqlite", ":memory:")

@@ -90,8 +90,9 @@ func TestCSVAndXLSXWriteVerifyAndFormulaEscape(t *testing.T) {
 	}
 
 	// 验证账单 31 天时间区间校验。
-	if _, _, ok := ParseBillPeriod(map[string]any{"from": "2026-01-01", "to": "2026-01-31"}); !ok {
-		t.Fatal("31 天闭区间应合法")
+	from, to, ok := ParseBillPeriod(map[string]any{"from": "2026-01-01", "to": "2026-01-31"})
+	if !ok || from.Format(time.RFC3339) != "2025-12-31T16:00:00Z" || to.Format(time.RFC3339) != "2026-01-31T16:00:00Z" {
+		t.Fatalf("31 天闭区间应按北京时间零点换算，实际 %v 至 %v，合法=%t", from, to, ok)
 	}
 	if _, _, ok := ParseBillPeriod(map[string]any{"from": "2026-01-01", "to": "2026-02-01"}); ok {
 		t.Fatal("32 天区间应拒绝")

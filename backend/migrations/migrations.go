@@ -18,4 +18,6 @@ var All = []db.Migration{
 	{Name: "0012_invoice_active_application", Run: scopeInvoiceActiveApplication},
 	{Name: "0013_alert_recovery_scan", Run: addAlertRecoveryScanIndex},
 	{Name: "0014_coupon_grant_user_quota", Run: addCouponGrantUserQuotaIndex},
+	{Name: "0015_user_live_phone", Run: scopeUserPhoneUniqueness},
+	{Name: "0016_device_live_port", Run: scopeDevicePortUniqueness},
 }
