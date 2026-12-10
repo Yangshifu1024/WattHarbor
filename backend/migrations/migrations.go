@@ -21,4 +21,5 @@ var All = []db.Migration{
 	{Name: "0015_user_live_phone", Run: scopeUserPhoneUniqueness},
 	{Name: "0016_device_live_port", Run: scopeDevicePortUniqueness},
 	{Name: "0017_reconcile_charge_bill_refunds", Run: reconcileChargeBillRefunds},
+	{Name: "0018_coupon_grant_activity_rule", Run: addCouponGrantActivityRule},
 }

@@ -32,6 +32,8 @@ type activityRule struct {
 type activityCoupon struct {
 	id         uint64
 	validHours uint32
+	totalQuota uint32
+	userQuota  uint32
 	endAt      *time.Time
 }
 
@@ -116,6 +118,8 @@ type activityCouponRowEntity struct {
 	ID         uint64     `db:"id"`
 	Status     string     `db:"status"`
 	ValidHours uint32     `db:"valid_hours"`
+	TotalQuota uint32     `db:"total_quota"`
+	UserQuota  uint32     `db:"per_user_quota"`
 	StartAt    *time.Time `db:"start_at"`
 	EndAt      *time.Time `db:"end_at"`
 }
@@ -140,7 +144,7 @@ func lockCouponsCtx(ctx context.Context, rules []activityRule, now time.Time) (m
 		return map[uint64]activityCoupon{}, nil
 	}
 	rows, err := db.Table("coupon").
-		SelectRaw("id, CAST(status AS CHAR) AS status, valid_hours, start_at, end_at").
+		SelectRaw("id, CAST(status AS CHAR) AS status, valid_hours, total_quota, per_user_quota, start_at, end_at").
 		WhereNull("deleted_at").
 		WhereIn("id", ids).
 		OrderBy("id").
@@ -151,7 +155,7 @@ func lockCouponsCtx(ctx context.Context, rules []activityRule, now time.Time) (m
 	}
 	out := make(map[uint64]activityCoupon, len(rows))
 	for _, row := range rows {
-		if row.Status != "active" {
+		if row.Status != "active" || row.UserQuota == 0 {
 			continue
 		}
 		if row.StartAt != nil && row.StartAt.UTC().After(now) {
@@ -165,7 +169,7 @@ func lockCouponsCtx(ctx context.Context, rules []activityRule, now time.Time) (m
 			}
 			endPtr = &t
 		}
-		out[row.ID] = activityCoupon{id: row.ID, validHours: row.ValidHours, endAt: endPtr}
+		out[row.ID] = activityCoupon{id: row.ID, validHours: row.ValidHours, totalQuota: row.TotalQuota, userQuota: row.UserQuota, endAt: endPtr}
 	}
 	return out, nil
 }
@@ -191,32 +195,25 @@ func grantOneCtx(ctx context.Context, r activityRule, coupon *activityCoupon, us
 	if coupon == nil {
 		return nil
 	}
-	if r.totalLimit > 0 {
-		used, err := db.Table("coupon_grant").
-			WhereEq("coupon_id", coupon.id).
-			WhereEq("grant_source", "activity").
-			WhereNull("deleted_at").
-			LockForUpdate().
-			Count(ctx)
-		if err != nil {
+	template := db.Table("coupon_grant").WhereEq("coupon_id", coupon.id)
+	rule := template.WhereEq("grant_source", "activity").WhereNull("deleted_at").
+		WhereGroup(func(q *db.Query) *db.Query {
+			// 历史发放只有单向事件摘要，归属不明的记录仍占用同模板旧规则的名额。
+			return q.WhereEq("activity_rule_id", r.id).OrWhereRaw("activity_rule_id IS NULL")
+		})
+	for _, quota := range []struct {
+		query *db.Query
+		limit int
+	}{
+		{template, int(coupon.totalQuota)},
+		{template.WhereEq("user_id", userID), int(coupon.userQuota)},
+		{rule, int(r.totalLimit)},
+		{rule.WhereEq("user_id", userID), max(int(r.userLimit), 1)},
+	} {
+		reached, err := activityQuotaReachedCtx(ctx, quota.query, quota.limit)
+		if err != nil || reached {
 			return err
 		}
-		if int64(used) >= int64(r.totalLimit) {
-			return nil
-		}
-	}
-	userUsed, err := db.Table("coupon_grant").
-		WhereEq("coupon_id", coupon.id).
-		WhereEq("user_id", userID).
-		WhereNull("deleted_at").
-		LockForUpdate().
-		Count(ctx)
-	if err != nil {
-		return err
-	}
-	limit := max(int64(r.userLimit), 1)
-	if int64(userUsed) >= limit {
-		return nil
 	}
 
 	expires := now.Add(time.Duration(coupon.validHours) * time.Hour)
@@ -228,12 +225,13 @@ func grantOneCtx(ctx context.Context, r activityRule, coupon *activityCoupon, us
 	}
 
 	gid, err := db.Table("coupon_grant").InsertGetID(ctx, db.Values{
-		"coupon_id":       coupon.id,
-		"user_id":         userID,
-		"grant_source":    "activity",
-		"status":          "unused",
-		"expired_at":      dbtime.FormatMySQLParam(expires),
-		"source_event_id": evID,
+		"coupon_id":        coupon.id,
+		"user_id":          userID,
+		"grant_source":     "activity",
+		"activity_rule_id": r.id,
+		"status":           "unused",
+		"expired_at":       dbtime.FormatMySQLParam(expires),
+		"source_event_id":  evID,
 	})
 	if err != nil {
 		if mysql.IsUniqueViolation(err) {
@@ -247,4 +245,16 @@ func grantOneCtx(ctx context.Context, r activityRule, coupon *activityCoupon, us
 		"user_id":         userID,
 		"coupon_grant_id": gid,
 	})
+}
+
+// activityQuotaReachedCtx 使用当前读，避免模板行锁之前的事务快照漏掉刚提交的发放。
+func activityQuotaReachedCtx(ctx context.Context, q *db.Query, quota int) (bool, error) {
+	if quota <= 0 {
+		return false, nil
+	}
+	_, err := q.Offset(quota - 1).LockForUpdate().Value[uint64](ctx, "id")
+	if db.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
