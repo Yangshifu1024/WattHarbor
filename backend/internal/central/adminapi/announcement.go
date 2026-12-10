@@ -2,6 +2,10 @@ package adminapi
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"time"
 
 	"go.laravel.com/db"
 	"go.laravel.com/web"
@@ -10,6 +14,7 @@ import (
 	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
+	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/platform/httpx"
 	"wattharbor/internal/platform/mysql"
 )
@@ -29,10 +34,19 @@ func (s *Service) handleAnnouncementsList(r *web.Request) *web.Response {
 	if annScope != "" && annScope != "global" && annScope != "station" && annScope != "city" {
 		return failInvalid("公告范围无效")
 	}
+	profile, _, err := s.currentAuth(r)
+	if err != nil {
+		return respondAuthFailure(r, err)
+	}
+	ds, err := scope.Read(r, s.db, profile.ID)
+	if err != nil {
+		return web.Fail(storageUnavailableError())
+	}
 	items, total, err := announcement.ListAdmin(r.Context(), s.db, announcement.AdminListRequest{
-		Page:   page,
-		Status: status,
-		Scope:  annScope,
+		DataScope: ds,
+		Page:      page,
+		Status:    status,
+		Scope:     annScope,
 	})
 	if err != nil {
 		return web.Fail(storageUnavailableError())
@@ -46,51 +60,102 @@ func (s *Service) handleAnnouncementsList(r *web.Request) *web.Response {
 }
 
 func (s *Service) handleAnnouncementCreate(r *web.Request) *web.Response {
+	return s.saveAnnouncement(r, "create")
+}
+
+func (s *Service) handleAnnouncementUpdate(r *web.Request) *web.Response {
+	return s.saveAnnouncement(r, "update")
+}
+
+func (s *Service) handleAnnouncementWithdraw(r *web.Request) *web.Response {
+	return s.saveAnnouncement(r, "withdraw")
+}
+
+func (s *Service) saveAnnouncement(r *web.Request, action string) *web.Response {
 	profile, _, err := s.currentAuth(r)
 	if err != nil {
 		return respondAuthFailure(r, err)
 	}
-	input, err := httpx.ValidateStrict[announcement.PublishRequest](r, r.Limits().Body, true)
-	if err != nil {
-		return web.Fail(err)
+	var id uint64
+	if action != "create" {
+		var ok bool
+		id, ok = httpx.PathPositiveUint64(r, "id")
+		if !ok {
+			return failInvalid("ID 必须为正整数")
+		}
 	}
-	start, err := input.Validate()
-	if err != nil {
-		return failInvalid(err.Error())
+	var input *announcement.PublishRequest
+	var start time.Time
+	if action != "withdraw" {
+		body, err := httpx.ValidateStrict[announcement.PublishRequest](r, r.Limits().Body, true)
+		if err != nil {
+			return web.Fail(err)
+		}
+		start, err = body.Validate()
+		if err != nil {
+			return failInvalid(err.Error())
+		}
+		input = &body
 	}
 	txCtx, err := mysql.EnsureContext(r, s.db)
 	if err != nil {
 		return web.Fail(storageUnavailableError())
 	}
-	var id uint64
+	status := "published"
 	err = db.Transaction(mysql.ReadCommitted(txCtx), func(txCtx context.Context) error {
 		current, err := identity.LockManagementProfileCtx(txCtx, profile, rbac.PermAnnouncementCreate)
 		if err != nil {
 			return lockedProfileError(err)
 		}
-		insertedID, err := input.InsertCtx(txCtx, current.ID, start)
+		ds, err := scope.LockCtx(txCtx, current.ID)
 		if err != nil {
-			return storageUnavailableError()
+			return err
 		}
-		if err := audit.AppendCtx(txCtx, audit.Actor{
-			ID:       current.ID,
-			Username: current.Username,
-			ClientIP: s.clientIP(r),
-		}, audit.Change{
-			Module:    "announcement",
-			Action:    "create",
-			TargetID:  insertedID,
-			RequestID: httpx.RequestID(r),
-			Before:    nil,
-			After:     input.AuditSnapshot(current.ID),
-		}); err != nil {
-			return storageUnavailableError()
+		if input != nil && !input.AllowsPublish(ds) {
+			return httpx.NewError(http.StatusForbidden, 1003, "公告目标不在您的数据范围内")
 		}
-		id = insertedID
-		return nil
+		var before, after any
+		creatorID := current.ID
+		if action == "create" {
+			id, err = input.InsertCtx(txCtx, current.ID, start)
+		} else {
+			prev, getErr := announcement.LockAdminCtx(txCtx, id, ds)
+			if getErr != nil {
+				return getErr
+			}
+			before, status, creatorID = prev, prev.Status, prev.CreatedBy
+			if action == "withdraw" {
+				if prev.Status == "expired" {
+					return nil
+				}
+				status = "expired"
+			}
+			err = announcement.UpdateAdminCtx(txCtx, id, input, start)
+		}
+		if err != nil {
+			return err
+		}
+		after = map[string]any{"status": status, "created_by": creatorID}
+		if input != nil {
+			snapshot := input.AuditSnapshot(creatorID)
+			snapshot["status"] = status
+			after = snapshot
+		}
+		return audit.AppendCtx(txCtx, audit.Actor{
+			ID: current.ID, Username: current.Username, ClientIP: s.clientIP(r),
+		}, audit.Change{Module: "announcement", Action: action, TargetID: id, RequestID: httpx.RequestID(r),
+			Before: before, After: after})
 	})
 	if err != nil {
-		return web.Fail(err)
+		var apiErr *httpx.APIError
+		switch {
+		case errors.As(err, &apiErr):
+			return web.Fail(apiErr)
+		case errors.Is(err, sql.ErrNoRows):
+			return web.Fail(notFoundError())
+		default:
+			return web.Fail(storageUnavailableError())
+		}
 	}
-	return httpx.OK(r, map[string]any{"id": id, "status": "published"})
+	return httpx.OK(r, map[string]any{"id": id, "status": status})
 }

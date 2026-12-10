@@ -1,4 +1,4 @@
-import { apiGet, apiPost } from './client';
+import { apiGet, apiPost, apiPut } from './client';
 
 export interface AnnouncementItem {
   id: number;
@@ -6,6 +6,7 @@ export interface AnnouncementItem {
   content: string;
   scope: string;
   status: string;
+  target_ids?: string[] | null;
   start_at?: string;
   end_at?: string | null;
 }
@@ -29,3 +30,10 @@ export const listAnnouncements = (query: AnnouncementListQuery, signal?: AbortSi
 
 export const createAnnouncement = (payload: Record<string, unknown>) =>
   apiPost('/api/v1/admin/announcements', payload);
+
+
+export const updateAnnouncement = (id: number, payload: Record<string, unknown>) =>
+  apiPut(`/api/v1/admin/announcements/${id}`, payload);
+
+export const withdrawAnnouncement = (id: number) =>
+  apiPost(`/api/v1/admin/announcements/${id}/withdraw`);
