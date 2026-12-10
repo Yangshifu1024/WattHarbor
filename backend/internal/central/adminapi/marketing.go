@@ -465,6 +465,10 @@ func (s *Service) handleCouponActivityUpdate(r *web.Request) *web.Response {
 	return s.saveCouponActivity(r, true)
 }
 
+func (in activityRequest) allowsWrite(isUpdate bool) bool {
+	return in.TriggerType != "invite_reward" || (isUpdate && in.Status == "disabled")
+}
+
 func (s *Service) saveCouponActivity(r *web.Request, isUpdate bool) *web.Response {
 	const actInvalidMsg = "活动规则无效：名称不能为空，门槛为非负分，窗口须为 RFC3339 且结束晚于开始，满减须设门槛，邀请有奖须设邀请人券"
 	profile, _, err := s.currentAuth(r)
@@ -483,12 +487,19 @@ func (s *Service) saveCouponActivity(r *web.Request, isUpdate bool) *web.Respons
 	if err != nil {
 		return web.Fail(err)
 	}
-	start, end, ok := input.parse(time.Now().UTC())
-	if !ok {
-		if isUpdate {
-			return failInvalid("活动规则无效")
+	if !input.allowsWrite(isUpdate) {
+		return failInvalid("邀请有奖暂未接入，只能停用已有规则")
+	}
+	var start, end time.Time
+	if input.TriggerType != "invite_reward" {
+		var ok bool
+		start, end, ok = input.parse(time.Now().UTC())
+		if !ok {
+			if isUpdate {
+				return failInvalid("活动规则无效")
+			}
+			return failInvalid(actInvalidMsg)
 		}
-		return failInvalid(actInvalidMsg)
 	}
 
 	txCtx, err := mysql.EnsureContext(r, s.db)
@@ -511,6 +522,19 @@ func (s *Service) saveCouponActivity(r *web.Request, isUpdate bool) *web.Respons
 			}
 			if prev.TriggerType != input.TriggerType {
 				return httpx.NewError(http.StatusBadRequest, 1005, "活动触发类型不可修改")
+			}
+			if prev.TriggerType == "invite_reward" {
+				// 历史券模板即使已失效或资料缺失，仍可停用活动。只修改状态。
+				if prev.Status == "disabled" {
+					return nil
+				}
+				if err := marketing.DisableActivityCtx(txCtx, targetID); err != nil {
+					return err
+				}
+				return audit.AppendCtx(txCtx, audit.Actor{
+					ID: current.ID, Username: current.Username, ClientIP: s.clientIP(r),
+				}, audit.Change{Module: "coupon_activity", Action: "update", TargetID: targetID,
+					RequestID: httpx.RequestID(r), Before: prev, After: map[string]string{"status": "disabled"}})
 			}
 			before = prev
 		}

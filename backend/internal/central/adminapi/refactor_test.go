@@ -163,6 +163,16 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 			scopeable_type TEXT NULL,
 			scopeable_id INTEGER NULL
 		)`,
+		`CREATE TABLE coupon_activity_rule (
+			id INTEGER PRIMARY KEY, name TEXT NOT NULL, trigger_type TEXT NOT NULL, coupon_id INTEGER NOT NULL,
+			inviter_coupon_id INTEGER NULL, threshold_cents INTEGER NOT NULL, max_grants INTEGER NOT NULL,
+			per_user_limit INTEGER NOT NULL, status TEXT NOT NULL, start_at DATETIME NOT NULL, end_at DATETIME NOT NULL,
+			created_at DATETIME NOT NULL, deleted_at DATETIME NULL
+		)`,
+		`INSERT INTO coupon_activity_rule (
+			id, name, trigger_type, coupon_id, threshold_cents, max_grants, per_user_limit, status, start_at, end_at, created_at
+		) VALUES (1, '旧邀请活动', 'invite_reward', 99, 20, 7, 2, 'active',
+			'2026-01-01 00:00:00', '2036-01-01 00:00:00', '2026-01-01 00:00:00')`,
 		`CREATE TABLE announcement (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			title TEXT NOT NULL,
@@ -242,6 +252,10 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 					Post("/_test/finance-announcement", svc.handleAnnouncementCreate)
 				route.Middleware(injectActor(7), RequirePerm{Service: svc, Perm: rbac.PermAnnouncementCreate}).
 					Post("/_test/admin-announcement", svc.handleAnnouncementCreate)
+				route.Middleware(injectActor(7), RequirePerm{Service: svc, Perm: rbac.PermCouponActivityManage}).
+					Post("/_test/admin-coupon-activity", svc.handleCouponActivityCreate)
+				route.Middleware(injectActor(7), RequirePerm{Service: svc, Perm: rbac.PermCouponActivityManage}).
+					Put("/_test/admin-coupon-activity/{id}", svc.handleCouponActivityUpdate)
 			},
 		},
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
@@ -323,6 +337,34 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 	if err := sqlDB.QueryRow(`SELECT COUNT(*), MAX(client_ip) FROM audit_log WHERE module = 'announcement' AND action = 'create'`).Scan(&auditCount, &auditIP); err != nil || auditCount != 1 || auditIP != "203.0.113.55" {
 		t.Fatalf("审计记录异常: count=%d ip=%q err=%v", auditCount, auditIP, err)
 	}
+	// 夹具刻意没有券模板表，且旧邀请规则缺少邀请人券。停用只允许改状态。
+	for _, step := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{http.MethodPost, "/_test/admin-coupon-activity", `{"trigger_type":"invite_reward","status":"disabled"}`, http.StatusBadRequest},
+		{http.MethodPut, "/_test/admin-coupon-activity/1", `{"trigger_type":"invite_reward","status":"active"}`, http.StatusBadRequest},
+		{http.MethodPut, "/_test/admin-coupon-activity/1", `{"trigger_type":"invite_reward","status":"disabled"}`, http.StatusOK},
+		{http.MethodPut, "/_test/admin-coupon-activity/1", `{"trigger_type":"invite_reward","status":"active"}`, http.StatusBadRequest},
+	} {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(step.method, step.path, strings.NewReader(step.body)))
+		if rec.Code != step.want {
+			t.Fatalf("邀请活动操作状态 %d，预期 %d，响应 %s", rec.Code, step.want, rec.Body)
+		}
+	}
+	var name, activityStatus string
+	var couponID, maxGrants int
+	if err := sqlDB.QueryRow("SELECT name,coupon_id,max_grants,status FROM coupon_activity_rule WHERE id=1").
+		Scan(&name, &couponID, &maxGrants, &activityStatus); err != nil ||
+		name != "旧邀请活动" || couponID != 99 || maxGrants != 7 || activityStatus != "disabled" {
+		t.Fatalf("停用应保留邀请配置，得到 %q %d %d %q，错误 %v", name, couponID, maxGrants, activityStatus, err)
+	}
+	if err := sqlDB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE module='coupon_activity' AND action='update'").
+		Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("成功停用应写一条审计，实际 %d，错误 %v", auditCount, err)
+	}
+
 }
 
 func TestPreservedErrorContracts(t *testing.T) {
