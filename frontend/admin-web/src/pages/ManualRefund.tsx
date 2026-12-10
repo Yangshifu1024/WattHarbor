@@ -139,7 +139,7 @@ export default function ManualRefund({
         cancelText="关闭"
       >
         <p>订单：{orderNo}</p>
-        <p>本次提交仅创建退款申请，两名不同财务人员审核通过后才执行退款。</p>
+        <p>提交后，由发起人以外的一名财务人员审核。通过后安排退款。</p>
         <Input
           aria-label="退款金额（元）"
           placeholder="退款金额（元），最多两位小数"
