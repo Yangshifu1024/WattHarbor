@@ -1,22 +1,24 @@
 html, body, #root { height: 100%; margin: 0; padding: 0; }
 body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f0f2f5; }
-.layout-header { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 0; padding: 0; background: #fff; box-shadow: 0 1px 4px rgba(0,21,41,.08); }
-.layout-header-frame { display: flex; flex-direction: column; min-width: 0; }
-.layout-header-top { display: grid; grid-template-columns: 220px minmax(0, 1fr) auto; column-gap: 16px; align-items: center; min-height: 56px; padding: 0 24px; }
-.layout-header-sub { display: flex; align-items: stretch; min-height: 40px; padding-right: 24px; background: #fff; border-top: 1px solid #f0f0f0; }
-.layout-heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.layout-navigation.ant-menu { min-width: 0; border-bottom: 0; background: transparent; }
-.layout-navigation-primary.ant-menu { width: 100%; }
-.layout-navigation.ant-menu-horizontal > .ant-menu-item, .layout-navigation.ant-menu-horizontal > .ant-menu-submenu { padding-inline: 12px; margin-inline: 0; }
-.layout-navigation-primary.ant-menu-horizontal { line-height: 54px; }
-.layout-navigation-primary.ant-menu-horizontal > .ant-menu-item-selected { font-weight: 600; }
-.layout-navigation-secondary.ant-menu-horizontal { flex: none; width: max-content; min-width: max-content; max-width: none; line-height: 38px; overflow: visible; }
-.layout-navigation-secondary.ant-menu-horizontal > .ant-menu-item { color: rgba(0, 0, 0, 0.65); }
-.layout-navigation-secondary.ant-menu-horizontal > .ant-menu-item-selected,
-.layout-navigation-secondary.ant-menu-horizontal > .ant-menu-item-selected:hover { color: #1677ff; font-weight: 600; background: transparent; }
-.layout-brand { flex-shrink: 0; white-space: nowrap; font-size: 16px; }
-.layout-heading .layout-page-title.ant-typography { min-width: 0; overflow: hidden; text-overflow: ellipsis; margin: 0; font-size: 20px; line-height: 28px; white-space: nowrap; }
-.page-container { padding: 16px; background: #fff; margin: 16px; border-radius: 8px; min-height: calc(100vh - 160px); }
+.layout-shell { min-height: 100vh; }
+.layout-sider.ant-layout-sider { position: sticky; top: 0; height: 100vh; overflow: hidden; background: #001529; box-shadow: 2px 0 8px rgba(0, 21, 41, 0.15); z-index: 20; }
+.layout-sider .ant-layout-sider-children, .layout-drawer-inner { display: flex; flex-direction: column; height: 100%; background: #001529; }
+.layout-sider-brand { display: flex; align-items: center; gap: 10px; width: 100%; height: 56px; padding: 0 18px; border: 0; border-bottom: 1px solid rgba(255, 255, 255, 0.1); background: transparent; color: #fff; text-align: left; cursor: pointer; flex-shrink: 0; overflow: hidden; user-select: none; }
+.layout-sider.ant-layout-sider-collapsed .layout-sider-brand { justify-content: center; padding: 0; }
+.layout-brand-mark { width: 28px; height: 28px; border-radius: 6px; background: #1677ff; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; flex-shrink: 0; }
+.layout-brand-text { font-size: 16px; font-weight: 600; letter-spacing: 0.2px; white-space: nowrap; color: #fff; }
+.layout-sider-menu { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 6px 0 12px; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.2) transparent; }
+.layout-navigation.ant-menu { border-inline-end: 0 !important; }
+.layout-main { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+.layout-header.ant-layout-header { position: sticky; top: 0; z-index: 15; display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 56px; line-height: normal; padding: 0 24px 0 12px; background: #fff; box-shadow: 0 1px 4px rgba(0, 21, 41, 0.08); }
+.layout-header-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.layout-sider-trigger.ant-btn { width: 36px; height: 36px; font-size: 16px; color: rgba(0, 0, 0, 0.65); flex-shrink: 0; }
+.layout-heading { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow: hidden; }
+.layout-heading-section { flex-shrink: 0; font-size: 14px; line-height: 24px; white-space: nowrap; }
+.layout-heading-separator { flex-shrink: 0; color: rgba(0, 0, 0, 0.3); font-size: 14px; line-height: 24px; }
+.layout-heading .layout-page-title.ant-typography { min-width: 0; overflow: hidden; text-overflow: ellipsis; margin: 0; font-size: 18px; line-height: 26px; white-space: nowrap; }
+.layout-content { flex: 1; min-width: 0; }
+.page-container { padding: 16px; background: #fff; margin: 16px; border-radius: 8px; min-height: calc(100vh - 88px); }
 .list-search-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .list-search-row > :nth-child(2) { margin-inline-start: auto; }
 .stat-card { background: #fff; padding: 20px; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,.05); }
@@ -95,7 +97,6 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-
 }
 
 @media (max-width: 900px) {
-  .layout-header-top { grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; padding-inline: 12px; }
-  .layout-navigation-primary.ant-menu { order: 1; grid-column: 1 / -1; }
-  .layout-header-sub { padding-left: 12px !important; padding-right: 12px; overflow-x: auto; }
+  .layout-header.ant-layout-header { padding-inline: 8px 12px; gap: 8px; }
+  .page-container { margin: 12px; min-height: calc(100vh - 80px); }
 }

@@ -576,8 +576,8 @@ test('无令牌时进入登录页，Outlet 使用会话代际作为 key', async 
         Outlet: 'Outlet',
       };
       if (name === 'antd') return {
-        Layout: Object.assign('Layout', { Header: 'Header', Content: 'Content' }),
-        Menu: 'Menu', Avatar: 'Avatar', Button: 'Button', Dropdown: 'Dropdown',
+        Layout: Object.assign('Layout', { Header: 'Header', Sider: 'Sider', Content: 'Content' }),
+        Menu: 'Menu', Avatar: 'Avatar', Button: 'Button', Dropdown: 'Dropdown', Drawer: 'Drawer',
         Typography: Object.assign('Typography', { Text: 'Text', Title: 'Title' }),
       };
       if (name === '@ant-design/icons') return new Proxy({}, { get: () => 'Icon' });
