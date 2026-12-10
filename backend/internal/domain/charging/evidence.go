@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"time"
 
@@ -117,9 +116,10 @@ func postEvidence(ctx context.Context, gw *serviceclient.Client, body evidenceRe
 }
 
 // DeferSyncDelivery 通知 Gateway 将暂未消化成功的回执记录退避，避免阻塞队列后续条目。
-func DeferSyncDelivery(ctx context.Context, gw *serviceclient.Client, kind, key, category string) {
+// 只有 Gateway 确认退避时才返回成功。
+func DeferSyncDelivery(ctx context.Context, gw *serviceclient.Client, kind, key, category string) error {
 	if gw == nil {
-		return
+		return errors.New("缺少 Gateway 客户端")
 	}
 	reply, err := serviceclient.DoJSON[deferralReply](
 		ctx, gw, http.MethodPost,
@@ -130,7 +130,11 @@ func DeferSyncDelivery(ctx context.Context, gw *serviceclient.Client, kind, key,
 			"category": category,
 		},
 	)
-	if err != nil || !reply.Deferred {
-		slog.Warn("Gateway 未确认回执退避", "kind", kind, "category", category, "error", err)
+	if err != nil {
+		return err
 	}
+	if !reply.Deferred {
+		return errors.New("Gateway 未确认回执退避")
+	}
+	return nil
 }

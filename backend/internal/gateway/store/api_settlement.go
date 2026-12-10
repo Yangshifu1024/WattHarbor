@@ -34,6 +34,9 @@ func InsertEndDelivery(ctx context.Context, db *sql.DB, deviceEventID, chargeOrd
 	return err
 }
 
+// ErrEndEventConfirm 表示释放端口的事务里，结束事件确认写入失败。事务会回滚，端口释放与确认都未提交。
+var ErrEndEventConfirm = errors.New("结束事件确认写入失败")
+
 // ReleasePortRequest 是结算后释放端口的请求；DeviceEventID 非 nil 时同时确认对应结束事件已处理。
 type ReleasePortRequest struct {
 	DeviceEventID *uint64 `json:"device_event_id"`
@@ -135,7 +138,7 @@ func ReleasePort(ctx context.Context, db *sql.DB, lock func(deviceID string) fun
 
 	if resOK && in.DeviceEventID != nil {
 		if _, err := markSingleEndEvent(ctx, tx, *in.DeviceEventID); err != nil {
-			return false, false, err
+			return false, false, fmt.Errorf("%w: %w", ErrEndEventConfirm, err)
 		}
 	}
 	if err := tx.Commit(); err != nil {

@@ -1,6 +1,7 @@
 package charging
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -219,8 +220,32 @@ type releasePortReply struct {
 	EventProcessed bool `json:"event_processed"`
 }
 
+// endEventConfirmCode 与 Gateway 端口释放在确认写入失败时返回的业务码 5008 一致。
+const endEventConfirmCode int64 = 5008
+
+// endEventReleaseRetryCode 表示 Gateway 已响应一次可重试的端口释放失败。
+const endEventReleaseRetryCode int64 = 5003
+
+// errEndEventConfirm 表示释放事务里的结束事件确认没有写入。该错误使本轮失败，不按业务推迟吞掉。
+var errEndEventConfirm = errors.New("结束事件确认写入失败")
+
+var errEndEventGateway = errors.New("结束事件 Gateway 请求失败")
+
+func endGatewayCallError(operation string, err error) error {
+	var status *serviceclient.HTTPStatusError
+	if errors.As(err, &status) && (status.StatusCode == http.StatusBadRequest || status.StatusCode == http.StatusConflict) {
+		return fmt.Errorf("%s: %w", operation, err)
+	}
+	return fmt.Errorf("%w: %s: %w", errEndEventGateway, operation, err)
+}
+
 // SynchronizeEndEvents 从 Gateway 拉取待同步结束事件、收集完整心跳分段、冻结投递并写入 Central 后释放端口占用。
+// 业务退避经 Gateway 确认后允许本轮成功。Gateway 通信、退避或确认失败时，处理剩余事件后返回错误。
 func SynchronizeEndEvents(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client) error {
+	return synchronizeEndEvents(ctx, sqlDB, gw, applyEndEventDelivery)
+}
+
+func synchronizeEndEvents(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, apply func(context.Context, *sql.DB, *serviceclient.Client, queuedEndEvent) (*releasePortReply, string, error)) error {
 	page, err := serviceclient.DoJSON[endEventPage](
 		ctx, gw, http.MethodGet,
 		[]string{"api", "v1", "internal", "end-events"},
@@ -233,33 +258,44 @@ func SynchronizeEndEvents(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.
 		return errors.New("待同步结束事件超过原有批量")
 	}
 
-	var processed []uint64
-	failed := 0
+	var pendingMark []uint64
+	var roundErrors []error
+	deferred := 0
 	for _, row := range page.Items {
-		rel, category, appErr := applyEndEventDelivery(ctx, sqlDB, gw, row)
+		rel, category, appErr := apply(ctx, sqlDB, gw, row)
 		if appErr == nil {
-			if !rel.EventProcessed {
-				processed = append(processed, row.ID)
+			if rel != nil && !rel.EventProcessed {
+				pendingMark = append(pendingMark, row.ID)
 			}
 			continue
 		}
-		failed++
+		if errors.Is(appErr, errEndEventConfirm) {
+			roundErrors = append(roundErrors, fmt.Errorf("结束事件 %d: %w", row.ID, appErr))
+			continue
+		}
+		if errors.Is(appErr, errEndEventGateway) {
+			roundErrors = append(roundErrors, fmt.Errorf("结束事件 %d: %w", row.ID, appErr))
+		}
 		slog.Debug("结束事件等待重试或核实", "event_id", row.ID, "category", category, "error", appErr)
-		DeferSyncDelivery(ctx, gw, "end", strconv.FormatUint(row.ID, 10), category)
+		if err := DeferSyncDelivery(ctx, gw, "end", strconv.FormatUint(row.ID, 10), category); err != nil {
+			roundErrors = append(roundErrors, fmt.Errorf("退避结束事件 %d 失败: %w", row.ID, err))
+			continue
+		}
+		deferred++
 	}
-	if len(processed) > 0 {
+	if len(pendingMark) > 0 {
 		if _, err := serviceclient.DoJSON[any](
 			ctx, gw, http.MethodPost,
 			[]string{"api", "v1", "internal", "device-events", "mark-processed"},
-			nil, map[string]any{"ids": processed},
+			nil, map[string]any{"ids": pendingMark},
 		); err != nil {
-			return fmt.Errorf("Gateway 标记结束事件失败: %w", err)
+			roundErrors = append(roundErrors, fmt.Errorf("Gateway 标记结束事件失败: %w", err))
 		}
 	}
-	if failed > 0 {
-		return fmt.Errorf("结束事件批次有 %d 条等待重试或核实", failed)
+	if deferred > 0 {
+		slog.Info("结束事件有条目推迟到后续轮次", "deferred", deferred, "pending_mark", len(pendingMark))
 	}
-	return nil
+	return errors.Join(roundErrors...)
 }
 
 func applyEndEventDelivery(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, row queuedEndEvent) (*releasePortReply, string, error) {
@@ -282,7 +318,7 @@ func applyEndEventDelivery(ctx context.Context, sqlDB *sql.DB, gw *serviceclient
 		nil, nil,
 	)
 	if err != nil {
-		return nil, "retry", fmt.Errorf("读取结束事件的启动命令失败: %w", err)
+		return nil, "retry", endGatewayCallError("读取结束事件的启动命令失败", err)
 	}
 	if !lookup.Found {
 		return nil, "dependency", errors.New("missing start command")
@@ -329,22 +365,58 @@ func applyEndEventDelivery(ctx context.Context, sqlDB *sql.DB, gw *serviceclient
 	if _, err := ApplyEndResult(ctx, sqlDB, frozenRes); err != nil {
 		return nil, "retry", fmt.Errorf("Central 保存结束回执失败: %w", err)
 	}
-	rel, err := serviceclient.DoJSON[releasePortReply](
-		ctx, gw, http.MethodPost,
-		[]string{"api", "v1", "internal", "ports", "release"},
-		nil, map[string]any{
-			"device_event_id": row.ID,
-			"port_id":         frozenRes.PortID,
-			"order_no":        frozenRes.OrderNo,
-		},
-	)
+	rel, err := releaseSettledPort(ctx, gw, row.ID, frozenRes.PortID, frozenRes.OrderNo)
 	if err != nil {
-		return nil, "retry", fmt.Errorf("Gateway 释放结束端口失败: %w", err)
+		if errors.Is(err, errEndEventConfirm) {
+			return nil, "confirm", err
+		}
+		return nil, "retry", err
 	}
-	if !rel.Released {
+	if rel == nil || !rel.Released {
 		return nil, "retry", errors.New("Gateway 未确认端口释放")
 	}
-	return &rel, "", nil
+	return rel, "", nil
+}
+
+func releaseSettledPort(ctx context.Context, gw *serviceclient.Client, eventID, portID uint64, orderNo string) (*releasePortReply, error) {
+	const operation = "Gateway 释放结束端口失败"
+	raw, err := json.Marshal(map[string]any{
+		"device_event_id": eventID,
+		"port_id":         portID,
+		"order_no":        orderNo,
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := gw.BuildRequest(ctx, http.MethodPost, []string{"api", "v1", "internal", "ports", "release"}, nil, bytes.NewReader(raw))
+	if err != nil {
+		return nil, endGatewayCallError(operation, err)
+	}
+	resp, err := gw.Send(req)
+	if err != nil {
+		return nil, endGatewayCallError(operation, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		reply, err := serviceclient.BoundedJSON[releasePortReply](resp, resp.StatusCode, 1<<20)
+		if err != nil {
+			return nil, endGatewayCallError(operation, err)
+		}
+		return &reply, nil
+	}
+	env, decErr := serviceclient.BoundedDecode[struct {
+		Code int64 `json:"code"`
+	}](resp, 1<<20)
+	statusErr := &serviceclient.HTTPStatusError{StatusCode: resp.StatusCode}
+	if decErr == nil {
+		switch env.Code {
+		case endEventConfirmCode:
+			return nil, errEndEventConfirm
+		case endEventReleaseRetryCode:
+			return nil, fmt.Errorf("%s: %w", operation, statusErr)
+		}
+	}
+	return nil, endGatewayCallError(operation, statusErr)
 }
 
 type endEvidenceReply struct {
@@ -376,7 +448,7 @@ func readEndSegments(ctx context.Context, gw *serviceclient.Client, ack *time.Ti
 			q, nil,
 		)
 		if err != nil {
-			return endEvidenceReply{}, fmt.Errorf("读取设备会话的计量样本失败: %w", err)
+			return endEvidenceReply{}, endGatewayCallError("读取设备会话的计量样本失败", err)
 		}
 		count += len(page.Items)
 		evidence.paged = page.NextAfterID != nil
@@ -440,7 +512,7 @@ func freezeEndDelivery(ctx context.Context, gw *serviceclient.Client, eventID ui
 		},
 	)
 	if err != nil {
-		return nil, fmt.Errorf("Gateway 冻结结束证据失败: %w", err)
+		return nil, endGatewayCallError("Gateway 冻结结束证据失败", err)
 	}
 	var res EndReply
 	if err := json.Unmarshal([]byte(frozen.Payload), &res); err != nil {

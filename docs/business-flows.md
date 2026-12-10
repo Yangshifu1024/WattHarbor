@@ -156,7 +156,9 @@ sequenceDiagram
     Note over U,C: 用户查询订单，分别展示确认费用与退款进度
 ```
 
-实现入口：[自动停止](../backend/internal/domain/charging/stop.go)、[结束同步](../backend/internal/domain/charging/sync.go)、[计费调度](../backend/internal/domain/charging/billing.go)。持续零功率须至少 1 分钟且最新观测在 30 秒内，离线和缺失读数不作为停止证据。结束同步失败保留事件与占用；账单生成失败由补发任务恢复，已确认费用不重复入账。
+实现入口：[自动停止](../backend/internal/domain/charging/stop.go)、[结束同步](../backend/internal/domain/charging/sync.go)、[计费调度](../backend/internal/domain/charging/billing.go)。持续零功率须至少 1 分钟且最新观测在 30 秒内，离线和缺失读数不作为停止证据。账单生成失败由补发任务恢复，已确认费用不重复入账。
+
+结束事件逐条同步。Gateway 确认登记业务退避后，可以正常结束本轮。Gateway 通信、退避或确认失败会使本轮失败，已完成的其他事件仍可确认，未完成的事件留待后续处理。
 
 冻结费用超过剩余实付时，未入账的计费任务转财务复核。财务核定金额后，正式回执与账单记录仍未收到的差额。短缺订单不产生预付差额退款，营销发券门槛按剩余实付判断。
 
