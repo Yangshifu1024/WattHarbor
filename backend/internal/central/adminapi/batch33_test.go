@@ -163,7 +163,7 @@ func TestBatch33FinanceAndCSRBCARoles(t *testing.T) {
 		t.Fatalf("加载运营资料失败: %v", err)
 	}
 
-	// 财务持有双签退款审核、风控审核、解冻与发票审核权限。
+	// 财务持有人工退款审核、风控审核、解冻与发票审核权限。
 	for _, perm := range []rbac.Permission{
 		rbac.PermOrderRefundReview,
 		rbac.PermFinanceWalletRiskReview,
@@ -174,7 +174,7 @@ func TestBatch33FinanceAndCSRBCARoles(t *testing.T) {
 			t.Fatalf("财务应拥有权限 %s: %v", perm, err)
 		}
 	}
-	// 客服仅不持有退款双签与发票审核（除显式授权限外，此处校验内置角色隔离）。
+	// 客服内置角色没有人工退款与发票审核权限。
 	if err := identity.AuthorizePermission(ctx, cs, rbac.PermOrderRefundReview); err == nil {
 		t.Fatal("客服不应拥有 order.refund.review")
 	}

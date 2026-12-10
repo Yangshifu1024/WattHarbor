@@ -1,4 +1,4 @@
-// Package refund 实现自动/人工退款队列扫描、渠道对账与提交、双签人工退款审核及退款视图。
+// Package refund 实现自动与人工退款队列、渠道对账与提交、人工退款审核及退款视图。
 package refund
 
 import (
