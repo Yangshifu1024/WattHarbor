@@ -185,11 +185,11 @@ func (w *Worker) executeOne(ctx context.Context, id uint64) (bool, error) {
 	c, ok, err := claimRefundCtx(ctx, id, w.provider.Name())
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			_ = markMissingReferenceCtx(ctx, id)
-			return false, errors.New("退款依赖的支付单或钱包记录已不存在")
+			const reason = "退款关联数据缺失，保留退款号等待核查"
+			return false, errors.Join(errors.New(reason), deferRefundCtx(ctx, id, reason))
 		}
 		if errors.Is(err, ErrConflict) {
-			_ = deferConflictRefundCtx(ctx, id)
+			err = errors.Join(err, deferRefundCtx(ctx, id, "退款领取条件冲突，等待重新核对"))
 		}
 		return false, err
 	}
@@ -235,7 +235,7 @@ func dueRefundIDsCtx(ctx context.Context) ([]uint64, error) {
 		Pluck[uint64](ctx, "id")
 }
 
-func deferConflictRefundCtx(ctx context.Context, id uint64) error {
+func deferRefundCtx(ctx context.Context, id uint64, reason string) error {
 	_, err := db.Table("refund_record").
 		WhereEq("id", id).
 		WhereEq("execution_policy", "automatic").
@@ -244,19 +244,7 @@ func deferConflictRefundCtx(ctx context.Context, id uint64) error {
 		WhereRaw("next_attempt_at <= UTC_TIMESTAMP(3)").
 		Update(ctx, db.Values{
 			"next_attempt_at": db.Raw("UTC_TIMESTAMP(3) + INTERVAL 1 MINUTE"),
-			"failure_reason":  "退款领取条件冲突，等待重新核对",
-		})
-	return err
-}
-
-func markMissingReferenceCtx(ctx context.Context, id uint64) error {
-	_, err := db.Table("refund_record").
-		WhereEq("id", id).
-		WhereIn("status", []string{"pending", "processing"}).
-		WhereNull("deleted_at").
-		Update(ctx, db.Values{
-			"status":         "failed",
-			"failure_reason": "退款依赖的支付单或钱包记录已不存在",
+			"failure_reason":  reason,
 		})
 	return err
 }
@@ -367,12 +355,13 @@ func claimRefundCtx(ctx context.Context, id uint64, providerName string) (claimE
 		if err != nil {
 			return claimResEntity{}, err
 		}
-		if _, err := lockRefundWalletCtx(ctx, initial); err != nil {
-			return claimResEntity{}, err
-		}
-		pay, err := loadPaymentRowCtx(ctx, initial.identity.payment, false)
+		w, err := lockRefundWalletCtx(ctx, initial)
 		if err != nil {
 			return claimResEntity{}, err
+		}
+		pay, payErr := loadPaymentRowCtx(ctx, initial.identity.payment, false)
+		if payErr != nil && !db.IsNotFound(payErr) {
+			return claimResEntity{}, payErr
 		}
 		ref, err := loadRefundRowCtx(ctx, id, true)
 		if err != nil {
@@ -384,9 +373,23 @@ func claimRefundCtx(ctx context.Context, id uint64, providerName string) (claimE
 		if initial.identity != ref.identity ||
 			ref.policy != "automatic" ||
 			(ref.status != "pending" && ref.status != "processing") ||
-			(ref.identity.bizType != "charge" && ref.identity.bizType != "wallet_recharge") ||
-			(pay.status != "paid" && pay.status != "partial_refunded") ||
-			!validPaymentForRefund(pay, ref.identity) {
+			(ref.identity.bizType != "charge" && ref.identity.bizType != "wallet_recharge") {
+			return claimResEntity{}, ErrConflict
+		}
+		if payErr != nil {
+			// 渠道未受理过的充值退款可以原子释放预占。已经尝试的退款保留原编号和预占。
+			if w == nil || ref.status != "pending" || ref.attempts != 0 {
+				return claimResEntity{}, payErr
+			}
+			if err := finishRefundWalletCtx(ctx, ref, w, false); err != nil {
+				return claimResEntity{}, err
+			}
+			_, err := db.Table("refund_record").WhereEq("id", ref.id).Update(ctx, db.Values{
+				"status": "failed", "failure_reason": "原充值支付单缺失，已释放钱包退款预占",
+			})
+			return claimResEntity{}, err
+		}
+		if (pay.status != "paid" && pay.status != "partial_refunded") || !validPaymentForRefund(pay, ref.identity) {
 			return claimResEntity{}, ErrConflict
 		}
 		if !pay.transaction.Valid || pay.transaction.String == "" ||
@@ -704,9 +707,18 @@ func confirmChannelRefundCtx(ctx context.Context, c claimEntity, providerRefundI
 		// payment_status 不设 refunding 枚举，在途退款进度由查询层根据 refund_record 实时派生。
 		if ref.identity.bizType == "charge" {
 			if _, err := db.Table("charge_order").
+				WhereEq("id", ref.identity.bizID).
 				WhereEq("payment_order_id", ref.identity.payment).
 				WhereEq("user_id", ref.identity.userID).
 				Update(ctx, db.Values{"payment_status": status}); err != nil {
+				return err
+			}
+			// 签发账单与渠道确认先锁同一支付单。已签发时同步累计退款，后签发时读取新累计额。
+			if _, err := db.Table("charge_bill").
+				WhereEq("charge_order_id", ref.identity.bizID).
+				WhereEq("payment_order_id", ref.identity.payment).
+				WhereEq("user_id", ref.identity.userID).
+				Update(ctx, db.Values{"refund_cents": refunded}); err != nil {
 				return err
 			}
 		}

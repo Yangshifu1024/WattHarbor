@@ -188,6 +188,8 @@ flowchart TD
 
 实现入口：[结算资金入账](../backend/internal/domain/charging/billing.go)、[余额退款](../backend/internal/domain/refund/refunds.go)、[人工审核](../backend/internal/central/adminapi/billing.go)、[渠道退款执行](../backend/internal/domain/refund/refunds.go)。在途预留和已成功退款共同占用可退额度；请求受理、审核通过、`processing` 均不表示款项已退。渠道创建请求超时也进入未知结果恢复，继续查询同一退款号。
 
+微信渠道确认成功时，支付单、退款回执与已签发账单的累计退款金额同事务更新。未尝试提交渠道的充值退款若缺少原支付单，确认钱包和预占明细归属后释放该笔预占。渠道可能已经受理或缺少预占证据时保留原退款号及可核查状态。
+
 ## 6. 在线卡刷卡与加时泳道
 
 在线卡绑定用户钱包，购买方案中的时长套餐。首次刷卡生成已支付订单并走统一启动链路；同卡在充电中重刷沿用原快照追加付款和分钟数，整次加时受保护上限约束。
