@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, App, Button, DatePicker, Form, Modal, Select, Space, Table, Tag, Typography } from 'antd';
 import { DownloadOutlined, ReloadOutlined } from '@ant-design/icons';
 import { apiDownloadBlob, apiGet, apiPost } from '../api/client';
@@ -74,6 +74,8 @@ export default function ExportsPage() {
   const [maxRows, setMaxRows] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // 未收到服务端确认时保留原请求号，以便重放同一任务。
+  const retry = useRef<{ key: string; requestId: string } | null>(null);
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
@@ -126,12 +128,22 @@ export default function ExportsPage() {
     return () => controller.abort();
   }, [loadResources]);
 
+  const postExport = async (payload: { resource: string; format: ExportFormat; filter: Record<string, string> }) => {
+    const key = JSON.stringify(payload);
+    if (retry.current?.key !== key) retry.current = { key, requestId: crypto.randomUUID() };
+    const result = await apiPost<{ status: string; row_count: number }>(endpoint, {
+      ...payload, request_id: retry.current.requestId,
+    });
+    retry.current = null;
+    return result;
+  };
+
   const create = async () => {
     try {
       const values = await form.validateFields();
       setSaving(true);
-      const result = await apiPost<{ status: string; row_count: number }>(endpoint, {
-        request_id: crypto.randomUUID(), resource: values.resource, format: selectedFormat(values.format),
+      const result = await postExport({
+        resource: values.resource, format: selectedFormat(values.format),
         filter: values.resource === 'bills'
           ? { from: values.period[0].format('YYYY-MM-DD'), to: values.period[1].format('YYYY-MM-DD') }
           : {},
