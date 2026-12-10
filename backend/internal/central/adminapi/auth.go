@@ -260,7 +260,7 @@ func (s *Service) completeLogin(ctx context.Context, ident identity.AdminIdentit
 }
 
 func (s *Service) issueReply(ctx context.Context, profile *identity.AdminProfile, sid, refresh string) (*accessReply, error) {
-	access, err := s.jwt.SignAdmin(profile.ID, profile.RoleID, sid)
+	access, err := s.jwt.SignAdmin(profile.ID, sid)
 	if err != nil {
 		s.sessionRepo.Revoke(ctx, refresh)
 		return nil, err
