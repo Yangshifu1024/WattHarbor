@@ -135,9 +135,6 @@ func (s *Service) handleInvoiceApply(r *web.Request) *web.Response {
 	if badMsg := in.Validate(); badMsg != "" {
 		return web.Fail(httpx.NewError(http.StatusBadRequest, 1005, badMsg))
 	}
-	if in.InvoiceType == "" {
-		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5003, "数据暂时无法保存，请稍后重试"))
-	}
 	res, err := invoice.ApplyUser(r.Context(), s.db, userID, in)
 	if err != nil {
 		switch {

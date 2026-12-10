@@ -198,15 +198,14 @@ func ListActive(ctx context.Context, sqlDB *sql.DB, limit, offset uint32, statio
 func ListActiveCtx(ctx context.Context, limit, offset uint32, stationID *uint64) ([]Public, error) {
 	q := activeAnnouncementQuery()
 	if stationID != nil {
-		q = q.WhereIn("scope", []string{"global", "station"})
+		// 公告目标以十进制字符串存储，匹配当前站点后才对可见公告分页。
+		q = q.WhereRaw("(scope = 'global' OR (scope = 'station' AND ? MEMBER OF (target_ids)))", strconv.FormatUint(*stationID, 10))
 	} else {
 		q = q.WhereEq("scope", "global")
 	}
 
 	rows, err := q.
-		Select("id", "title", "content").
-		SelectRaw("CAST(scope AS CHAR) AS scope").
-		Select("target_ids", "start_at", "end_at").
+		Select("id", "title", "content", "start_at", "end_at").
 		OrderByDesc("start_at").
 		OrderByDesc("id").
 		Limit(int(limit)).
@@ -216,10 +215,6 @@ func ListActiveCtx(ctx context.Context, limit, offset uint32, stationID *uint64)
 		return nil, err
 	}
 
-	var stationStr string
-	if stationID != nil {
-		stationStr = strconv.FormatUint(*stationID, 10)
-	}
 	items := make([]Public, 0, len(rows))
 	for _, r := range rows {
 		item := Public{
@@ -232,26 +227,7 @@ func ListActiveCtx(ctx context.Context, limit, offset uint32, stationID *uint64)
 			t := r.EndAt.UTC()
 			item.EndAt = &t
 		}
-		visible := false
-		switch r.Scope {
-		case "global":
-			visible = true
-		case "station":
-			if stationID != nil && r.TargetIDs != nil {
-				var vals []*string
-				if json.Unmarshal([]byte(*r.TargetIDs), &vals) == nil {
-					for _, s := range vals {
-						if s != nil && *s == stationStr {
-							visible = true
-							break
-						}
-					}
-				}
-			}
-		}
-		if visible {
-			items = append(items, item)
-		}
+		items = append(items, item)
 	}
 	return items, nil
 }

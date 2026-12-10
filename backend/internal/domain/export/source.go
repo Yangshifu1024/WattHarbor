@@ -104,7 +104,7 @@ func FindResource(name string) (*Resource, bool) {
 	return nil, false
 }
 
-// ParseBillPeriod 解析账单导出的严格双键日期区间（from/to 须在 31 天跨度内），返回 [from, to+1day) UTC 区间。
+// ParseBillPeriod 按北京时间解析账单导出的起止日期（最多 31 天），返回含起日、不含结束次日的 UTC 区间。
 func ParseBillPeriod(filter map[string]any) (from, toExclusive time.Time, ok bool) {
 	if len(filter) != 2 {
 		return time.Time{}, time.Time{}, false
@@ -114,8 +114,9 @@ func ParseBillPeriod(filter map[string]any) (from, toExclusive time.Time, ok boo
 	if !ok1 || !ok2 {
 		return time.Time{}, time.Time{}, false
 	}
-	f, err1 := time.Parse("2006-01-02", fromStr)
-	t, err2 := time.Parse("2006-01-02", toStr)
+	beijing := time.FixedZone("Asia/Shanghai", 8*3600)
+	f, err1 := time.ParseInLocation("2006-01-02", fromStr, beijing)
+	t, err2 := time.ParseInLocation("2006-01-02", toStr, beijing)
 	if err1 != nil || err2 != nil {
 		return time.Time{}, time.Time{}, false
 	}
@@ -123,7 +124,7 @@ func ParseBillPeriod(filter map[string]any) (from, toExclusive time.Time, ok boo
 	if days < 0 || days > 30 {
 		return time.Time{}, time.Time{}, false
 	}
-	return f.UTC(), t.UTC().AddDate(0, 0, 1), true
+	return f.UTC(), t.AddDate(0, 0, 1).UTC(), true
 }
 
 func isTimeColumn(col string) bool {
