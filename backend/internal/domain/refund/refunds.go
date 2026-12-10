@@ -272,6 +272,8 @@ func markUnknownOutcomeCtx(ctx context.Context, id uint64) error {
 }
 
 func loadRefundRowCtx(ctx context.Context, id uint64, lock bool) (refundEntity, error) {
+	// 退款没有软删入口。锁定读取仍排除 deleted_at，与到期扫描和未锁定读取一致，
+	// 避免以后补上删除后，领取、确认或关单仍处理该行。
 	q := db.Table("refund_record").
 		Select("refund_no", "payment_order_id", "user_id").
 		SelectRaw("CAST(biz_type AS CHAR) AS biz_type").
@@ -279,11 +281,10 @@ func loadRefundRowCtx(ctx context.Context, id uint64, lock bool) (refundEntity, 
 		SelectRaw("CAST(execution_policy AS CHAR) AS policy, CAST(status AS CHAR) AS status").
 		Select("retry_count").
 		SelectRaw("next_attempt_at <= UTC_TIMESTAMP(3) AS ready").
-		WhereEq("id", id)
+		WhereEq("id", id).
+		WhereNull("deleted_at")
 	if lock {
 		q = q.LockForUpdate()
-	} else {
-		q = q.WhereNull("deleted_at")
 	}
 	row, err := q.First[refundRowDBEntity](ctx)
 	if err != nil {
