@@ -814,7 +814,8 @@ func decideCardEvent(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Clien
 			return cardGatewayReply{}, err
 		}
 		if !port.Found || port.PortCode == "" {
-			return cardGatewayReply{}, errors.New("刷卡端口尚未开通")
+			reply.Invalid = true
+			return reply, nil
 		}
 		recv := ev.ReceivedAt.UTC()
 		op, err := ApplySwipe(ctx, sqlDB, gw, Swipe{

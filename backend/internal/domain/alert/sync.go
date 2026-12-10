@@ -34,6 +34,8 @@ const (
 	metricDeviceOffline = "device_offline"
 )
 
+var errFaultWatermarkChanged = errors.New("前序故障已变化，等待重新读取水位")
+
 // Sync 封装设备告警拉取同步与自动恢复所需的中央库与网关客户端。
 type Sync struct {
 	central *sql.DB
@@ -304,46 +306,52 @@ func (s *Sync) record(ctx context.Context, report *faultReport) (bool, error) {
 	}
 	metric, severity, note := dc589.AlertDescription(ev.Port, ev.FaultCode)
 
-	return db.TransactionValue(ctx, func(ctx context.Context) (bool, error) {
-		prev, err := latestAlert(ctx, report.DeviceID, metric)
+	receivedUTC := report.ReceivedAt.UTC()
+	before, err := latestAlert(ctx, report.DeviceID, metric, nil)
+	if err != nil || skipFault(before, report.EventKey, receivedUTC) {
+		return false, err
+	}
+	var after time.Time
+	if before != nil {
+		if before.EventID == nil || *before.EventID == "" {
+			return false, errors.New("旧告警缺少故障事件键")
+		}
+		hb, err := fetchLatestHeartbeat(ctx, s.gateway, before.DeviceID, *before.EventID)
 		if err != nil {
 			return false, err
 		}
-		receivedUTC := report.ReceivedAt.UTC()
+		if hb.AfterReceivedAt == nil {
+			return false, errors.New("旧告警缺少接收时间证据")
+		}
+		after = hb.AfterReceivedAt.UTC()
+	}
+
+	// Gateway 请求不持有告警行锁。写入前若遇并发写入则重新拉水位，避免在锁上等待后使用旧证据。
+	return db.TransactionValue(ctx, func(ctx context.Context) (bool, error) {
+		prev, err := latestAlert(ctx, report.DeviceID, metric, func(q *db.Query) *db.Query { return q.LockForUpdate().NoWait() })
+		if db.FailureOf(err) == db.LockTimeout {
+			return false, errFaultWatermarkChanged
+		}
+		if err != nil || skipFault(prev, report.EventKey, receivedUTC) {
+			return false, err
+		}
 		if prev != nil {
-			if prev.EventID != nil && *prev.EventID == report.EventKey {
-				return false, nil
+			if before == nil || prev.ID != before.ID || prev.EventID == nil || *prev.EventID != *before.EventID {
+				return false, errFaultWatermarkChanged
 			}
-			if receivedUTC.Before(prev.CreatedAt) {
-				return false, nil
-			}
-			if prev.ResolvedAt != nil && !receivedUTC.After(*prev.ResolvedAt) {
-				return false, nil
-			}
-			if prev.EventID == nil || *prev.EventID == "" {
-				return false, errors.New("旧告警缺少故障事件键")
-			}
-			hb, err := fetchLatestHeartbeat(ctx, s.gateway, prev.DeviceID, *prev.EventID)
-			if err != nil {
-				return false, err
-			}
-			if hb.AfterReceivedAt == nil {
-				return false, errors.New("旧告警缺少接收时间证据")
-			}
-			if !receivedUTC.After(hb.AfterReceivedAt.UTC()) {
+			if !receivedUTC.After(after) {
 				return false, nil
 			}
 			if prev.Status == "active" || prev.Status == "acknowledged" {
 				if _, err := db.Table("alert_event").
 					WhereEq("id", prev.ID).
-					Update(ctx, db.Values{
-						"event_id": report.EventKey,
-						"value":    ev.FaultCode,
-					}); err != nil {
+					Update(ctx, db.Values{"event_id": report.EventKey, "value": ev.FaultCode}); err != nil {
 					return false, err
 				}
 				return false, nil
 			}
+		} else if before != nil {
+			return false, errFaultWatermarkChanged
 		}
 
 		if err := db.Table("alert_event").Insert(ctx, db.Values{
@@ -360,6 +368,11 @@ func (s *Sync) record(ctx context.Context, report *faultReport) (bool, error) {
 		}
 		return true, nil
 	})
+}
+
+func skipFault(prev *alertEntity, key string, received time.Time) bool {
+	return prev != nil && ((prev.EventID != nil && *prev.EventID == key) ||
+		received.Before(prev.CreatedAt) || (prev.ResolvedAt != nil && !received.After(*prev.ResolvedAt)))
 }
 
 func (s *Sync) recover(ctx context.Context) error {
@@ -540,7 +553,7 @@ func recordOfflineAlert(ctx context.Context, c offlineDeviceReply, graceSecs int
 			return false, err
 		}
 
-		prev, err := latestAlert(ctx, c.DeviceID, metricDeviceOffline)
+		prev, err := latestAlert(ctx, c.DeviceID, metricDeviceOffline, (*db.Query).LockForUpdate)
 		if err != nil {
 			return false, err
 		}
@@ -635,7 +648,7 @@ func recoverOfflineAlerts(ctx context.Context, onlineSet map[string]struct{}, ch
 	return firstErr
 }
 
-func latestAlert(ctx context.Context, device, metric string) (*alertEntity, error) {
+func latestAlert(ctx context.Context, device, metric string, lock func(*db.Query) *db.Query) (*alertEntity, error) {
 	q := db.Table("alert_event").
 		Select("id", "device_id", "metric", "event_id", "created_at", "resolved_at").
 		SelectRaw("CAST(status AS CHAR) AS status").
@@ -645,8 +658,8 @@ func latestAlert(ctx context.Context, device, metric string) (*alertEntity, erro
 		OrderByDesc("created_at").
 		OrderByDesc("id").
 		Limit(1)
-	if db.From(ctx).Dialect() != db.SQLite {
-		q = q.LockForUpdate()
+	if lock != nil && db.From(ctx).Dialect() != db.SQLite {
+		q = lock(q)
 	}
 	a, err := q.First[alertEntity](ctx)
 	if db.IsNotFound(err) {

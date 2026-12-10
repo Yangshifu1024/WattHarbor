@@ -347,6 +347,7 @@ type ActivityWriteRequest struct {
 }
 
 type activityRowEntity struct {
+	GrantedCount    int64      `db:"granted_count"`
 	ID              uint64     `db:"id"`
 	Name            string     `db:"name"`
 	TriggerType     string     `db:"trigger_type"`
@@ -367,6 +368,7 @@ func (activityRowEntity) TableName() string { return "coupon_activity_rule" }
 
 func (e activityRowEntity) toReply() ActivityReply {
 	v := ActivityReply{
+		GrantedCount:    e.GrantedCount,
 		ID:              e.ID,
 		Name:            e.Name,
 		TriggerType:     e.TriggerType,
@@ -391,11 +393,6 @@ func (e activityRowEntity) toReply() ActivityReply {
 		v.CreatedAt = dbtime.UTCMillis(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC))
 	}
 	return v
-}
-
-type couponGrantCountEntity struct {
-	CouponID uint64 `db:"coupon_id"`
-	Count    int64  `db:"cnt"`
 }
 
 const activitySelectRawCols = `r.id, r.name, CAST(r.trigger_type AS CHAR) AS trigger_type, r.coupon_id,
@@ -427,7 +424,9 @@ func ListAdminActivities(ctx context.Context, sqlDB *sql.DB, page paging.Page, s
 		return nil, 0, err
 	}
 	rows, err := base.
-		SelectRaw(activitySelectRawCols + ", c.name AS coupon_name, r.created_at").
+		SelectRaw(activitySelectRawCols + `, c.name AS coupon_name, r.created_at,
+			(SELECT COUNT(*) FROM coupon_grant g WHERE g.coupon_id=r.coupon_id AND g.grant_source='activity'
+				AND g.deleted_at IS NULL AND (g.activity_rule_id=r.id OR g.activity_rule_id IS NULL)) AS granted_count`).
 		OrderByDesc("r.id").
 		Limit(int(page.Size)).
 		Offset(int(page.Offset())).
@@ -437,35 +436,8 @@ func ListAdminActivities(ctx context.Context, sqlDB *sql.DB, page paging.Page, s
 	}
 
 	items := make([]ActivityReply, 0, len(rows))
-	cIDSet := make(map[uint64]struct{})
-	var cIDs []uint64
 	for _, r := range rows {
-		item := r.toReply()
-		items = append(items, item)
-		if _, seen := cIDSet[item.CouponID]; !seen {
-			cIDSet[item.CouponID] = struct{}{}
-			cIDs = append(cIDs, item.CouponID)
-		}
-	}
-
-	if len(cIDs) > 0 {
-		gRows, err := db.Table("coupon_grant").
-			SelectRaw("coupon_id, COUNT(*) AS cnt").
-			WhereNull("deleted_at").
-			WhereIn("grant_source", []string{"activity", "invite_reward"}).
-			WhereIn("coupon_id", cIDs).
-			GroupBy("coupon_id").
-			Get[couponGrantCountEntity](ctx)
-		if err != nil {
-			return nil, 0, err
-		}
-		counts := make(map[uint64]int64, len(gRows))
-		for _, gr := range gRows {
-			counts[gr.CouponID] = gr.Count
-		}
-		for i := range items {
-			items[i].GrantedCount = counts[items[i].CouponID]
-		}
+		items = append(items, r.toReply())
 	}
 	return items, int64(totalInt), nil
 }
