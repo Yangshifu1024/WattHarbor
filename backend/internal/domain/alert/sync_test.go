@@ -85,6 +85,36 @@ func (f *fakeAlertGateway) server() *httptest.Server {
 	}))
 }
 
+func TestDeviceAlertEventValidateTime(t *testing.T) {
+	at := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	ev := &deviceAlertEvent{
+		Protocol:   "dc589",
+		DeviceID:   "dev-1",
+		Type:       "fault",
+		ReceivedAt: at,
+	}
+	if err := ev.validate("fault", "dev-1", at); err != nil {
+		t.Fatalf("合法时间应通过: %v", err)
+	}
+
+	if err := ev.validate("fault", "dev-1", time.Time{}); err == nil {
+		t.Fatal("零值证据时间应拒绝")
+	}
+	ev.ReceivedAt = time.Time{}
+	if err := ev.validate("fault", "dev-1", at); err == nil {
+		t.Fatal("零值接收时间应拒绝")
+	}
+
+	ev.ReceivedAt = at.Add(time.Millisecond)
+	if err := ev.validate("fault", "dev-1", at); err == nil {
+		t.Fatal("超出容差的时间应拒绝")
+	}
+	ev.ReceivedAt = at.Add(time.Millisecond - time.Nanosecond)
+	if err := ev.validate("fault", "dev-1", at); err != nil {
+		t.Fatalf("亚毫秒偏差应通过: %v", err)
+	}
+}
+
 func TestSyncOfflineAlertsLifecycle(t *testing.T) {
 	db := setupAlertSyncDB(t)
 	for _, stmt := range []string{

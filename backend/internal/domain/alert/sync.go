@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 	"go.laravel.com/db"
 
-	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/platform/diagnostics"
 	"wattharbor/internal/platform/mysql"
@@ -117,12 +116,11 @@ type deviceAlertEvent struct {
 }
 
 func (e *deviceAlertEvent) validate(kind, device string, at time.Time) error {
-	zero := pricing.GoZeroTime()
 	if e.Protocol != "dc589" ||
 		e.Type != kind ||
 		e.DeviceID != device ||
-		at.Equal(zero) ||
-		e.ReceivedAt.Equal(zero) ||
+		at.IsZero() ||
+		e.ReceivedAt.IsZero() ||
 		absDuration(e.ReceivedAt.Sub(at)) >= time.Millisecond {
 		return errors.New("设备告警证据身份或时间不一致")
 	}
