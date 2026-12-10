@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	stopFieldsSQL = `SELECT s.command_id, s.device_id, s.port_no, s.user_id,
-		CAST(s.status AS CHAR) AS status, s.session_id FROM charge_stop_command s`
+	stopColumnsSQL    = `s.command_id, s.device_id, s.port_no, s.user_id, CAST(s.status AS CHAR) AS status, s.session_id`
+	stopFieldsSQL     = `SELECT ` + stopColumnsSQL + ` FROM charge_stop_command s`
 	activeStopJoinSQL = ` JOIN charge_command c ON c.command_id = s.start_command_id
 		AND c.charge_order_id = s.charge_order_id AND c.order_no = s.order_no AND c.device_id = s.device_id AND c.port_no = s.port_no
 		JOIN device_port p ON p.id = s.port_id AND p.id = c.port_id AND p.device_id = s.device_id AND p.port_no = s.port_no
@@ -46,6 +46,7 @@ type StopReply struct {
 }
 
 type stopJob struct {
+	dueAt     time.Time
 	commandID string
 	board     string
 	status    string
@@ -270,22 +271,13 @@ func markStopCommandSent(ctx context.Context, db *sql.DB, id string) (bool, erro
 }
 
 func retryStopBatch(ctx context.Context, db *sql.DB, registry *session.Registry) error {
-	online := registry.OnlineDevices()
-	if len(online) == 0 {
-		return nil
-	}
-	placeholders := make([]string, len(online))
-	args := make([]any, 0, len(online))
-	for i, d := range online {
-		placeholders[i] = "?"
-		args = append(args, d)
-	}
-	q := fmt.Sprintf(
-		`%s%s WHERE c.status = 'acked' AND p.status = 'charging' AND %s AND s.device_id IN (%s) ORDER BY COALESCE(s.sent_at, s.created_at), s.command_id LIMIT 50`,
-		stopFieldsSQL, activeStopJoinSQL, stopDueSQL, strings.Join(placeholders, ", "),
-	)
 	var jobs []stopJob
-	if err := func() error {
+	if err := scanOnlineDeviceBatches(registry.OnlineDevices(), func(placeholders string, args []any) error {
+		q := fmt.Sprintf(
+			`SELECT %s, COALESCE(s.sent_at, s.created_at) AS due_at FROM charge_stop_command s%s WHERE c.status = 'acked' AND p.status = 'charging' AND %s AND s.device_id IN (%s) ORDER BY COALESCE(s.sent_at, s.created_at), s.command_id LIMIT %d`,
+			stopColumnsSQL, activeStopJoinSQL, stopDueSQL, placeholders, retryJobLimit,
+		)
+
 		rows, err := db.QueryContext(ctx, q, args...)
 		if err != nil {
 			return err
@@ -296,18 +288,24 @@ func retryStopBatch(ctx context.Context, db *sql.DB, registry *session.Registry)
 			var portNo uint8
 			var rowUser uint64
 			var sessHex sql.NullString
-			if err := rows.Scan(&cmdID, &board, &portNo, &rowUser, &status, &sessHex); err != nil {
+			var dueAt time.Time
+			if err := rows.Scan(&cmdID, &board, &portNo, &rowUser, &status, &sessHex, &dueAt); err != nil {
 				return err
 			}
 			if job, dErr := decodeStopJob(cmdID, board, portNo, rowUser, status, sessHex, nil); dErr == nil {
+				job.dueAt = dueAt
 				jobs = append(jobs, job)
 			}
 		}
 		return rows.Err()
-	}(); err != nil {
+	}); err != nil {
 		return err
 	}
 
+	// 各批只读取最早到期的任务。合并后仍按原顺序限制每轮的发送量。
+	jobs = earliestRetryJobs(jobs, func(job stopJob) (time.Time, string) {
+		return job.dueAt, job.commandID
+	})
 	for _, job := range jobs {
 		select {
 		case <-ctx.Done():
