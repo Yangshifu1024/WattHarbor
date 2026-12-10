@@ -62,12 +62,14 @@ func TestSynchronizeEndEventsFailsWhenReleaseConfirmFailsAndStillHandlesOthers(t
 	var deferred []string
 	gw := newEndSyncGateway(t, &mu, &marked, &deferred, http.StatusOK)
 
+	var seen []uint64
 	err := synchronizeEndEvents(context.Background(), nil, gw, func(_ context.Context, _ *sql.DB, _ *serviceclient.Client, row queuedEndEvent) (*releasePortReply, string, error) {
+		seen = append(seen, row.ID)
 		switch row.ID {
 		case 11:
-			return &releasePortReply{Released: true}, "", nil
-		case 22:
 			return nil, "confirm", errEndEventConfirm
+		case 22:
+			return &releasePortReply{Released: true}, "", nil
 		default:
 			t.Fatalf("未知事件 %d", row.ID)
 			return nil, "", nil
@@ -76,10 +78,13 @@ func TestSynchronizeEndEventsFailsWhenReleaseConfirmFailsAndStillHandlesOthers(t
 	if !errors.Is(err, errEndEventConfirm) {
 		t.Fatalf("确认写入失败应让批次失败: %v", err)
 	}
+	if len(seen) != 2 || seen[0] != 11 || seen[1] != 22 {
+		t.Fatalf("首条确认失败后仍应继续处理后续事件，实际 %v", seen)
+	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(marked) != 1 || marked[0] != 11 {
-		t.Fatalf("确认失败时仍应补标其他成功事件，实际 %v", marked)
+	if len(marked) != 1 || marked[0] != 22 {
+		t.Fatalf("确认失败后的成功事件仍应补标，实际 %v", marked)
 	}
 	if len(deferred) != 0 {
 		t.Fatalf("确认写入失败不应按业务推迟，实际 %v", deferred)
