@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"strconv"
@@ -328,7 +329,12 @@ func (s *Service) handleCouponGrant(r *web.Request) *web.Response {
 		return web.Fail(storageUnavailableError())
 	}
 	var grantID uint64
-	err = db.Transaction(mysql.ReadCommitted(txCtx), func(txCtx context.Context) error {
+	txCtx, err = mysql.RequireReadCommitted(txCtx)
+	if err != nil {
+		slog.Warn("人工发券缺少读已提交连接", "error", err)
+		return web.Fail(storageUnavailableError())
+	}
+	err = db.Transaction(txCtx, func(txCtx context.Context) error {
 		current, err := identity.LockManagementProfileCtx(txCtx, profile, rbac.PermCouponGrant)
 		if err != nil {
 			return lockedProfileError(err)
