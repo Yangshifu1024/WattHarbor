@@ -104,7 +104,7 @@ export default function AuditLogsPage() {
           options={['auth', 'coupon', 'coupon_activity', 'station', 'device', 'admin_user', 'refund',
             'invoice', 'wallet_risk', 'export_task', 'alert', 'pricing_template', 'pricing_rule']
             .map(v => ({ value: v, label: v }))} allowClear />
-        <DatePicker.RangePicker aria-label="审计日期（本地时区）" onChange={v => { setRange(v); setPage(1); }} />
+        <DatePicker.RangePicker onChange={v => { setRange(v); setPage(1); }} />
       </Space>
       {error && <LoadError title="审计日志加载失败" detail={error} onRetry={() => setReload((value) => value + 1)} />}
       <Paragraph type="secondary">
