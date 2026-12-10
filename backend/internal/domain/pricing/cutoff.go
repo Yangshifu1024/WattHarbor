@@ -65,13 +65,16 @@ func PriceScheme(scheme Scheme, offer Offer, meter Meter) (Fee, error) {
 	}
 }
 
-// Cutoff 当截断时刻落在段中时，只允许按既定规则缩减可证实的实时/最大功率计费段。
+// Cutoff 按计费模式截断可核实的计量。设备电量套餐使用设备结束帧的最终总电量。
 func Cutoff(mode Mode, meter *Meter, at time.Time) error {
 	if !at.Before(meter.EndedAt) {
 		return nil
 	}
 	if at.Before(meter.StartedAt) {
 		return ErrMeter
+	}
+	if mode == ModeDeviceEnergy && at.After(meter.StartedAt) {
+		return nil
 	}
 	seconds := uint32(at.Sub(meter.StartedAt) / time.Second)
 	if mode == ModeDeviceDuration {
@@ -80,6 +83,9 @@ func Cutoff(mode Mode, meter *Meter, at time.Time) error {
 		}
 		meter.EndedAt = at
 		return nil
+	}
+	if mode == ModeServerEnergy && !measuredZeroEnergyTail(meter, at) {
+		return ErrMeter
 	}
 
 	segments := make([]MeterSegment, 0, len(meter.Segments))
@@ -90,9 +96,8 @@ func Cutoff(mode Mode, meter *Meter, at time.Time) error {
 		}
 		seg := orig
 		if seg.EndedAt.After(at) {
-			if mode == ModeServerEnergy || mode == ModeDeviceEnergy ||
-				seg.PowerW == nil ||
-				(mode == ModeServerMaxPower && seg.PeakW > *seg.PowerW) {
+			if mode != ModeServerEnergy &&
+				(seg.PowerW == nil || (mode == ModeServerMaxPower && seg.PeakW > *seg.PowerW)) {
 				return ErrMeter
 			}
 			seg.EndedAt = at
@@ -111,6 +116,21 @@ func Cutoff(mode Mode, meter *Meter, at time.Time) error {
 	meter.ChargedSeconds = seconds
 	meter.ChargedWh = energy
 	return nil
+}
+
+// measuredZeroEnergyTail 用完整分段与结束总量核对截止之后的电量。只有可以证实尾部全程为零时才截断。
+func measuredZeroEnergyTail(meter *Meter, cutoff time.Time) bool {
+	cursor := meter.StartedAt
+	var energy uint64
+	for _, segment := range meter.Segments {
+		if !segment.StartedAt.Equal(cursor) || !segment.EndedAt.After(cursor) ||
+			(segment.EndedAt.After(cutoff) && segment.EnergyWh != 0) {
+			return false
+		}
+		cursor = segment.EndedAt
+		energy += uint64(segment.EnergyWh)
+	}
+	return cursor.Equal(meter.EndedAt) && energy == uint64(meter.ChargedWh)
 }
 
 func regularSpan(meter Meter) (time.Duration, error) {
