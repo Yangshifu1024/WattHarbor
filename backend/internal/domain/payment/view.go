@@ -9,6 +9,9 @@ import (
 
 	"go.laravel.com/db"
 
+	"wattharbor/internal/domain/charging/orderscope"
+	"wattharbor/internal/domain/identity/scope"
+
 	"wattharbor/internal/kit/dbtime"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/mysql"
@@ -26,6 +29,7 @@ const paymentLinkedOrderExpr = ` FROM charge_order c
 // ViewFilter 描述后台支付单分页查询条件。
 type ViewFilter struct {
 	Keyword       string
+	DataScope     scope.DataScope
 	OwnerID       *uint64
 	OrderNo       string
 	BizType       string
@@ -77,7 +81,9 @@ func ViewList(ctx context.Context, sqlDB *sql.DB, page paging.Page, f ViewFilter
 		return nil, 0, err
 	}
 	where := " FROM payment_order p WHERE p.deleted_at IS NULL"
-	var args []any
+	scopeSQL, args := orderscope.RelatedPredicate(f.DataScope,
+		"p.biz_type='charge' AND scope_order.payment_order_id=p.id AND scope_order.user_id=p.user_id")
+	where += scopeSQL
 	if f.OwnerID != nil {
 		where += " AND p.user_id = ?"
 		args = append(args, *f.OwnerID)

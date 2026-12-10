@@ -235,8 +235,8 @@ func CreateManualCtx(ctx context.Context, actorID, orderID uint64, input ManualR
 }
 
 // ReviewManualCtx 在 ctx 事务中审核人工退款。通过后安排渠道任务，外部退款由任务执行。
-func ReviewManualCtx(ctx context.Context, refundNo string, actorID uint64, approve bool, input ReviewRequest) (ManualReviewReply, error) {
-	id, err := findRefundIDByNoCtx(ctx, refundNo, false)
+func ReviewManualCtx(ctx context.Context, refundNo string, actorID uint64, approve bool, input ReviewRequest, ds scope.DataScope) (ManualReviewReply, error) {
+	id, err := findRefundIDByNoCtx(ctx, refundNo, false, ds)
 	if err != nil {
 		return ManualReviewReply{}, err
 	}
@@ -363,8 +363,8 @@ func ReviewManualCtx(ctx context.Context, refundNo string, actorID uint64, appro
 }
 
 // RetryManualCtx 在 ctx 事务中将自动策略的待重试退款单立即排期执行。
-func RetryManualCtx(ctx context.Context, refundNo string) (uint64, error) {
-	id, err := findRefundIDByNoCtx(ctx, refundNo, true)
+func RetryManualCtx(ctx context.Context, refundNo string, ds scope.DataScope) (uint64, error) {
+	id, err := findRefundIDByNoCtx(ctx, refundNo, true, ds)
 	if err != nil {
 		return 0, err
 	}
@@ -411,8 +411,8 @@ func manualRefundPayloadCreator(raw string) uint64 {
 	return payload.ActorID
 }
 
-func findRefundIDByNoCtx(ctx context.Context, number string, lock bool) (uint64, error) {
-	q := db.Table("refund_record").WhereEq("refund_no", number).WhereNull("deleted_at")
+func findRefundIDByNoCtx(ctx context.Context, number string, lock bool, ds scope.DataScope) (uint64, error) {
+	q := orderscope.ApplyRelated(db.Table("refund_record as r"), ds, refundOrderScopeJoin).WhereEq("r.refund_no", number).WhereNull("r.deleted_at")
 	if lock {
 		q = q.LockForUpdate()
 	}

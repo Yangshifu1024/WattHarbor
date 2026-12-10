@@ -203,6 +203,12 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 			after_json TEXT NULL,
 			client_ip TEXT NOT NULL
 		)`,
+		`CREATE TABLE admin_data_scope (admin_user_id INTEGER, scope_type TEXT, scope_id INTEGER)`,
+		`CREATE TABLE station (id INTEGER PRIMARY KEY, name TEXT, address TEXT, longitude REAL, latitude REAL,
+			status TEXT, contact_phone TEXT, deleted_at DATETIME)`,
+		`CREATE TABLE device_meta (station_id INTEGER, vendor_id INTEGER, deleted_at DATETIME)`,
+		`INSERT INTO station (id,name,longitude,latitude,status) VALUES (1,'可见',0,0,'active'), (2,'范围外',0,0,'active')`,
+		`INSERT INTO device_meta (station_id,vendor_id) VALUES (1,101), (2,102)`,
 		`INSERT INTO role (id, code, active_code, name, is_builtin) VALUES (1, 'customer_admin', 'customer_admin', '主管理员', 1), (4, 'customer_finance', 'customer_finance', '财务', 1)`,
 		`INSERT INTO admin_user (id, username, display_name, password_hash, role_id, status, auth_version) VALUES (7, 'admin', '主管理员', 'h', 1, 'active', 1), (8, 'fin', '财务', 'h', 4, 'active', 1)`,
 		`INSERT INTO role_assignments (user_id, role) VALUES (7, 'customer_admin'), (8, 'customer_finance')`,
@@ -277,6 +283,8 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 					}
 					return httpx.OK(r, nil)
 				})
+				route.Middleware(injectActor(7), RequirePerm{Service: svc, Perm: rbac.PermStationUpdate}).
+					Put("/_test/stations/{id}", svc.handleStationUpdate)
 			},
 		},
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
@@ -431,6 +439,30 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 		if err := sqlDB.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE module='auth' AND action=? AND actor_id=?`, expected.action, expected.actor).
 			Scan(&auditCount); err != nil || auditCount != expected.count {
 			t.Fatalf("%s 应留下 %d 条审计，实际 %d %v", expected.action, expected.count, auditCount, err)
+		}
+	}
+
+	if _, err := sqlDB.Exec("INSERT INTO admin_data_scope VALUES (7,'vendor',101)"); err != nil {
+		t.Fatal(err)
+	}
+	var notFound string
+	for _, test := range []struct {
+		path   string
+		status int
+		code   uint16
+	}{{"/_test/stations/1", http.StatusForbidden, 1003}, {"/_test/stations/2", http.StatusNotFound, 1004}, {"/_test/stations/3", http.StatusNotFound, 1004}} {
+		reply := httptest.NewRecorder()
+		body := `{"name":"不应改写","longitude":0,"latitude":0,"status":"active"}`
+		app.ServeHTTP(reply, httptest.NewRequest(http.MethodPut, test.path, strings.NewReader(body)))
+		envelope := decodeEnvelope(t, reply)
+		if reply.Code != test.status || envelope.Code != test.code {
+			t.Fatalf("%s 响应 %d/%d，期望 %d/%d", test.path, reply.Code, envelope.Code, test.status, test.code)
+		}
+		if test.status == http.StatusNotFound {
+			if notFound != "" && notFound != envelope.Message {
+				t.Fatal("范围外与不存在的站点必须返回同一文案")
+			}
+			notFound = envelope.Message
 		}
 	}
 }

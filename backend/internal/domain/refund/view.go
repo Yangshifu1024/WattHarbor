@@ -95,14 +95,17 @@ type orderRefundRowEntity struct {
 	CreatedAt   sql.NullTime   `db:"created_at"`
 }
 
+const refundOrderScopeJoin = "r.biz_type='charge' AND scope_order.id=r.biz_id AND scope_order.payment_order_id=r.payment_order_id AND scope_order.user_id=r.user_id"
+
 // ListAdmin 分页查询后台退款队列及人工审核记录，兼容历史签署字段。
-func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, number, keyword string, reviewerID uint64) ([]AdminQueueReply, int64, error) {
+func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, number, keyword string, reviewerID uint64, ds scope.DataScope) ([]AdminQueueReply, int64, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, 0, err
 	}
 	where := " FROM refund_record r LEFT JOIN refund_review v ON v.refund_record_id = r.id WHERE r.deleted_at IS NULL"
-	var args []any
+	scopeSQL, args := orderscope.RelatedPredicate(ds, refundOrderScopeJoin)
+	where += scopeSQL
 	if status != "" {
 		where += " AND r.status = ?"
 		args = append(args, status)

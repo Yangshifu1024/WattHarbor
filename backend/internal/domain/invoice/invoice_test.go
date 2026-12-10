@@ -10,6 +10,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"wattharbor/internal/domain/audit"
+	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/mysql"
 )
@@ -137,20 +138,20 @@ func TestApplyListAndDecideInvoice(t *testing.T) {
 	st1, err := DecideAdmin(ctx, sqlDB, audit.Actor{ID: 10, Username: "fin1"}, applied.ID, "req-1", Decision{
 		Approve: true,
 		URL:     "https://example.com/inv.pdf",
-	})
+	}, scope.DataScope{Unrestricted: true})
 	if err != nil || st1 != "awaiting_second" {
 		t.Fatalf("一审异常: st=%q err=%v", st1, err)
 	}
 	if _, err := DecideAdmin(ctx, sqlDB, audit.Actor{ID: 10, Username: "fin1"}, applied.ID, "req-2", Decision{
 		Approve: true,
 		URL:     "https://example.com/inv.pdf",
-	}); !errors.Is(err, ErrConflict) {
+	}, scope.DataScope{Unrestricted: true}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("同一人二审应返回 ErrConflict，实际 %v", err)
 	}
 	st2, err := DecideAdmin(ctx, sqlDB, audit.Actor{ID: 11, Username: "fin2"}, applied.ID, "req-3", Decision{
 		Approve: true,
 		URL:     "https://example.com/inv.pdf",
-	})
+	}, scope.DataScope{Unrestricted: true})
 	if err != nil || st2 != "approved" {
 		t.Fatalf("二审异常: st=%q err=%v", st2, err)
 	}
@@ -168,7 +169,7 @@ func TestApplyListAndDecideInvoice(t *testing.T) {
 	stRej, err := DecideAdmin(ctx, sqlDB, audit.Actor{ID: 10, Username: "fin1"}, app2.ID, "req-4", Decision{
 		Approve: false,
 		Reason:  "税号不符",
-	})
+	}, scope.DataScope{Unrestricted: true})
 	if err != nil || stRej != "rejected" {
 		t.Fatalf("驳回异常: st=%q err=%v", stRej, err)
 	}
@@ -177,6 +178,7 @@ func TestApplyListAndDecideInvoice(t *testing.T) {
 		Page:         paging.Page{Number: 1, Size: 10},
 		ReviewStatus: "rejected",
 		Keyword:      "驳回",
+		DataScope:    scope.DataScope{Unrestricted: true},
 	})
 	if err != nil || aTotal != 1 || len(adminList) != 1 || adminList[0].InvoiceNo != app2.InvoiceNo {
 		t.Fatalf("ListAdmin 异常: list=%+v total=%d err=%v", adminList, aTotal, err)
@@ -196,19 +198,19 @@ func TestInvoiceApprovalRechecksRefunds(t *testing.T) {
 	decision := Decision{Approve: true, URL: "https://example.com/inv.pdf"}
 	first := audit.Actor{ID: 10, Username: "fin1"}
 	second := audit.Actor{ID: 11, Username: "fin2"}
-	if _, err := DecideAdmin(ctx, sqlDB, first, applied.ID, "invoice-before-refund", decision); err != nil {
+	if _, err := DecideAdmin(ctx, sqlDB, first, applied.ID, "invoice-before-refund", decision, scope.DataScope{Unrestricted: true}); err != nil {
 		t.Fatalf("退款前应可一审: %v", err)
 	}
 	if _, err := sqlDB.Exec(`INSERT INTO refund_record (payment_order_id,status,refund_cents) VALUES (201,'processing',100)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := DecideAdmin(ctx, sqlDB, second, applied.ID, "invoice-after-refund", decision); !errors.Is(err, ErrInvoiceFundingChanged) {
+	if _, err := DecideAdmin(ctx, sqlDB, second, applied.ID, "invoice-after-refund", decision, scope.DataScope{Unrestricted: true}); !errors.Is(err, ErrInvoiceFundingChanged) {
 		t.Fatalf("在途退款后的金额不足以开具原申请: %v", err)
 	}
 	if _, err := sqlDB.Exec(`UPDATE payment_order SET status='refunded',refunded_cents=1200 WHERE id=201`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := DecideAdmin(ctx, sqlDB, second, applied.ID, "invoice-after-full-refund", decision); !errors.Is(err, ErrInvoiceFundingChanged) {
+	if _, err := DecideAdmin(ctx, sqlDB, second, applied.ID, "invoice-after-full-refund", decision, scope.DataScope{Unrestricted: true}); !errors.Is(err, ErrInvoiceFundingChanged) {
 		t.Fatalf("全额退款后不能开具原申请: %v", err)
 	}
 	original, err := ApplyUser(ctx, sqlDB, 501, req)
@@ -216,7 +218,7 @@ func TestInvoiceApprovalRechecksRefunds(t *testing.T) {
 		t.Fatalf("资格复核失败应保留原申请: %+v %v", original, err)
 	}
 	if status, err := DecideAdmin(ctx, sqlDB, second, applied.ID, "invoice-reject-after-refund",
-		Decision{Approve: false, Reason: "实付已退还"}); err != nil || status != "rejected" {
+		Decision{Approve: false, Reason: "实付已退还"}, scope.DataScope{Unrestricted: true}); err != nil || status != "rejected" {
 		t.Fatalf("全额退款后待审发票仍可驳回: %q %v", status, err)
 	}
 }

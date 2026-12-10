@@ -45,7 +45,7 @@ export const NAV_SECTIONS: NavSectionConfig[] = [
     children: [
       // 钱包风控、退款队列和财务只读分属不同权限，入口按并集显示。
       { key: '/billing', label: '财务', permission: ['finance.read', 'finance.wallet_risk.review', 'finance.refund.read'] },
-      { key: '/exports', label: '数据导出', permission: 'finance.read' },
+      { key: '/exports', label: '数据导出', permission: ['finance.read', 'export.create'] },
     ],
   },
   {

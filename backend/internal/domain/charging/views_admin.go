@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -747,7 +748,7 @@ func GetAdminOrderProcess(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.
 }
 
 // GetDashboardMetrics 按北京时间日界归集运营看板核心指标与近 7 日成交趋势。
-func GetDashboardMetrics(ctx context.Context, sqlDB *sql.DB, nowUTC time.Time) (*DashboardMetrics, error) {
+func GetDashboardMetrics(ctx context.Context, sqlDB *sql.DB, nowUTC time.Time, ds scope.DataScope) (*DashboardMetrics, error) {
 	ctx, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return nil, err
@@ -763,20 +764,34 @@ func GetDashboardMetrics(ctx context.Context, sqlDB *sql.DB, nowUTC time.Time) (
 	endStr := dbtime.FormatMySQLParam(endUTC)
 	firstStr := dbtime.FormatMySQLParam(firstUTC)
 
-	head, err := db.SelectOne[dashboardHeadEntity](
-		ctx,
-		`SELECT
-		 (SELECT COUNT(*) FROM charge_order WHERE deleted_at IS NULL AND business_status='charging') AS charging_orders,
-		 (SELECT COUNT(*) FROM charge_order WHERE deleted_at IS NULL AND created_at>=? AND created_at<?) AS today_orders,
-		 (SELECT COUNT(DISTINCT user_id) FROM charge_order WHERE deleted_at IS NULL AND created_at>=? AND created_at<?) AS today_order_users,
-		 (SELECT COUNT(DISTINCT user_id) FROM charge_order WHERE deleted_at IS NULL AND started_at>=? AND started_at<?) AS today_charging_users,
-		 (SELECT COUNT(*) FROM user WHERE deleted_at IS NULL) AS total_users,
-		 (SELECT COUNT(*) FROM user WHERE deleted_at IS NULL AND created_at>=? AND created_at<?) AS new_users,
-		 (SELECT COUNT(*) FROM station WHERE deleted_at IS NULL) AS station_count,
-		 (SELECT COUNT(*) FROM device_meta WHERE deleted_at IS NULL) AS device_count,
-		 (SELECT COUNT(*) FROM alert_event WHERE status IN ('active','acknowledged')) AS active_alerts`,
-		startStr, endStr, startStr, endStr, startStr, endStr, startStr, endStr,
-	)
+	// 站点与厂商范围由订单与设备各自的归属规则判定。范围账号的用户指标仅统计有可见订单的用户。
+	orderSQL, orderArgs := orderscope.Predicate(ds, "o")
+	deviceSQL, deviceArgs := ds.RestrictDevices("d")
+	stationSQL, stationArgs := ds.RestrictStations("s.id")
+	visibleUsers := ""
+	visibleAlerts := ""
+	if !ds.Unrestricted {
+		visibleUsers = " AND EXISTS (SELECT 1 FROM visible_orders o WHERE o.user_id=u.id)"
+		visibleAlerts = " AND EXISTS (SELECT 1 FROM visible_devices d WHERE d.device_id=a.device_id)"
+		if len(ds.VendorIDs()) != 0 {
+			stationSQL += " AND EXISTS (SELECT 1 FROM visible_devices d WHERE d.station_id=s.id)"
+		}
+	}
+	headSQL := `WITH visible_orders AS (SELECT o.id,o.user_id,o.business_status,o.created_at,o.started_at
+		FROM charge_order o WHERE o.deleted_at IS NULL` + orderSQL + `),
+		visible_devices AS (SELECT d.device_id,d.station_id FROM device_meta d WHERE d.deleted_at IS NULL` + deviceSQL + `)
+		SELECT
+		 (SELECT COUNT(*) FROM visible_orders WHERE business_status='charging') AS charging_orders,
+		 (SELECT COUNT(*) FROM visible_orders WHERE created_at>=? AND created_at<?) AS today_orders,
+		 (SELECT COUNT(DISTINCT user_id) FROM visible_orders WHERE created_at>=? AND created_at<?) AS today_order_users,
+		 (SELECT COUNT(DISTINCT user_id) FROM visible_orders WHERE started_at>=? AND started_at<?) AS today_charging_users,
+		 (SELECT COUNT(*) FROM user u WHERE u.deleted_at IS NULL` + visibleUsers + `) AS total_users,
+		 (SELECT COUNT(*) FROM user u WHERE u.deleted_at IS NULL AND u.created_at>=? AND u.created_at<?` + visibleUsers + `) AS new_users,
+		 (SELECT COUNT(*) FROM station s WHERE s.deleted_at IS NULL` + stationSQL + `) AS station_count,
+		 (SELECT COUNT(*) FROM visible_devices) AS device_count,
+		 (SELECT COUNT(*) FROM alert_event a WHERE a.status IN ('active','acknowledged')` + visibleAlerts + `) AS active_alerts`
+	headArgs := append(append(slices.Clone(orderArgs), deviceArgs...), startStr, endStr, startStr, endStr, startStr, endStr, startStr, endStr)
+	head, err := db.SelectOne[dashboardHeadEntity](ctx, headSQL, append(headArgs, stationArgs...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -784,10 +799,9 @@ func GetDashboardMetrics(ctx context.Context, sqlDB *sql.DB, nowUTC time.Time) (
 	trendRows, err := db.Select[dashboardTrendEntity](
 		ctx,
 		`SELECT DATE_FORMAT(DATE_ADD(ended_at, INTERVAL 8 HOUR), '%Y-%m-%d') AS day,
-		 COUNT(*) AS orders, CAST(SUM(total_cents) AS CHAR) AS cents_str FROM charge_order
-		 WHERE deleted_at IS NULL AND ended_at>=? AND ended_at<? AND total_cents IS NOT NULL
-		 GROUP BY day`,
-		firstStr, endStr,
+		 COUNT(*) AS orders, CAST(SUM(total_cents) AS CHAR) AS cents_str FROM charge_order o
+		 WHERE o.deleted_at IS NULL AND o.ended_at>=? AND o.ended_at<? AND o.total_cents IS NOT NULL`+orderSQL+` GROUP BY day`,
+		append([]any{firstStr, endStr}, orderArgs...)...,
 	)
 	if err != nil {
 		return nil, err

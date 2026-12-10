@@ -13,6 +13,9 @@ import (
 
 	"go.laravel.com/db"
 
+	"wattharbor/internal/domain/charging/orderscope"
+	"wattharbor/internal/domain/identity/scope"
+
 	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/kit/weburl"
@@ -344,8 +347,20 @@ func ListUser(ctx context.Context, sqlDB *sql.DB, userID uint64, page paging.Pag
 	return items, int64(total), nil
 }
 
+// scopedFeedback 保留订单归属；没有订单的设备反馈按当前设备归属判断。
+func scopedFeedback(q *db.Query, ds scope.DataScope) *db.Query {
+	orderSQL, orderArgs := orderscope.RelatedPredicate(ds, "scope_order.id=feedback.order_id AND scope_order.user_id=feedback.user_id AND (feedback.device_id IS NULL OR feedback.device_id=scope_order.device_id)")
+	if orderSQL == "" {
+		return q
+	}
+	deviceSQL, deviceArgs := ds.RestrictDevices("d")
+	return q.WhereRaw("( (feedback.order_id IS NOT NULL"+orderSQL+") OR (feedback.order_id IS NULL AND EXISTS "+
+		"(SELECT 1 FROM device_meta d WHERE d.live_device_id=feedback.device_id AND d.deleted_at IS NULL"+deviceSQL+")) )",
+		append(orderArgs, deviceArgs...)...)
+}
+
 // ListAdmin 分页查询未删除的反馈评价列表。
-func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, keyword string) ([]Stored, int64, error) {
+func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, keyword string, ds scope.DataScope) ([]Stored, int64, error) {
 	if !mysql.HasDB(ctx) {
 		var err error
 		ctx, err = mysql.EnsureContext(ctx, sqlDB)
@@ -353,7 +368,7 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, key
 			return nil, 0, err
 		}
 	}
-	q := db.Table("feedback").WhereNull("deleted_at")
+	q := scopedFeedback(db.Table("feedback").WhereNull("deleted_at"), ds)
 	if status != "" {
 		q = q.WhereEq("status", status)
 	}
@@ -434,7 +449,7 @@ func (r ReplyRequest) Validate() bool {
 }
 
 // ApplyReply 在事务中回复或关闭反馈并写入审计日志。
-func ApplyReply(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, id uint64, reqID string, in ReplyRequest) error {
+func ApplyReply(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, id uint64, reqID string, in ReplyRequest, ds scope.DataScope) error {
 	if !mysql.HasDB(ctx) {
 		var err error
 		ctx, err = mysql.EnsureContext(ctx, sqlDB)
@@ -443,7 +458,7 @@ func ApplyReply(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, id uint64
 		}
 	}
 	return db.Transaction(mysql.ReadCommitted(ctx), func(ctx context.Context) error {
-		before, err := db.Table("feedback").
+		before, err := scopedFeedback(db.Table("feedback"), ds).
 			SelectRaw("CAST(status AS CHAR) AS status").
 			WhereEq("id", id).
 			WhereNull("deleted_at").

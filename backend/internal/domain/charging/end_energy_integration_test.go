@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"go.laravel.com/db"
 
+	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/mysql"
@@ -138,7 +139,7 @@ func TestEndEnergyBillingIntegration(t *testing.T) {
 						"charge_order_id": id, "order_no": orderNo, "reason": meterReviewReason,
 						"energy_wh": tc.wh, "created_month": "2026-12", "source_json": encode(old),
 					})
-					items, _, err := ListMeterReviews(ctx, sqlDB, paging.Page{Number: 1, Size: 10}, "pending", orderNo)
+					items, _, err := ListMeterReviews(ctx, sqlDB, paging.Page{Number: 1, Size: 10}, "pending", orderNo, scope.DataScope{Unrestricted: true})
 					var shown struct {
 						SuspectEndEnergyWh *uint32 `json:"suspect_end_energy_wh"`
 					}
