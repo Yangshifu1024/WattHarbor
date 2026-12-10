@@ -1,6 +1,7 @@
 package charging
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -219,8 +220,14 @@ type releasePortReply struct {
 	EventProcessed bool `json:"event_processed"`
 }
 
+// endEventConfirmCode 与 Gateway 端口释放在确认写入失败时返回的业务码 5008 一致。
+const endEventConfirmCode int64 = 5008
+
+// errEndEventConfirm 表示释放事务里的结束事件确认没有写入。该错误使本轮失败，不按业务推迟吞掉。
+var errEndEventConfirm = errors.New("结束事件确认写入失败")
+
 // SynchronizeEndEvents 从 Gateway 拉取待同步结束事件、收集完整心跳分段、冻结投递并写入 Central 后释放端口占用。
-// 单条业务推迟只记录并退避，不让本轮失败；读取失败、批量超限或标记已处理失败仍然失败。
+// 单条业务推迟只记录并退避，不让本轮失败；读取失败、批量超限、标记已处理失败或释放事务中的确认写入失败仍然失败。
 func SynchronizeEndEvents(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client) error {
 	return synchronizeEndEvents(ctx, sqlDB, gw, applyEndEventDelivery)
 }
@@ -238,31 +245,40 @@ func synchronizeEndEvents(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.
 		return errors.New("待同步结束事件超过原有批量")
 	}
 
-	var processed []uint64
+	var pendingMark []uint64
 	failed := 0
+	confirmFailed := false
 	for _, row := range page.Items {
 		rel, category, appErr := apply(ctx, sqlDB, gw, row)
 		if appErr == nil {
 			if rel != nil && !rel.EventProcessed {
-				processed = append(processed, row.ID)
+				pendingMark = append(pendingMark, row.ID)
 			}
+			continue
+		}
+		if errors.Is(appErr, errEndEventConfirm) {
+			confirmFailed = true
+			slog.Warn("结束事件确认写入失败", "event_id", row.ID, "error", appErr)
 			continue
 		}
 		failed++
 		slog.Debug("结束事件等待重试或核实", "event_id", row.ID, "category", category, "error", appErr)
 		DeferSyncDelivery(ctx, gw, "end", strconv.FormatUint(row.ID, 10), category)
 	}
-	if len(processed) > 0 {
+	if len(pendingMark) > 0 {
 		if _, err := serviceclient.DoJSON[any](
 			ctx, gw, http.MethodPost,
 			[]string{"api", "v1", "internal", "device-events", "mark-processed"},
-			nil, map[string]any{"ids": processed},
+			nil, map[string]any{"ids": pendingMark},
 		); err != nil {
 			return fmt.Errorf("Gateway 标记结束事件失败: %w", err)
 		}
 	}
 	if failed > 0 {
-		slog.Info("结束事件有条目推迟到后续轮次", "deferred", failed, "processed", len(processed))
+		slog.Info("结束事件有条目推迟到后续轮次", "deferred", failed, "pending_mark", len(pendingMark))
+	}
+	if confirmFailed {
+		return errEndEventConfirm
 	}
 	return nil
 }
@@ -333,22 +349,51 @@ func applyEndEventDelivery(ctx context.Context, sqlDB *sql.DB, gw *serviceclient
 	if _, err := ApplyEndResult(ctx, sqlDB, frozenRes); err != nil {
 		return nil, "retry", fmt.Errorf("Central 保存结束回执失败: %w", err)
 	}
-	rel, err := serviceclient.DoJSON[releasePortReply](
-		ctx, gw, http.MethodPost,
-		[]string{"api", "v1", "internal", "ports", "release"},
-		nil, map[string]any{
-			"device_event_id": row.ID,
-			"port_id":         frozenRes.PortID,
-			"order_no":        frozenRes.OrderNo,
-		},
-	)
+	rel, err := releaseSettledPort(ctx, gw, row.ID, frozenRes.PortID, frozenRes.OrderNo)
 	if err != nil {
+		if errors.Is(err, errEndEventConfirm) {
+			return nil, "confirm", err
+		}
 		return nil, "retry", fmt.Errorf("Gateway 释放结束端口失败: %w", err)
 	}
-	if !rel.Released {
+	if rel == nil || !rel.Released {
 		return nil, "retry", errors.New("Gateway 未确认端口释放")
 	}
-	return &rel, "", nil
+	return rel, "", nil
+}
+
+func releaseSettledPort(ctx context.Context, gw *serviceclient.Client, eventID, portID uint64, orderNo string) (*releasePortReply, error) {
+	raw, err := json.Marshal(map[string]any{
+		"device_event_id": eventID,
+		"port_id":         portID,
+		"order_no":        orderNo,
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := gw.BuildRequest(ctx, http.MethodPost, []string{"api", "v1", "internal", "ports", "release"}, nil, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	resp, err := gw.Send(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		reply, err := serviceclient.BoundedJSON[releasePortReply](resp, resp.StatusCode, 1<<20)
+		if err != nil {
+			return nil, err
+		}
+		return &reply, nil
+	}
+	env, decErr := serviceclient.BoundedDecode[struct {
+		Code int64 `json:"code"`
+	}](resp, 1<<20)
+	if decErr == nil && env.Code == endEventConfirmCode {
+		return nil, errEndEventConfirm
+	}
+	return nil, fmt.Errorf("Gateway 释放结束端口失败: HTTP %d", resp.StatusCode)
 }
 
 func readEndSegments(ctx context.Context, gw *serviceclient.Client, ack *time.Time, eventID uint64, endEv *Event) ([]pricing.MeterSegment, bool, error) {

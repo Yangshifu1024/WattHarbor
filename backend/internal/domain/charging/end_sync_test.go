@@ -56,6 +56,95 @@ func TestSynchronizeEndEventsFailsWhenMarkProcessedFails(t *testing.T) {
 	}
 }
 
+func TestSynchronizeEndEventsFailsWhenReleaseConfirmFailsAndStillHandlesOthers(t *testing.T) {
+	var mu sync.Mutex
+	var marked []uint64
+	var deferred []string
+	gw := newEndSyncGateway(t, &mu, &marked, &deferred, http.StatusOK)
+
+	err := synchronizeEndEvents(context.Background(), nil, gw, func(_ context.Context, _ *sql.DB, _ *serviceclient.Client, row queuedEndEvent) (*releasePortReply, string, error) {
+		switch row.ID {
+		case 11:
+			return &releasePortReply{Released: true}, "", nil
+		case 22:
+			return nil, "confirm", errEndEventConfirm
+		default:
+			t.Fatalf("未知事件 %d", row.ID)
+			return nil, "", nil
+		}
+	})
+	if !errors.Is(err, errEndEventConfirm) {
+		t.Fatalf("确认写入失败应让批次失败: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(marked) != 1 || marked[0] != 11 {
+		t.Fatalf("确认失败时仍应补标其他成功事件，实际 %v", marked)
+	}
+	if len(deferred) != 0 {
+		t.Fatalf("确认写入失败不应按业务推迟，实际 %v", deferred)
+	}
+}
+
+func TestSynchronizeEndEventsSkipsSupplementalMark(t *testing.T) {
+	var mu sync.Mutex
+	var marked []uint64
+	var deferred []string
+	gw := newEndSyncGateway(t, &mu, &marked, &deferred, http.StatusOK)
+
+	err := synchronizeEndEvents(context.Background(), nil, gw, func(_ context.Context, _ *sql.DB, _ *serviceclient.Client, row queuedEndEvent) (*releasePortReply, string, error) {
+		switch row.ID {
+		case 11:
+			return &releasePortReply{Released: true, EventProcessed: true}, "", nil
+		case 22:
+			return nil, "", nil
+		default:
+			t.Fatalf("未知事件 %d", row.ID)
+			return nil, "", nil
+		}
+	})
+	if err != nil {
+		t.Fatalf("已确认或空回执不应让批次失败: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(marked) != 0 {
+		t.Fatalf("EventProcessed 与空回执都不应补标，实际 %v", marked)
+	}
+}
+
+func TestReleaseSettledPortRecognizesConfirmFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": endEventConfirmCode, "message": "结束事件确认暂不可用"})
+	}))
+	defer srv.Close()
+	gw, err := serviceclient.New(srv.URL, "0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatalf("serviceclient 初始化失败: %v", err)
+	}
+	_, err = releaseSettledPort(context.Background(), gw, 9, 3, "C1")
+	if !errors.Is(err, errEndEventConfirm) {
+		t.Fatalf("业务码 5008 应识别为确认写入失败: %v", err)
+	}
+
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 5003, "message": "端口释放暂不可用"})
+	}))
+	defer plain.Close()
+	gw, err = serviceclient.New(plain.URL, "0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatalf("serviceclient 初始化失败: %v", err)
+	}
+	_, err = releaseSettledPort(context.Background(), gw, 9, 3, "C1")
+	if err == nil || errors.Is(err, errEndEventConfirm) {
+		t.Fatalf("普通端口释放失败应保持可重试错误: %v", err)
+	}
+}
+
 func TestSynchronizeEndEventsFailsWhenGatewayListFails(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "down", http.StatusServiceUnavailable)

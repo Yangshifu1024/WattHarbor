@@ -91,6 +91,11 @@ func (h *handler) settlementRelease(r *web.Request) *web.Response {
 	if errors.Is(err, sql.ErrNoRows) {
 		return unavailResp(r, 5003, "端口状态暂不可读取")
 	}
+	if errors.Is(err, store.ErrEndEventConfirm) {
+		slog.Warn("结束事件确认写入失败", "error", err)
+		// 5008 只表示释放事务中的确认写入失败，供 Central 与普通端口释放失败区分。
+		return unavailResp(r, 5008, "结束事件确认暂不可用")
+	}
 	if err != nil {
 		slog.Warn("端口释放失败", "error", err)
 		return unavailResp(r, 5003, "端口释放暂不可用")
