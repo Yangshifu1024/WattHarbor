@@ -448,6 +448,12 @@ test('审计操作人搜索防抖并回到第一页，取消的响应不覆盖�
     },
   }));
   const input = page.find((node) => node.type === 'Input');
+  const day = (await import('dayjs')).default('2026-08-31');
+  page.find((node) => node.type === 'RangePicker').props.onChange([day, day]);
+  page.render();
+  const query = new URLSearchParams(requests.at(-1).split('?')[1]);
+  assert.equal(query.get('from'), day.startOf('day').toISOString());
+  assert.equal(query.get('to'), day.endOf('day').toISOString());
   const beforeActor = requests.length;
   input.props.onChange({ target: { value: '张' } });
   page.render();

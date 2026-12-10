@@ -65,8 +65,8 @@ export default function AuditLogsPage() {
     if (module) params.set('module', module);
     if (actor) params.set('actor', actor);
     if (range?.[0] && range?.[1]) {
-      params.set('from', range[0].toISOString());
-      params.set('to', range[1].toISOString());
+      params.set('from', range[0].startOf('day').toISOString());
+      params.set('to', range[1].endOf('day').toISOString());
     }
     apiGet<{ items: AuditRow[]; total: number }>(`/api/v1/admin/audit-logs?${params}`, undefined, controller.signal)
       .then((data) => {
@@ -104,7 +104,7 @@ export default function AuditLogsPage() {
           options={['auth', 'coupon', 'coupon_activity', 'station', 'device', 'admin_user', 'refund',
             'invoice', 'wallet_risk', 'export_task', 'alert', 'pricing_template', 'pricing_rule']
             .map(v => ({ value: v, label: v }))} allowClear />
-        <DatePicker.RangePicker onChange={v => { setRange(v); setPage(1); }} />
+        <DatePicker.RangePicker aria-label="审计日期（本地时区）" onChange={v => { setRange(v); setPage(1); }} />
       </Space>
       {error && <LoadError title="审计日志加载失败" detail={error} onRetry={() => setReload((value) => value + 1)} />}
       <Paragraph type="secondary">
