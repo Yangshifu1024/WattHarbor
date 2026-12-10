@@ -220,7 +220,12 @@ type releasePortReply struct {
 }
 
 // SynchronizeEndEvents 从 Gateway 拉取待同步结束事件、收集完整心跳分段、冻结投递并写入 Central 后释放端口占用。
+// 单条业务推迟只记录并退避，不让本轮失败；读取失败、批量超限或标记已处理失败仍然失败。
 func SynchronizeEndEvents(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client) error {
+	return synchronizeEndEvents(ctx, sqlDB, gw, applyEndEventDelivery)
+}
+
+func synchronizeEndEvents(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Client, apply func(context.Context, *sql.DB, *serviceclient.Client, queuedEndEvent) (*releasePortReply, string, error)) error {
 	page, err := serviceclient.DoJSON[endEventPage](
 		ctx, gw, http.MethodGet,
 		[]string{"api", "v1", "internal", "end-events"},
@@ -236,9 +241,9 @@ func SynchronizeEndEvents(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.
 	var processed []uint64
 	failed := 0
 	for _, row := range page.Items {
-		rel, category, appErr := applyEndEventDelivery(ctx, sqlDB, gw, row)
+		rel, category, appErr := apply(ctx, sqlDB, gw, row)
 		if appErr == nil {
-			if !rel.EventProcessed {
+			if rel != nil && !rel.EventProcessed {
 				processed = append(processed, row.ID)
 			}
 			continue
@@ -257,7 +262,7 @@ func SynchronizeEndEvents(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.
 		}
 	}
 	if failed > 0 {
-		return fmt.Errorf("结束事件批次有 %d 条等待重试或核实", failed)
+		slog.Info("结束事件有条目推迟到后续轮次", "deferred", failed, "processed", len(processed))
 	}
 	return nil
 }
