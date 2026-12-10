@@ -165,6 +165,14 @@ func (r *Registry) Connected(board string) bool {
 	return ok
 }
 
+// Presence 在一次加锁内读取指定设备的连接状态和最近断连时刻。
+func (r *Registry) Presence(board string) (bool, time.Time) {
+	r.sessMu.Lock()
+	defer r.sessMu.Unlock()
+	_, online := r.sessions[board]
+	return online, r.disconnected[board]
+}
+
 // OnlineDevices 返回按设备板号升序排列的当前活动会话板号快照。
 func (r *Registry) OnlineDevices() []string {
 	r.sessMu.Lock()
