@@ -3,6 +3,7 @@ package wallet
 import (
 	"context"
 	"database/sql"
+	"strconv"
 	"time"
 
 	"go.laravel.com/db"
@@ -37,10 +38,13 @@ func GetUserBalance(ctx context.Context, sqlDB *sql.DB, userID uint64) (UserBala
 }
 
 // UserTxnReply 是用户钱包流水视图；金额单位为分，时间为 UTC，BizRef/Note 为空表示未记录。
+// user_id 是用户 Snowflake，JSON 使用十进制字符串，避免超过 2^53-1 后被前端数字解析丢精度。
+// id 与 wallet_account_id 分别是 wallet_txn、wallet_account 的自增主键，不是用户 ID。
+// 用户端以 txn_no 展示和作为列表键，不回传这两个主键。
 type UserTxnReply struct {
 	ID                uint64    `json:"id"`
 	TxnNo             string    `json:"txn_no"`
-	UserID            uint64    `json:"user_id"`
+	UserID            string    `json:"user_id"`
 	WalletAccountID   uint64    `json:"wallet_account_id"`
 	Direction         string    `json:"direction"`
 	AmountCents       int64     `json:"amount_cents"`
@@ -108,7 +112,7 @@ func ListUserTxns(ctx context.Context, sqlDB *sql.DB, userID uint64, dir string,
 		it := UserTxnReply{
 			ID:                r.ID,
 			TxnNo:             r.TxnNo,
-			UserID:            r.UserID,
+			UserID:            strconv.FormatUint(r.UserID, 10),
 			WalletAccountID:   r.WalletAccountID,
 			Direction:         r.Direction,
 			AmountCents:       r.AmountCents,
