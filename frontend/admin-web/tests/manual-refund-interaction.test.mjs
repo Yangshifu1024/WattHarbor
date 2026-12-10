@@ -35,10 +35,11 @@ function harness(storage, requests, props) {
       if (name === 'react/jsx-runtime') return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'Fragment' };
       if (name === '../api/client') return { apiPost: (path, body) => new Promise((resolve, reject) => requests.push({ path, body, resolve, reject })) };
       if (name === '../api/session') return { ADMIN_SESSION_EPOCH_KEY };
+      if (name === '../context/AdminSessionContext') return { useAdminSession: () => ({ sessionEpoch: storage.getItem(ADMIN_SESSION_EPOCH_KEY) }) };
       throw Error(name);
     },
   });
-  function render() { cursor = 0; tree = module.exports.default(props); effects.splice(0).forEach(fn => fn()); }
+  function render() { cursor = 0; const form = module.exports.default(props); tree = form.type(form.props); effects.splice(0).forEach(fn => fn()); }
   function find(type) {
     function walk(node) { if (!node || typeof node !== 'object') return null; if (Array.isArray(node)) return node.map(walk).find(Boolean); return node.type === type ? node : walk(node.props?.children); }
     return walk(tree);
@@ -69,13 +70,14 @@ test('两管理员各自恢复草稿，网络失败重试复用金额、理由�
   assert.equal(f.created, 0); assert.ok(f.saved.has('cp_manual_refund_9007199254740993_123'));
 });
 for (const result of ['success', '400', '409', '422', 'network']) {
-  test(`会话切换后旧 ${result} 响应不删草稿、不回写状态、不通知创建`, async () => {
+  test(`会话切换后旧 ${result} 响应只解锁表单，保留草稿且不通知创建`, async () => {
     const f = setup(), a = f.component('a'); a.prepare(); const p = a.submit(), before = a.writes;
     f.saved.set(ADMIN_SESSION_EPOCH_KEY, 'session-b');
     const r = f.requests[0];
     if (result === 'success') r.resolve({ refund_no: 'R-1', request_id: r.body.request_id, created: true });
     else r.reject(result === 'network' ? Error('网络中断') : { response: { status: Number(result) } });
-    await p; assert.equal(a.writes, before); assert.ok(f.saved.has('cp_manual_refund_a_123')); assert.equal(f.created, 0); a.unmount();
+    await p; assert.equal(a.writes, before + 1); a.render(); assert.equal(a.find('Modal').props.confirmLoading, false);
+    assert.ok(f.saved.has('cp_manual_refund_a_123')); assert.equal(f.created, 0); a.unmount();
   });
 }
 test('组件卸载后相同 epoch 的旧错误和 finally 不回写', async () => {

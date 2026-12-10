@@ -69,6 +69,7 @@ type AdminReport struct {
 	UserID       *string         `json:"user_id"`
 	ReportSource string          `json:"report_source"`
 	AssignedTo   *string         `json:"assigned_to"`
+	AssigneeName *string         `json:"assignee_name"`
 	Images       json.RawMessage `json:"images"`
 	UpdatedAt    time.Time       `json:"updated_at"`
 	DeletedAt    *time.Time      `json:"deleted_at"`
@@ -261,7 +262,10 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, actorID uint64, page paging.P
 	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := q.Select("f.id", "f.device_id", "f.user_id", "f.description", "f.images_json", "f.assigned_to", "f.resolved_at", "f.created_at", "f.updated_at", "f.deleted_at").
+	rows, err := q.LeftJoinOn("admin_user as assignee", func(j *db.Query) *db.Query {
+		return j.WhereColumn("assignee.id", "=", "f.assigned_to").WhereNull("assignee.deleted_at")
+	}).Select("f.id", "f.device_id", "f.user_id", "f.description", "f.images_json", "f.assigned_to", "f.resolved_at", "f.created_at", "f.updated_at", "f.deleted_at").
+		SelectRaw("COALESCE(NULLIF(assignee.display_name, ''), assignee.username) AS assignee_name").
 		SelectRaw("CAST(f.report_source AS CHAR) AS report_source").
 		SelectRaw("CAST(f.fault_type AS CHAR) AS fault_type").
 		SelectRaw("CAST(f.status AS CHAR) AS status").
@@ -285,6 +289,7 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, actorID uint64, page paging.P
 				CreatedAt:   row.CreatedAt.UTC(),
 			},
 			ReportSource: row.ReportSource,
+			AssigneeName: row.AssigneeName,
 			UpdatedAt:    row.UpdatedAt.UTC(),
 		}
 		if row.ResolvedAt != nil {
@@ -311,6 +316,57 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, actorID uint64, page paging.P
 		items = append(items, r)
 	}
 	return items, int64(total), nil
+}
+
+// AssigneeReply 提供派单需要的账号编号和名称。编号使用十进制字符串保留精度。
+type AssigneeReply struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ListAssignees 读取当前操作者可见工单的有效候选人，过滤角色权限和设备数据范围。
+func ListAssignees(ctx context.Context, sqlDB *sql.DB, actorID, reportID uint64) ([]AssigneeReply, error) {
+	ctx, err := mysql.EnsureContext(ctx, sqlDB)
+	if err != nil {
+		return nil, err
+	}
+	sc, err := scope.ReadCtx(ctx, actorID)
+	if err != nil {
+		return nil, err
+	}
+	deviceID, err := adminFaultQuery(sc, "").WhereEq("f.id", reportID).Value[string](ctx, "f.device_id")
+	if err != nil {
+		return nil, err
+	}
+	roles := make([]string, 0)
+	for _, role := range rbac.All() {
+		if role, ok := role.(rbac.Role); ok && canResolveFault(string(role)) {
+			roles = append(roles, string(role))
+		}
+	}
+	type assigneeEntity struct {
+		ID   uint64 `db:"id"`
+		Name string `db:"name"`
+	}
+	// 有范围限制的人员需要已纳管设备。站点和厂商各自允许任一匹配项，两类限制同时生效。
+	rows, err := activeFaultAssigneeQuery().
+		Select("a.id").SelectRaw("COALESCE(NULLIF(a.display_name, ''), a.username) AS name").
+		WhereIn("r.code", roles).
+		WhereRaw(`(NOT EXISTS (SELECT 1 FROM admin_data_scope s WHERE s.admin_user_id = a.id)
+			OR EXISTS (SELECT 1 FROM device_meta d WHERE d.device_id = ? AND d.deleted_at IS NULL
+				AND (NOT EXISTS (SELECT 1 FROM admin_data_scope s WHERE s.admin_user_id = a.id AND s.scope_type = 'station')
+					OR EXISTS (SELECT 1 FROM admin_data_scope s WHERE s.admin_user_id = a.id AND s.scope_type = 'station' AND s.scope_id = d.station_id))
+				AND (NOT EXISTS (SELECT 1 FROM admin_data_scope s WHERE s.admin_user_id = a.id AND s.scope_type = 'vendor')
+					OR EXISTS (SELECT 1 FROM admin_data_scope s WHERE s.admin_user_id = a.id AND s.scope_type = 'vendor' AND s.scope_id = d.vendor_id))))`, deviceID).
+		OrderBy("name").OrderBy("a.id").Get[assigneeEntity](ctx)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]AssigneeReply, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, AssigneeReply{ID: strconv.FormatUint(row.ID, 10), Name: row.Name})
+	}
+	return items, nil
 }
 
 // HistoryAdmin 读取指定报修单的管理端全量处理流水。
@@ -373,8 +429,24 @@ func HistoryAdmin(ctx context.Context, sqlDB *sql.DB, actorID, reportID uint64, 
 
 // DispatchRequest 描述后台指派或改派报修工单参数。
 type DispatchRequest struct {
-	AssignedTo uint64  `json:"assigned_to"`
-	Note       *string `json:"note"`
+	AssignedTo DispatchAssigneeID `json:"assigned_to"`
+	Note       *string            `json:"note"`
+}
+
+// DispatchAssigneeID 接受原有 JSON 整数及派单选项返回的十进制字符串。
+type DispatchAssigneeID uint64
+
+func (id *DispatchAssigneeID) UnmarshalJSON(raw []byte) error {
+	var number json.Number
+	if err := json.Unmarshal(raw, &number); err != nil {
+		return err
+	}
+	parsed, err := strconv.ParseUint(number.String(), 10, 64)
+	if err != nil {
+		return err
+	}
+	*id = DispatchAssigneeID(parsed)
+	return nil
 }
 
 // ResolutionRequest 描述后台标记修复或关闭报修工单参数。
@@ -385,7 +457,8 @@ type ResolutionRequest struct {
 
 // DispatchApply 校验被指派人与设备数据范围后，推进或幂等保留工单为 `dispatched` 并审计。
 func DispatchApply(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, reportID uint64, reqID string, in DispatchRequest) error {
-	if in.AssignedTo == 0 || (in.Note != nil && utf8.RuneCountInString(*in.Note) > MaxNoteRunes) {
+	assigneeID := uint64(in.AssignedTo)
+	if assigneeID == 0 || (in.Note != nil && utf8.RuneCountInString(*in.Note) > MaxNoteRunes) {
 		return InputErr("请指定有效人员，备注最多 2000 字")
 	}
 	if !mysql.HasDB(ctx) {
@@ -400,14 +473,14 @@ func DispatchApply(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, report
 		if err != nil {
 			return err
 		}
-		eligible, err := assigneeHasFaultResolveCtx(ctx, in.AssignedTo)
+		eligible, err := assigneeHasFaultResolveCtx(ctx, assigneeID)
 		if err != nil {
 			return err
 		}
 		if !eligible {
 			return InputErr("指派账号不存在、未启用或无故障处理权限")
 		}
-		assigneeScope, err := scope.ReadCtx(ctx, in.AssignedTo)
+		assigneeScope, err := scope.ReadCtx(ctx, assigneeID)
 		if err != nil {
 			return err
 		}
@@ -421,7 +494,7 @@ func DispatchApply(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, report
 		if row.Status != "open" && row.Status != "dispatched" {
 			return ErrConflict
 		}
-		if row.AssignedTo != nil && *row.AssignedTo == in.AssignedTo {
+		if row.AssignedTo != nil && *row.AssignedTo == assigneeID {
 			return nil
 		}
 
@@ -433,11 +506,11 @@ func DispatchApply(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, report
 			WhereEq("id", reportID).
 			Update(ctx, db.Values{
 				"status":      "dispatched",
-				"assigned_to": in.AssignedTo,
+				"assigned_to": assigneeID,
 			}); err != nil {
 			return err
 		}
-		if err := insertEventCtx(ctx, reportID, actor.ID, kind, row.Status, "dispatched", &in.AssignedTo, in.Note, true); err != nil {
+		if err := insertEventCtx(ctx, reportID, actor.ID, kind, row.Status, "dispatched", &assigneeID, in.Note, true); err != nil {
 			return err
 		}
 		return audit.AppendCtx(ctx, actor, audit.Change{
@@ -534,6 +607,7 @@ type adminFaultReportEntity struct {
 	ImagesJSON   *string    `db:"images_json"`
 	Status       string     `db:"status"`
 	AssignedTo   *int64     `db:"assigned_to"`
+	AssigneeName *string    `db:"assignee_name"`
 	ResolvedAt   *time.Time `db:"resolved_at"`
 	CreatedAt    time.Time  `db:"created_at"`
 	UpdatedAt    time.Time  `db:"updated_at"`
@@ -590,27 +664,29 @@ func lockReportInScopeCtx(ctx context.Context, actorID, reportID uint64) (locked
 	return row, nil
 }
 
-func assigneeHasFaultResolveCtx(ctx context.Context, assigneeID uint64) (bool, error) {
-	roleCode, err := db.Table("admin_user as a").
+func activeFaultAssigneeQuery() *db.Query {
+	return db.Table("admin_user as a").
 		JoinOn("role as r", func(j *db.Query) *db.Query {
 			return j.WhereColumn("r.id", "=", "a.role_id").WhereNull("r.deleted_at")
 		}).
-		Select("r.code").
-		WhereEq("a.id", assigneeID).
 		WhereNull("a.deleted_at").
-		WhereEq("a.status", "active").
-		Limit(1).
-		First[string](ctx)
+		WhereEq("a.status", "active")
+}
+
+func assigneeHasFaultResolveCtx(ctx context.Context, assigneeID uint64) (bool, error) {
+	roleCode, err := activeFaultAssigneeQuery().WhereEq("a.id", assigneeID).Value[string](ctx, "r.code")
 	if db.IsNotFound(err) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if r, ok := rbac.ParseRole(roleCode); ok {
-		return slices.Contains(rbac.PermissionCodes(r), string(rbac.PermFaultResolve)), nil
-	}
-	return false, nil
+	return canResolveFault(roleCode), nil
+}
+
+func canResolveFault(roleCode string) bool {
+	role, ok := rbac.ParseRole(roleCode)
+	return ok && slices.Contains(rbac.PermissionCodes(role), string(rbac.PermFaultResolve))
 }
 
 func scopeCanAccessDeviceCtx(ctx context.Context, sc scope.DataScope, deviceID string) (bool, error) {

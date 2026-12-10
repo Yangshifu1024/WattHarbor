@@ -3,22 +3,25 @@ import { Alert, Button, Input, Modal } from 'antd';
 import axios from 'axios';
 import { apiPost } from '../api/client';
 import { ADMIN_SESSION_EPOCH_KEY } from '../api/session';
+import { useAdminSession } from '../context/AdminSessionContext';
 interface Request {
   request_id: string;
   amount_cents: number;
   reason: string;
 }
-export default function ManualRefund({
-  orderId,
-  orderNo,
-  actorId,
-  onCreated,
-}: {
+interface ManualRefundProps {
   orderId: number;
   orderNo: string;
   actorId: string;
   onCreated: () => void;
-}) {
+}
+
+export default function ManualRefund(props: ManualRefundProps) {
+  const { sessionEpoch } = useAdminSession();
+  return <ManualRefundForm key={JSON.stringify([props.orderId, props.actorId, sessionEpoch])} {...props} />;
+}
+
+function ManualRefundForm({ orderId, orderNo, actorId, onCreated }: ManualRefundProps) {
   const [open, setOpen] = useState(false),
     [amount, setAmount] = useState(''),
     [reason, setReason] = useState('');
@@ -26,15 +29,15 @@ export default function ManualRefund({
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [busy, setBusy] = useState(false);
-  const flight = useRef(false),
-    session = useRef<string | null>(null),
-    generation = useRef(0);
+  const flight = useRef(false);
+  const session = useRef<string | null>(null);
+  const mounted = useRef(false);
   useEffect(() => {
-    const current = ++generation.current;
+    mounted.current = true;
     return () => {
-      if (generation.current === current) generation.current++;
+      mounted.current = false;
     };
-  }, [actorId, orderId]);
+  }, []);
   const key = `cp_manual_refund_${actorId}_${orderId}`;
   function show() {
     setError('');
@@ -80,10 +83,9 @@ export default function ManualRefund({
     flight.current = true;
     setBusy(true);
     setError('');
-    const requestGeneration = generation.current,
-      requestEpoch = session.current;
+    const requestEpoch = session.current;
     const current = () =>
-      requestGeneration === generation.current &&
+      mounted.current &&
       requestEpoch === localStorage.getItem(ADMIN_SESSION_EPOCH_KEY);
     try {
       const body = pending || {
@@ -113,10 +115,8 @@ export default function ManualRefund({
       }
       setError(e instanceof Error ? e.message : '提交失败，请重试同一申请');
     } finally {
-      if (current()) {
-        flight.current = false;
-        setBusy(false);
-      }
+      flight.current = false;
+      if (mounted.current) setBusy(false);
     }
   }
   return (
