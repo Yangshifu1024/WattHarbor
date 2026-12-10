@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -59,6 +60,84 @@ func callStatusEndpoint[T any](t *testing.T, app *laravel.App, path string) T {
 		t.Fatalf("请求 %s 业务码异常: %d body=%s", path, env.Code, rec.Body.String())
 	}
 	return env.Data
+}
+
+func TestOfflineStatusPagesCoverSnapshotLargerThanResponseLimit(t *testing.T) {
+	sqlDB := setupStatusTestDB(t)
+	now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	registry := session.NewRegistryWithClock(func() time.Time { return now })
+	app := newStatusTestApp(t, sqlDB, registry, func() time.Time { return now })
+	now = now.Add(10 * time.Minute)
+	if _, err := sqlDB.Exec(`INSERT INTO vendor (id,vendor_name,status) VALUES (1,'测试厂商','enabled')`); err != nil {
+		t.Fatal(err)
+	}
+	const total = 19000
+	if _, err := sqlDB.Exec(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?)
+		INSERT INTO device (id,device_id,vendor_id,status,last_seen_at)
+		SELECT i,printf('D-%056d',i),1,'enabled',? FROM seq`, total, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "/api/v1/internal/device-offline-status"
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, endpoint, nil))
+	if rec.Code != 200 || rec.Body.Len() <= 2<<20 {
+		t.Fatalf("基准快照应超过 2 MiB，实际 HTTP %d，大小 %d", rec.Code, rec.Body.Len())
+	}
+	const limit = 256
+	path := fmt.Sprintf("%s?page_size=%d", endpoint, limit)
+	seen := make(map[string]bool, total)
+	for page := 0; ; page++ {
+		reply := callStatusEndpoint[offlineStatusReply](t, app, path)
+		if reply.ThroughID == nil || *reply.ThroughID != total || !reply.Ready ||
+			reply.GraceSecs != 180 || !reply.CheckedAt.Equal(now) || len(reply.OfflineDevices) > limit {
+			t.Fatalf("第 %d 页的水位、宽限期或规模不符", page+1)
+		}
+		for _, device := range reply.OfflineDevices {
+			if seen[device.DeviceID] || device.OfflineSecs != 3600 {
+				t.Fatalf("设备重复或离线时长异常: %+v", device)
+			}
+			seen[device.DeviceID] = true
+		}
+		if reply.NextAfterID == nil {
+			break
+		}
+		path = fmt.Sprintf("%s?page_size=%d&after_id=%d&through_id=%d", endpoint, limit, *reply.NextAfterID, *reply.ThroughID)
+	}
+	if len(seen) != total {
+		t.Fatalf("期望收齐 %d 个设备，实际 %d", total, len(seen))
+	}
+
+	// 第一页完成后下一页上的设备断连，宽限期使用断连时刻；随后连接恢复会出现在同一页。
+	nextDevice := fmt.Sprintf("D-%056d", limit+1)
+	registry.Attach(context.Background(), nextDevice, [6]byte{1})
+	registry.Detach(nextDevice, [6]byte{1})
+	path = fmt.Sprintf("%s?page_size=1&after_id=%d&through_id=%d", endpoint, limit, total)
+	beforeGrace := callStatusEndpoint[offlineStatusReply](t, app, path)
+	if len(beforeGrace.OfflineDevices) != 0 || len(beforeGrace.OnlineDeviceIDs) != 0 {
+		t.Fatalf("宽限期内不应报告断连: %+v", beforeGrace)
+	}
+	now = now.Add(3 * time.Minute)
+	offline := callStatusEndpoint[offlineStatusReply](t, app, path)
+	if len(offline.OfflineDevices) != 1 || offline.OfflineDevices[0].OfflineSecs != 180 {
+		t.Fatalf("宽限结束后应报告断连: %+v", offline)
+	}
+	registry.Attach(context.Background(), nextDevice, [6]byte{2})
+	online := callStatusEndpoint[offlineStatusReply](t, app, path)
+	if len(online.OnlineDeviceIDs) != 1 || online.OnlineDeviceIDs[0] != nextDevice || len(online.OfflineDevices) != 0 {
+		t.Fatalf("重新连接的设备应恢复在线: %+v", online)
+	}
+	if _, err := sqlDB.Exec("UPDATE vendor SET status='disabled' WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	online = callStatusEndpoint[offlineStatusReply](t, app, path)
+	if len(online.OnlineDeviceIDs) != 1 || online.OnlineDeviceIDs[0] != nextDevice {
+		t.Fatalf("厂商停用后仍应保留既有连接的恢复事实: %+v", online)
+	}
+	registry.Detach(nextDevice, [6]byte{2})
+	now = now.Add(3 * time.Minute)
+	if disabled := callStatusEndpoint[offlineStatusReply](t, app, path); len(disabled.OfflineDevices) != 0 {
+		t.Fatalf("厂商停用的设备不应触发离线告警: %+v", disabled)
+	}
 }
 
 func newStatusTestApp(t *testing.T, db *sql.DB, reg *session.Registry, now func() time.Time) *laravel.App {
