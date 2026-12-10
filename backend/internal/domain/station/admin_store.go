@@ -82,7 +82,20 @@ func FindAdmin(ctx context.Context, sqlDB *sql.DB, id uint64, lock bool) (AdminE
 
 // FindAdminCtx 基于 ctx 携带的事务或数据库连接按主键读取未删除站点；lock 为 true 时追加 FOR UPDATE。
 func FindAdminCtx(ctx context.Context, id uint64, lock bool) (AdminEntity, error) {
-	q := selectStationCols(db.Table("station")).
+	return findAdminCtx(ctx, id, lock, scope.DataScope{Unrestricted: true})
+}
+
+// FindScopedAdmin 按当前站点及厂商数据范围读取未删除站点。
+func FindScopedAdmin(ctx context.Context, connection *sql.DB, id uint64, ds scope.DataScope) (AdminEntity, error) {
+	ctx, err := mysql.EnsureContext(ctx, connection)
+	if err != nil {
+		return AdminEntity{}, err
+	}
+	return findAdminCtx(ctx, id, false, ds)
+}
+
+func findAdminCtx(ctx context.Context, id uint64, lock bool, ds scope.DataScope) (AdminEntity, error) {
+	q := selectStationCols(ds.ApplyStationsQuery(db.Table("station"), "station")).
 		WhereEq("id", id).
 		WhereNull("deleted_at")
 	if lock {
@@ -110,7 +123,7 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, req AdminListRequest) ([]Admi
 
 // ListAdminCtx 基于 ctx 携带的数据库连接按数据范围、状态与关键词分页查询未删除站点。
 func ListAdminCtx(ctx context.Context, req AdminListRequest) ([]AdminEntity, int64, error) {
-	q := req.Scope.ApplyQuery(db.Table("station").WhereNull("deleted_at"), "id")
+	q := req.Scope.ApplyStationsQuery(db.Table("station").WhereNull("deleted_at"), "station")
 	if req.Status != "" {
 		q = q.WhereEq("status", req.Status)
 	}

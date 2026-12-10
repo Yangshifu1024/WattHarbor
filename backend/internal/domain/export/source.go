@@ -165,9 +165,7 @@ func QueryRecordsCtx(ctx context.Context, res *Resource, ds scope.DataScope, per
 	case "orders":
 		q = orderscope.Apply(q, ds, "r")
 	case "stations":
-		if frag, a := ds.RestrictStations("r.id"); frag != "" {
-			q = q.WhereRaw(strings.TrimPrefix(frag, " AND "), a...)
-		}
+		q = ds.ApplyStationsQuery(q, "r")
 	case "devices":
 		if fragS, aS := ds.RestrictStations("r.station_id"); fragS != "" {
 			q = q.WhereRaw(strings.TrimPrefix(fragS, " AND "), aS...)

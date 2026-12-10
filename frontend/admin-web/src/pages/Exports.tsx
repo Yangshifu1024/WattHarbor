@@ -79,7 +79,7 @@ export default function ExportsPage() {
   const [form] = Form.useForm();
 
   const { hasPermission } = useAdminSession();
-  // 查看导出列表需要 finance.read，新建和下载需要 export.create，分别检查权限。
+  // 导出创建者可查看本人任务。创建和下载仍需 export.create。
   const canCreate = hasPermission('export.create');
 
   const load = useCallback(async (signal?: AbortSignal) => {

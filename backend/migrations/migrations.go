@@ -23,4 +23,5 @@ var All = []db.Migration{
 	{Name: "0017_reconcile_charge_bill_refunds", Run: reconcileChargeBillRefunds},
 	{Name: "0018_coupon_grant_activity_rule", Run: addCouponGrantActivityRule},
 	{Name: "0019_fault_report_port", Run: addFaultReportPort},
+	{Name: "0020_admin_data_scope_owner", Run: constrainAdminDataScopeOwner},
 }

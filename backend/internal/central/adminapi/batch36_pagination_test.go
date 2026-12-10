@@ -134,7 +134,7 @@ func TestBatch36PaginatedDomainStores(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO device_import (import_id, actor_id, status, attempts, created_at) VALUES ('imp-1', 1, 'completed', 1, '2026-10-01 00:00:00'), ('imp-2', 1, 'failed', 2, '2026-10-02 00:00:00')`); err != nil {
 		t.Fatal(err)
 	}
-	imps, impTotal, err := device.ListImports(ctx, db, paging.Page{Number: 1, Size: 10}, "failed")
+	imps, impTotal, err := device.ListImports(ctx, db, paging.Page{Number: 1, Size: 10}, "failed", scope.DataScope{Unrestricted: true})
 	if err != nil || impTotal != 1 || len(imps) != 1 || imps[0].ImportID != "imp-2" {
 		t.Fatalf("device.ListImports 筛选失败: items=%+v total=%d err=%v", imps, impTotal, err)
 	}

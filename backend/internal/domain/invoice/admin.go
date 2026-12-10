@@ -9,6 +9,9 @@ import (
 
 	"go.laravel.com/db"
 
+	"wattharbor/internal/domain/charging/orderscope"
+	"wattharbor/internal/domain/identity/scope"
+
 	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
@@ -19,6 +22,7 @@ import (
 
 // AdminListRequest 描述后台发票管理队列分页与筛选入参。
 type AdminListRequest struct {
+	DataScope    scope.DataScope
 	Page         paging.Page
 	ReviewStatus string
 	Keyword      string
@@ -104,6 +108,8 @@ type invoiceQueueEntity struct {
 // TableName 指定 invoiceQueueEntity 对应的数据库表名。
 func (invoiceQueueEntity) TableName() string { return "invoice_admin_review" }
 
+const invoiceOrderScopeJoin = "i.biz_type='charge' AND scope_order.id=i.biz_id AND scope_order.user_id=i.user_id"
+
 // ListAdmin 按审核状态与关键词分页查询未删除的发票及财务双审排队状态。
 func ListAdmin(ctx context.Context, sqlDB *sql.DB, req AdminListRequest) ([]AdminReply, int64, error) {
 	if !mysql.HasDB(ctx) && sqlDB != nil {
@@ -124,6 +130,7 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, req AdminListRequest) ([]Admi
 			return q.WhereRaw("(i.invoice_no LIKE ? ESCAPE '!' OR i.title LIKE ? ESCAPE '!')", pat, pat)
 		})
 
+	base = orderscope.ApplyRelated(base, req.DataScope, invoiceOrderScopeJoin)
 	totalInt, err := base.Count(ctx)
 	if err != nil {
 		return nil, 0, err
@@ -178,7 +185,7 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, req AdminListRequest) ([]Admi
 }
 
 // DecideAdmin 在事务中执行发票一审/二审批准或驳回并写入审计记录。
-func DecideAdmin(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, invoiceID uint64, reqID string, d Decision) (string, error) {
+func DecideAdmin(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, invoiceID uint64, reqID string, d Decision, ds scope.DataScope) (string, error) {
 	if !mysql.HasDB(ctx) && sqlDB != nil {
 		var err error
 		ctx, err = mysql.EnsureContext(ctx, sqlDB)
@@ -187,7 +194,7 @@ func DecideAdmin(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, invoiceI
 		}
 	}
 	return db.TransactionValue(mysql.ReadCommitted(ctx), func(txCtx context.Context) (string, error) {
-		query := db.Table("invoice_request").
+		query := orderscope.ApplyRelated(db.Table("invoice_request as i"), ds, invoiceOrderScopeJoin).
 			SelectRaw("biz_id, user_id, total_cents, CAST(biz_type AS CHAR) AS biz_type, CAST(review_status AS CHAR) AS review_status, invoice_url").
 			WhereEq("id", invoiceID).
 			WhereNull("deleted_at")

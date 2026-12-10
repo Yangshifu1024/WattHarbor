@@ -69,7 +69,7 @@ func TestManualRefundReviewIntegration(t *testing.T) {
 				id := *created.NewRecordID
 				if name == "单次审核" {
 					for _, actor := range []uint64{0, creator, reviewer} {
-						rows, _, err := ListAdmin(ctx, sqlDB, paging.Page{Number: 1, Size: 10}, "", number, "", actor)
+						rows, _, err := ListAdmin(ctx, sqlDB, paging.Page{Number: 1, Size: 10}, "", number, "", actor, scope.DataScope{Unrestricted: true})
 						if err != nil || len(rows) != 1 || rows[0].CanReview != (actor == reviewer) || rows[0].CreatedAt == nil {
 							t.Fatalf("审核列表应按发起人和角色投影权限与创建时间: actor=%d rows=%+v err=%v", actor, rows, err)
 						}
@@ -77,7 +77,7 @@ func TestManualRefundReviewIntegration(t *testing.T) {
 				}
 				callbackApprove := ReviewRequest{ApproveComment: "已核对退款依据"}
 				for _, approve := range []bool{true, false} {
-					if _, err := ReviewManualCtx(ctx, number, creator, approve, callbackApprove); !errors.Is(err, ErrReviewCreator) {
+					if _, err := ReviewManualCtx(ctx, number, creator, approve, callbackApprove, scope.DataScope{Unrestricted: true}); !errors.Is(err, ErrReviewCreator) {
 						t.Fatalf("发起人审核应返回冲突，approve=%v err=%v", approve, err)
 					}
 				}
@@ -107,7 +107,7 @@ func TestManualRefundReviewIntegration(t *testing.T) {
 					}
 				}
 				if name == "审核驳回" {
-					review, err := ReviewManualCtx(ctx, number, reviewer, false, ReviewRequest{Reason: "审核依据不足"})
+					review, err := ReviewManualCtx(ctx, number, reviewer, false, ReviewRequest{Reason: "审核依据不足"}, scope.DataScope{Unrestricted: true})
 					if err != nil || review.Status != "rejected" {
 						t.Fatalf("审核驳回失败: %q %v", review.Status, err)
 					}
@@ -118,7 +118,7 @@ func TestManualRefundReviewIntegration(t *testing.T) {
 					return rollback
 				}
 
-				review, err := ReviewManualCtx(ctx, number, reviewer, true, callbackApprove)
+				review, err := ReviewManualCtx(ctx, number, reviewer, true, callbackApprove, scope.DataScope{Unrestricted: true})
 				if name == "旧审核快照已变化" || name == "额度不足" {
 					wantErr := ErrConflict
 					if name == "额度不足" {
@@ -157,7 +157,7 @@ func TestManualRefundReviewIntegration(t *testing.T) {
 				).Scan(&signer, &secondSigner, &approvedAt); err != nil || signer != reviewer || secondSigner.Valid || !approvedAt.Valid {
 					t.Fatalf("应持久化实际审核人及通过时间: reviewer=%d second=%v approved=%v err=%v", signer, secondSigner, approvedAt, err)
 				}
-				if _, err := ReviewManualCtx(ctx, number, reviewer+1, true, callbackApprove); !errors.Is(err, ErrConflict) {
+				if _, err := ReviewManualCtx(ctx, number, reviewer+1, true, callbackApprove, scope.DataScope{Unrestricted: true}); !errors.Is(err, ErrConflict) {
 					t.Fatalf("通过后再次审核应冲突: %v", err)
 				}
 				return rollback

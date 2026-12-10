@@ -14,8 +14,10 @@ import (
 
 	"wattharbor/internal/domain/audit"
 	"wattharbor/internal/domain/charging"
+	"wattharbor/internal/domain/charging/orderscope"
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
+	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/httpx"
@@ -36,7 +38,11 @@ func (s *Service) handleMeterReviewsList(r *web.Request) *web.Response {
 	if utf8.RuneCountInString(kw) > 128 || (status != "" && status != "pending" && status != "resolved") {
 		return failInvalid("关键词过长或状态无效")
 	}
-	items, total, err := charging.ListMeterReviews(r.Context(), s.db, page, status, kw)
+	ds, denied := s.currentDataScope(r)
+	if denied != nil {
+		return denied
+	}
+	items, total, err := charging.ListMeterReviews(r.Context(), s.db, page, status, kw, ds)
 	if err != nil {
 		return respondMeterReviewErr(r, err)
 	}
@@ -115,6 +121,15 @@ func (s *Service) handleMeterReviewMutation(r *web.Request, kind string) *web.Re
 		}
 		if current.Role != string(rbac.CustomerFinance) {
 			return httpx.NewError(http.StatusForbidden, 1003, "须由拥有审核权限的客户财务人员执行")
+		}
+		ds, err := scope.LockCtx(txCtx, current.ID)
+		if err != nil {
+			return err
+		}
+		if !ds.Unrestricted {
+			if err := orderscope.RequireCtx(txCtx, orderID, ds); err != nil {
+				return err
+			}
 		}
 		actor := audit.Actor{
 			ID:       current.ID,
