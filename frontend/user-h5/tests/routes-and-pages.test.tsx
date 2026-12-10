@@ -24,6 +24,16 @@ function renderAt(initialEntry: string) {
 }
 
 describe('H5 路由与核心页面交互', () => {
+  it('扫码输入可完整粘贴长 HTTPS 二维码', async () => {
+    const user = userEvent.setup();
+    renderAt('/scan');
+    const input = screen.getByLabelText('设备编号或端口码');
+    const url = 'https://example.com/' + 'station/'.repeat(8) + '?code=DEV001';
+    await user.click(input);
+    await user.paste(url);
+    expect(input).toHaveValue(url);
+  });
+
   it('首页加载公开站点与公告，并在已登录时展示进行中订单横幅', async () => {
     session.saveSession({ token: 'tok', refresh_token: 'ref' });
     vi.stubGlobal(
