@@ -16,8 +16,8 @@ import (
 )
 
 func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
-	if len(repomigrations.All) != 10 {
-		t.Fatalf("期望注册 10 个迁移，实际为 %d", len(repomigrations.All))
+	if len(repomigrations.All) < 12 {
+		t.Fatalf("期望至少注册 12 个迁移，实际为 %d", len(repomigrations.All))
 	}
 
 	seen := make(map[string]bool, len(repomigrations.All))
@@ -29,6 +29,11 @@ func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
 			t.Fatalf("重复的迁移名称: %s", m.Name)
 		}
 		seen[m.Name] = true
+	}
+	for _, name := range []string{"0015_user_live_phone", "0016_device_live_port"} {
+		if !seen[name] {
+			t.Fatalf("缺少迁移 %s", name)
+		}
 	}
 
 	sqlDB, err := sql.Open("sqlite", ":memory:")

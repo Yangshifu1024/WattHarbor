@@ -14,4 +14,6 @@ var All = []db.Migration{
 	{Name: "0008_coupons_ops", Run: createCouponOpsTables},
 	{Name: "0009_fee_outbox_scheduler", Run: createFeeOutboxSchedulerTables},
 	{Name: "0010_bootstrap_seeds", Run: seedBootstrapRows},
+	{Name: "0015_user_live_phone", Run: scopeUserPhoneUniqueness},
+	{Name: "0016_device_live_port", Run: scopeDevicePortUniqueness},
 }

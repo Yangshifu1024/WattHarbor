@@ -47,7 +47,7 @@ func (a Application) Validate() string {
 	if _, err := uuid.Parse(a.RequestID); err != nil || strings.TrimSpace(a.OrderNo) == "" {
 		return "请提供 UUID 请求号与订单号"
 	}
-	if a.InvoiceType != "" && a.InvoiceType != "normal" && a.InvoiceType != "vat_special" {
+	if a.InvoiceType != "normal" && a.InvoiceType != "vat_special" {
 		return "发票类型无效"
 	}
 	title := strings.TrimSpace(a.Title)

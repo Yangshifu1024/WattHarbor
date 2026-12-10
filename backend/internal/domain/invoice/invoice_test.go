@@ -14,6 +14,13 @@ import (
 	"wattharbor/internal/platform/mysql"
 )
 
+func TestApplicationRequiresInvoiceType(t *testing.T) {
+	req := Application{RequestID: "f4b72c32-caca-4ed9-a5a9-a49a9403e92a", OrderNo: "C82", Title: "测试"}
+	if got := req.Validate(); got != "发票类型无效" {
+		t.Fatalf("未填写发票类型应在参数校验时失败，得到 %q", got)
+	}
+}
+
 func openInvoiceTestDB(t *testing.T) (context.Context, *sql.DB) {
 	t.Helper()
 	sqlDB, err := sql.Open("sqlite", ":memory:")
