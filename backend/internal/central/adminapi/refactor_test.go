@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+
 	"strings"
 	"testing"
 
@@ -178,6 +180,11 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 			id, name, trigger_type, coupon_id, threshold_cents, max_grants, per_user_limit, status, start_at, end_at, created_at
 		) VALUES (1, '旧邀请活动', 'invite_reward', 99, 20, 7, 2, 'active',
 			'2026-01-01 00:00:00', '2036-01-01 00:00:00', '2026-01-01 00:00:00')`,
+		`CREATE TABLE charge_bill (id INTEGER PRIMARY KEY, bill_no TEXT, charge_order_id INTEGER, user_id INTEGER,
+			payment_order_id INTEGER, total_cents INTEGER, prepaid_cents INTEGER, refund_cents INTEGER, shortfall_cents INTEGER, issued_at DATETIME)`,
+		`CREATE TABLE charge_order (id INTEGER PRIMARY KEY, user_id INTEGER, device_id TEXT, order_no TEXT, discount_cents INTEGER)`,
+		`CREATE TABLE charge_payment_intent (charge_order_id INTEGER, user_id INTEGER, device_id TEXT, station_id INTEGER)`,
+		`CREATE TABLE payment_order (id INTEGER PRIMARY KEY, user_id INTEGER, biz_id INTEGER, biz_type TEXT, deleted_at DATETIME, refunded_cents INTEGER)`,
 		`CREATE TABLE announcement (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			title TEXT NOT NULL,
@@ -285,6 +292,12 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 				})
 				route.Middleware(injectActor(7), RequirePerm{Service: svc, Perm: rbac.PermStationUpdate}).
 					Put("/_test/stations/{id}", svc.handleStationUpdate)
+				route.Middleware(injectActor(7), RequirePerm{Service: svc, Perm: rbac.PermAnnouncementCreate}).
+					Put("/_test/admin-announcement/{id}", svc.handleAnnouncementUpdate)
+				route.Middleware(injectActor(7), RequirePerm{Service: svc, Perm: rbac.PermAnnouncementCreate}).
+					Post("/_test/admin-announcement/{id}/withdraw", svc.handleAnnouncementWithdraw)
+				route.Middleware(injectActor(8), RequirePerm{Service: svc, Perm: rbac.PermFinanceRead}).
+					Get("/_test/bills", svc.handleBillsList)
 			},
 		},
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
@@ -465,6 +478,58 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 			notFound = envelope.Message
 		}
 	}
+
+	if _, err := sqlDB.Exec("DELETE FROM admin_data_scope WHERE admin_user_id=7"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sqlDB.Exec("UPDATE announcement SET created_by=8 WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, step := range []struct {
+		method, path, body string
+	}{
+		{http.MethodPut, "/_test/admin-announcement/1", `{"title":"维护时间调整","content":"延后两小时","scope":"global","start_at":"2026-10-01T02:00:00Z"}`},
+		{http.MethodPost, "/_test/admin-announcement/1/withdraw", ""},
+	} {
+		reply := httptest.NewRecorder()
+		app.ServeHTTP(reply, httptest.NewRequest(step.method, step.path, strings.NewReader(step.body)))
+		if reply.Code != http.StatusOK {
+			t.Fatalf("公告操作应成功: %s %s 响应 %d %s", step.method, step.path, reply.Code, reply.Body)
+		}
+	}
+	var title, status string
+	if err := sqlDB.QueryRow("SELECT title,status FROM announcement WHERE id=1").Scan(&title, &status); err != nil ||
+		title != "维护时间调整" || status != "expired" {
+		t.Fatalf("公告更新后应下线，实际 %q %q 错误 %v", title, status, err)
+	}
+	if err := sqlDB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE module='announcement' AND action IN ('update','withdraw')").
+		Scan(&auditCount); err != nil || auditCount != 2 {
+		t.Fatalf("编辑和下线均应留审计，实际 %d 错误 %v", auditCount, err)
+	}
+	for _, action := range []string{"update", "withdraw"} {
+		var creator, auditActor int
+		if err := sqlDB.QueryRow("SELECT json_extract(after_json,'$.created_by'),actor_id FROM audit_log WHERE module='announcement' AND action=?", action).
+			Scan(&creator, &auditActor); err != nil || creator != 8 || auditActor != 7 {
+			t.Fatalf("%s 应保留创建人 8 和实际操作者 7，得到 %d %d，错误 %v", action, creator, auditActor, err)
+		}
+	}
+	query := url.Values{"number": {"B-40"}, "station_id": {"40"},
+		"issued_from": {"2026-12-29T00:00:00+08:00"}, "issued_to": {"2027-01-01T00:00:00+08:00"}}
+	bills := httptest.NewRecorder()
+	app.ServeHTTP(bills, httptest.NewRequest(http.MethodGet, "/_test/bills?"+query.Encode(), nil))
+	if bills.Code != http.StatusOK {
+		t.Fatalf("账单查询失败: %d %s", bills.Code, bills.Body)
+	}
+	var number, from, to string
+	var site uint64
+	if err := sqlDB.QueryRow(`SELECT json_extract(after_json,'$.number'),json_extract(after_json,'$.issued_from'),
+		json_extract(after_json,'$.issued_to'),json_extract(after_json,'$.station_id')
+		FROM audit_log WHERE module='billing' AND action='list_bills' AND actor_id=8`).Scan(&number, &from, &to, &site); err != nil ||
+		number != query.Get("number") || from != query.Get("issued_from") || to != query.Get("issued_to") || site != 40 {
+		t.Fatalf("账单审计应保留单号、站点和签发时间范围，实际 %s %d %s %s，错误 %v", number, site, from, to, err)
+	}
+
 }
 
 func TestPreservedErrorContracts(t *testing.T) {

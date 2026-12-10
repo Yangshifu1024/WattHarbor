@@ -7,6 +7,7 @@ import { errorText, isAbortError, isFormValidationError } from '../api/errorMess
 import { useAdminSession } from '../context/AdminSessionContext';
 import { canReviewInvoice } from '../utils/adminPermissions';
 import Refunds from './Refunds';
+import BillSearch from './BillSearch';
 import MeterReviews from './MeterReviews';
 import WalletRisks from './WalletRisks';
 import { LoadError } from '../components/LoadError';
@@ -67,7 +68,7 @@ export default function BillingPage() {
   const activeTab = (
     (tab === 'wallet-risks' && canReviewWallet)
     || (tab === 'refunds' && canReadRefunds)
-    || ((tab === 'meter-reviews' || tab === 'invoices') && canReadFinance)
+    || ((tab === 'meter-reviews' || tab === 'invoices' || tab === 'bills') && canReadFinance)
   ) ? tab
     : canReviewWallet ? 'wallet-risks'
     : canReadRefunds ? 'refunds'
@@ -135,6 +136,7 @@ export default function BillingPage() {
   const tabs = [
     ...(canReviewWallet ? [{ key: 'wallet-risks', label: '钱包风控审核', children: <WalletRisks /> }] : []),
     ...(canReadRefunds ? [{ key: 'refunds', label: '退款审核', children: <Refunds /> }] : []),
+    ...(canReadFinance ? [{ key: 'bills', label: '账单查询', children: <BillSearch /> }] : []),
     ...(canReadFinance ? [{ key: 'meter-reviews', label: '计量核实', children: <MeterReviews /> }] : []),
     ...(canReadFinance ? [{
           key: 'invoices', label: '发票审核', children: (

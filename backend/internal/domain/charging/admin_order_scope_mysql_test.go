@@ -110,7 +110,7 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 			t.Fatal("订单导出资源未注册")
 		}
 		var allOrderIDs, stationOrderIDs, balanceOrderIDs []uint64
-		createdAt := time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)
+		createdAt := now
 		for index, item := range all {
 			key := uuid.NewString()
 			orderNo, deviceID := "C"+key, "I57-D-"+key
@@ -122,7 +122,7 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 			save("alert_event", db.Values{"device_id": deviceID, "metric": "device_fault"})
 			orderID := save("charge_order", db.Values{
 				"order_no": orderNo, "user_id": userID, "device_id": deviceID, "port_no": 1,
-				"business_status": "completed", "payment_status": "paid", "created_at": createdAt,
+				"business_status": "completed", "payment_status": "paid", "created_at": createdAt, "discount_cents": 10,
 			})
 			allOrderIDs = append(allOrderIDs, orderID)
 			if item.station == station && item.owner == userID && !item.wrongDevice {
@@ -135,7 +135,7 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 			}
 			payID := save("payment_order", db.Values{
 				"order_no": "P" + key, "biz_type": "charge", "biz_id": orderID, "user_id": userID,
-				"pay_method": payMethod, "status": "paid", "total_cents": 100, "paid_cents": 100,
+				"pay_method": payMethod, "status": "paid", "total_cents": 100, "paid_cents": 100, "refunded_cents": 30,
 			})
 			if _, err := db.Table("charge_order").WhereEq("id", orderID).
 				Update(ctx, db.Values{"payment_order_id": payID}); err != nil {
@@ -168,6 +168,10 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 			refundNo := "R79" + key
 			save("refund_record", db.Values{"refund_no": refundNo, "payment_order_id": payID, "user_id": userID,
 				"biz_type": "charge", "biz_id": orderID, "refund_cents": 10, "status": "rejected"})
+			signedAt := time.Date(2026, 12, 10, 16, 0, 0, 0, time.UTC)
+			billNo := "B" + key
+			save("charge_bill", db.Values{"bill_no": billNo, "charge_order_id": orderID, "payment_order_id": payID,
+				"user_id": userID, "device_id": deviceID, "port_no": 1, "issued_at": signedAt, "total_cents": 100, "refund_cents": 5})
 
 			for _, ds := range []scope.DataScope{restricted, {Unrestricted: true}} {
 				visible := ds.Unrestricted || item.visible
@@ -190,10 +194,24 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 				if refunds, total, err := refund.ListAdmin(ctx, pool, page, "", refundNo, "", 0, ds); err != nil || total != n || int64(len(refunds)) != n {
 					t.Fatalf("%s 退款列表总数 %d，期望 %d，错误 %v", item.name, total, n, err)
 				}
-				replies, _, err := feedback.ListAdmin(ctx, pool, page, "", ds)
+				replies, _, err := feedback.ListAdmin(ctx, pool, page, "", "", ds)
 				got := slices.ContainsFunc(replies, func(reply feedback.Stored) bool { return reply.ID == strconv.FormatUint(feedbackID, 10) })
 				if err != nil || got != visible {
 					t.Fatalf("%s 反馈列表匹配=%t，期望 %t，错误 %v", item.name, got, visible, err)
+				}
+				start, end := signedAt, signedAt.Add(time.Hour)
+				billReq := charging.AdminBillRequest{Page: paging.Page{Number: 1, Size: 10}, Number: orderNo,
+					From: &start, To: &end, DataScope: ds}
+				bills, count, err := charging.ListAdminBills(ctx, pool, billReq)
+				if err != nil || (visible && (len(bills) != 1 || count != 1 || bills[0].BillNo != billNo ||
+					bills[0].DiscountCents != 10 || bills[0].RefundCents != 30)) ||
+					(!visible && (len(bills) != 0 || count != 0)) {
+					t.Fatalf("%s 账单可见性错误: bills=%+v count=%d err=%v", item.name, bills, count, err)
+				}
+				billReq.From, billReq.To = nil, &signedAt
+				bills, count, err = charging.ListAdminBills(ctx, pool, billReq)
+				if err != nil || count != 0 || len(bills) != 0 {
+					t.Fatalf("签发时间上界应排除等于上界的账单: %v %d %v", bills, count, err)
 				}
 
 				_, err = charging.GetAdminOrderDetail(ctx, pool, nil, orderID, nil, ds)
