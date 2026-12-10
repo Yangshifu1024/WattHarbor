@@ -136,6 +136,8 @@ func TestBatch32RoutesMountedWithoutAmbiguity(t *testing.T) {
 		{http.MethodGet, "/api/v1/admin/coupons", nil},
 		{http.MethodGet, "/api/v1/admin/coupon-activities", nil},
 		{http.MethodGet, "/api/v1/admin/users", nil},
+		{http.MethodGet, "/api/v1/admin/users/1", nil},
+		{http.MethodGet, "/api/v1/admin/users/1/recharges", nil},
 		{http.MethodGet, "/api/v1/admin/online-cards", nil},
 		{http.MethodPost, "/api/v1/admin/online-cards/bind", []byte(`{}`)},
 	}

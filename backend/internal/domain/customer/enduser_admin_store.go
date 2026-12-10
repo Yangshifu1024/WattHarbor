@@ -60,19 +60,18 @@ type EndUserDetailReply struct {
 
 // PaymentOrderReply 为用户钱包充值支付单；金额单位分，用户编号为十进制字符串，时间为 UTC。
 type PaymentOrderReply struct {
-	PaymentOrderID    uint64     `json:"payment_order_id"`
-	OutTradeNo        string     `json:"out_trade_no"`
-	UserID            string     `json:"user_id"`
-	BizType           string     `json:"biz_type"`
-	Channel           string     `json:"channel"`
-	AmountCents       int64      `json:"amount_cents"`
-	DiscountCents     int64      `json:"discount_cents"`
-	CashAmountCents   int64      `json:"cash_amount_cents"`
-	ChannelTradeNo    string     `json:"channel_trade_no"`
-	ChannelRefundedAt *time.Time `json:"channel_refunded_at"`
-	Status            string     `json:"status"`
-	PaidAt            *time.Time `json:"paid_at"`
-	CreatedAt         time.Time  `json:"created_at"`
+	PaymentOrderID uint64     `json:"payment_order_id"`
+	OrderNo        string     `json:"order_no"`
+	UserID         string     `json:"user_id"`
+	BizType        string     `json:"biz_type"`
+	PayMethod      string     `json:"pay_method"`
+	Status         string     `json:"status"`
+	PaymentStatus  string     `json:"payment_status"`
+	TotalCents     int64      `json:"total_cents"`
+	PaidCents      int64      `json:"paid_cents"`
+	RefundedCents  int64      `json:"refunded_cents"`
+	PaidAt         *time.Time `json:"paid_at"`
+	CreatedAt      time.Time  `json:"created_at"`
 }
 
 type endUserEntity struct {
@@ -161,20 +160,25 @@ type endUserCountsEntity struct {
 
 func (endUserCountsEntity) TableName() string { return "coupon_grant" }
 
+// rechargePaymentStatusExpr 与 payment.ViewList 保持一致，将支付单状态与实付/退款金额映射为展示态。
+const rechargePaymentStatusExpr = `CASE WHEN paid_cents > 0 AND refunded_cents >= paid_cents THEN 'refunded'
+ WHEN refunded_cents > 0 THEN 'partial_refunded'
+ WHEN paid_cents > 0 OR status IN ('paid', 'partial_refunded', 'refunded') THEN 'paid'
+ ELSE 'pending' END`
+
 type paymentOrderEntity struct {
-	PaymentOrderID    uint64     `db:"id"`
-	OutTradeNo        string     `db:"out_trade_no"`
-	UserID            uint64     `db:"user_id"`
-	BizType           string     `db:"biz_type"`
-	Channel           string     `db:"channel"`
-	AmountCents       int64      `db:"amount_cents"`
-	DiscountCents     int64      `db:"discount_cents"`
-	CashAmountCents   int64      `db:"cash_amount_cents"`
-	ChannelTradeNo    string     `db:"channel_trade_no"`
-	ChannelRefundedAt *time.Time `db:"channel_refunded_at"`
-	Status            string     `db:"status"`
-	PaidAt            *time.Time `db:"paid_at"`
-	CreatedAt         time.Time  `db:"created_at"`
+	PaymentOrderID uint64     `db:"id"`
+	OrderNo        string     `db:"order_no"`
+	UserID         uint64     `db:"user_id"`
+	BizType        string     `db:"biz_type"`
+	PayMethod      string     `db:"pay_method"`
+	Status         string     `db:"status"`
+	PaymentStatus  string     `db:"payment_status"`
+	TotalCents     int64      `db:"total_cents"`
+	PaidCents      int64      `db:"paid_cents"`
+	RefundedCents  int64      `db:"refunded_cents"`
+	PaidAt         *time.Time `db:"paid_at"`
+	CreatedAt      time.Time  `db:"created_at"`
 }
 
 func (paymentOrderEntity) TableName() string { return "payment_order" }
@@ -377,7 +381,7 @@ func LoadAdminEndUserDetail(ctx context.Context, sqlDB *sql.DB, userID uint64) (
 	}, nil
 }
 
-// ListAdminRecharges 分页查询用户的钱包充值支付单（编号倒序）并返回总数；
+// ListAdminRecharges 分页查询用户的钱包充值支付单（创建时间与编号倒序）并返回总数；
 // 用户不存在或已删除时返回 sql.ErrNoRows。
 func ListAdminRecharges(ctx context.Context, sqlDB *sql.DB, userID uint64, page paging.Page) ([]PaymentOrderReply, int64, error) {
 	if !mysql.HasDB(ctx) {
@@ -403,13 +407,12 @@ func ListAdminRecharges(ctx context.Context, sqlDB *sql.DB, userID uint64, page 
 	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := q.Select("id", "out_trade_no", "user_id", "amount_cents", "channel_refunded_at", "paid_at", "created_at").
+	rows, err := q.Select("id", "order_no", "user_id", "total_cents", "paid_cents", "refunded_cents", "paid_at", "created_at").
 		SelectRaw("CAST(biz_type AS CHAR) AS biz_type").
-		SelectRaw("CAST(channel AS CHAR) AS channel").
-		SelectRaw("COALESCE(discount_cents, 0) AS discount_cents").
-		SelectRaw("COALESCE(cash_amount_cents, amount_cents) AS cash_amount_cents").
-		SelectRaw("COALESCE(channel_trade_no, '') AS channel_trade_no").
+		SelectRaw("CAST(pay_method AS CHAR) AS pay_method").
 		SelectRaw("CAST(status AS CHAR) AS status").
+		SelectRaw(rechargePaymentStatusExpr + " AS payment_status").
+		OrderByDesc("created_at").
 		OrderByDesc("id").
 		Limit(int(page.Size)).
 		Offset(int(page.Offset())).
@@ -421,21 +424,17 @@ func ListAdminRecharges(ctx context.Context, sqlDB *sql.DB, userID uint64, page 
 	items := make([]PaymentOrderReply, 0, len(rows))
 	for _, r := range rows {
 		p := PaymentOrderReply{
-			PaymentOrderID:  r.PaymentOrderID,
-			OutTradeNo:      r.OutTradeNo,
-			UserID:          strconv.FormatUint(r.UserID, 10),
-			BizType:         r.BizType,
-			Channel:         r.Channel,
-			AmountCents:     r.AmountCents,
-			DiscountCents:   r.DiscountCents,
-			CashAmountCents: r.CashAmountCents,
-			ChannelTradeNo:  r.ChannelTradeNo,
-			Status:          r.Status,
-			CreatedAt:       r.CreatedAt.UTC(),
-		}
-		if r.ChannelRefundedAt != nil {
-			t := r.ChannelRefundedAt.UTC()
-			p.ChannelRefundedAt = &t
+			PaymentOrderID: r.PaymentOrderID,
+			OrderNo:        r.OrderNo,
+			UserID:         strconv.FormatUint(r.UserID, 10),
+			BizType:        r.BizType,
+			PayMethod:      r.PayMethod,
+			Status:         r.Status,
+			PaymentStatus:  r.PaymentStatus,
+			TotalCents:     r.TotalCents,
+			PaidCents:      r.PaidCents,
+			RefundedCents:  r.RefundedCents,
+			CreatedAt:      r.CreatedAt.UTC(),
 		}
 		if r.PaidAt != nil {
 			t := r.PaidAt.UTC()
