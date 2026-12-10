@@ -1,5 +1,6 @@
 // Package token 提供用户与管理后台共用的 HS256 JWT 签发与严格校验。
-// 用户声明必须包含非空 openid，管理员声明必须不含 openid 且包含 role_ids，二者严格隔离。
+// 用户声明必须包含非空 openid，管理员声明必须不含 openid，二者严格隔离。
+// 权限不写入令牌。历史管理员令牌可能仍带 role_ids，验签忽略该声明，不因此拒绝，也不据此授权。
 package token
 
 import (
@@ -34,13 +35,12 @@ type header struct {
 }
 
 type claims struct {
-	Sub     string   `json:"sub"`
-	Kind    Kind     `json:"kind"`
-	OpenID  *string  `json:"openid,omitempty"`
-	SID     string   `json:"sid"`
-	RoleIDs []uint64 `json:"role_ids,omitempty"`
-	IAT     int64    `json:"iat"`
-	EXP     int64    `json:"exp"`
+	Sub    string  `json:"sub"`
+	Kind   Kind    `json:"kind"`
+	OpenID *string `json:"openid,omitempty"`
+	SID    string  `json:"sid"`
+	IAT    int64   `json:"iat"`
+	EXP    int64   `json:"exp"`
 }
 
 // Service 封装 HS256 密钥及无宽限期校验器。
@@ -62,15 +62,15 @@ func New(secret string) (*Service, error) {
 
 // SignUser 签发用户端访问令牌（15 分钟），写入非空 openid 与会话 ID。
 func (s *Service) SignUser(userID uint64, openID, sid string) (string, error) {
-	return s.sign(userID, KindUser, &openID, sid, nil)
+	return s.sign(userID, KindUser, &openID, sid)
 }
 
-// SignAdmin 签发管理端访问令牌（8 小时），仅写入 role_ids（不写 openid）与会话 ID。
-func (s *Service) SignAdmin(adminID, roleID uint64, sid string) (string, error) {
-	return s.sign(adminID, KindAdmin, nil, sid, []uint64{roleID})
+// SignAdmin 签发管理端访问令牌（8 小时）。不写 openid，也不写角色快照；授权读取当次请求的数据库角色与会话版本。
+func (s *Service) SignAdmin(adminID uint64, sid string) (string, error) {
+	return s.sign(adminID, KindAdmin, nil, sid)
 }
 
-func (s *Service) sign(id uint64, kind Kind, openID *string, sid string, roleIDs []uint64) (string, error) {
+func (s *Service) sign(id uint64, kind Kind, openID *string, sid string) (string, error) {
 	nowUnix := s.now().Unix()
 	ttl := AccessSeconds
 	if kind == KindAdmin {
@@ -81,13 +81,12 @@ func (s *Service) sign(id uint64, kind Kind, openID *string, sid string, roleIDs
 		return "", err
 	}
 	payloadBytes, err := json.Marshal(claims{
-		Sub:     strconv.FormatUint(id, 10),
-		Kind:    kind,
-		OpenID:  openID,
-		SID:     sid,
-		RoleIDs: roleIDs,
-		IAT:     nowUnix,
-		EXP:     nowUnix + ttl,
+		Sub:    strconv.FormatUint(id, 10),
+		Kind:   kind,
+		OpenID: openID,
+		SID:    sid,
+		IAT:    nowUnix,
+		EXP:    nowUnix + ttl,
 	})
 	if err != nil {
 		return "", err
