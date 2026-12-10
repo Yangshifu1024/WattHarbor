@@ -34,7 +34,7 @@ Page({
     orders: [], orderCards: [], orderLabels: [], orderIndex: -1, selected: null, invoiceTypeIndex: 0,
     invoiceTypes: ['普通发票', '增值税专用发票'], title: '', taxNo: '', email: '',
     loading: false, loadingMore: false, loadingDetail: false, submitting: false,
-    needsLogin: false, error: '', notice: '', page: 0, hasMore: false,
+    frozen: false, needsLogin: false, error: '', notice: '', page: 0, hasMore: false,
   },
   onLoad(query) {
     this._gone = false;
@@ -53,7 +53,7 @@ Page({
       this._invoiceRequest = null;
       this._invoiceRequestId = null;
       this._generation++;
-      this.setData({ orders: [], orderCards: [], orderLabels: [], orderIndex: -1, selected: null, title: '', taxNo: '', email: '', error: '', notice: '', loadingDetail: false, page: 0, hasMore: false });
+      this.setData({ frozen: false, orders: [], orderCards: [], orderLabels: [], orderIndex: -1, selected: null, title: '', taxNo: '', email: '', error: '', notice: '', loadingDetail: false, page: 0, hasMore: false });
     }
     if (changed || this._wasHidden) {
       this.setData({ loadingDetail: false });
@@ -213,6 +213,7 @@ Page({
           },
         };
       }
+      this.setData({ frozen: true });
       const response = await invoiceApp.request('POST', '/user/invoice/apply', this._invoiceRequest.body);
       if (!operationVisible(this, invoiceApp, operation)) return;
       if (!response || !response.invoice_no) throw new Error('申请结果未确认，请到发票记录核实');
@@ -224,7 +225,14 @@ Page({
         success: () => { if (!this._gone && !this._unloaded && operation.session === invoiceApp._generation) wx.navigateBack(); },
       });
     } catch (error) {
-      if (operationVisible(this, invoiceApp, operation)) this.setData({ error: error.message || '发票申请失败' });
+      if (!operationVisible(this, invoiceApp, operation)) return;
+      if ([400, 403, 404, 409, 422].includes(error.status)) {
+        this._invoiceRequest = null;
+        this._invoiceRequestId = null;
+        this.setData({ frozen: false, error: error.message || '发票申请失败' });
+      } else {
+        this.setData({ error: '申请结果待确认，请查看发票记录或重试原申请。' });
+      }
     } finally {
       finishOperation(this, operation);
     }
