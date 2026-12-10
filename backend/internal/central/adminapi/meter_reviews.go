@@ -162,14 +162,18 @@ func (s *Service) handleMeterReviewMutation(r *web.Request, kind string) *web.Re
 		case "resolve_amount":
 			amt.ChargeOrderID = orderID
 			amt.ActorID = current.ID
-			queued, rErr := charging.ResolveManualAmountCtx(txCtx, amt)
+			resolution, changed, rErr := charging.ResolveManualAmountCtx(txCtx, amt)
 			if rErr != nil {
 				return rErr
 			}
-			if queued {
+			if changed {
+				action := "resolve_amount"
+				if resolution.AwaitingReview {
+					action = "propose_zero_amount"
+				}
 				if err := audit.AppendCtx(txCtx, actor, audit.Change{
 					Module:    "manual_settlement",
-					Action:    "resolve_amount",
+					Action:    action,
 					TargetID:  orderID,
 					RequestID: amt.RequestID,
 					Before:    nil,
@@ -178,7 +182,7 @@ func (s *Service) handleMeterReviewMutation(r *web.Request, kind string) *web.Re
 					return err
 				}
 			}
-			reply = map[string]bool{"queued": true}
+			reply = resolution
 		}
 		return nil
 	})

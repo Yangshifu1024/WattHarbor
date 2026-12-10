@@ -153,7 +153,7 @@ func taskQuery() *db.Query {
 }
 
 // ListTasks 分页查询导出任务列表，可选按 status 过滤。
-func ListTasks(ctx context.Context, sqlDB *sql.DB, page paging.Page, status string) ([]Task, int64, error) {
+func ListTasks(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, keyword string) ([]Task, int64, error) {
 	if !mysql.HasDB(ctx) {
 		var err error
 		ctx, err = mysql.EnsureContext(ctx, sqlDB)
@@ -162,6 +162,14 @@ func ListTasks(ctx context.Context, sqlDB *sql.DB, page paging.Page, status stri
 		}
 	}
 	base := db.Table("export_task")
+	var applyKeyword = func(q *db.Query) *db.Query {
+		if keyword == "" {
+			return q
+		}
+		match := paging.LikePattern(keyword)
+		return q.WhereRaw("(task_no LIKE ? ESCAPE '!' OR resource LIKE ? ESCAPE '!')", match, match)
+	}
+	base = applyKeyword(base)
 	if status != "" {
 		base = base.WhereEq("status", status)
 	}
@@ -169,7 +177,7 @@ func ListTasks(ctx context.Context, sqlDB *sql.DB, page paging.Page, status stri
 	if err != nil {
 		return nil, 0, err
 	}
-	q := taskQuery()
+	q := applyKeyword(taskQuery())
 	if status != "" {
 		q = q.WhereEq("status", status)
 	}

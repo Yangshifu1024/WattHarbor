@@ -69,7 +69,7 @@ func TestManualRefundReviewIntegration(t *testing.T) {
 				id := *created.NewRecordID
 				if name == "单次审核" {
 					for _, actor := range []uint64{0, creator, reviewer} {
-						rows, _, err := ListAdmin(ctx, sqlDB, paging.Page{Number: 1, Size: 10}, "", number, actor)
+						rows, _, err := ListAdmin(ctx, sqlDB, paging.Page{Number: 1, Size: 10}, "", number, "", actor)
 						if err != nil || len(rows) != 1 || rows[0].CanReview != (actor == reviewer) || rows[0].CreatedAt == nil {
 							t.Fatalf("审核列表应按发起人和角色投影权限与创建时间: actor=%d rows=%+v err=%v", actor, rows, err)
 						}

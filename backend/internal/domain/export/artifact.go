@@ -279,6 +279,8 @@ func SafeCell(val string) string {
 		return val
 	}
 	switch val[0] {
+	case '\t', '\r', '\n':
+		return "'" + val
 	case '=', '+', '-', '@':
 		if _, err := strconv.ParseFloat(val, 64); err != nil {
 			return "'" + val

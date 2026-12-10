@@ -163,11 +163,11 @@ func TestBillingShortfallReviewMySQL(t *testing.T) {
 					if err != nil || (tc.refunded > 0 && !strings.Contains(reason, "剩余实付 200 分")) {
 						t.Fatalf("财务应看到待复核原因，实际 %q，错误 %v", reason, err)
 					}
-					queued, err := ResolveManualAmountCtx(ctx, ManualAmount{
+					queued, _, err := ResolveManualAmountCtx(ctx, ManualAmount{
 						ChargeOrderID: id, RequestID: uuid.NewString(), ActorID: 99,
 						ElectricCents: 500, Reason: "财务核定费用为 500 分",
 					})
-					if err != nil || !queued {
+					if err != nil || !queued.Queued {
 						t.Fatalf("财务核定后应重新排期，实际 %v，错误 %v", queued, err)
 					}
 					if err := prepareOneCtx(ctx, id, 2); err != nil {

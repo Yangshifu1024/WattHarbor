@@ -37,6 +37,7 @@ func (s *Service) handleAuditLogsList(r *web.Request) *web.Response {
 
 	items, total, err := audit.ListLogs(r.Context(), s.db, page, audit.LogQueryRequest{
 		Module:     q("module"),
+		Keyword:    strings.TrimSpace(q("keyword")),
 		Action:     q("action"),
 		Actor:      q("actor"),
 		TargetType: q("target_type"),

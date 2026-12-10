@@ -36,7 +36,7 @@ func (s *Service) handleExportsList(r *web.Request) *web.Response {
 	default:
 		return failInvalid("关键词过长或状态无效")
 	}
-	items, total, err := export.ListTasks(r.Context(), s.db, page, status)
+	items, total, err := export.ListTasks(r.Context(), s.db, page, status, strings.TrimSpace(keyword))
 	if err != nil {
 		return respondExportStorageError(r, err)
 	}
