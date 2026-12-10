@@ -15,4 +15,5 @@ var All = []db.Migration{
 	{Name: "0009_fee_outbox_scheduler", Run: createFeeOutboxSchedulerTables},
 	{Name: "0010_bootstrap_seeds", Run: seedBootstrapRows},
 	{Name: "0011_manual_refund_request_index", Run: indexManualRefundRequests},
+	{Name: "0012_invoice_active_application", Run: scopeInvoiceActiveApplication},
 }

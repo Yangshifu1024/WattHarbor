@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"go.laravel.com/db"
 
+	"wattharbor/internal/domain/refund"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/mysql"
 )
@@ -24,8 +25,8 @@ var (
 	ErrOrderUnfinished = errors.New("订单尚未完成，暂不能申请发票")
 	// ErrOrderUnbilled 表示订单尚未计费完成。
 	ErrOrderUnbilled = errors.New("订单尚未计费，暂不能申请发票")
-	// ErrOrderZero 表示订单计费总额为零。
-	ErrOrderZero = errors.New("订单金额为零，暂不能申请发票")
+	// ErrOrderZero 表示订单没有可开票的实付金额。
+	ErrOrderZero = errors.New("订单无可开票实付金额，暂不能申请发票")
 	// ErrDuplicate 表示同一请求参数冲突或该订单已有在途/已开发票（uk_invoice_active）。
 	ErrDuplicate = errors.New("该订单已申请过发票")
 	// ErrLookup 表示订单查询阶段存储不可用。
@@ -89,8 +90,12 @@ type UserReply struct {
 }
 
 type chargeOrderStatusEntity struct {
-	ID             uint64 `db:"id"`
-	BusinessStatus string `db:"business_status"`
+	ID             uint64           `db:"id"`
+	UserID         uint64           `db:"user_id"`
+	PaymentOrderID sql.Null[uint64] `db:"payment_order_id"`
+	BusinessStatus string           `db:"business_status"`
+	PaymentStatus  string           `db:"payment_status"`
+	DiscountCents  int64            `db:"discount_cents"`
 }
 
 // TableName 指定 chargeOrderStatusEntity 对应的数据库表名。
@@ -106,6 +111,7 @@ type invoiceReplayEntity struct {
 	Title       string  `db:"title"`
 	TaxNo       *string `db:"tax_no"`
 	Email       *string `db:"email"`
+	Status      string  `db:"review_status"`
 }
 
 // TableName 指定 invoiceReplayEntity 对应的数据库表名。
@@ -148,7 +154,7 @@ func ListUser(ctx context.Context, sqlDB *sql.DB, userID uint64, page paging.Pag
 	return items, int64(totalInt), nil
 }
 
-// ApplyUser 在事务中加锁已完成订单并校验费用回执后创建或幂等重放发票申请。
+// ApplyUser 在事务中加锁支付单和订单，重放已有申请或基于当前实付净额创建申请。
 func ApplyUser(ctx context.Context, sqlDB *sql.DB, userID uint64, in Application) (Applied, error) {
 	if !mysql.HasDB(ctx) && sqlDB != nil {
 		var err error
@@ -158,39 +164,17 @@ func ApplyUser(ctx context.Context, sqlDB *sql.DB, userID uint64, in Application
 		}
 	}
 	return db.TransactionValue(mysql.ReadCommitted(ctx), func(txCtx context.Context) (Applied, error) {
-		order, err := db.Table("charge_order").
-			SelectRaw("id, CAST(business_status AS CHAR) AS business_status").
+		orderQuery := db.Table("charge_order").
 			WhereEq("order_no", in.OrderNo).
 			WhereEq("user_id", userID).
-			WhereNull("deleted_at").
-			LockForUpdate().
-			First[chargeOrderStatusEntity](txCtx)
+			WhereNull("deleted_at")
+		order, netPaid, err := lockChargeInvoiceOrder(txCtx, orderQuery)
 		if db.IsNotFound(err) {
 			return Applied{}, ErrOrderMissing
 		}
 		if err != nil {
-			return Applied{}, ErrLookup
-		}
-		if order.BusinessStatus != "completed" {
-			return Applied{}, ErrOrderUnfinished
-		}
-
-		resultRaw, err := db.Table("charge_fee_receipt").
-			WhereEq("charge_order_id", order.ID).
-			Value[string](txCtx, "result_json")
-		if db.IsNotFound(err) {
-			return Applied{}, ErrOrderUnbilled
-		}
-		if err != nil {
 			return Applied{}, err
 		}
-		var receipt struct {
-			TotalCents *int64 `json:"total_cents"`
-		}
-		if err := json.Unmarshal([]byte(resultRaw), &receipt); err != nil || receipt.TotalCents == nil || *receipt.TotalCents <= 0 {
-			return Applied{}, ErrOrderZero
-		}
-		totalCents := *receipt.TotalCents
 
 		invoiceNo := "INV" + strings.ToUpper(strings.ReplaceAll(in.RequestID, "-", ""))
 		title := strings.TrimSpace(in.Title)
@@ -203,56 +187,129 @@ func ApplyUser(ctx context.Context, sqlDB *sql.DB, userID uint64, in Application
 			email = strings.TrimSpace(*in.Email)
 		}
 
-		prev, err := db.Table("invoice_request").
-			SelectRaw("id, user_id, CAST(biz_type AS CHAR) AS biz_type, biz_id, total_cents, CAST(invoice_type AS CHAR) AS invoice_type, title, tax_no, email").
-			WhereEq("invoice_no", invoiceNo).
-			First[invoiceReplayEntity](txCtx)
+		replay := db.Table("invoice_request").
+			SelectRaw("id, user_id, CAST(biz_type AS CHAR) AS biz_type, biz_id, total_cents, CAST(invoice_type AS CHAR) AS invoice_type, title, tax_no, email, CAST(review_status AS CHAR) AS review_status").
+			WhereEq("invoice_no", invoiceNo)
+		prev, err := replay.First[invoiceReplayEntity](txCtx)
 
-		var invoiceID uint64
 		if err == nil {
-			prevTax := ""
-			if prev.TaxNo != nil {
-				prevTax = *prev.TaxNo
-			}
-			prevEmail := ""
-			if prev.Email != nil {
-				prevEmail = *prev.Email
-			}
-			if prev.UserID != userID || prev.BizType != "charge" || prev.BizID != order.ID ||
-				prev.TotalCents != totalCents || prev.InvoiceType != in.InvoiceType || prev.Title != title ||
-				prevTax != taxNo || prevEmail != email {
-				return Applied{}, ErrDuplicate
-			}
-			invoiceID = prev.ID
-		} else if db.IsNotFound(err) {
-			id64, err := db.Table("invoice_request").InsertGetID(txCtx, db.Values{
-				"invoice_no":    invoiceNo,
-				"user_id":       userID,
-				"biz_type":      "charge",
-				"biz_id":        order.ID,
-				"total_cents":   totalCents,
-				"invoice_type":  in.InvoiceType,
-				"title":         title,
-				"tax_no":        taxNo,
-				"email":         email,
-				"review_status": "pending",
-			})
-			if err != nil {
-				if mysql.IsUniqueViolation(err) {
-					return Applied{}, ErrDuplicate
-				}
-				return Applied{}, err
-			}
-			invoiceID = uint64(id64)
-		} else {
+			return replayInvoice(prev, userID, order.ID, invoiceNo, in.InvoiceType, title, taxNo, email)
+		}
+		if !db.IsNotFound(err) {
+			return Applied{}, err
+		}
+		totalCents, err := invoiceableChargeCents(txCtx, order, netPaid)
+		if err != nil {
 			return Applied{}, err
 		}
 
+		id64, err := db.Table("invoice_request").InsertGetID(txCtx, db.Values{
+			"invoice_no":    invoiceNo,
+			"user_id":       userID,
+			"biz_type":      "charge",
+			"biz_id":        order.ID,
+			"total_cents":   totalCents,
+			"invoice_type":  in.InvoiceType,
+			"title":         title,
+			"tax_no":        taxNo,
+			"email":         email,
+			"review_status": "pending",
+		})
+		if mysql.IsUniqueViolation(err) {
+			// 当前读可看到等待资金锁期间已提交的同请求申请。
+			prev, err = replay.LockForUpdate().First[invoiceReplayEntity](txCtx)
+			if db.IsNotFound(err) {
+				return Applied{}, ErrDuplicate
+			}
+			if err != nil {
+				return Applied{}, err
+			}
+			return replayInvoice(prev, userID, order.ID, invoiceNo, in.InvoiceType, title, taxNo, email)
+		}
+		if err != nil {
+			return Applied{}, err
+		}
 		return Applied{
 			InvoiceNo:    invoiceNo,
-			ID:           invoiceID,
+			ID:           uint64(id64),
 			ReviewStatus: "pending",
 			TotalCents:   totalCents,
 		}, nil
 	})
+}
+
+func replayInvoice(prev invoiceReplayEntity, userID, orderID uint64, invoiceNo, invoiceType, title, taxNo, email string) (Applied, error) {
+	if prev.UserID != userID || prev.BizType != "charge" || prev.BizID != orderID ||
+		prev.InvoiceType != invoiceType || prev.Title != title ||
+		optionalInvoiceText(prev.TaxNo) != taxNo || optionalInvoiceText(prev.Email) != email {
+		return Applied{}, ErrDuplicate
+	}
+	return Applied{InvoiceNo: invoiceNo, ID: prev.ID, ReviewStatus: prev.Status, TotalCents: prev.TotalCents}, nil
+}
+
+func optionalInvoiceText(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
+// lockChargeInvoiceOrder 仅对已结束订单按支付单、订单的顺序加锁，未结束订单仍由启动或刷卡续费处理。
+func lockChargeInvoiceOrder(ctx context.Context, query *db.Query) (chargeOrderStatusEntity, int64, error) {
+	locator, err := query.Select("id", "user_id", "payment_order_id").
+		SelectRaw("CAST(business_status AS CHAR) AS business_status").First[chargeOrderStatusEntity](ctx)
+	if err != nil {
+		return chargeOrderStatusEntity{}, 0, err
+	}
+	if locator.BusinessStatus != "completed" {
+		return chargeOrderStatusEntity{}, 0, ErrOrderUnfinished
+	}
+	var netPaid int64
+	if locator.PaymentOrderID.Valid {
+		netPaid, err = refund.LockChargeNetPaidCtx(ctx, locator.PaymentOrderID.V, locator.ID, locator.UserID)
+		if err != nil && !db.IsNotFound(err) {
+			return chargeOrderStatusEntity{}, 0, err
+		}
+	}
+	order, err := query.
+		SelectRaw("id, user_id, payment_order_id, discount_cents, CAST(business_status AS CHAR) AS business_status, CAST(payment_status AS CHAR) AS payment_status").
+		LockForUpdate().First[chargeOrderStatusEntity](ctx)
+	if err != nil {
+		return chargeOrderStatusEntity{}, 0, err
+	}
+	if order.ID != locator.ID || order.UserID != locator.UserID || order.PaymentOrderID != locator.PaymentOrderID {
+		return chargeOrderStatusEntity{}, 0, ErrLookup
+	}
+	if order.BusinessStatus != "completed" {
+		return chargeOrderStatusEntity{}, 0, ErrOrderUnfinished
+	}
+	return order, netPaid, nil
+}
+
+func invoiceableChargeCents(ctx context.Context, order chargeOrderStatusEntity, netPaid int64) (int64, error) {
+	if order.PaymentStatus == "refunded" {
+		return 0, ErrOrderZero
+	}
+	resultRaw, err := db.Table("charge_fee_receipt").
+		WhereEq("charge_order_id", order.ID).
+		Value[string](ctx, "result_json")
+	if db.IsNotFound(err) {
+		return 0, ErrOrderUnbilled
+	}
+	if err != nil {
+		return 0, err
+	}
+	var receipt struct {
+		TotalCents *int64 `json:"total_cents"`
+	}
+	if err := json.Unmarshal([]byte(resultRaw), &receipt); err != nil || receipt.TotalCents == nil ||
+		*receipt.TotalCents <= 0 || order.DiscountCents < 0 {
+		return 0, ErrOrderZero
+	}
+	// 预付余额可能大于计费净额，优惠券抵扣部分也不属于用户实际支付。
+	totalCents := min(*receipt.TotalCents-order.DiscountCents, netPaid)
+	if totalCents <= 0 {
+		return 0, ErrOrderZero
+	}
+	return totalCents, nil
 }

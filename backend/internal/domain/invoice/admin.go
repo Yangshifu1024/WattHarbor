@@ -81,12 +81,19 @@ type adminInvoiceRowEntity struct {
 func (adminInvoiceRowEntity) TableName() string { return "invoice_request" }
 
 type invoiceLockedEntity struct {
+	BizType      string  `db:"biz_type"`
+	BizID        uint64  `db:"biz_id"`
+	UserID       uint64  `db:"user_id"`
+	TotalCents   int64   `db:"total_cents"`
 	ReviewStatus string  `db:"review_status"`
 	InvoiceURL   *string `db:"invoice_url"`
 }
 
 // TableName 指定 invoiceLockedEntity 对应的数据库表名。
 func (invoiceLockedEntity) TableName() string { return "invoice_request" }
+
+// ErrInvoiceFundingChanged 表示退款后申请原金额已超过当前可开票额度。
+var ErrInvoiceFundingChanged = errors.New("当前可开票金额低于原申请，请驳回后由用户重新申请")
 
 type invoiceQueueEntity struct {
 	ReviewStatus    string  `db:"review_status"`
@@ -180,17 +187,42 @@ func DecideAdmin(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, invoiceI
 		}
 	}
 	return db.TransactionValue(mysql.ReadCommitted(ctx), func(txCtx context.Context) (string, error) {
-		locked, err := db.Table("invoice_request").
-			SelectRaw("CAST(review_status AS CHAR) AS review_status, invoice_url").
+		query := db.Table("invoice_request").
+			SelectRaw("biz_id, user_id, total_cents, CAST(biz_type AS CHAR) AS biz_type, CAST(review_status AS CHAR) AS review_status, invoice_url").
 			WhereEq("id", invoiceID).
-			WhereNull("deleted_at").
-			LockForUpdate().
-			First[invoiceLockedEntity](txCtx)
+			WhereNull("deleted_at")
+		var locator invoiceLockedEntity
+		var available int64
+		if d.Approve {
+			var err error
+			locator, err = query.First[invoiceLockedEntity](txCtx)
+			if err != nil {
+				return "", err
+			}
+			if locator.ReviewStatus != "pending" {
+				return "", ErrConflict
+			}
+			if locator.BizType == "charge" {
+				available, err = chargeInvoiceReviewCents(txCtx, locator)
+				if err != nil {
+					return "", err
+				}
+			}
+		}
+		locked, err := query.LockForUpdate().First[invoiceLockedEntity](txCtx)
 		if err != nil {
 			return "", err
 		}
 		if locked.ReviewStatus != "pending" {
 			return "", ErrConflict
+		}
+		if d.Approve {
+			if locked.BizType != locator.BizType || locked.BizID != locator.BizID || locked.UserID != locator.UserID {
+				return "", ErrConflict
+			}
+			if locked.BizType == "charge" && (locked.TotalCents <= 0 || available < locked.TotalCents) {
+				return "", ErrInvoiceFundingChanged
+			}
 		}
 
 		queue, err := db.Table("invoice_admin_review").
@@ -296,4 +328,23 @@ func DecideAdmin(ctx context.Context, sqlDB *sql.DB, actor audit.Actor, invoiceI
 		}
 		return nextStatus, nil
 	})
+}
+
+func chargeInvoiceReviewCents(ctx context.Context, request invoiceLockedEntity) (int64, error) {
+	// 与申请使用同一资金锁，再锁发票行，保证退款与开具在资金变更前后有确定顺序。
+	query := db.Table("charge_order").WhereEq("id", request.BizID).
+		WhereEq("user_id", request.UserID).WhereNull("deleted_at")
+	order, netPaid, err := lockChargeInvoiceOrder(ctx, query)
+	if err == nil {
+		var amount int64
+		amount, err = invoiceableChargeCents(ctx, order, netPaid)
+		if err == nil {
+			return amount, nil
+		}
+	}
+	if db.IsNotFound(err) || errors.Is(err, ErrOrderUnfinished) ||
+		errors.Is(err, ErrOrderUnbilled) || errors.Is(err, ErrOrderZero) {
+		return 0, ErrInvoiceFundingChanged
+	}
+	return 0, err
 }
