@@ -201,7 +201,7 @@ func calculateTariff(amount Amount, policy AmountPolicy, meter Meter, explain bo
 
 	for _, seg := range segments {
 		if mode == ModeServerEnergy {
-			if !uniformRateSpan(periods, seg.StartedAt, seg.EndedAt) {
+			if seg.EnergyWh != 0 && !uniformRateSpan(periods, seg.StartedAt, seg.EndedAt) {
 				return Fee{}, ErrMeter
 			}
 			rate := periodAt(periods, seg.StartedAt)

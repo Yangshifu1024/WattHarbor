@@ -112,7 +112,7 @@ sequenceDiagram
 
 ## 4. 停止、结束同步与计费
 
-用户停止经 user 调用 gateway；自动停止由 worker 触发 central 判断，再请求 gateway。预算、时长或主动停止首次确定计费截止点，迟到的物理停机不增加截止点之后的费用。设备也可自行结束并上报。
+用户停止经 user 调用 gateway；自动停止由 worker 触发 central 判断，再请求 gateway。预算、时长或主动停止首次确定平台计费截止点。平台按电量计费可以截短已实测的零电量尾段；设备电量套餐使用结束帧的最终总电量。设备也可自行结束并上报。
 
 ```mermaid
 sequenceDiagram
