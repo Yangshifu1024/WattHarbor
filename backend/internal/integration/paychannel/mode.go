@@ -46,6 +46,8 @@ type VerifiedPayment struct {
 	OpenID      string
 	Cents       int64
 	At          time.Time
+	// NotifyID 是微信通知 ID，仅用于日志和审计；模拟支付时为空。
+	NotifyID string
 }
 
 // PrepayRequest 描述请求渠道预支付所需的已持久化单号、应付分值与过期时间。
