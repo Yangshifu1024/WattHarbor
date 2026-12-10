@@ -1,19 +1,19 @@
 package refund
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"go.laravel.com/db"
-
-	"wattharbor/internal/domain/identity"
-	"wattharbor/internal/domain/identity/rbac"
 )
 
 // ManualRequest 描述管理员针对充电订单发起人工退款的参数。
@@ -34,7 +34,13 @@ func (r ManualRequest) Valid() bool {
 	return r.AmountCents > 0 && ValidReason(r.Reason)
 }
 
-// ReviewRequest 描述双签审核/拒绝人工退款的意见载荷。
+// ErrReviewCreator 表示人工退款发起人试图审核自己的申请。
+var ErrReviewCreator = fmt.Errorf("%w：审核人与发起人相同", ErrConflict)
+
+// ErrReviewRefundLimit 表示其他在途退款使人工退款的剩余可退额度不足。
+var ErrReviewRefundLimit = fmt.Errorf("%w：剩余可退额度不足", ErrConflict)
+
+// ReviewRequest 描述人工退款的审核意见或驳回原因。
 type ReviewRequest struct {
 	ApproveComment string `json:"approve_comment"`
 	Reason         string `json:"reason"`
@@ -49,6 +55,20 @@ func ValidReason(text string) bool {
 type ManualCreated struct {
 	Number      string
 	NewRecordID *uint64
+}
+
+// ManualReviewReply 描述退款审核决定、审计目标和被本次审核替代的旧签署信息。
+type ManualReviewReply struct {
+	ID       uint64
+	Status   string
+	Previous *PreviousReviewReply
+}
+
+// PreviousReviewReply 保留旧待审记录的签署信息，以便在本次审核审计中追溯。
+type PreviousReviewReply struct {
+	Signer   string          `json:"first_signer"`
+	Comment  string          `json:"first_comment"`
+	Snapshot json.RawMessage `json:"snapshot_json"`
 }
 
 type manualRequestRowEntity struct {
@@ -66,9 +86,10 @@ type manualOrderRowEntity struct {
 type refundReviewRowEntity struct {
 	SnapshotJSON string        `db:"snapshot_json"`
 	FirstSigner  uint64        `db:"first_signer"`
+	FirstComment string        `db:"first_comment"`
 	SecondSigner sql.NullInt64 `db:"second_signer"`
+	ApprovedAt   sql.NullTime  `db:"approved_at"`
 }
-
 type chargeSettlementRowEntity struct {
 	BusinessStatus string       `db:"business_status"`
 	StartedAt      sql.NullTime `db:"started_at"`
@@ -85,8 +106,16 @@ func buildManualPayload(actorID, orderID uint64, input ManualRequest) ([]byte, e
 
 func jsonStringsEqual(aRaw, bRaw []byte) bool {
 	var a, b any
-	_ = json.Unmarshal(aRaw, &a)
-	_ = json.Unmarshal(bRaw, &b)
+	aDecoder := json.NewDecoder(bytes.NewReader(aRaw))
+	aDecoder.UseNumber()
+	if err := aDecoder.Decode(&a); err != nil {
+		return false
+	}
+	bDecoder := json.NewDecoder(bytes.NewReader(bRaw))
+	bDecoder.UseNumber()
+	if err := bDecoder.Decode(&b); err != nil {
+		return false
+	}
 	na, _ := json.Marshal(a)
 	nb, _ := json.Marshal(b)
 	return string(na) == string(nb)
@@ -202,36 +231,48 @@ func CreateManualCtx(ctx context.Context, actorID, orderID uint64, input ManualR
 	return ManualCreated{Number: number, NewRecordID: &recID}, nil
 }
 
-// ReviewManualCtx 在 ctx 事务中执行人工退款双签审批或驳回。
-func ReviewManualCtx(ctx context.Context, refundNo string, actorID uint64, approve bool, input ReviewRequest) (uint64, string, error) {
+// ReviewManualCtx 在 ctx 事务中审核人工退款。通过后安排渠道任务，外部退款由任务执行。
+func ReviewManualCtx(ctx context.Context, refundNo string, actorID uint64, approve bool, input ReviewRequest) (ManualReviewReply, error) {
 	id, err := findRefundIDByNoCtx(ctx, refundNo, false)
 	if err != nil {
-		return 0, "", err
+		return ManualReviewReply{}, err
 	}
 	initial, err := loadRefundRowCtx(ctx, id, false)
 	if err != nil {
-		return 0, "", err
+		return ManualReviewReply{}, err
 	}
 	pay, err := loadPaymentRowCtx(ctx, initial.identity.payment, false)
 	if err != nil {
-		return 0, "", err
+		return ManualReviewReply{}, err
 	}
 	ref, err := loadRefundRowCtx(ctx, id, true)
 	if err != nil {
-		return 0, "", err
+		return ManualReviewReply{}, err
 	}
 	if initial.identity != ref.identity || ref.status != "pending" || ref.policy != "manual_review" {
-		return 0, "", ErrConflict
+		return ManualReviewReply{}, ErrConflict
+	}
+
+	creator, err := manualRefundCreatorID(ctx, refundNo)
+	if err != nil {
+		return ManualReviewReply{}, err
+	}
+	if creator == actorID {
+		return ManualReviewReply{ID: id}, ErrReviewCreator
 	}
 
 	rev, err := db.Table("refund_review").
-		Select("snapshot_json", "first_signer", "second_signer").
+		Select("snapshot_json", "first_signer", "first_comment", "second_signer", "approved_at").
 		WhereEq("refund_record_id", id).
 		LockForUpdate().
 		First[refundReviewRowEntity](ctx)
 	hasReview := err == nil
 	if err != nil && !db.IsNotFound(err) {
-		return 0, "", err
+		return ManualReviewReply{}, err
+	}
+
+	if hasReview && (rev.ApprovedAt.Valid || rev.SecondSigner.Valid) {
+		return ManualReviewReply{}, ErrConflict
 	}
 
 	if !approve {
@@ -240,21 +281,20 @@ func ReviewManualCtx(ctx context.Context, refundNo string, actorID uint64, appro
 			"actor_id":         actorID,
 			"reason":           input.Reason,
 		}); err != nil {
-			return 0, "", err
+			return ManualReviewReply{}, err
 		}
 		if _, err := db.Table("refund_record").WhereEq("id", id).Update(ctx, db.Values{
 			"status":         "rejected",
 			"failure_reason": input.Reason,
 		}); err != nil {
-			return 0, "", err
+			return ManualReviewReply{}, err
 		}
-		return id, "rejected", nil
+		return ManualReviewReply{ID: id, Status: "rejected"}, nil
 	}
 
 	ident := ref.identity
-	if pay.method != "wechat" || pay.userID != ident.userID || pay.bizID != ident.bizID || pay.kind != ident.bizType ||
-		ident.cents <= 0 || ident.cents > pay.paid-pay.refunded {
-		return 0, "", ErrConflict
+	if (pay.status != "paid" && pay.status != "partial_refunded") || !validPaymentForRefund(pay, ident) {
+		return ManualReviewReply{}, ErrConflict
 	}
 	if ident.bizType == "charge" {
 		ord, err := db.Table("charge_order").
@@ -265,53 +305,58 @@ func ReviewManualCtx(ctx context.Context, refundNo string, actorID uint64, appro
 			SharedLock().
 			First[chargeSettlementRowEntity](ctx)
 		if err != nil {
-			return 0, "", err
+			return ManualReviewReply{}, err
 		}
 		if err := lockedOrderSettlementCtx(ctx, ident.bizID, ord.BusinessStatus, ord.StartedAt.Valid); err != nil {
-			return 0, "", err
+			return ManualReviewReply{}, err
 		}
+	}
+
+	// 支付单已加锁。用当前读重算其他在途退款，避免基于旧额度排期。
+	reserved, err := sumReservedRefundsCtx(ctx, ident.payment, &id)
+	if err != nil {
+		return ManualReviewReply{}, err
+	}
+	if reserved > pay.paid-pay.refunded-ident.cents {
+		return ManualReviewReply{}, ErrReviewRefundLimit
 	}
 
 	snapBytes, err := buildReviewSnapshot(ident)
 	if err != nil {
-		return 0, "", err
+		return ManualReviewReply{}, err
 	}
+	values := db.Values{
+		"snapshot_json": string(snapBytes),
+		"first_signer":  actorID,
+		"first_comment": input.ApproveComment,
+		"approved_at":   db.Raw("UTC_TIMESTAMP(3)"),
+	}
+	reply := ManualReviewReply{ID: id, Status: "approved"}
 	if hasReview {
-		if rev.FirstSigner == actorID || rev.SecondSigner.Valid || !jsonStringsEqual([]byte(rev.SnapshotJSON), snapBytes) {
-			return 0, "", ErrConflict
+		if !jsonStringsEqual([]byte(rev.SnapshotJSON), snapBytes) {
+			return ManualReviewReply{}, ErrConflict
 		}
-		okPerm, err := identity.HasFinancePermissionCtx(ctx, rev.FirstSigner, rbac.PermOrderRefundReview)
-		if err != nil {
-			return 0, "", err
+		// 保留原快照，并把被替代的签署人和意见带入本次审核审计。
+		reply.Previous = &PreviousReviewReply{
+			Signer: strconv.FormatUint(rev.FirstSigner, 10), Comment: rev.FirstComment, Snapshot: json.RawMessage(rev.SnapshotJSON),
 		}
-		if !okPerm {
-			return 0, "", ErrConflict
+		delete(values, "snapshot_json")
+		if _, err := db.Table("refund_review").WhereEq("refund_record_id", id).Update(ctx, values); err != nil {
+			return ManualReviewReply{}, err
 		}
-		if _, err := db.Table("refund_review").WhereEq("refund_record_id", id).Update(ctx, db.Values{
-			"second_signer":  actorID,
-			"second_comment": input.ApproveComment,
-			"approved_at":    db.Raw("UTC_TIMESTAMP(3)"),
-		}); err != nil {
-			return 0, "", err
+	} else {
+		values["refund_record_id"] = id
+		if err := db.Table("refund_review").Insert(ctx, values); err != nil {
+			return ManualReviewReply{}, err
 		}
-		if _, err := db.Table("refund_record").WhereEq("id", id).Update(ctx, db.Values{
-			"execution_policy": "automatic",
-			"next_attempt_at":  db.Raw("UTC_TIMESTAMP(3)"),
-		}); err != nil {
-			return 0, "", err
-		}
-		return id, "approved", nil
 	}
-
-	if err := db.Table("refund_review").Insert(ctx, db.Values{
-		"refund_record_id": id,
-		"snapshot_json":    string(snapBytes),
-		"first_signer":     actorID,
-		"first_comment":    input.ApproveComment,
+	if _, err := db.Table("refund_record").WhereEq("id", id).Update(ctx, db.Values{
+		"execution_policy": "automatic",
+		"next_attempt_at":  db.Raw("UTC_TIMESTAMP(3)"),
 	}); err != nil {
-		return 0, "", err
+		return ManualReviewReply{}, err
 	}
-	return id, "awaiting_second", nil
+	return reply, nil
 }
 
 // RetryManualCtx 在 ctx 事务中将自动策略的待重试退款单立即排期执行。
@@ -333,6 +378,34 @@ func RetryManualCtx(ctx context.Context, refundNo string) (uint64, error) {
 		return 0, err
 	}
 	return id, nil
+}
+
+func manualRefundCreatorID(ctx context.Context, refundNo string) (uint64, error) {
+	rows, err := db.Table("manual_refund_request").
+		WhereEq("refund_no", refundNo).
+		Limit(2).
+		Pluck[string](ctx, "payload_json")
+	if err != nil {
+		return 0, err
+	}
+	if len(rows) != 1 {
+		return 0, ErrConflict
+	}
+	creator := manualRefundPayloadCreator(rows[0])
+	if creator == 0 {
+		return 0, ErrConflict
+	}
+	return creator, nil
+}
+
+func manualRefundPayloadCreator(raw string) uint64 {
+	var payload struct {
+		ActorID uint64 `json:"actor_id"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return 0
+	}
+	return payload.ActorID
 }
 
 func findRefundIDByNoCtx(ctx context.Context, number string, lock bool) (uint64, error) {

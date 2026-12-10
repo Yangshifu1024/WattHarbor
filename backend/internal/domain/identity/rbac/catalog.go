@@ -27,7 +27,7 @@ var permissionCatalog = []PermissionMeta{
 	{ID: 6, Code: string(PermDeviceRead), Name: "查看设备", Module: "device", Description: ""},
 	{ID: 7, Code: string(PermFinanceRefundRead), Name: "查看退款记录", Module: "finance", Description: ""},
 	{ID: 8, Code: string(PermFinanceRefundRetry), Name: "重试异常退款任务", Module: "finance", Description: ""},
-	{ID: 9, Code: string(PermOrderRefundReview), Name: "双签审核退款", Module: "refund", Description: ""},
+	{ID: 9, Code: string(PermOrderRefundReview), Name: "审核人工退款", Module: "refund", Description: ""},
 	{ID: 10, Code: string(PermOrderRefundCreate), Name: "发起人工退款申请", Module: "refund", Description: ""},
 	{ID: 11, Code: string(PermFinanceWalletRiskReview), Name: "钱包退款风控审核", Module: "refund", Description: ""},
 	{ID: 12, Code: string(PermFinanceWalletRiskRelease), Name: "解除钱包退款风控冻结", Module: "refund", Description: ""},
@@ -73,7 +73,7 @@ var roleCatalog = []RoleMeta{
 	{Code: CustomerAdmin, Name: "客户管理员", Description: "持有全部后台现役权限，并管理账号与运维配置", IsBuiltin: true},
 	{Code: CustomerOps, Name: "运营", Description: "负责站点、设备、厂商、公告、优惠券与告警日常运营", IsBuiltin: true},
 	{Code: CustomerCS, Name: "客服", Description: "负责评价反馈、设备报修、订单与用户查询处理", IsBuiltin: true},
-	{Code: CustomerFinance, Name: "财务", Description: "负责财务记录、双签退款审核、发票与计量复核", IsBuiltin: true},
+	{Code: CustomerFinance, Name: "财务", Description: "负责财务记录、人工退款审核、发票与计量复核", IsBuiltin: true},
 }
 
 // ParseRole 将角色编码解析为内置 Role 枚举。

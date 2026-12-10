@@ -78,7 +78,7 @@ func TestListAdminRechargesIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("连接测试 MySQL 失败: %v", err)
 	}
-	defer func() { _ = sqlDB.Close() }()
+	t.Cleanup(func() { _ = sqlDB.Close() })
 
 	const (
 		activeUserID  uint64 = 918507155613548591

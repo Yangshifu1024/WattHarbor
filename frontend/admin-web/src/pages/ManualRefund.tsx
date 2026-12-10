@@ -103,7 +103,7 @@ export default function ManualRefund({
       localStorage.removeItem(key);
       setPending(null);
       setOpen(false);
-      setNotice(`申请 ${result.refund_no} 已创建，等待两名不同财务人员在退款审核页分别审核。`);
+      setNotice(`申请 ${result.refund_no} 已创建，等待发起人以外的一名财务人员审核。`);
       onCreated();
     } catch (e) {
       if (!current()) return;

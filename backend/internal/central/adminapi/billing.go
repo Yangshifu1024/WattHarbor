@@ -88,9 +88,20 @@ func (s *Service) handlePaymentOrdersList(r *web.Request) *web.Response {
 	})
 }
 
-// ==================== 后台退款队列与双签人工退款 ====================
+// ==================== 后台退款队列与人工退款审核 ====================
+
+type billingRefundReply struct {
+	refund.AdminQueueReply
+	CanApprove bool `json:"can_approve"`
+	CanReject  bool `json:"can_reject"`
+	CanRetry   bool `json:"can_retry"`
+}
 
 func (s *Service) handleBillingRefundsList(r *web.Request) *web.Response {
+	profile, _, err := s.currentAuth(r)
+	if err != nil {
+		return respondAuthFailure(r, err)
+	}
 	raw := r.Request.URL.RawQuery
 	page, err := paging.ReadLimit(raw, 20, 1_000_000)
 	if err != nil {
@@ -106,12 +117,22 @@ func (s *Service) handleBillingRefundsList(r *web.Request) *web.Response {
 	if len(refundNo) > 64 {
 		return failInvalid("退款单号过长")
 	}
-	items, total, err := refund.ListAdmin(r.Context(), s.db, page, status, refundNo)
+	var reviewerID uint64
+	if profile.Role == string(rbac.CustomerFinance) && profile.Permits(string(rbac.PermOrderRefundReview)) {
+		reviewerID = profile.ID
+	}
+	items, total, err := refund.ListAdmin(r.Context(), s.db, page, status, refundNo, reviewerID)
 	if err != nil {
 		return respondBillingRefundErr(r, err, false)
 	}
+	itemsReply := make([]billingRefundReply, 0, len(items))
+	for _, item := range items {
+		canRetry := profile.Permits(string(rbac.PermFinanceRefundRetry)) && item.ExecutionPolicy == "automatic" &&
+			item.Status == "pending" && item.FailureReason != nil && *item.FailureReason != ""
+		itemsReply = append(itemsReply, billingRefundReply{AdminQueueReply: item, CanApprove: item.CanReview, CanReject: item.CanReview, CanRetry: canRetry})
+	}
 	return httpx.OK(r, map[string]any{
-		"items":     items,
+		"items":     itemsReply,
 		"total":     total,
 		"page":      page.Number,
 		"page_size": page.Size,
@@ -264,6 +285,7 @@ func (s *Service) handleBillingRefundAction(r *web.Request, kind string) *web.Re
 		return respondBillingRefundErr(r, err, false)
 	}
 	var reply any
+	var reviewDenied bool
 	err = db.Transaction(mysql.ReadCommitted(txCtx), func(txCtx context.Context) error {
 		current, err := identity.LockManagementProfileCtx(txCtx, profile, perm)
 		if err != nil {
@@ -276,15 +298,24 @@ func (s *Service) handleBillingRefundAction(r *web.Request, kind string) *web.Re
 		var (
 			recordID uint64
 			action   string
+			before   any
 			after    any
 		)
 		if isReview {
-			recordID, action, err = refund.ReviewManualCtx(txCtx, refundNo, current.ID, kind == "approve", revIn)
-			if err != nil {
+			review, err := refund.ReviewManualCtx(txCtx, refundNo, current.ID, kind == "approve", revIn)
+			recordID, action = review.ID, review.Status
+			if errors.Is(err, refund.ErrReviewCreator) {
+				// 提交拒绝审计后再应答冲突，退款状态在这一分支没有写入。
+				reviewDenied = true
+				action = "review_creator_conflict"
+				after = map[string]string{"reason": "审核人与发起人相同"}
+			} else if err != nil {
 				return err
+			} else {
+				before = review.Previous
+				after = revIn
+				reply = map[string]any{"review_status": action}
 			}
-			after = revIn
-			reply = map[string]any{"review_status": action}
 		} else {
 			recordID, err = refund.RetryManualCtx(txCtx, refundNo)
 			if err != nil {
@@ -303,12 +334,15 @@ func (s *Service) handleBillingRefundAction(r *web.Request, kind string) *web.Re
 			Action:    action,
 			TargetID:  recordID,
 			RequestID: httpx.RequestID(r),
-			Before:    nil,
+			Before:    before,
 			After:     after,
 		})
 	})
 	if err != nil {
 		return respondBillingRefundErr(r, err, false)
+	}
+	if reviewDenied {
+		return failAPI(http.StatusConflict, 2009, "退款发起人不能审核本人申请")
 	}
 	return httpx.OK(r, reply)
 }
@@ -320,6 +354,9 @@ func respondBillingRefundErr(_ *web.Request, err error, creating bool) *web.Resp
 	}
 	if errors.Is(err, refund.ErrUnsettled) && creating {
 		return failAPI(http.StatusConflict, 2000, "订单尚未完成费用结算，请结算后再申请退款")
+	}
+	if errors.Is(err, refund.ErrReviewRefundLimit) {
+		return failAPI(http.StatusConflict, 2009, "存在其他在途退款，当前可退额度不足")
 	}
 	if errors.Is(err, refund.ErrUnsettled) || errors.Is(err, refund.ErrConflict) {
 		return failAPI(http.StatusConflict, 2009, deviceConflictMsg)

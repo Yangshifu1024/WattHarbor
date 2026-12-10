@@ -16,8 +16,8 @@ import (
 )
 
 func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
-	if len(repomigrations.All) != 10 {
-		t.Fatalf("期望注册 10 个迁移，实际为 %d", len(repomigrations.All))
+	if len(repomigrations.All) != 11 {
+		t.Fatalf("期望注册 11 个迁移，实际为 %d", len(repomigrations.All))
 	}
 
 	seen := make(map[string]bool, len(repomigrations.All))

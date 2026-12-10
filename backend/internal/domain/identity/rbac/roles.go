@@ -28,7 +28,7 @@ const (
 	PermFinanceRefundRead Permission = "finance.refund.read"
 	// PermFinanceRefundRetry 允许重试异常退款任务。
 	PermFinanceRefundRetry Permission = "finance.refund.retry"
-	// PermOrderRefundReview 允许双签审核人工退款。
+	// PermOrderRefundReview 允许审核其他管理员提交的人工退款。
 	PermOrderRefundReview Permission = "order.refund.review"
 	// PermOrderRefundCreate 允许发起人工退款申请。
 	PermOrderRefundCreate Permission = "order.refund.create"
@@ -257,7 +257,7 @@ func (r Role) Permissions() []grant.Permission {
 }
 
 // All 返回向 grant.New 注册的全部内置角色。
-// 注：CustomerAdmin 已显式拥有全部现役权限，暂不设置 SuperAdmin 全局旁路，以保留财务双签角色分离语义。
+// CustomerAdmin 已显式拥有全部现役权限。财务审核入口仍独立核对财务角色与人员分离要求。
 func All() []grant.Role {
 	return []grant.Role{
 		CustomerAdmin,
