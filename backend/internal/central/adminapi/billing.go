@@ -569,6 +569,9 @@ func respondBillingInvoiceErr(_ *web.Request, err error) *web.Response {
 	if errors.Is(err, invoice.ErrConflict) {
 		return failAPI(http.StatusConflict, 2009, deviceConflictMsg)
 	}
+	if errors.Is(err, invoice.ErrInvoiceFundingChanged) {
+		return failAPI(http.StatusConflict, 2009, err.Error())
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return web.Fail(notFoundError())
 	}

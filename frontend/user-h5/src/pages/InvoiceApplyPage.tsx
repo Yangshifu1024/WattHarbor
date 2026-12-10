@@ -21,6 +21,7 @@ function invoiceOrder(order: any): boolean {
     typeof order.order_no === 'string' &&
     order.order_no.length > 0 &&
     order.business_status === INVOICEABLE_BUSINESS_STATUS &&
+    order.payment_status !== 'refunded' &&
     payableCents(order) != null
   );
 }
@@ -95,11 +96,11 @@ export function InvoiceApplyPage() {
       if (
         !detail ||
         detail.order_no !== order.order_no ||
-        detail.business_status !== INVOICEABLE_BUSINESS_STATUS ||
+        !invoiceOrder(detail) ||
         !Number.isSafeInteger(paid) ||
         paid <= 0
       ) {
-        throw new Error('该订单尚未完成计费或费用为零，暂不能申请发票');
+        throw new Error('该订单尚未完成计费、费用为零或已全额退款，暂不能申请发票');
       }
       invoiceRequestIdRef.current = newRequestId();
       invoiceRequestRef.current = null;
@@ -155,9 +156,9 @@ export function InvoiceApplyPage() {
         setError('未找到要开票的订单');
         return;
       }
-      if (detail.business_status !== INVOICEABLE_BUSINESS_STATUS || paid == null) {
+      if (!invoiceOrder(detail) || paid == null) {
         setLoadingDetail(false);
-        setError('该订单尚未完成计费或费用为零，暂不能申请发票');
+        setError('该订单尚未完成计费、费用为零或已全额退款，暂不能申请发票');
         return;
       }
       const pinned = {
@@ -410,8 +411,11 @@ export function InvoiceApplyPage() {
               {loadingMore ? '加载中…' : '加载更多'}
             </button>
           )}
-          {loadingDetail && <div className="text-secondary">正在核对实付金额…</div>}
-          {selected && <div className="invoice-amount-bar">订单实付金额：¥{selected.amountText}</div>}
+          {loadingDetail && <div className="text-secondary">正在读取计费金额…</div>}
+          {selected && <div className="invoice-amount-bar">
+            <div>订单计费金额：¥{selected.amountText}</div>
+            <div className="text-secondary">开票金额由系统核定，优惠和退款会影响金额。</div>
+          </div>}
           <div className="invoice-step-title">2. 填写抬头信息</div>
           <div style={{ margin: '6px 0 4px' }}>
             <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>发票类型</div>
