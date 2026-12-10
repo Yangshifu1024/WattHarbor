@@ -510,6 +510,13 @@ func LockCouponUsabilityCtx(ctx context.Context, couponIDs []uint64) (map[uint64
 	return usable, nil
 }
 
+// DisableActivityCtx 在调用方持有规则行锁时仅停用规则。
+func DisableActivityCtx(ctx context.Context, id uint64) error {
+	_, err := db.Table("coupon_activity_rule").WhereEq("id", id).WhereNull("deleted_at").
+		Update(ctx, db.Values{"status": "disabled"})
+	return err
+}
+
 // UpdateActivityCtx 在 Laravel 事务上下文内更新未删除活动规则并返回受影响行数。
 func UpdateActivityCtx(ctx context.Context, id uint64, in ActivityWriteRequest) (int64, error) {
 	return db.Table("coupon_activity_rule").

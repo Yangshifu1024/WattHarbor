@@ -403,18 +403,18 @@ test('编辑已有活动锁定触发类型并保留原启用/停用状态与业�
   assert.equal(putReq0.body.name, '满50返券');
   assert.equal(putReq0.body.inviter_coupon_id, undefined);
 
-  const row1Actions = actionCol.render(null, rules[1]);
-  row1Actions.props.children[0].props.onClick();
+  h.find('Button', (p) => p.children === '新建活动')?.props.onClick();
   h.render();
-  h.find('Modal').props.onOk();
+  const createTrigger = h.find('Form.Item', (p) => p.name === 'trigger_type').props.children;
+  assert.ok(!createTrigger.props.options.some((option) => option.value === 'invite_reward'));
+  const row1Actions = actionCol.render(null, rules[1]);
+  assert.equal(row1Actions.props.children[0], false);
+  row1Actions.props.children[1].props.onClick();
   await h.flush();
-
   const putReq1 = h.requests.find((r) => r.method === 'PUT' && r.path === '/api/v1/admin/coupon-activities/22');
-  assert.ok(putReq1);
-  assert.equal(putReq1.body.trigger_type, 'invite_reward');
-  assert.equal(putReq1.body.status, 'active');
-  assert.equal(putReq1.body.inviter_coupon_id, 11);
-  assert.equal(putReq1.body.threshold_cents, 500);
+  assert.deepEqual(JSON.parse(JSON.stringify(putReq1?.body)), { trigger_type: 'invite_reward', status: 'disabled' });
+  const disabled = actionCol.render(null, { ...rules[1], status: 'disabled' });
+  assert.ok(disabled.props.children.every((control) => !control));
 });
 
 test('编辑绑定已停用券的活动时展示禁用项并拒绝直接保存', async () => {
