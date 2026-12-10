@@ -35,6 +35,9 @@ func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
 	if !seen["0013_alert_recovery_scan"] {
 		t.Fatal("告警恢复扫描索引迁移未登记")
 	}
+	if !seen["0014_coupon_grant_user_quota"] {
+		t.Fatal("人工发券额度索引迁移未登记")
+	}
 
 	sqlDB, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

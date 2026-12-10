@@ -224,11 +224,6 @@ type grantReplayRowEntity struct {
 // TableName 指定 grantReplayRowEntity 对应的数据库表名。
 func (grantReplayRowEntity) TableName() string { return "coupon_grant_request" }
 
-type manualGrantCountsEntity struct {
-	TotalCount int64 `db:"total_count"`
-	UserCount  int64 `db:"user_count"`
-}
-
 // GrantCouponOrReplayCtx 在 Laravel 事务上下文内按既定锁序幂等人工发券并返回 coupon_grant 编号。
 func GrantCouponOrReplayCtx(ctx context.Context, couponID, userID uint64, reqID string) (uint64, error) {
 	if id, hit, err := checkCouponGrantReplayCtx(ctx, couponID, userID, reqID); hit || err != nil {
@@ -254,21 +249,23 @@ func GrantCouponOrReplayCtx(ctx context.Context, couponID, userID uint64, reqID 
 		return id, err
 	}
 
-	counts, err := db.SelectOne[manualGrantCountsEntity](
-		ctx,
-		"SELECT COUNT(*) AS total_count, CAST(COALESCE(SUM(user_id = ?), 0) AS SIGNED) AS user_count FROM coupon_grant WHERE coupon_id = ?",
-		userID, couponID,
-	)
-	if err != nil {
-		return 0, err
-	}
 	now := time.Now().UTC()
 	if userRow.Status != "active" ||
 		c.Status != "active" ||
 		(c.StartAt != nil && now.Before(*c.StartAt)) ||
 		(c.EndAt != nil && !now.Before(*c.EndAt)) ||
-		(c.TotalQuota > 0 && counts.TotalCount >= int64(c.TotalQuota)) ||
-		counts.UserCount >= int64(c.PerUserQuota) {
+		c.PerUserQuota == 0 {
+		return 0, ErrManualGrantConflict
+	}
+	// 模板锁覆盖所有发券入口。读已提交事务只探查第 N 条发放记录；历史发放依然计入额度。
+	quotaReached, err := db.SelectOne[bool](ctx, `SELECT
+		EXISTS (SELECT 1 FROM coupon_grant WHERE coupon_id=? AND user_id=? LIMIT 1 OFFSET ?)
+		OR (? AND EXISTS (SELECT 1 FROM coupon_grant WHERE coupon_id=? LIMIT 1 OFFSET ?))`,
+		couponID, userID, c.PerUserQuota-1, c.TotalQuota > 0, couponID, max(int64(c.TotalQuota)-1, 0))
+	if err != nil {
+		return 0, err
+	}
+	if quotaReached {
 		return 0, ErrManualGrantConflict
 	}
 	expires := now.Add(time.Duration(c.ValidHours) * time.Hour)
