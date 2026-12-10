@@ -108,6 +108,7 @@ func RegisterRoutes(route *routing.Router, svcs ...*Service) {
 
 	authed.Get("/device-fault-reports", svc.handleFaultsList).Middleware(perm(rbac.PermFaultRead))
 	authed.Get("/device-fault-reports/{id}/history", svc.handleFaultHistory).Middleware(perm(rbac.PermFaultRead))
+	authed.Get("/device-fault-reports/{id}/assignees", svc.handleFaultAssignees).Middleware(perm(rbac.PermFaultDispatch))
 	authed.Post("/device-fault-reports/{id}/dispatch", svc.handleFaultDispatch).Middleware(perm(rbac.PermFaultDispatch))
 	authed.Post("/device-fault-reports/{id}/resolve", svc.handleFaultResolve).Middleware(perm(rbac.PermFaultResolve))
 
