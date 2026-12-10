@@ -26,6 +26,12 @@ type Source struct {
 	Rule          json.RawMessage `json:"rule"`
 	Offer         json.RawMessage `json:"offer"`
 	Meter         pricing.Meter   `json:"meter"`
+	// SuspectEndEnergyWh 保留无法按精确值使用的原始结束电量，核实后从计价来源中清除。
+	SuspectEndEnergyWh *uint32 `json:"suspect_end_energy_wh,omitempty"`
+	// NoBillableInterval 表示截止时间不晚于启动时间。保留实际计量区间供核实，核实通过后费用为零。
+	NoBillableInterval bool `json:"no_billable_interval,omitempty"`
+	// CorrectedEndEnergy 表示累计电量来自完整的人工核实分段。
+	CorrectedEndEnergy bool `json:"corrected_end_energy,omitempty"`
 }
 
 type sourceOrderEntity struct {
@@ -103,19 +109,17 @@ func (s *Source) OfferLimit() (int64, error) {
 	return o.PriceCents, nil
 }
 
-// ValidateReview 校验人工修改后的实测分段是否符合服务端计费模式和规则校验。
-func (s *Source) ValidateReview() error {
+// ValidateReview 校验人工修改后的计量。结束电量异常时，实测分段也可用于校正设备计费模式的电量。
+func (s *Source) ValidateReview(correctedEndEnergy bool) error {
 	rule, err := s.ParseRule()
 	if err != nil {
 		return err
 	}
-	if s.Meter.ReviewRequired {
+	if s.Meter.ReviewRequired || s.SuspectEndEnergyWh != nil {
 		return pricing.ErrMeter
 	}
-	if rule.RuleID == 0 || rule.Version == 0 ||
-		(rule.Spec.Mode != pricing.ModeServerRealtimePower &&
-			rule.Spec.Mode != pricing.ModeServerMaxPower &&
-			rule.Spec.Mode != pricing.ModeServerEnergy) {
+	serverMode := rule.Spec.Mode == pricing.ModeServerRealtimePower || rule.Spec.Mode == pricing.ModeServerMaxPower || rule.Spec.Mode == pricing.ModeServerEnergy
+	if rule.RuleID == 0 || rule.Version == 0 || (!serverMode && !correctedEndEnergy) {
 		return pricing.ErrInvalid
 	}
 	offer, err := s.ParseOffer()
@@ -131,6 +135,12 @@ func (s *Source) ValidateReview() error {
 
 // CalculateFee 计算最终费用；若存在人工核实或预算封顶金额则直接复核封顶并返回。
 func (s *Source) CalculateFee() (pricing.Fee, error) {
+	if s.SuspectEndEnergyWh != nil {
+		return pricing.Fee{}, pricing.ErrMeter
+	}
+	if s.NoBillableInterval && s.CorrectedEndEnergy {
+		return pricing.SplitFee(0, 0)
+	}
 	offer, err := s.ParseOffer()
 	if err != nil {
 		return pricing.Fee{}, err
@@ -210,6 +220,10 @@ func buildBaseSource(orderID uint64, ord sourceOrderEntity, snapRaw, meterRaw []
 			Segments:       endMeter.Segments,
 		},
 	}
+	// DC589 的结束电量为两字节 Wh。达到协议上限时，历史回执也不能作为精确读数。
+	if endMeter.EnergySuspect || endMeter.ChargedWh == math.MaxUint16 {
+		src.SuspectEndEnergyWh = &endMeter.ChargedWh
+	}
 	offer, err := src.ParseOffer()
 	if err != nil {
 		return nil, pricing.Rule{}, nil, pricing.Offer{}, err
@@ -243,17 +257,29 @@ func applyCutoffValues(rule pricing.Rule, offer pricing.Offer, src *Source, save
 		t := saved.CutoffAt.UTC()
 		cutoff = &t
 	}
-	if offer.Mode == "amount" && rule.Spec.TimeCharge != nil {
+	if offer.Mode == "amount" && rule.Spec.TimeCharge != nil && rule.Spec.TimeCharge.MaxMinutes > 0 {
 		maxAt := src.Meter.StartedAt.Add(time.Duration(rule.Spec.TimeCharge.MaxMinutes) * time.Minute)
 		if cutoff == nil || maxAt.Before(*cutoff) {
 			cutoff = &maxAt
 		}
 	}
 	if cutoff != nil {
-		if err := pricing.Cutoff(rule.Spec.Mode, &src.Meter, *cutoff); err != nil {
-			src.Meter.ReviewRequired = true
+		if src.SuspectEndEnergyWh != nil && !cutoff.After(src.Meter.StartedAt) {
+			// 截止前没有可计费区间，复核仍需核对原会话的实测电量。
+			src.NoBillableInterval = true
+			return nil
 		}
-		if offer.Mode == "amount" && saved != nil && saved.Reason == "budget_exhausted" && saved.ElectricCents.Valid && saved.ServiceCents.Valid {
+		if err := pricing.Cutoff(rule.Spec.Mode, &src.Meter, *cutoff); err != nil {
+			if src.SuspectEndEnergyWh != nil && cutoff.After(src.Meter.StartedAt) && cutoff.Before(src.Meter.EndedAt) {
+				// 只保留结算截止时刻。截止前的分段实际电量由人工核实补齐。
+				src.Meter.EndedAt = *cutoff
+				src.Meter.ChargedSeconds = min(src.Meter.ChargedSeconds, uint32(cutoff.Sub(src.Meter.StartedAt)/time.Second))
+				src.Meter.Segments = nil
+			} else {
+				src.Meter.ReviewRequired = true
+			}
+		}
+		if src.SuspectEndEnergyWh == nil && offer.Mode == "amount" && saved != nil && saved.Reason == "budget_exhausted" && saved.ElectricCents.Valid && saved.ServiceCents.Valid {
 			fee, fErr := pricing.SplitFee(saved.ElectricCents.Int64, saved.ServiceCents.Int64)
 			if fErr != nil || fee.TotalCents != offer.PriceCents {
 				return ErrConflict
@@ -289,7 +315,9 @@ func mergeApprovedReviewIntoSource(src *Source, rev sourceReviewEntity) error {
 	if err := json.Unmarshal(rev.CorrectedJSON, &corr); err != nil {
 		return err
 	}
-	src.Meter.Segments = corr.Meter.Segments
+	if err := applyMeterReviewSegments(src, corr.Meter.Segments); err != nil {
+		return err
+	}
 	curCorrRaw, err := json.Marshal(src)
 	if err != nil {
 		return err
@@ -380,7 +408,8 @@ func ReadOriginalSourceCtx(ctx context.Context, orderID uint64) (*Source, error)
 	if manErr != nil && !db.IsNotFound(manErr) {
 		return nil, manErr
 	}
-	if manErr == nil {
+	// 历史人工金额继续保留其审计记录。异常结束电量单重新按实测电量结算。
+	if manErr == nil && src.SuspectEndEnergyWh == nil {
 		if err := applyManualSettlementValue(src, man); err != nil {
 			return nil, err
 		}
@@ -389,12 +418,14 @@ func ReadOriginalSourceCtx(ctx context.Context, orderID uint64) (*Source, error)
 }
 
 func applyApprovedMeterReviewCtx(ctx context.Context, src *Source) error {
-	rev, err := db.Table("charge_meter_review").
+	approved := db.Table("charge_meter_review").
 		Select("original_json", "corrected_json").
 		WhereEq("charge_order_id", src.ChargeOrderID).
-		WhereEq("status", "approved").
-		OrderByDesc("id").
-		First[sourceReviewEntity](ctx)
+		WhereEq("status", "approved")
+	if src.SuspectEndEnergyWh != nil {
+		approved = approved.WhereRaw("original_json->'$.suspect_end_energy_wh' IS NOT NULL")
+	}
+	rev, err := approved.OrderByDesc("id").First[sourceReviewEntity](ctx)
 	if db.IsNotFound(err) {
 		return nil
 	}

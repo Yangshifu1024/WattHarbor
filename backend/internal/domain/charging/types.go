@@ -121,6 +121,8 @@ type EndMeter struct {
 	ChargedSeconds uint32                 `json:"charged_seconds"`
 	EndedAt        time.Time              `json:"ended_at"`
 	StopReason     uint8                  `json:"stop_reason"`
+	// EnergySuspect 表示同一会话的有效心跳累计量高于结束帧，结束电量尚待核实。
+	EnergySuspect bool `json:"energy_suspect,omitempty"`
 }
 
 // EndReply 描述设备结束回执请求体及落库结构。

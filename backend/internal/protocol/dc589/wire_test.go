@@ -2,6 +2,7 @@ package dc589
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"math"
@@ -294,6 +295,17 @@ func TestPlatformFaultAndChargeEndAcrossMidnight(t *testing.T) {
 	}
 	if !bytes.Equal(mustEncode(t, EndReportReply(endFrame.Session, rpt.Port)), wireBytes(t, "EE0ABC0000000000000001B7")) {
 		t.Fatal("BC 编码不符")
+	}
+}
+
+func TestChargeEndEnergyPreservesUint16Bounds(t *testing.T) {
+	frame := mustDecode(t, "EE34BB0000000000000101001234567890123426112823595026112900012000001E0001001E02000003000000000000000702DC05E7")
+	for _, wh := range []uint16{math.MaxUint16 - 1, math.MaxUint16} {
+		binary.LittleEndian.PutUint16(frame.Data[32:34], wh)
+		report, err := ParseEndReport(frame)
+		if err != nil || report.ChargedWh != wh {
+			t.Fatalf("结束帧电量应保留 %d Wh，实际 %d: %v", wh, report.ChargedWh, err)
+		}
 	}
 }
 
