@@ -63,6 +63,8 @@ type offlineStatusReply struct {
 	Ready           bool                    `json:"ready"`
 	OfflineDevices  []offlineCandidateReply `json:"offline_devices"`
 	OnlineDeviceIDs []string                `json:"online_device_ids"`
+	ThroughID       *uint64                 `json:"through_id,omitempty"`
+	NextAfterID     *uint64                 `json:"next_after_id,omitempty"`
 }
 
 func (h *handler) statusScan(r *web.Request) *web.Response {
@@ -219,6 +221,9 @@ func (h *handler) onlineDevices(r *web.Request) *web.Response {
 }
 
 func (h *handler) offlineStatus(r *web.Request) *web.Response {
+	if r.URL.Query().Has("page_size") {
+		return h.offlineStatusPage(r)
+	}
 	// 先采样 checkedAt 再读取在线快照，确保快照中在线的设备任何后续断连时间都不早于 checkedAt。
 	now := h.nowUTC()
 	grace := h.offlineGrace()

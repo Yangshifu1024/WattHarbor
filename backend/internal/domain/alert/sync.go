@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -32,6 +33,7 @@ const (
 	recoverBatchTimeout = 5 * time.Second
 	recoverItemTimeout  = 700 * time.Millisecond
 	offlineBatchTimeout = 7 * time.Second
+	offlinePageSize     = 128
 	metricDeviceOffline = "device_offline"
 )
 
@@ -44,6 +46,10 @@ type Sync struct {
 	recovering     atomic.Bool
 	recoverAfterID uint64
 	recoverEndID   uint64
+
+	offlineScanning atomic.Bool
+	offlineAfterID  uint64
+	offlineThrough  uint64
 }
 
 // New 创建设备告警同步器。
@@ -86,6 +92,8 @@ type offlineStatusReply struct {
 	Ready           bool                 `json:"ready"`
 	OfflineDevices  []offlineDeviceReply `json:"offline_devices"`
 	OnlineDeviceIDs []string             `json:"online_device_ids"`
+	ThroughID       *uint64              `json:"through_id"`
+	NextAfterID     *uint64              `json:"next_after_id"`
 }
 
 type portStatesReply struct {
@@ -462,7 +470,16 @@ func (s *Sync) recoverOne(ctx context.Context, a *alertEntity) error {
 }
 
 func (s *Sync) syncOfflineAlerts(ctx context.Context) (int, error) {
-	req, err := s.gateway.BuildRequest(ctx, http.MethodGet, []string{"api", "v1", "internal", "device-offline-status"}, nil, nil)
+	if !s.offlineScanning.CompareAndSwap(false, true) {
+		return 0, nil
+	}
+	defer s.offlineScanning.Store(false)
+	query := url.Values{"page_size": {strconv.Itoa(offlinePageSize)}}
+	if s.offlineAfterID != 0 {
+		query.Set("after_id", strconv.FormatUint(s.offlineAfterID, 10))
+		query.Set("through_id", strconv.FormatUint(s.offlineThrough, 10))
+	}
+	req, err := s.gateway.BuildRequest(ctx, http.MethodGet, []string{"api", "v1", "internal", "device-offline-status"}, query, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -474,6 +491,14 @@ func (s *Sync) syncOfflineAlerts(ctx context.Context) (int, error) {
 	st, err := serviceclient.BoundedJSON[offlineStatusReply](resp, http.StatusOK, 2<<20)
 	if err != nil {
 		return 0, err
+	}
+	if st.ThroughID != nil && (len(st.OfflineDevices)+len(st.OnlineDeviceIDs) > offlinePageSize || st.CheckedAt.IsZero() ||
+		*st.ThroughID < s.offlineAfterID || (s.offlineThrough != 0 && *st.ThroughID != s.offlineThrough) ||
+		(st.NextAfterID != nil && (*st.NextAfterID <= s.offlineAfterID || *st.NextAfterID >= *st.ThroughID))) {
+		return 0, errors.New("设备离线扫描页的水位、记录数或游标无效")
+	}
+	if st.ThroughID == nil && st.NextAfterID != nil {
+		return 0, errors.New("设备离线扫描页缺少主键上界")
 	}
 
 	if !mysql.HasDB(ctx) {
@@ -518,8 +543,15 @@ func (s *Sync) syncOfflineAlerts(ctx context.Context) (int, error) {
 		}
 	}
 
-	if recovErr := recoverOfflineAlerts(ctx, onlineSet, checkedAt); recovErr != nil && firstErr == nil {
+	if recovErr := recoverOfflineAlerts(ctx, onlineSet, checkedAt, st.NextAfterID != nil); recovErr != nil && firstErr == nil {
 		firstErr = recovErr
+	}
+	// 只有 Gateway 已度过启动宽限且页内写入成功，才提交游标。重试仍读取本页最新状态。
+	if st.Ready && firstErr == nil && ctx.Err() == nil {
+		s.offlineAfterID, s.offlineThrough = 0, 0
+		if st.NextAfterID != nil {
+			s.offlineAfterID, s.offlineThrough = *st.NextAfterID, *st.ThroughID
+		}
 	}
 	return raised, firstErr
 }
@@ -571,70 +603,33 @@ func recordOfflineAlert(ctx context.Context, c offlineDeviceReply, graceSecs int
 	})
 }
 
-func recoverOfflineAlerts(ctx context.Context, onlineSet map[string]struct{}, checkedAt time.Time) error {
-	list, err := db.Table("alert_event").
-		Select("id", "device_id", "metric", "event_id", "created_at", "resolved_at").
-		SelectRaw("CAST(status AS CHAR) AS status").
+func recoverOfflineAlerts(ctx context.Context, onlineSet map[string]struct{}, checkedAt time.Time, partialPage bool) error {
+	q := db.Table("alert_event").
 		WhereNull("rule_id").
 		WhereEq("metric", metricDeviceOffline).
-		WhereIn("status", []string{"active", "acknowledged"}).
-		Get[alertEntity](ctx)
-	if err != nil {
-		return err
+		WhereIn("status", []string{"active", "acknowledged"})
+	at := dbtime.FormatMySQLParam(checkedAt)
+	if len(onlineSet) != 0 {
+		onlineIDs := make([]string, 0, len(onlineSet))
+		for id := range onlineSet {
+			onlineIDs = append(onlineIDs, id)
+		}
+		// 查询时可能已创建更新的离线告警。只有早于本页水位的告警可凭在线事实恢复。
+		if _, err := q.WhereIn("device_id", onlineIDs).WhereLe("created_at", at).
+			Update(ctx, db.Values{"status": "auto_resolved", "resolved_at": at}); err != nil {
+			return err
+		}
 	}
-	if len(list) == 0 {
+	if partialPage {
 		return nil
 	}
-
-	ids := make([]string, 0, len(list))
-	seen := make(map[string]struct{}, len(list))
-	for _, a := range list {
-		if _, ok := seen[a.DeviceID]; !ok {
-			seen[a.DeviceID] = struct{}{}
-			ids = append(ids, a.DeviceID)
-		}
-	}
-	enabledRows, err := db.Table("device_meta").
-		Select("device_id").
-		WhereIn("device_id", ids).
-		WhereNull("deleted_at").
-		WhereEq("status", "enabled").
-		Get[struct {
-		DeviceID string `db:"device_id"`
-	}](ctx)
-	if err != nil {
-		return err
-	}
-	enabledSet := make(map[string]struct{}, len(enabledRows))
-	for _, row := range enabledRows {
-		enabledSet[row.DeviceID] = struct{}{}
-	}
-
-	var firstErr error
-	for i := range list {
-		a := &list[i]
-		_, isOnline := onlineSet[a.DeviceID]
-		_, isEnabled := enabledSet[a.DeviceID]
-		if !isOnline && isEnabled {
-			continue
-		}
-		resolvedAt := checkedAt
-		createdUTC := a.CreatedAt.UTC()
-		if resolvedAt.Before(createdUTC) {
-			resolvedAt = createdUTC
-		}
-		if _, err := db.Table("alert_event").
-			WhereEq("id", a.ID).
-			WhereEq("metric", metricDeviceOffline).
-			WhereIn("status", []string{"active", "acknowledged"}).
-			Update(ctx, db.Values{
-				"status":      "auto_resolved",
-				"resolved_at": dbtime.FormatMySQLParam(resolvedAt),
-			}); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	// 配置撤销也应消警。每轮末尾执行一次，避免每页扫描全部活动离线告警。
+	_, err := q.WhereRaw(`NOT EXISTS (SELECT 1 FROM device_meta d WHERE d.device_id=alert_event.device_id
+		AND d.deleted_at IS NULL AND d.status='enabled')`).Update(ctx, db.Values{
+		"status":      "auto_resolved",
+		"resolved_at": db.Raw("CASE WHEN created_at > ? THEN created_at ELSE ? END", at, at),
+	})
+	return err
 }
 
 func latestAlert(ctx context.Context, device, metric string) (*alertEntity, error) {

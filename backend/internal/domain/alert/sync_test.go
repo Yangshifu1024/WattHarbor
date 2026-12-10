@@ -185,6 +185,83 @@ func TestRecoveryPagesKeepEachWatermarkAndLeaveOfflineBudget(t *testing.T) {
 	}
 }
 
+func TestOfflinePagesAdvanceAndHonorPageWatermarks(t *testing.T) {
+	sqlDB := setupAlertSyncDB(t)
+	if _, err := sqlDB.Exec("INSERT INTO device_meta (device_id,status) VALUES ('DEV-A','enabled'),('DEV-B','enabled')"); err != nil {
+		t.Fatal(err)
+	}
+	ldb, err := mysql.WrapLaravelDB(sqlDB, ldbDriver())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := mysql.AttachContext(context.Background(), ldb)
+	at := time.Date(2026, 9, 27, 1, 0, 0, 0, time.UTC)
+	offline := func(id string, checkedAt time.Time) []offlineDeviceReply {
+		return []offlineDeviceReply{{DeviceID: id, OfflineSince: checkedAt.Add(-3 * time.Minute), OfflineSecs: 180}}
+	}
+	pages := []offlineStatusReply{
+		{CheckedAt: at.Add(-time.Second), GraceSecs: 180, Ready: false, ThroughID: new(uint64(2)), NextAfterID: new(uint64(1))},
+		{CheckedAt: at, GraceSecs: 180, Ready: true, ThroughID: new(uint64(2)), NextAfterID: new(uint64(1)), OfflineDevices: offline("DEV-A", at)},
+		{CheckedAt: at, GraceSecs: 180, Ready: true, ThroughID: new(uint64(2)), NextAfterID: new(uint64(1)), OfflineDevices: offline("DEV-A", at)},
+		{CheckedAt: at.Add(time.Second), GraceSecs: 180, Ready: true, ThroughID: new(uint64(2)), OfflineDevices: offline("DEV-B", at.Add(time.Second))},
+		{CheckedAt: at.Add(-time.Second), GraceSecs: 180, Ready: true, ThroughID: new(uint64(2)), NextAfterID: new(uint64(1)), OnlineDeviceIDs: []string{"DEV-A"}},
+		{CheckedAt: at.Add(2 * time.Second), GraceSecs: 180, Ready: true, ThroughID: new(uint64(2)), OnlineDeviceIDs: []string{"DEV-B"}},
+		{CheckedAt: at.Add(3 * time.Second), GraceSecs: 180, Ready: true, ThroughID: new(uint64(2)), NextAfterID: new(uint64(1)), OnlineDeviceIDs: []string{"DEV-A"}},
+	}
+	var mu sync.Mutex
+	index := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		query := r.URL.Query()
+		toNext := index > 1 && index%2 == 1
+		if index >= len(pages) || query.Get("page_size") != fmt.Sprint(offlinePageSize) ||
+			(toNext && (query.Get("after_id") != "1" || query.Get("through_id") != "2")) ||
+			(!toNext && (query.Has("after_id") || query.Has("through_id"))) {
+			http.Error(w, "游标不匹配", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": pages[index]})
+		index++
+	}))
+	defer server.Close()
+	gateway, err := serviceclient.New(server.URL, "test-internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncer := New(sqlDB, gateway)
+	if n, err := syncer.syncOfflineAlerts(ctx); err != nil || n != 0 || syncer.offlineAfterID != 0 {
+		t.Fatalf("Gateway 尚未就绪时应保留首页，新增 %d，游标 %d，错误 %v", n, syncer.offlineAfterID, err)
+	}
+	if _, err := sqlDB.Exec(`CREATE TRIGGER reject_offline_fixture BEFORE INSERT ON alert_event
+		BEGIN SELECT RAISE(ABORT, '离线夹具临时拒绝写入'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := syncer.syncOfflineAlerts(ctx); err == nil || n != 0 || syncer.offlineAfterID != 0 {
+		t.Fatalf("当前页写入失败时应保留游标，新增 %d，游标 %d，错误 %v", n, syncer.offlineAfterID, err)
+	}
+	if _, err := sqlDB.Exec("DROP TRIGGER reject_offline_fixture"); err != nil {
+		t.Fatal(err)
+	}
+	for i, wantCount := range []int{1, 1, 0, 0, 0} {
+		n, err := syncer.syncOfflineAlerts(ctx)
+		if err != nil || n != wantCount {
+			t.Fatalf("离线扫描第 %d 页应新增 %d 条，实际 %d，错误 %v", i+1, wantCount, n, err)
+		}
+		if i == 2 {
+			var active int
+			if err := sqlDB.QueryRow("SELECT COUNT(*) FROM alert_event WHERE status='active'").Scan(&active); err != nil || active != 2 {
+				t.Fatalf("过期水位不应消警，活动数 %d 错误 %v", active, err)
+			}
+		}
+	}
+	var resolved int
+	if err := sqlDB.QueryRow("SELECT COUNT(*) FROM alert_event WHERE status='auto_resolved'").Scan(&resolved); err != nil || resolved != 2 {
+		t.Fatalf("应按各自页面的在线事实恢复两条告警，实际 %d 错误 %v", resolved, err)
+	}
+}
+
 func (f *fakeAlertGateway) server() *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

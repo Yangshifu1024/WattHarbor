@@ -272,3 +272,5 @@ flowchart TD
 Central 按业务用例处理刷卡、待启动、启动与结束回执、自动停机、计费和退款。Central 与 Gateway 分别发布各自的 Outbox，按稳定事件 ID 重放与去重。调度器登记表为空，Webhook、通用 DLQ 和监管投递为预留能力。[Central 装配](../backend/internal/central/app.go) · [Gateway 装配](../backend/internal/gateway/app.go) · [Outbox 发布](../backend/internal/platform/outbox/outbox.go)
 
 活动设备告警的恢复扫描按主键推进，每批最多 24 条，逐条使用该告警自己的故障事件水位。恢复扫描有独立时限，离线扫描保有独立预算。[设备告警同步](../backend/internal/domain/alert/sync.go)
+
+离线扫描按设备主键每页核对 128 台，轮次上界固定，每页有独立的观测时间及宽限期。只有该页确认在线的设备会依据该页水位恢复，较早的在线观测无法消除之后产生的告警。
