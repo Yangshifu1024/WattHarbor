@@ -169,3 +169,52 @@ func TestScopedArtifactsRequireVendorCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestExportIDRange(t *testing.T) {
+	lo, hi, err := ParseIDRange(map[string]any{"min_id": "9007199254740993", "max_id": "18446744073709551615"})
+	if err != nil || lo != 9007199254740993 || hi != ^uint64(0) {
+		t.Fatal(lo, hi, err)
+	}
+	for _, invalid := range []map[string]any{{"unknown": "1"}, {"min_id": 3}, {"max_id": "0"}, {"min_id": "4", "max_id": "3"}} {
+		if _, _, err := ParseIDRange(invalid); err == nil {
+			t.Errorf("接受无效区间 %v", invalid)
+		}
+	}
+}
+
+func TestSplitLargeStationExport(t *testing.T) {
+	pool, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	_, err = pool.Exec(`CREATE TABLE station(id INTEGER PRIMARY KEY, name TEXT,address TEXT,status TEXT,deleted_at TEXT);
+ INSERT INTO station(id,name,status) WITH RECURSIVE seq(id) AS
+ (VALUES(1) UNION ALL SELECT id+1 FROM seq WHERE id<50001) SELECT id,CAST(id AS TEXT),'active' FROM seq`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := mysql.WrapLaravelDB(pool, db.SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := mysql.AttachContext(context.Background(), conn)
+	res, _ := FindResource("stations")
+	for _, tc := range []struct {
+		filter      map[string]any
+		count       int
+		first, last string
+	}{
+		{nil, MaxRows + 1, "1", "50001"},
+		{map[string]any{"max_id": "50000"}, MaxRows, "1", "50000"},
+		{map[string]any{"min_id": "50001"}, 1, "50001", "50001"},
+	} {
+		rows, err := QueryRecordsCtx(ctx, res, scope.DataScope{Unrestricted: true}, tc.filter, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != tc.count || rows[0][0] != tc.first || rows[len(rows)-1][0] != tc.last {
+			t.Fatalf("区间 %v 返回 %d 行", tc.filter, len(rows))
+		}
+	}
+}

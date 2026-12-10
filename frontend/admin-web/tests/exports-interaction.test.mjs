@@ -93,6 +93,7 @@ function harness(values, options = {}) {
         isFormValidationError: (cause) => Boolean(cause && typeof cause === 'object' && 'errorFields' in cause),
         errorText: (cause, fallback) => (cause instanceof Error && cause.message ? cause.message : fallback),
       };
+      if (name === '../components/ExportIdRangeFields') return { ExportIdRangeFields: 'ExportIdRangeFields' };
       if (name === '../utils/time') return { formatTime: value => value };
       if (name === '../components/LoadError') return { LoadError: 'LoadError' };
       if (name === '../utils/tablePagination') return { useTablePagination: () => ({ pagination: { page: 1, page_size: 20 }, tablePagination: {} }) };
@@ -132,6 +133,14 @@ test('从账单切到设备导出，不提交旧日期筛选', async () => {
   assert.equal(f.requests[0].body.format, 'csv');
   assert.deepEqual(JSON.parse(JSON.stringify(f.requests[0].body.filter)), {});
 });
+test('非账单资源提交完整的十进制记录编号', async () => {
+  const f = harness({ resource: 'orders', min_id: '9007199254740993', max_id: '9007199254790992' });
+  await f.submit();
+  assert.deepEqual(JSON.parse(JSON.stringify(f.requests[0].body.filter)), {
+    min_id: '9007199254740993', max_id: '9007199254790992',
+  });
+});
+
 test('创建 xlsx 成功后关闭弹窗并提交格式', async () => {
   const f = harness({ resource: 'devices', format: 'xlsx' });
   f.find('Button', props => props.type === 'primary').props.onClick();

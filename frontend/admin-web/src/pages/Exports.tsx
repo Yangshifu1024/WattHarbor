@@ -8,6 +8,8 @@ import { formatTime } from '../utils/time';
 import { LoadError } from '../components/LoadError';
 import { useTablePagination } from '../utils/tablePagination';
 
+import { ExportIdRangeFields } from '../components/ExportIdRangeFields';
+
 const { Text, Paragraph } = Typography;
 const endpoint = '/api/v1/admin/exports';
 const exportFormats = ['csv', 'xlsx'] as const;
@@ -134,7 +136,10 @@ export default function ExportsPage() {
         request_id: crypto.randomUUID(), resource: values.resource, format: selectedFormat(values.format),
         filter: values.resource === 'bills'
           ? { from: values.period[0].format('YYYY-MM-DD'), to: values.period[1].format('YYYY-MM-DD') }
-          : {},
+          : {
+            ...(values.min_id ? { min_id: values.min_id } : {}),
+            ...(values.max_id ? { max_id: values.max_id } : {}),
+          },
       });
       if (result?.status === 'completed') message.success(`导出完成，共 ${result.row_count} 行`);
       else message.warning('导出未完成，请刷新查看详情');
@@ -225,6 +230,7 @@ function ModalLazy(props: {
         <Form.Item name="format" label="文件格式" initialValue="csv" rules={[{ required: true, message: '请选择文件格式' }]}>
           <Select options={props.formats.map((value) => ({ value, label: formatLabel(value) }))} />
         </Form.Item>
+        {resource && resource !== 'bills' && <ExportIdRangeFields />}
         {resource === 'bills' && <Form.Item name="period" label="账单日期" rules={[
           { required: true, message: '请选择账单日期范围' },
           { validator: async (_, period) => {

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -127,6 +128,31 @@ func ParseBillPeriod(filter map[string]any) (from, toExclusive time.Time, ok boo
 	return f.UTC(), t.AddDate(0, 0, 1).UTC(), true
 }
 
+// ParseIDRange 解析订单、设备和站点的记录主键闭区间；缺省端点表示该侧不限。
+// HTTP 传十进制字符串，避免 JS 数字转换丢失大整数精度。
+func ParseIDRange(filter map[string]any) (uint64, uint64, error) {
+	var low, high uint64
+	for key, value := range filter {
+		text, ok := value.(string)
+		id, err := strconv.ParseUint(text, 10, 64)
+		if !ok || err != nil || id == 0 {
+			return 0, 0, errors.New("导出编号须为正整数")
+		}
+		switch key {
+		case "min_id":
+			low = id
+		case "max_id":
+			high = id
+		default:
+			return 0, 0, errors.New("不支持的导出筛选字段")
+		}
+	}
+	if high != 0 && low > high {
+		return 0, 0, errors.New("结束编号不能小于起始编号")
+	}
+	return low, high, nil
+}
+
 func isTimeColumn(col string) bool {
 	return col == "started_at" || col == "ended_at" || col == "issued_at"
 }
@@ -143,7 +169,7 @@ func formatExportTime(t time.Time) string {
 }
 
 // QueryRecordsCtx 在当前上下文事务与数据范围/字段脱敏约束下通过 Laravel Query Builder 查询导出数据集（最多读取 MaxRows+1 行）。
-func QueryRecordsCtx(ctx context.Context, res *Resource, ds scope.DataScope, period *[2]time.Time, masks []string) ([][]string, error) {
+func QueryRecordsCtx(ctx context.Context, res *Resource, ds scope.DataScope, filter map[string]any, masks []string) ([][]string, error) {
 	if res == nil {
 		return nil, errors.New("未知导出资源")
 	}
@@ -159,6 +185,17 @@ func QueryRecordsCtx(ctx context.Context, res *Resource, ds scope.DataScope, per
 
 	if res.Name != "bills" {
 		q = q.WhereNull("r.deleted_at")
+		low, high, err := ParseIDRange(filter)
+		if err != nil {
+			return nil, err
+		}
+		if low != 0 {
+			q = q.WhereGe("r.id", low)
+		}
+		if high != 0 {
+			q = q.WhereLe("r.id", high)
+		}
+		q = q.OrderBy("r.id")
 	}
 
 	switch res.Name {
@@ -174,11 +211,12 @@ func QueryRecordsCtx(ctx context.Context, res *Resource, ds scope.DataScope, per
 			q = q.WhereRaw(strings.TrimPrefix(fragV, " AND "), aV...)
 		}
 	case "bills":
-		if period == nil {
+		from, to, ok := ParseBillPeriod(filter)
+		if !ok {
 			return nil, errors.New("账单时间范围缺失")
 		}
-		q = q.WhereGe("r.issued_at", period[0].UTC().Format("2006-01-02 15:04:05.000000")).
-			WhereLt("r.issued_at", period[1].UTC().Format("2006-01-02 15:04:05.000000"))
+		q = q.WhereGe("r.issued_at", from.UTC().Format("2006-01-02 15:04:05.000000")).
+			WhereLt("r.issued_at", to.UTC().Format("2006-01-02 15:04:05.000000"))
 	default:
 		return nil, errors.New("未登记的导出资源")
 	}
