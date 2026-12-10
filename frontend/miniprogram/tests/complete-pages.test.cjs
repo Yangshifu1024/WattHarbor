@@ -466,3 +466,19 @@ test('charge detail formats order feedback and updates local feedback summary af
   assert.equal(detailPage.data.order.feedback.content, '速度很快');
 });
 
+
+test('慢定位返回后使用等待期间选择的半径', async () => {
+  let locate;
+  const calls = [];
+  const page = loadPage('pages/stations/nearby.js', {
+    request: async (_method, _url, query) => { calls.push(query); return { items: [] }; },
+  }, { getLocation: options => { locate = options; } });
+  page.onLoad();
+  const ready = page.locate();
+  page.pickRadius({ currentTarget: { dataset: { idx: 2 } } });
+  locate.success({ latitude: 31, longitude: 121 });
+  await ready;
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].radius_km, 10);
+  assert.equal(page.data.latitude, 31);
+});

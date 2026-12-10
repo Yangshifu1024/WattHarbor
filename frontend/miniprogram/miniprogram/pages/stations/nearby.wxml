@@ -17,6 +17,7 @@
         wx:key="*this"
         class="filter-tab {{radiusIndex === index ? 'current' : ''}}"
         data-idx="{{index}}"
+        disabled="{{latitude == null && !!locationNotice}}"
         bindtap="pickRadius"
       >{{item}} km</button>
     </view>

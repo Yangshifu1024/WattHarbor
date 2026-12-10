@@ -42,23 +42,24 @@ Page({
     needsLogin: false,
     locationNotice: '',
   },
-  onLoad() { this._generation = 0; this._gone = false; },
+  onLoad() { this._locationGeneration = 0; this._generation = 0; this._gone = false; },
   onShow() { this._gone = false; return this.locate(); },
-  onHide() { this._gone = true; this._generation++; this.setData({ loading: false }); },
-  onUnload() { this._gone = true; this._generation++; },
+  onHide() { this._gone = true; this._locationGeneration++; this._generation++; this.setData({ loading: false }); },
+  onUnload() { this._gone = true; this._locationGeneration++; this._generation++; },
   locate() {
-    const generation = ++this._generation;
+    this._generation++;
+    const generation = ++this._locationGeneration;
     this.setData({ error: '', locationNotice: '', loading: true });
     return new Promise((resolve) =>
       wx.getLocation({
         type: 'gcj02',
         success: (location) => {
-          if (this._gone || generation !== this._generation) { resolve(); return; }
+          if (this._gone || generation !== this._locationGeneration) { resolve(); return; }
           this.setData({ latitude: location.latitude, longitude: location.longitude, loading: false });
           this.load().finally(resolve);
         },
         fail: () => {
-          if (this._gone || generation !== this._generation) { resolve(); return; }
+          if (this._gone || generation !== this._locationGeneration) { resolve(); return; }
           this.setData({ latitude: null, longitude: null, loading: false, locationNotice: '未开启定位，以下按最新电站展示。' });
           this.load().finally(resolve);
         },
@@ -67,13 +68,13 @@ Page({
   },
   onRadius(event) {
     this.setData({ radiusIndex: Number(event.detail.value) });
-    this.load();
+    if (this.data.latitude != null) this.load();
   },
   pickRadius(event) {
     const idx = Number(event.currentTarget.dataset.idx);
     if (Number.isNaN(idx) || idx === this.data.radiusIndex) return;
     this.setData({ radiusIndex: idx });
-    this.load();
+    if (this.data.latitude != null) this.load();
   },
   async load() {
     const generation = ++this._generation;
