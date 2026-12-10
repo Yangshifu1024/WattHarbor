@@ -59,6 +59,9 @@ updates:
         patterns: ["*"]
         group-by: dependency-name
     ignore:
+      # MySQL 仅跟随 8.4 LTS 维护版本，跨系列升级需单独验证。
+      - dependency-name: mysql
+        versions: [">= 8.5"]
       # Node 大版本须与前端 CI 的 setup-node 一起升级。
       - dependency-name: node
         update-types: ["version-update:semver-major"]
