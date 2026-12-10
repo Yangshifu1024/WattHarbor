@@ -86,11 +86,11 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 			save("device_meta", db.Values{"device_id": deviceID, "vendor_id": item.vendor, "station_id": station})
 			orderID := save("charge_order", db.Values{
 				"order_no": orderNo, "user_id": userID, "device_id": deviceID, "port_no": 1,
-				"business_status": "completed", "payment_status": "paid",
+				"business_status": "completed", "payment_status": "paid", "discount_cents": 10,
 			})
 			payID := save("payment_order", db.Values{
 				"order_no": "P" + key, "biz_type": "charge", "biz_id": orderID, "user_id": userID,
-				"pay_method": "wechat", "status": "paid", "total_cents": 100, "paid_cents": 100,
+				"pay_method": "wechat", "status": "paid", "total_cents": 100, "paid_cents": 100, "refunded_cents": 30,
 			})
 			if _, err := db.Table("charge_order").WhereEq("id", orderID).
 				Update(ctx, db.Values{"payment_order_id": payID}); err != nil {
@@ -114,6 +114,11 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 				}
 			}
 
+			signedAt := time.Date(2026, 12, 10, 16, 0, 0, 0, time.UTC)
+			billNo := "B" + key
+			save("charge_bill", db.Values{"bill_no": billNo, "charge_order_id": orderID, "payment_order_id": payID,
+				"user_id": userID, "device_id": deviceID, "port_no": 1, "issued_at": signedAt, "total_cents": 100, "refund_cents": 5})
+
 			for _, ds := range []scope.DataScope{restricted, {Unrestricted: true}} {
 				visible := ds.Unrestricted || item.visible
 				orders, total, err := charging.ListAdminOrders(ctx, pool, nil, paging.Page{Number: 1, Size: 10},
@@ -121,6 +126,21 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 				if err != nil || (len(orders) == 1 && total == 1) != visible {
 					t.Fatalf("%s 订单列表范围不符: total=%d items=%+v err=%v", item.name, total, orders, err)
 				}
+				start, end := signedAt, signedAt.Add(time.Hour)
+				billReq := charging.AdminBillRequest{Page: paging.Page{Number: 1, Size: 10}, Number: orderNo,
+					From: &start, To: &end, DataScope: ds}
+				bills, count, err := charging.ListAdminBills(ctx, pool, billReq)
+				if err != nil || (visible && (len(bills) != 1 || count != 1 || bills[0].BillNo != billNo ||
+					bills[0].DiscountCents != 10 || bills[0].RefundCents != 30)) ||
+					(!visible && (len(bills) != 0 || count != 0)) {
+					t.Fatalf("%s 账单可见性错误: bills=%+v count=%d err=%v", item.name, bills, count, err)
+				}
+				billReq.From, billReq.To = nil, &signedAt
+				bills, count, err = charging.ListAdminBills(ctx, pool, billReq)
+				if err != nil || count != 0 || len(bills) != 0 {
+					t.Fatalf("签发时间上界应排除等于上界的账单: %v %d %v", bills, count, err)
+				}
+
 				_, err = charging.GetAdminOrderDetail(ctx, pool, nil, orderID, nil, ds)
 				assertOrderScope(t, item.name+"详情", visible, err)
 				_, err = charging.GetAdminOrderTimeline(ctx, pool, orderID, ds)

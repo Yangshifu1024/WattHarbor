@@ -103,6 +103,9 @@ func RegisterRoutes(route *routing.Router, svcs ...*Service) {
 	// 公告、告警、报修、评价、优惠券与在线卡。
 	authed.Get("/announcements", svc.handleAnnouncementsList).Middleware(perm(rbac.PermAnnouncementRead))
 	authed.Post("/announcements", svc.handleAnnouncementCreate).Middleware(perm(rbac.PermAnnouncementCreate))
+	authed.Put("/announcements/{id}", svc.handleAnnouncementUpdate).Middleware(perm(rbac.PermAnnouncementCreate))
+	authed.Post("/announcements/{id}/withdraw", svc.handleAnnouncementWithdraw).Middleware(perm(rbac.PermAnnouncementCreate))
+	authed.Get("/bills", svc.handleBillsList).Middleware(perm(rbac.PermFinanceRead))
 	authed.Get("/alerts", svc.handleAlertsList).Middleware(perm(rbac.PermAlertRead))
 	authed.Post("/alerts/{id}/ack", svc.handleAlertAck).Middleware(perm(rbac.PermAlertAck))
 

@@ -164,6 +164,7 @@ test('财务页只挂载当前有权限的页签，发票在打开该页签后�
         TABLE_PAGINATION: {},
         useTablePagination: () => ({ pagination: { page: 1, page_size: 10 }, tablePagination: {}, setPagination: () => {} }),
       };
+      if (name === './BillSearch') return { default: function BillSearch() { return 'bill-search'; } };
       if (name === './Refunds') return { default: function Refunds() { return 'refunds'; } };
       if (name === './MeterReviews') return { default: function MeterReviews() { return 'meter-reviews'; } };
       if (name === './WalletRisks') return { default: function WalletRisks() { return 'wallet-risks'; } };
@@ -172,7 +173,7 @@ test('财务页只挂载当前有权限的页签，发票在打开该页签后�
   }));
   const tabs = () => page.find((node) => node.type === 'Tabs');
   assert.equal(tabs().props.destroyOnHidden, true);
-  assert.equal(JSON.stringify(tabs().props.items.map((item) => item.key)), JSON.stringify(['wallet-risks', 'meter-reviews', 'invoices']));
+  assert.equal(JSON.stringify(tabs().props.items.map((item) => item.key)), JSON.stringify(['wallet-risks', 'bills', 'meter-reviews', 'invoices']));
   assert.equal(tabs().props.activeKey, 'wallet-risks');
   assert.equal(gets.some((path) => String(path).includes('invoices')), false);
 
@@ -207,6 +208,7 @@ test('财务页只挂载当前有权限的页签，发票在打开该页签后�
         TABLE_PAGINATION: {},
         useTablePagination: () => ({ pagination: { page: 1, page_size: 10 }, tablePagination: {}, setPagination: () => {} }),
       };
+      if (name === './BillSearch') return { default: function BillSearch() { return 'bill-search'; } };
       if (name === './Refunds') return { default: function Refunds() { return 'refunds'; } };
       if (name === './MeterReviews') return { default: function MeterReviews() { return 'meter-reviews'; } };
       if (name === './WalletRisks') return { default: function WalletRisks() { return 'wallet-risks'; } };
