@@ -57,7 +57,6 @@ export function ScanPage() {
         <input
           aria-label="设备编号或端口码"
           placeholder="请输入设备编号或端口码"
-          maxLength={64}
           value={manualCode}
           onChange={(e) => setManualCode(e.target.value)}
           onKeyDown={(e) => {

@@ -1,7 +1,7 @@
 import type { SessionStore } from '../api/session';
 
 export function normalizeCode(value: string): string {
-  if (typeof value !== 'string' || !value || value.length > 2048 || /[\u0000-\u001f\u007f]/.test(value)) {
+  if (typeof value !== 'string' || !value || new TextEncoder().encode(value).length > 2048 || /[\u0000-\u001f\u007f]/.test(value)) {
     throw new Error('二维码内容无效，请扫描充电设备或端口上的二维码');
   }
   return value;
