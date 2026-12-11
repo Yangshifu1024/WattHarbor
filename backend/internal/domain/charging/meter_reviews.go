@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -168,9 +167,13 @@ func (row reviewRowEntity) toReview() Review {
 	return r
 }
 
-const selectReviewCols = `SELECT id, request_id, charge_order_id, original_json, corrected_json, reason,
-	CAST(status AS CHAR) AS status, first_reviewer_id, second_reviewer_id, reject_reason, created_at, reviewed_at
-	FROM charge_meter_review`
+// meterReviewSelect 读取复核行。状态按字符投影，避免 MySQL ENUM 扫描成数字。
+func meterReviewSelect() *db.Query {
+	return db.Table("charge_meter_review").
+		Select("id", "request_id", "charge_order_id", "original_json", "corrected_json", "reason",
+			"first_reviewer_id", "second_reviewer_id", "reject_reason", "created_at", "reviewed_at").
+		SelectRaw("CAST(status AS CHAR) AS status")
+}
 
 // ListMeterReviews 分页查询人工计量核实任务清单及各自审核历史。
 func ListMeterReviews(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, keyword string, ds scope.DataScope) ([]MeterReviewJob, int64, error) {
@@ -242,11 +245,7 @@ func ListMeterReviews(ctx context.Context, sqlDB *sql.DB, page paging.Page, stat
 		return items, int64(total), nil
 	}
 
-	rRows, err := db.Select[reviewRowEntity](
-		ctx,
-		fmt.Sprintf("%s WHERE charge_order_id IN (?) ORDER BY id DESC", selectReviewCols),
-		db.In(orderIDs),
-	)
+	rRows, err := meterReviewSelect().WhereIn("charge_order_id", orderIDs).OrderByDesc("id").Get[reviewRowEntity](ctx)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -363,11 +362,7 @@ func ProposeMeterReviewCtx(ctx context.Context, orderID, actorID uint64, input P
 	if err != nil {
 		return Review{}, false, err
 	}
-	prevRow, prevErr := db.SelectOne[reviewRowEntity](
-		ctx,
-		selectReviewCols+" WHERE request_id = ? LIMIT 1 FOR UPDATE",
-		input.RequestID,
-	)
+	prevRow, prevErr := meterReviewSelect().WhereEq("request_id", input.RequestID).LockForUpdate().First[reviewRowEntity](ctx)
 	if prevErr != nil && !db.IsNotFound(prevErr) {
 		return Review{}, false, prevErr
 	}
@@ -419,11 +414,7 @@ func ProposeMeterReviewCtx(ctx context.Context, orderID, actorID uint64, input P
 	if err != nil {
 		return Review{}, false, err
 	}
-	rvRow, err := db.SelectOne[reviewRowEntity](
-		ctx,
-		selectReviewCols+" WHERE id = ? AND charge_order_id = ? LIMIT 1 FOR UPDATE",
-		uint64(newID), orderID,
-	)
+	rvRow, err := meterReviewSelect().WhereEq("id", uint64(newID)).WhereEq("charge_order_id", orderID).LockForUpdate().First[reviewRowEntity](ctx)
 	if err != nil {
 		return Review{}, false, err
 	}
@@ -459,11 +450,7 @@ func DecideMeterReviewCtx(ctx context.Context, orderID, actorID uint64, input De
 	if err != nil {
 		return nil, err
 	}
-	rvRow, err := db.SelectOne[reviewRowEntity](
-		ctx,
-		selectReviewCols+" WHERE id = ? AND charge_order_id = ? LIMIT 1 FOR UPDATE",
-		input.ReviewID, orderID,
-	)
+	rvRow, err := meterReviewSelect().WhereEq("id", input.ReviewID).WhereEq("charge_order_id", orderID).LockForUpdate().First[reviewRowEntity](ctx)
 	if err != nil {
 		return nil, err
 	}

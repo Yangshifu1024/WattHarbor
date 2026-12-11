@@ -25,17 +25,22 @@ import (
 // - business_status：设备履约状态（pending_start/charging/completed/failed/cancelled），不受退款影响；
 // - payment_status：已确认到账或退款的资金终态；
 // - refund_status：根据在途 refund_record 与 payment_status 实时派生，不在 charge_order 冗余落库。
-const userOrderSummaryCols = `c.order_no, c.device_id, c.port_no,
-	CAST(c.business_status AS CHAR) AS business_status,
-	CAST(c.payment_status AS CHAR) AS payment_status,
-	CASE WHEN c.payment_order_id IS NOT NULL AND EXISTS (
+const userOrderRefundStatusSQL = `CASE WHEN c.payment_order_id IS NOT NULL AND EXISTS (
 		SELECT 1 FROM refund_record r WHERE r.payment_order_id = c.payment_order_id
 		AND r.status IN ('pending','processing') AND r.deleted_at IS NULL
 	) THEN 'processing'
 	WHEN c.payment_status = 'refunded' THEN 'refunded'
 	WHEN c.payment_status = 'partial_refunded' THEN 'partial_refunded'
-	ELSE 'none' END AS refund_status,
-	c.started_at, c.ended_at`
+	ELSE 'none' END AS refund_status`
+
+func userOrderSummaryQuery() *db.Query {
+	return db.Table("charge_order as c").
+		Select("c.order_no", "c.device_id", "c.port_no", "c.started_at", "c.ended_at").
+		SelectRaw("CAST(c.business_status AS CHAR) AS business_status").
+		SelectRaw("CAST(c.payment_status AS CHAR) AS payment_status").
+		SelectRaw(userOrderRefundStatusSQL).
+		WhereNull("c.deleted_at")
+}
 
 var (
 	// ErrUserOrderInvalid 表示用户订单号格式或查询参数无效。
@@ -302,13 +307,11 @@ func GetUserOngoing(ctx context.Context, sqlDB *sql.DB, userID uint64) (*UserOrd
 	if err != nil {
 		return nil, err
 	}
-	row, err := db.SelectOne[userOrderSummaryEntity](
-		ctx,
-		`SELECT `+userOrderSummaryCols+` FROM charge_order c
-		 WHERE c.deleted_at IS NULL AND c.business_status IN ('pending_start','charging') AND c.user_id = ?
-		 ORDER BY c.id DESC LIMIT 1`,
-		userID,
-	)
+	row, err := userOrderSummaryQuery().
+		WhereIn("c.business_status", []string{"pending_start", "charging"}).
+		WhereEq("c.user_id", userID).
+		OrderByDesc("c.id").
+		First[userOrderSummaryEntity](ctx)
 	if db.IsNotFound(err) {
 		return nil, nil
 	}
@@ -325,29 +328,21 @@ func ListUserHistory(ctx context.Context, sqlDB *sql.DB, userID uint64, page pag
 	if err != nil {
 		return nil, 0, err
 	}
-	where := " FROM charge_order c WHERE c.deleted_at IS NULL AND c.user_id = ?"
-	args := []any{userID}
-	if bizStatus != "" {
-		where += " AND c.business_status = ?"
-		args = append(args, bizStatus)
-	}
-	if payStatus != "" {
-		where += " AND c.payment_status = ?"
-		args = append(args, payStatus)
-	}
-
-	total, err := db.SelectOne[int64](ctx, "SELECT COUNT(*)"+where, args...)
+	q := userOrderSummaryQuery().WhereEq("c.user_id", userID).
+		When(bizStatus != "", func(q *db.Query) *db.Query { return q.WhereEq("c.business_status", bizStatus) }).
+		When(payStatus != "", func(q *db.Query) *db.Query { return q.WhereEq("c.payment_status", payStatus) })
+	totalInt, err := q.Count(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
+	total := int64(totalInt)
 
-	qArgs := append(append([]any{}, args...), int(page.Size), int(page.Offset()))
-	rows, err := db.Select[userHistoryRowEntity](
-		ctx,
-		`SELECT `+userOrderSummaryCols+`, c.id, CAST(c.charged_kwh AS CHAR) AS charged_kwh, c.charged_seconds, c.discount_cents`+
-			where+` ORDER BY c.id DESC LIMIT ? OFFSET ?`,
-		qArgs...,
-	)
+	rows, err := q.Select("c.id", "c.charged_seconds", "c.discount_cents").
+		SelectRaw("CAST(c.charged_kwh AS CHAR) AS charged_kwh").
+		OrderByDesc("c.id").
+		Limit(int(page.Size)).
+		Offset(int(page.Offset())).
+		Get[userHistoryRowEntity](ctx)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -442,12 +437,12 @@ func loadOwnedUserOrderCtx(ctx context.Context, userID uint64, rawOrderNo string
 	if len(no) < 1 || len(no) > 64 {
 		return nil, ErrUserOrderInvalid
 	}
-	row, err := db.SelectOne[ownedUserOrderRowEntity](
-		ctx,
-		`SELECT `+userOrderSummaryCols+`, c.id, CAST(c.charged_kwh AS CHAR) AS charged_kwh, c.charged_seconds, c.discount_cents, c.payment_order_id
-		 FROM charge_order c WHERE c.deleted_at IS NULL AND c.user_id = ? AND c.order_no = ? LIMIT 1`,
-		userID, no,
-	)
+	row, err := userOrderSummaryQuery().
+		Select("c.id", "c.charged_seconds", "c.discount_cents", "c.payment_order_id").
+		SelectRaw("CAST(c.charged_kwh AS CHAR) AS charged_kwh").
+		WhereEq("c.user_id", userID).
+		WhereEq("c.order_no", no).
+		First[ownedUserOrderRowEntity](ctx)
 	if db.IsNotFound(err) {
 		return nil, ErrUserOrderNotFound
 	}

@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
-	"strings"
 	"time"
+
+	"go.laravel.com/db"
+
+	"wattharbor/internal/platform/mysql"
 )
 
 // IdleSessionEntity 是一条未结束且长时间无活动的设备会话；时间均为 UTC，远端地址 NULL 输出空串。
@@ -144,20 +146,17 @@ func ListPendingFaults(ctx context.Context, db *sql.DB, limit int) ([]FaultEvent
 
 // MarkDeviceEventsProcessed 把给定主键中尚未处理的 DC589 故障事件标记为已处理（UTC 当前时间），返回影响行数。
 // ids 须非空，IN 列表逐值绑定。
-func MarkDeviceEventsProcessed(ctx context.Context, db *sql.DB, ids []uint64) (int64, error) {
-	placeholders := make([]string, len(ids))
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		placeholders[i] = "?"
-		args[i] = id
-	}
-	q := fmt.Sprintf("UPDATE device_event SET processed_at = UTC_TIMESTAMP(3) WHERE processed_at IS NULL AND protocol_name='dc589' AND event_type='fault' AND id IN (%s)", strings.Join(placeholders, ", "))
-	res, err := db.ExecContext(ctx, q, args...)
+func MarkDeviceEventsProcessed(ctx context.Context, sqlDB *sql.DB, ids []uint64) (int64, error) {
+	bound, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
 		return 0, err
 	}
-	marked, _ := res.RowsAffected()
-	return marked, nil
+	return db.Table("device_event").
+		WhereNull("processed_at").
+		WhereEq("protocol_name", "dc589").
+		WhereEq("event_type", "fault").
+		WhereIn("id", ids).
+		Update(bound, db.Values{"processed_at": db.Raw("UTC_TIMESTAMP(3)")})
 }
 
 // DeviceEventReceivedAt 读取设备某事件键的接收时间（数据库原值，调用方自行转 UTC）；不存在时 found 为 false。

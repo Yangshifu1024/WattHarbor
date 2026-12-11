@@ -19,6 +19,7 @@ import (
 	"wattharbor/internal/domain/identity/scope"
 	"wattharbor/internal/kit/paging"
 	"wattharbor/internal/platform/httpx"
+	"wattharbor/internal/platform/mysql"
 )
 
 func (s *Service) exportReader(r *web.Request) (*identity.AdminProfile, *web.Response) {
@@ -73,7 +74,11 @@ func (s *Service) handleExportsDetail(r *web.Request) *web.Response {
 	if !ok {
 		return failInvalid("ID 必须为正整数")
 	}
-	task, err := export.GetTaskByID(r.Context(), s.db, id, false)
+	ctx, err := mysql.EnsureContext(r.Context(), s.db)
+	if err != nil {
+		return respondExportStorageError(r, err)
+	}
+	task, err := export.GetTaskByIDCtx(ctx, id, false)
 	if err != nil {
 		return respondExportStorageError(r, err)
 	}

@@ -25,13 +25,20 @@ func FindUserWechatPayment(ctx context.Context, sqlDB *sql.DB, userID uint64, or
 	if err != nil {
 		return UserWechatPaymentEntity{}, err
 	}
-	return db.SelectOne[UserWechatPaymentEntity](
-		ctx,
-		`SELECT p.id, u.openid, p.total_cents, p.created_at FROM payment_order p
-		 JOIN `+"`user`"+` u ON u.id = p.user_id AND u.deleted_at IS NULL
-		 WHERE p.order_no = ? AND p.user_id = ? AND p.pay_method = 'wechat' AND p.deleted_at IS NULL LIMIT 1`,
-		orderNo, userID,
-	)
+	row, err := db.Table("payment_order as p").
+		JoinOn("user as u", func(q *db.Query) *db.Query {
+			return q.WhereColumn("u.id", "=", "p.user_id").WhereNull("u.deleted_at")
+		}).
+		Select("p.id", "u.openid", "p.total_cents", "p.created_at").
+		WhereEq("p.order_no", orderNo).
+		WhereEq("p.user_id", userID).
+		WhereEq("p.pay_method", "wechat").
+		WhereNull("p.deleted_at").
+		First[UserWechatPaymentEntity](ctx)
+	if err != nil {
+		return UserWechatPaymentEntity{}, err
+	}
+	return row, nil
 }
 
 // PrepayProviderName 读取支付单预支付参数中记录的渠道名；无预支付记录时返回 sql.ErrNoRows，字段缺失时返回无效值。

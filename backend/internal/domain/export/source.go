@@ -160,6 +160,72 @@ func isTimeColumn(col string) bool {
 	return col == "started_at" || col == "ended_at" || col == "issued_at"
 }
 
+func exportFrom(name string) (string, bool) {
+	switch name {
+	case "bills":
+		return "charge_bill as r", true
+	case "devices":
+		return "device_meta as r", true
+	case "orders":
+		return "charge_order as r", true
+	case "stations":
+		return "station as r", true
+	default:
+		return "", false
+	}
+}
+
+func addExportColumn(q *db.Query, field string) (*db.Query, error) {
+	switch field {
+	case "issued_at":
+		return q.Select("r.issued_at"), nil
+	case "started_at":
+		return q.Select("r.started_at"), nil
+	case "ended_at":
+		return q.Select("r.ended_at"), nil
+	case "bill_no":
+		return q.SelectRaw("CAST(`r`.`bill_no` AS CHAR) AS `bill_no`"), nil
+	case "charge_order_id":
+		return q.SelectRaw("CAST(`r`.`charge_order_id` AS CHAR) AS `charge_order_id`"), nil
+	case "user_id":
+		return q.SelectRaw("CAST(`r`.`user_id` AS CHAR) AS `user_id`"), nil
+	case "device_id":
+		return q.SelectRaw("CAST(`r`.`device_id` AS CHAR) AS `device_id`"), nil
+	case "electric_cents":
+		return q.SelectRaw("CAST(`r`.`electric_cents` AS CHAR) AS `electric_cents`"), nil
+	case "service_cents":
+		return q.SelectRaw("CAST(`r`.`service_cents` AS CHAR) AS `service_cents`"), nil
+	case "total_cents":
+		return q.SelectRaw("CAST(`r`.`total_cents` AS CHAR) AS `total_cents`"), nil
+	case "refund_cents":
+		return q.SelectRaw("CAST(`r`.`refund_cents` AS CHAR) AS `refund_cents`"), nil
+	case "status":
+		return q.SelectRaw("CAST(`r`.`status` AS CHAR) AS `status`"), nil
+	case "model":
+		return q.SelectRaw("CAST(`r`.`model` AS CHAR) AS `model`"), nil
+	case "station_id":
+		return q.SelectRaw("CAST(`r`.`station_id` AS CHAR) AS `station_id`"), nil
+	case "vendor_id":
+		return q.SelectRaw("CAST(`r`.`vendor_id` AS CHAR) AS `vendor_id`"), nil
+	case "id":
+		return q.SelectRaw("CAST(`r`.`id` AS CHAR) AS `id`"), nil
+	case "order_no":
+		return q.SelectRaw("CAST(`r`.`order_no` AS CHAR) AS `order_no`"), nil
+	case "port_no":
+		return q.SelectRaw("CAST(`r`.`port_no` AS CHAR) AS `port_no`"), nil
+	case "business_status":
+		return q.SelectRaw("CAST(`r`.`business_status` AS CHAR) AS `business_status`"), nil
+	case "payment_status":
+		return q.SelectRaw("CAST(`r`.`payment_status` AS CHAR) AS `payment_status`"), nil
+	case "name":
+		return q.SelectRaw("CAST(`r`.`name` AS CHAR) AS `name`"), nil
+	case "address":
+		return q.SelectRaw("CAST(`r`.`address` AS CHAR) AS `address`"), nil
+	default:
+		return nil, errors.New("未知导出列")
+	}
+}
+
 func formatExportTime(t time.Time) string {
 	utc := t.UTC()
 	base := utc.Format("2006-01-02 15:04:05")
@@ -177,12 +243,16 @@ func QueryRecordsCtx(ctx context.Context, res *Resource, ds scope.DataScope, fil
 		return nil, errors.New("未知导出资源")
 	}
 
-	q := db.Table(res.Table + " as r")
+	table, ok := exportFrom(res.Name)
+	if !ok {
+		return nil, errors.New("未登记的导出资源")
+	}
+	q := db.Table(table)
+	var err error
 	for _, col := range res.Columns {
-		if isTimeColumn(col.Field) {
-			q = q.Select("r." + col.Field)
-		} else {
-			q = q.SelectRaw("CAST(r." + col.Field + " AS CHAR) AS " + col.Field)
+		q, err = addExportColumn(q, col.Field)
+		if err != nil {
+			return nil, err
 		}
 	}
 

@@ -16,12 +16,18 @@ import (
 // ErrUserBillNotFound 表示账单不存在、不属于该用户，或标记已读时事务未能开启。
 var ErrUserBillNotFound = errors.New("用户账单不存在")
 
-const userBillFields = `SELECT id, bill_no,
- (SELECT c.order_no FROM charge_order c WHERE c.id = charge_bill.charge_order_id LIMIT 1) AS order_no,
- COALESCE((SELECT c.discount_cents FROM charge_order c WHERE c.id = charge_bill.charge_order_id LIMIT 1), 0) AS discount_cents,
- charge_order_id, payment_order_id, user_id, device_id, port_no, electric_cents, service_cents,
- total_cents, prepaid_cents, refund_cents, shortfall_cents, CAST(charged_kwh AS CHAR) AS charged_kwh,
- charged_seconds, CAST(status AS CHAR) AS status, issued_at, settled_at FROM charge_bill`
+func userBillSelect() *db.Query {
+	orderNo := db.Table("charge_order as c").Select("c.order_no").
+		WhereColumn("c.id", "=", "charge_bill.charge_order_id").Limit(1)
+	return db.Table("charge_bill").
+		Select("id", "bill_no", "charge_order_id", "payment_order_id", "user_id", "device_id", "port_no",
+			"electric_cents", "service_cents", "total_cents", "prepaid_cents", "refund_cents", "shortfall_cents",
+			"charged_seconds", "issued_at", "settled_at").
+		SelectSub(orderNo, "order_no").
+		SelectRaw("COALESCE((SELECT c.discount_cents FROM charge_order c WHERE c.id = charge_bill.charge_order_id LIMIT 1), 0) AS discount_cents").
+		SelectRaw("CAST(charged_kwh AS CHAR) AS charged_kwh").
+		SelectRaw("CAST(status AS CHAR) AS status")
+}
 
 // UserBillReply 是用户端账单视图；金额单位为分，时间为 UTC，Read 由已读标记回填。
 type UserBillReply struct {
@@ -149,11 +155,10 @@ func ListUserBills(ctx context.Context, sqlDB *sql.DB, userID uint64, page pagin
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := db.Select[userBillRowEntity](
-		ctx,
-		userBillFields+" WHERE user_id = ? ORDER BY issued_at DESC, id DESC LIMIT ? OFFSET ?",
-		userID, int(page.Size), int(page.Offset()),
-	)
+	rows, err := userBillSelect().WhereEq("user_id", userID).
+		OrderByDesc("issued_at").OrderByDesc("id").
+		Limit(int(page.Size)).Offset(int(page.Offset())).
+		Get[userBillRowEntity](ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -174,7 +179,7 @@ func GetUserBill(ctx context.Context, sqlDB *sql.DB, userID, billID uint64) (uin
 	if err != nil {
 		return 0, UserBillReply{}, err
 	}
-	row, err := db.SelectOne[userBillRowEntity](ctx, userBillFields+" WHERE id = ? AND user_id = ? LIMIT 1", billID, userID)
+	row, err := userBillSelect().WhereEq("id", billID).WhereEq("user_id", userID).First[userBillRowEntity](ctx)
 	if err != nil {
 		return 0, UserBillReply{}, err
 	}

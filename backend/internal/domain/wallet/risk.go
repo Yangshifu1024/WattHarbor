@@ -84,34 +84,32 @@ func ListRisk(ctx context.Context, sqlDB *sql.DB, page paging.Page, reviewed boo
 	if err != nil {
 		return nil, 0, err
 	}
-	where := " WHERE (v.request_id IS NOT NULL) = ?"
-	args := []any{reviewed}
+	filtered := db.Table("wallet_refund_request as r").
+		Join("wallet_risk_freeze_link as l", "l.request_id", "=", "r.request_id").
+		LeftJoin("wallet_risk_review as v", "v.request_id", "=", "r.request_id").
+		WhereRaw("(v.request_id IS NOT NULL) = ?", reviewed)
 	if keyword != "" {
-		where += " AND (r.request_id LIKE ? ESCAPE '!' OR CAST(r.user_id AS CHAR) LIKE ? ESCAPE '!')"
 		match := paging.LikePattern(keyword)
-		args = append(args, match, match)
+		filtered = filtered.WhereRaw("(r.request_id LIKE ? ESCAPE '!' OR CAST(r.user_id AS CHAR) LIKE ? ESCAPE '!')", match, match)
 	}
-	total, err := db.SelectOne[int64](ctx, `SELECT COUNT(*) FROM wallet_refund_request r
-		JOIN wallet_risk_freeze_link l ON l.request_id = r.request_id
-		LEFT JOIN wallet_risk_review v ON v.request_id = r.request_id`+where, args...)
+	totalInt, err := filtered.Count(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
+	total := int64(totalInt)
 
-	rows, err := db.Select[riskListEntity](
-		ctx,
-		`SELECT r.request_id, r.user_id, r.amount_cents, r.reason, r.created_at,
-		 v.response_json AS review_json, v.created_at AS review_created_at,
-		 x.response_json AS release_json, x.created_at AS release_created_at,
-		 CAST(f.status AS CHAR) AS freeze_status, f.trigger_rule
-		 FROM wallet_refund_request r
-		 JOIN wallet_risk_freeze_link l ON l.request_id = r.request_id
-		 LEFT JOIN wallet_risk_review v ON v.request_id = r.request_id
-		 LEFT JOIN wallet_risk_release x ON x.request_id = r.request_id
-		 LEFT JOIN risk_freeze_log f ON f.id = l.freeze_id
-		 `+where+` ORDER BY r.created_at DESC, r.request_id LIMIT ? OFFSET ?`,
-		append(args, page.Size, page.Offset())...,
-	)
+	rows, err := filtered.
+		LeftJoin("wallet_risk_release as x", "x.request_id", "=", "r.request_id").
+		LeftJoin("risk_freeze_log as f", "f.id", "=", "l.freeze_id").
+		Select("r.request_id", "r.user_id", "r.amount_cents", "r.reason", "r.created_at", "f.trigger_rule").
+		Select("v.response_json as review_json", "v.created_at as review_created_at").
+		Select("x.response_json as release_json", "x.created_at as release_created_at").
+		SelectRaw("CAST(f.status AS CHAR) AS freeze_status").
+		OrderByDesc("r.created_at").
+		OrderBy("r.request_id").
+		Limit(int(page.Size)).
+		Offset(int(page.Offset())).
+		Get[riskListEntity](ctx)
 	if err != nil {
 		return nil, 0, err
 	}

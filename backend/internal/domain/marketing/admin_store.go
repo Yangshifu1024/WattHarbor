@@ -424,7 +424,8 @@ func ListAdminActivities(ctx context.Context, sqlDB *sql.DB, page paging.Page, s
 		return nil, 0, err
 	}
 	rows, err := base.
-		SelectRaw(activitySelectRawCols + `, c.name AS coupon_name, r.created_at,
+		SelectRaw(activitySelectRawCols).
+		SelectRaw(`c.name AS coupon_name, r.created_at,
 			(SELECT COUNT(*) FROM coupon_grant g WHERE g.coupon_id=r.coupon_id AND g.grant_source='activity'
 				AND g.deleted_at IS NULL AND (g.activity_rule_id=r.id OR g.activity_rule_id IS NULL)) AS granted_count`).
 		OrderByDesc("r.id").
@@ -445,7 +446,8 @@ func ListAdminActivities(ctx context.Context, sqlDB *sql.DB, page paging.Page, s
 // LockActivityCtx 在 Laravel 事务上下文内以 FOR UPDATE 锁定未删除活动规则。
 func LockActivityCtx(ctx context.Context, id uint64) (ActivityReply, error) {
 	row, err := db.Table("coupon_activity_rule as r").
-		SelectRaw(activitySelectRawCols+", NULL AS coupon_name, NULL AS created_at").
+		SelectRaw(activitySelectRawCols).
+		SelectRaw("NULL AS coupon_name, NULL AS created_at").
 		WhereEq("r.id", id).
 		WhereNull("r.deleted_at").
 		LockForUpdate().

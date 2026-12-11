@@ -3,16 +3,24 @@ package store
 import (
 	"context"
 	"database/sql"
-	"fmt"
-	"strings"
 	"time"
+
+	"go.laravel.com/db"
 )
 
-const scanPortSelectSQL = `SELECT p.port_code, p.device_id, p.port_no, CAST(p.status AS CHAR) AS port_status,
-		p.current_order_id, d.last_seen_at, d.station_id FROM device_port p
-		JOIN device d ON d.device_id = p.device_id JOIN vendor v ON v.id = d.vendor_id
-		WHERE p.deleted_at IS NULL AND d.status = 'enabled' AND d.deleted_at IS NULL
-		AND v.status = 'enabled' AND v.deleted_at IS NULL`
+func scanPortQuery() *db.Query {
+	return db.Table("device_port as p").
+		Join("device as d", "d.device_id", "=", "p.device_id").
+		Join("vendor as v", "v.id", "=", "d.vendor_id").
+		Select("p.port_code", "p.device_id", "p.port_no").
+		SelectRaw("CAST(p.status AS CHAR) AS port_status").
+		Select("p.current_order_id", "d.last_seen_at", "d.station_id").
+		WhereNull("p.deleted_at").
+		WhereEq("d.status", "enabled").
+		WhereNull("d.deleted_at").
+		WhereEq("v.status", "enabled").
+		WhereNull("v.deleted_at")
+}
 
 // ScanPortEntity 是扫码解析得到的启用端口：端口码、设备、端口号、端口状态、当前订单号（NULL 表示空闲）、
 // 设备最近在线时间与所属站点（均可空）。
@@ -33,13 +41,21 @@ func scanScanPort(scanner interface{ Scan(dest ...any) error }) (ScanPortEntity,
 }
 
 // ScanPortByCode 按端口码查询启用设备与厂商下的端口；不存在时返回 sql.ErrNoRows。
-func ScanPortByCode(ctx context.Context, db *sql.DB, code string) (ScanPortEntity, error) {
-	return scanScanPort(db.QueryRowContext(ctx, scanPortSelectSQL+` AND p.port_code = ? LIMIT 1`, code))
+func ScanPortByCode(ctx context.Context, sqlDB *sql.DB, code string) (ScanPortEntity, error) {
+	_, text, args, err := builderSQL(ctx, sqlDB, scanPortQuery().WhereEq("p.port_code", code).Limit(1))
+	if err != nil {
+		return ScanPortEntity{}, err
+	}
+	return scanScanPort(sqlDB.QueryRowContext(ctx, text, args...))
 }
 
 // ScanPortsByDevice 按端口号升序列出启用设备与厂商下某设备的全部端口；无结果返回空切片。
-func ScanPortsByDevice(ctx context.Context, db *sql.DB, deviceID string) ([]ScanPortEntity, error) {
-	rows, err := db.QueryContext(ctx, scanPortSelectSQL+` AND d.device_id = ? ORDER BY p.port_no`, deviceID)
+func ScanPortsByDevice(ctx context.Context, sqlDB *sql.DB, deviceID string) ([]ScanPortEntity, error) {
+	_, text, args, err := builderSQL(ctx, sqlDB, scanPortQuery().WhereEq("d.device_id", deviceID).OrderBy("p.port_no"))
+	if err != nil {
+		return nil, err
+	}
+	rows, err := sqlDB.QueryContext(ctx, text, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -81,26 +97,20 @@ type DevicePortStatusEntity struct {
 	Enabled          bool
 }
 
-func inPlaceholders(ids []string) (string, []any) {
-	placeholders := make([]string, len(ids))
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		placeholders[i] = "?"
-		args[i] = id
-	}
-	return strings.Join(placeholders, ", "), args
-}
-
 // ListDeviceMetas 读取给定设备号中未删除设备的元信息；ids 须非空，IN 列表逐值绑定。
-func ListDeviceMetas(ctx context.Context, db *sql.DB, ids []string) ([]DeviceMetaEntity, error) {
-	inClause, args := inPlaceholders(ids)
-	q := fmt.Sprintf(
-		`SELECT d.device_id, v.vendor_name, d.last_heartbeat_at, d.signal_strength, d.signal_at
-		 FROM device d LEFT JOIN vendor v ON v.id = d.vendor_id AND v.deleted_at IS NULL
-		 WHERE d.deleted_at IS NULL AND d.device_id IN (%s)`,
-		inClause,
-	)
-	rows, err := db.QueryContext(ctx, q, args...)
+func ListDeviceMetas(ctx context.Context, sqlDB *sql.DB, ids []string) ([]DeviceMetaEntity, error) {
+	q := db.Table("device as d").
+		LeftJoinOn("vendor as v", func(q *db.Query) *db.Query {
+			return q.WhereColumn("v.id", "=", "d.vendor_id").WhereNull("v.deleted_at")
+		}).
+		Select("d.device_id", "v.vendor_name", "d.last_heartbeat_at", "d.signal_strength", "d.signal_at").
+		WhereNull("d.deleted_at").
+		WhereIn("d.device_id", ids)
+	_, text, args, err := builderSQL(ctx, sqlDB, q)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := sqlDB.QueryContext(ctx, text, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -121,18 +131,27 @@ func ListDeviceMetas(ctx context.Context, db *sql.DB, ids []string) ([]DeviceMet
 }
 
 // ListDevicePortStatuses 按设备号、端口号升序读取给定设备的未删除端口状态；ids 须非空，IN 列表逐值绑定。
-func ListDevicePortStatuses(ctx context.Context, db *sql.DB, ids []string) ([]DevicePortStatusEntity, error) {
-	inClause, args := inPlaceholders(ids)
-	q := fmt.Sprintf(
-		`SELECT p.device_id, p.port_no, p.reported_status, p.reported_status_at,
-		 CAST(p.status AS CHAR) AS port_status, p.current_order_id, d.last_seen_at,
-		 CASE WHEN d.status = 'enabled' AND v.status = 'enabled' THEN 1 ELSE 0 END AS enabled
-		 FROM device_port p JOIN device d ON d.device_id = p.device_id AND d.deleted_at IS NULL
-		 LEFT JOIN vendor v ON v.id = d.vendor_id AND v.deleted_at IS NULL
-		 WHERE p.deleted_at IS NULL AND p.device_id IN (%s) ORDER BY p.device_id, p.port_no`,
-		inClause,
-	)
-	rows, err := db.QueryContext(ctx, q, args...)
+func ListDevicePortStatuses(ctx context.Context, sqlDB *sql.DB, ids []string) ([]DevicePortStatusEntity, error) {
+	q := db.Table("device_port as p").
+		JoinOn("device as d", func(q *db.Query) *db.Query {
+			return q.WhereColumn("d.device_id", "=", "p.device_id").WhereNull("d.deleted_at")
+		}).
+		LeftJoinOn("vendor as v", func(q *db.Query) *db.Query {
+			return q.WhereColumn("v.id", "=", "d.vendor_id").WhereNull("v.deleted_at")
+		}).
+		Select("p.device_id", "p.port_no", "p.reported_status", "p.reported_status_at").
+		SelectRaw("CAST(p.status AS CHAR) AS port_status").
+		Select("p.current_order_id", "d.last_seen_at").
+		SelectRaw("CASE WHEN d.status = 'enabled' AND v.status = 'enabled' THEN 1 ELSE 0 END AS enabled").
+		WhereNull("p.deleted_at").
+		WhereIn("p.device_id", ids).
+		OrderBy("p.device_id").
+		OrderBy("p.port_no")
+	_, text, args, err := builderSQL(ctx, sqlDB, q)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := sqlDB.QueryContext(ctx, text, args...)
 	if err != nil {
 		return nil, err
 	}

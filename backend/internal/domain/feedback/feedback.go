@@ -349,14 +349,30 @@ func ListUser(ctx context.Context, sqlDB *sql.DB, userID uint64, page paging.Pag
 
 // scopedFeedback 保留订单归属；没有订单的设备反馈按当前设备归属判断。
 func scopedFeedback(q *db.Query, ds scope.DataScope) *db.Query {
-	orderSQL, orderArgs := orderscope.RelatedPredicate(ds, "scope_order.id=feedback.order_id AND scope_order.user_id=feedback.user_id AND (feedback.device_id IS NULL OR feedback.device_id=scope_order.device_id)")
-	if orderSQL == "" {
+	if ds.Unrestricted || (len(ds.StationIDs()) == 0 && len(ds.VendorIDs()) == 0) {
 		return q
 	}
-	deviceSQL, deviceArgs := ds.RestrictDevices("d")
-	return q.WhereRaw("( (feedback.order_id IS NOT NULL"+orderSQL+") OR (feedback.order_id IS NULL AND EXISTS "+
-		"(SELECT 1 FROM device_meta d WHERE d.live_device_id=feedback.device_id AND d.deleted_at IS NULL"+deviceSQL+")) )",
-		append(orderArgs, deviceArgs...)...)
+	order := orderscope.Apply(db.Table("charge_order as scope_order").
+		SelectRaw("1").
+		WhereNull("scope_order.deleted_at").
+		WhereRaw("(scope_order.id=feedback.order_id AND scope_order.user_id=feedback.user_id AND (feedback.device_id IS NULL OR feedback.device_id=scope_order.device_id))"),
+		ds, "scope_order")
+	device := db.Table("device_meta as d").SelectRaw("1").
+		WhereColumn("d.live_device_id", "=", "feedback.device_id").
+		WhereNull("d.deleted_at")
+	if ids := ds.StationIDs(); len(ids) > 0 {
+		device = device.WhereIn("d.station_id", ids)
+	}
+	if ids := ds.VendorIDs(); len(ids) > 0 {
+		device = device.WhereIn("d.vendor_id", ids)
+	}
+	return q.WhereGroup(func(q *db.Query) *db.Query {
+		return q.WhereGroup(func(q *db.Query) *db.Query {
+			return q.WhereNotNull("feedback.order_id").WhereExists(order)
+		}).OrWhereGroup(func(q *db.Query) *db.Query {
+			return q.WhereNull("feedback.order_id").WhereExists(device)
+		})
+	})
 }
 
 // ListAdmin 分页查询未删除的反馈评价列表。

@@ -8,8 +8,10 @@ import (
 	"fmt"
 
 	goredis "github.com/redis/go-redis/v9"
+	"go.laravel.com/db"
 
 	"wattharbor/internal/platform/diagnostics"
+	"wattharbor/internal/platform/mysql"
 	platformoutbox "wattharbor/internal/platform/outbox"
 )
 
@@ -31,22 +33,25 @@ func (t Table) queue() platformoutbox.Queue {
 }
 
 // Validate 在开放设备接入前核对实际数据库 gateway_event_outbox 表与 device_event 存在且可联查。
-func (t Table) Validate(ctx context.Context, db *sql.DB) error {
-	if db == nil {
+func (t Table) Validate(ctx context.Context, sqlDB *sql.DB) error {
+	if sqlDB == nil {
 		return errors.New("MySQL 连接池未初始化")
 	}
-	table := t.Name()
-	rows, err := db.QueryContext(
-		ctx,
-		fmt.Sprintf("SELECT o.event_id, e.event_key FROM %s o JOIN device_event e ON e.event_key = o.event_id LIMIT 0", table),
-	)
+	if t.Name() != "gateway_event_outbox" {
+		return errors.New("未知的设备 Outbox 表")
+	}
+	bound, err := mysql.EnsureContext(ctx, sqlDB)
 	if err != nil {
+		return err
+	}
+	if _, err := db.Table("gateway_event_outbox as o").
+		Join("device_event as e", "e.event_key", "=", "o.event_id").
+		Select("o.event_id", "e.event_key").
+		Limit(0).
+		Get[struct{ EventID string }](bound); err != nil {
 		return fmt.Errorf("核对设备 Outbox 表失败: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-	}
-	return rows.Err()
+	return nil
 }
 
 // Run 启动基于平台 Outbox 发布的循环，将设备事件可靠投递至 device_event_stream。
