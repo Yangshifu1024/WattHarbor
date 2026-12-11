@@ -49,15 +49,21 @@ func scanStartCommand(scanner interface{ Scan(dest ...any) error }) (StartComman
 	return e, nil
 }
 
+// startCommandSelect 按 scanStartCommand 位置扫描顺序构建启动命令列投影（status 须位于第 8 列）。
+func startCommandSelect() *db.Query {
+	return db.Table("charge_command as c").
+		Select("c.command_id", "c.stop_command_id", "c.charge_order_id", "c.order_no", "c.device_id", "c.port_no", "c.port_id").
+		SelectRaw("CAST(c.status AS CHAR) AS status").
+		Select("c.result_code", "c.ack_at")
+}
+
 // ListUnreportedStartResults 读取最多 50 条已确认/被拒、尚未上报且已到退避时间的启动回执；
 // commandID 非空时只取该命令。
 func ListUnreportedStartResults(ctx context.Context, sqlDB *sql.DB, commandID string) ([]StartCommandEntity, error) {
-	q := db.Table("charge_command as c").
+	q := startCommandSelect().
 		LeftJoinOn("sync_delivery_retry as x", func(q *db.Query) *db.Query {
 			return q.WhereRaw("x.kind = 'start' AND x.delivery_key = CONVERT(c.command_id USING ascii) COLLATE ascii_bin")
 		}).
-		Select("c.command_id", "c.stop_command_id", "c.charge_order_id", "c.order_no", "c.device_id", "c.port_no", "c.port_id", "c.result_code", "c.ack_at").
-		SelectRaw("CAST(c.status AS CHAR) AS status").
 		WhereIn("c.status", []string{"acked", "rejected"}).
 		WhereEq("c.result_reported", false).
 		WhereNotNull("c.result_code").
@@ -92,9 +98,7 @@ func ListUnreportedStartResults(ctx context.Context, sqlDB *sql.DB, commandID st
 
 // StartCommandByOrder 读取订单的启动命令；不存在时返回 sql.ErrNoRows。
 func StartCommandByOrder(ctx context.Context, sqlDB *sql.DB, chargeOrderID uint64) (StartCommandEntity, error) {
-	_, text, args, err := builderSQL(ctx, sqlDB, db.Table("charge_command as c").
-		Select("c.command_id", "c.stop_command_id", "c.charge_order_id", "c.order_no", "c.device_id", "c.port_no", "c.port_id", "c.result_code", "c.ack_at").
-		SelectRaw("CAST(c.status AS CHAR) AS status").
+	_, text, args, err := builderSQL(ctx, sqlDB, startCommandSelect().
 		WhereEq("c.charge_order_id", chargeOrderID).
 		Limit(1))
 	if err != nil {
