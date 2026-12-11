@@ -45,6 +45,7 @@ export function InvoiceApplyPage() {
   const [orderIndex, setOrderIndex] = useState(-1);
   const [selected, setSelected] = useState<any>(null);
   const [invoiceTypeIndex, setInvoiceTypeIndex] = useState(0);
+  const [frozen, setFrozen] = useState(false);
   const [title, setTitle] = useState('');
   const [taxNo, setTaxNo] = useState('');
   const [email, setEmail] = useState('');
@@ -265,6 +266,7 @@ export function InvoiceApplyPage() {
       setOrders([]);
       setOrderIndex(-1);
       setSelected(null);
+      setFrozen(false);
       setTitle('');
       setTaxNo('');
       setEmail('');
@@ -328,6 +330,7 @@ export function InvoiceApplyPage() {
           },
         };
       }
+      setFrozen(true);
       const response = await session.request('POST', '/user/invoice/apply', invoiceRequestRef.current.body);
       if (!op.isVisible(operation)) return;
       if (!response || !response.invoice_no) throw new Error('申请结果未确认，请到发票记录核实');
@@ -338,7 +341,16 @@ export function InvoiceApplyPage() {
         else navigate('/invoice/my');
       }
     } catch (err) {
-      if (op.isVisible(operation)) setError((err as Error).message || '发票申请失败');
+      if (!op.isVisible(operation)) return;
+      const status = (err as { status?: number }).status;
+      if (status && [400, 403, 404, 409, 422].includes(status)) {
+        invoiceRequestRef.current = null;
+        invoiceRequestIdRef.current = null;
+        setFrozen(false);
+        setError((err as Error).message || '发票申请失败');
+      } else {
+        setError('申请结果待确认，请查看发票记录或重试原申请。');
+      }
     } finally {
       op.finish(operation);
     }
@@ -366,6 +378,7 @@ export function InvoiceApplyPage() {
           <select
             className="sr-only"
             aria-label="选择已完成的充电订单"
+            disabled={frozen || op.busy}
             value={orderIndex}
             onChange={(e) => selectOrder(Number(e.target.value))}
           >
@@ -385,6 +398,7 @@ export function InvoiceApplyPage() {
                   aria-checked={orderIndex === idx}
                   key={o.order_no}
                   className={`invoice-order-option${orderIndex === idx ? ' active' : ''}`}
+                  disabled={frozen || op.busy}
                   onClick={() => selectOrder(idx)}
                 >
                   <div className="invoice-order-copy">
@@ -427,6 +441,7 @@ export function InvoiceApplyPage() {
                   aria-checked={invoiceTypeIndex === idx}
                   key={label}
                   className={`filter-tab${invoiceTypeIndex === idx ? ' current' : ''}`}
+                  disabled={frozen || op.busy}
                   onClick={() => setInvoiceTypeIndex(idx)}
                 >
                   {label}
@@ -437,6 +452,7 @@ export function InvoiceApplyPage() {
           <input
             placeholder="发票抬头"
             maxLength={128}
+            disabled={frozen || op.busy}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
           />
@@ -444,13 +460,15 @@ export function InvoiceApplyPage() {
             <input
               placeholder="纳税人识别号"
               maxLength={32}
-              value={taxNo}
+              disabled={frozen || op.busy}
+            value={taxNo}
               onChange={(e) => setTaxNo(e.target.value)}
             />
           )}
           <input
             placeholder="接收邮箱（选填）"
             maxLength={128}
+            disabled={frozen || op.busy}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
           />
@@ -461,7 +479,7 @@ export function InvoiceApplyPage() {
             onClick={submit}
             disabled={op.busy || loadingDetail || !selected}
           >
-            {op.busy ? '提交中…' : '提交申请'}
+            {op.busy ? '提交中…' : frozen ? '重试原申请' : '提交申请'}
           </button>
         </div>
       )}

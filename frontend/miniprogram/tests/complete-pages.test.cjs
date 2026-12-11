@@ -72,6 +72,26 @@ test('phone binding does not post when the user declines authorization', async (
   assert.match(page.data.error, /取消|未取得/);
 });
 
+test('开票确定失败后允许更正，网络结果未知时保留原申请', async () => {
+  const posts = [];
+  const app = { globalData: { token: 'test' }, _generation: 1, request: async (_m, _u, body) => {
+    posts.push(body);
+    throw Object.assign(new Error('请求失败'), { status: posts.length === 1 ? 422 : 503 });
+  } };
+  const page = loadPage('pages/invoice/apply.js', app);
+  page.data.selected = { order_no: 'A' };
+  page.onTitle({ detail: { value: '甲' } });
+  await page.submit();
+  assert.equal(page.data.frozen, false);
+  page.onTitle({ detail: { value: '乙' } });
+  await page.submit();
+  assert.equal(page.data.frozen, true);
+  await page.submit();
+  assert.equal(posts[1].title, '乙');
+  assert.notEqual(posts[0].request_id, posts[1].request_id);
+  assert.deepEqual(posts[1], posts[2]);
+});
+
 test('invoice application derives the payable amount from the server order detail', async () => {
   const calls = [];
   const app = { globalData: { token: 'token' }, _generation: 1, request: async (method, url, body) => {
