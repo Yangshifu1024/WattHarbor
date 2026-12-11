@@ -147,6 +147,7 @@ type NearbyListReply struct {
 	Items    []Nearby `json:"items"`
 	Page     uint32   `json:"page"`
 	PageSize uint32   `json:"page_size"`
+	HasMore  bool     `json:"has_more"`
 	Located  bool     `json:"located"`
 }
 
@@ -240,7 +241,7 @@ func ListNearbyCtx(ctx context.Context, gw *serviceclient.Client, rawQuery strin
 			WhereLe("distance_km", radius).
 			OrderBy("distance_km").
 			OrderBy("id").
-			Limit(int(page.Size)).
+			Limit(int(page.Size) + 1).
 			Offset(int(page.Offset())).
 			Get[stationScanEntity](ctx)
 	} else {
@@ -250,7 +251,7 @@ func ListNearbyCtx(ctx context.Context, gw *serviceclient.Client, rawQuery strin
 			WhereEq("status", "active").
 			OrderByDesc("created_at").
 			OrderByDesc("id").
-			Limit(int(page.Size)).
+			Limit(int(page.Size) + 1).
 			Offset(int(page.Offset())).
 			Get[stationScanEntity](ctx)
 	}
@@ -258,6 +259,10 @@ func ListNearbyCtx(ctx context.Context, gw *serviceclient.Client, rawQuery strin
 		return nil, err
 	}
 
+	hasMore := len(scanned) > int(page.Size)
+	if hasMore {
+		scanned = scanned[:page.Size]
+	}
 	items := make([]Nearby, 0, len(scanned))
 	stationIndex := make(map[uint64]int, len(scanned))
 	stationIDs := make([]uint64, 0, len(scanned))
@@ -287,6 +292,7 @@ func ListNearbyCtx(ctx context.Context, gw *serviceclient.Client, rawQuery strin
 		Items:    items,
 		Page:     page.Number,
 		PageSize: page.Size,
+		HasMore:  hasMore,
 		Located:  coords != nil,
 	}, nil
 }
