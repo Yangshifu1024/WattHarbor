@@ -4,13 +4,35 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
+
+	"go.laravel.com/db"
 )
 
-const vendorFieldsSQL = `SELECT id, vendor_code, vendor_name, adapter_class, CAST(protocol AS CHAR) AS protocol,
-		CAST(status AS CHAR) AS status, enabled_at, created_at, updated_at FROM vendor`
+func vendorSelect() *db.Query {
+	return db.Table("vendor").
+		Select("id", "vendor_code", "vendor_name", "adapter_class").
+		SelectRaw("CAST(protocol AS CHAR) AS protocol").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		Select("enabled_at", "created_at", "updated_at")
+}
+
+func applyVendorFilter(q *db.Query, in VendorListRequest) *db.Query {
+	q = q.WhereNull("deleted_at")
+	if in.Keyword != "" {
+		esc := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(in.Keyword)
+		pattern := "%" + esc + "%"
+		q = q.WhereRaw("(vendor_code LIKE ? ESCAPE '!' OR vendor_name LIKE ? ESCAPE '!')", pattern, pattern)
+	}
+	if in.Status != "" {
+		q = q.WhereEq("status", in.Status)
+	}
+	if len(in.IDs) > 0 {
+		q = q.WhereIn("id", in.IDs)
+	}
+	return q
+}
 
 var (
 	// ErrVendorCodeImmutable 表示更新时试图修改厂商编码。
@@ -78,36 +100,22 @@ type VendorListRequest struct {
 }
 
 // ListVendors 按主键倒序分页读取未删除厂商，并返回满足条件的总数。IN 列表逐值绑定。
-func ListVendors(ctx context.Context, db *sql.DB, in VendorListRequest) ([]VendorEntity, int64, error) {
-	whereSQL := " WHERE deleted_at IS NULL"
-	var args []any
-	if in.Keyword != "" {
-		esc := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(in.Keyword)
-		pattern := "%" + esc + "%"
-		whereSQL += " AND (vendor_code LIKE ? ESCAPE '!' OR vendor_name LIKE ? ESCAPE '!')"
-		args = append(args, pattern, pattern)
+func ListVendors(ctx context.Context, sqlDB *sql.DB, in VendorListRequest) ([]VendorEntity, int64, error) {
+	_, countSQL, countArgs, err := builderSQL(ctx, sqlDB, applyVendorFilter(db.Table("vendor"), in).SelectRaw("COUNT(*)"))
+	if err != nil {
+		return nil, 0, err
 	}
-	if in.Status != "" {
-		whereSQL += " AND status = ?"
-		args = append(args, in.Status)
-	}
-	if len(in.IDs) > 0 {
-		ph := make([]string, len(in.IDs))
-		for i, id := range in.IDs {
-			ph[i] = "?"
-			args = append(args, id)
-		}
-		whereSQL += fmt.Sprintf(" AND id IN (%s)", strings.Join(ph, ", "))
-	}
-
 	var total int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM vendor"+whereSQL, args...).Scan(&total); err != nil {
+	if err := sqlDB.QueryRowContext(ctx, countSQL, countArgs...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
-	listArgs := append([]any{}, args...)
-	listArgs = append(listArgs, in.PageSize, (in.Page-1)*in.PageSize)
-	rows, err := db.QueryContext(ctx, vendorFieldsSQL+whereSQL+" ORDER BY id DESC LIMIT ? OFFSET ?", listArgs...)
+	_, listSQL, listArgs, err := builderSQL(ctx, sqlDB, applyVendorFilter(vendorSelect(), in).
+		OrderByDesc("id").Limit(int(in.PageSize)).Offset(int((in.Page-1)*in.PageSize)))
+	if err != nil {
+		return nil, 0, err
+	}
+	rows, err := sqlDB.QueryContext(ctx, listSQL, listArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -128,8 +136,12 @@ func ListVendors(ctx context.Context, db *sql.DB, in VendorListRequest) ([]Vendo
 }
 
 // VendorByID 读取未删除厂商；不存在时返回 sql.ErrNoRows。
-func VendorByID(ctx context.Context, db *sql.DB, id uint64) (VendorEntity, error) {
-	return scanVendor(db.QueryRowContext(ctx, vendorFieldsSQL+" WHERE deleted_at IS NULL AND id = ? LIMIT 1", id))
+func VendorByID(ctx context.Context, sqlDB *sql.DB, id uint64) (VendorEntity, error) {
+	_, text, args, err := builderSQL(ctx, sqlDB, vendorSelect().WhereNull("deleted_at").WhereEq("id", id).Limit(1))
+	if err != nil {
+		return VendorEntity{}, err
+	}
+	return scanVendor(sqlDB.QueryRowContext(ctx, text, args...))
 }
 
 // CreateVendor 在事务内创建厂商（启用状态同时记录启用时间）并锁定回读新行。
@@ -214,5 +226,9 @@ func UpdateVendor(ctx context.Context, db *sql.DB, id uint64, in VendorRequest) 
 }
 
 func lockVendorTx(ctx context.Context, tx *sql.Tx, id uint64) (VendorEntity, error) {
-	return scanVendor(tx.QueryRowContext(ctx, vendorFieldsSQL+" WHERE deleted_at IS NULL AND id = ? LIMIT 1 FOR UPDATE", id))
+	// 锁定必须留在当前事务上。语句本身没有外部片段，FOR UPDATE 不能交给会新开连接的 Update。
+	const lockSQL = `SELECT id, vendor_code, vendor_name, adapter_class, CAST(protocol AS CHAR) AS protocol,
+		CAST(status AS CHAR) AS status, enabled_at, created_at, updated_at
+		FROM vendor WHERE deleted_at IS NULL AND id = ? LIMIT 1 FOR UPDATE`
+	return scanVendor(tx.QueryRowContext(ctx, lockSQL, id))
 }

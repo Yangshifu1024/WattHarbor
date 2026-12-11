@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"time"
+
+	"go.laravel.com/db"
 )
 
 // ChargeProcessRequest 是订单充电过程分页查询条件；指针字段为 nil 表示不按该列过滤。
@@ -35,27 +37,26 @@ type ChargeProcessEntity struct {
 }
 
 // ListChargeProcess 按主键升序读取订单主键大于 AfterID 的充电过程采样。
-func ListChargeProcess(ctx context.Context, db *sql.DB, in ChargeProcessRequest) ([]ChargeProcessEntity, error) {
-	q := `SELECT id, ts, power_deciwatts, charged_mwh, remaining_mwh, charged_seconds, remaining_seconds,
-		signal_strength, port_status, voltage_v, temperature_c, device_status
-		FROM charge_process WHERE order_no = ? AND id > ?`
-	args := []any{in.OrderNo, in.AfterID}
+func ListChargeProcess(ctx context.Context, sqlDB *sql.DB, in ChargeProcessRequest) ([]ChargeProcessEntity, error) {
+	q := db.Table("charge_process").
+		Select("id", "ts", "power_deciwatts", "charged_mwh", "remaining_mwh", "charged_seconds", "remaining_seconds",
+			"signal_strength", "port_status", "voltage_v", "temperature_c", "device_status").
+		WhereEq("order_no", in.OrderNo).
+		Where("id", ">", in.AfterID)
 	if in.OrderID != nil {
-		q += ` AND charge_order_id = ?`
-		args = append(args, *in.OrderID)
+		q = q.WhereEq("charge_order_id", *in.OrderID)
 	}
 	if in.DeviceID != nil {
-		q += ` AND device_id = ?`
-		args = append(args, *in.DeviceID)
+		q = q.WhereEq("device_id", *in.DeviceID)
 	}
 	if in.PortNo != nil {
-		q += ` AND port_no = ?`
-		args = append(args, *in.PortNo)
+		q = q.WhereEq("port_no", *in.PortNo)
 	}
-	q += ` ORDER BY id LIMIT ?`
-	args = append(args, in.Limit)
-
-	rows, err := db.QueryContext(ctx, q, args...)
+	_, text, args, err := builderSQL(ctx, sqlDB, q.OrderBy("id").Limit(in.Limit))
+	if err != nil {
+		return nil, err
+	}
+	rows, err := sqlDB.QueryContext(ctx, text, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -112,14 +113,25 @@ type ChargeCurveReply struct {
 
 // ChargeCurve 读取订单在 [From, To] 内的功率曲线：非 latest 视图先计数，
 // 点数超过上限或指定了间隔时按时间桶聚合（桶内取平均功率/电压/温度及最后一点电量），最多 2000 点。
-func ChargeCurve(ctx context.Context, db *sql.DB, in ChargeCurveRequest) (ChargeCurveReply, error) {
-	whereSQL := ` FROM charge_process WHERE order_no = ? AND charge_order_id = ? AND device_id = ? AND port_no = ? AND ts >= ? AND ts <= ?`
-	whereArgs := []any{in.OrderNo, in.OrderID, in.DeviceID, in.PortNo, mysqlTime(in.From), mysqlTime(in.To)}
+func chargeCurveFilter(in ChargeCurveRequest) *db.Query {
+	return db.Table("charge_process").
+		WhereEq("order_no", in.OrderNo).
+		WhereEq("charge_order_id", in.OrderID).
+		WhereEq("device_id", in.DeviceID).
+		WhereEq("port_no", in.PortNo).
+		WhereGe("ts", mysqlTime(in.From)).
+		WhereLe("ts", mysqlTime(in.To))
+}
 
+func ChargeCurve(ctx context.Context, sqlDB *sql.DB, in ChargeCurveRequest) (ChargeCurveReply, error) {
 	var interval int64
 	if in.View != "latest" {
+		_, countSQL, countArgs, err := builderSQL(ctx, sqlDB, chargeCurveFilter(in).SelectRaw("COUNT(*)"))
+		if err != nil {
+			return ChargeCurveReply{}, err
+		}
 		var total int64
-		if err := db.QueryRowContext(ctx, `SELECT COUNT(*)`+whereSQL, whereArgs...).Scan(&total); err != nil {
+		if err := sqlDB.QueryRowContext(ctx, countSQL, countArgs...).Scan(&total); err != nil {
 			return ChargeCurveReply{}, err
 		}
 		if in.IntervalSeconds == 0 && total <= curveMaxPoints {
@@ -133,30 +145,40 @@ func ChargeCurve(ctx context.Context, db *sql.DB, in ChargeCurveRequest) (Charge
 		}
 	}
 
-	var q string
-	var args []any
+	var seriesQuery *db.Query
 	if interval > 0 {
 		fromSQL := mysqlTime(in.From)
-		q = `SELECT MIN(ts), CAST(AVG(power_deciwatts) / 10 AS DOUBLE), CAST(AVG(voltage_v) AS DOUBLE),
-			 CAST(AVG(temperature_c) AS DOUBLE), CAST(MAX(CASE WHEN sample_rank = 1 THEN charged_mwh END) / 1000000 AS DOUBLE)
-			 FROM (SELECT ts, power_deciwatts, voltage_v, temperature_c, charged_mwh,
-			   FLOOR(TIMESTAMPDIFF(SECOND, ?, ts) / ?) AS bucket_no,
-			   ROW_NUMBER() OVER (PARTITION BY FLOOR(TIMESTAMPDIFF(SECOND, ?, ts) / ?) ORDER BY ts DESC, id DESC) AS sample_rank` +
-			whereSQL + `) AS samples GROUP BY bucket_no ORDER BY bucket_no LIMIT 2000`
-		args = append(args, fromSQL, interval, fromSQL, interval)
-		args = append(args, whereArgs...)
+		inner := chargeCurveFilter(in).
+			Select("ts", "power_deciwatts", "voltage_v", "temperature_c", "charged_mwh").
+			SelectRaw("FLOOR(TIMESTAMPDIFF(SECOND, ?, ts) / ?) AS bucket_no", fromSQL, interval).
+			SelectRaw("ROW_NUMBER() OVER (PARTITION BY FLOOR(TIMESTAMPDIFF(SECOND, ?, ts) / ?) ORDER BY ts DESC, id DESC) AS sample_rank", fromSQL, interval)
+		seriesQuery = db.TableSub(inner, "samples").
+			SelectRaw("MIN(ts)").
+			SelectRaw("CAST(AVG(power_deciwatts) / 10 AS DOUBLE)").
+			SelectRaw("CAST(AVG(voltage_v) AS DOUBLE)").
+			SelectRaw("CAST(AVG(temperature_c) AS DOUBLE)").
+			SelectRaw("CAST(MAX(CASE WHEN sample_rank = 1 THEN charged_mwh END) / 1000000 AS DOUBLE)").
+			GroupBy("bucket_no").
+			OrderBy("bucket_no").
+			Limit(2000)
 	} else {
-		q = `SELECT ts, CAST(power_deciwatts / 10 AS DOUBLE), CAST(voltage_v AS DOUBLE),
-			 CAST(temperature_c AS DOUBLE), CAST(charged_mwh / 1000000 AS DOUBLE)` + whereSQL
-		args = append(args, whereArgs...)
+		seriesQuery = chargeCurveFilter(in).
+			Select("ts").
+			SelectRaw("CAST(power_deciwatts / 10 AS DOUBLE)").
+			SelectRaw("CAST(voltage_v AS DOUBLE)").
+			SelectRaw("CAST(temperature_c AS DOUBLE)").
+			SelectRaw("CAST(charged_mwh / 1000000 AS DOUBLE)")
 		if in.View == "latest" {
-			q += ` ORDER BY ts DESC, id DESC LIMIT 1`
+			seriesQuery = seriesQuery.OrderByDesc("ts").OrderByDesc("id").Limit(1)
 		} else {
-			q += ` ORDER BY ts, id LIMIT 2000`
+			seriesQuery = seriesQuery.OrderBy("ts").OrderBy("id").Limit(2000)
 		}
 	}
-
-	rows, err := db.QueryContext(ctx, q, args...)
+	_, text, args, err := builderSQL(ctx, sqlDB, seriesQuery)
+	if err != nil {
+		return ChargeCurveReply{}, err
+	}
+	rows, err := sqlDB.QueryContext(ctx, text, args...)
 	if err != nil {
 		return ChargeCurveReply{}, err
 	}
@@ -195,13 +217,14 @@ func ChargeCurve(ctx context.Context, db *sql.DB, in ChargeCurveRequest) (Charge
 	summary := make(map[string]string)
 	if in.View == "history" {
 		var maxP, avgP, maxT sql.NullString
-		err := db.QueryRowContext(
-			ctx,
-			`SELECT CAST(CAST(MAX(power_deciwatts) / 10 AS DECIMAL(18,6)) AS CHAR),
-			 CAST(CAST(AVG(power_deciwatts) / 10 AS DECIMAL(18,6)) AS CHAR),
-			 CAST(CAST(MAX(temperature_c) AS DECIMAL(18,6)) AS CHAR)`+whereSQL,
-			whereArgs...,
-		).Scan(&maxP, &avgP, &maxT)
+		_, summarySQL, summaryArgs, err := builderSQL(ctx, sqlDB, chargeCurveFilter(in).
+			SelectRaw("CAST(CAST(MAX(power_deciwatts) / 10 AS DECIMAL(18,6)) AS CHAR)").
+			SelectRaw("CAST(CAST(AVG(power_deciwatts) / 10 AS DECIMAL(18,6)) AS CHAR)").
+			SelectRaw("CAST(CAST(MAX(temperature_c) AS DECIMAL(18,6)) AS CHAR)"))
+		if err != nil {
+			return ChargeCurveReply{}, err
+		}
+		err = sqlDB.QueryRowContext(ctx, summarySQL, summaryArgs...).Scan(&maxP, &avgP, &maxT)
 		if err != nil {
 			return ChargeCurveReply{}, err
 		}
