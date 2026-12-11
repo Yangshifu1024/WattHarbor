@@ -15,6 +15,8 @@ docker compose --env-file .env -f deploy/composer/compose.prod.yaml up -d --buil
 
 首次启动由 `central migrate` 基于 `go.laravel.com/schema` 初始化 `wattharbor` 并登记 `migrations` 版本表。微信直连为 Central 挂载只读商户私钥。
 
+微信直连预支付参数保存后，Central 在一分钟后开始主动查单，每轮最多领取 16 笔。未决订单每两分钟重试，创建满一天后改为每小时重试。查单与通知共用验签后的到账事务，过期充电意图的迟到付款进入退款流程。可通过 Central 的支付查单巡检状态与支付单 ID 定位渠道错误。
+
 ## 数据维护与清理
 
 数据库备份与恢复见 [backup.sh](../scripts/db/backup.sh)、[restore.sh](../scripts/db/restore.sh) 及 [运维脚本说明](../scripts/README.md)；历史日志与设备会话由调度器定时分批清理（默认保留 90 天）。

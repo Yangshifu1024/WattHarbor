@@ -47,6 +47,8 @@ func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
 		"0018_coupon_grant_activity_rule",
 		"0019_fault_report_port",
 		"0020_admin_data_scope_owner",
+		"0021_wechat_payment_recovery",
+		"0022_checkout_expiry_index",
 	} {
 		if !seen[name] {
 			t.Fatalf("缺少已登记迁移 %s", name)

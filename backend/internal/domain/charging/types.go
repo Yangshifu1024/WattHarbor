@@ -2,10 +2,13 @@
 package charging
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math/big"
+	"reflect"
 	"strings"
 	"time"
 
@@ -297,20 +300,53 @@ func canonicalUUID(val string) bool {
 }
 
 func equalJSONValues(a, b json.RawMessage) bool {
-	var va, vb any
-	if err := json.Unmarshal(a, &va); err != nil {
+	if !json.Valid(a) || !json.Valid(b) {
 		return false
 	}
-	if err := json.Unmarshal(b, &vb); err != nil {
-		return false
+	// 保留原始数值精度，尤其是冻结凭证中的 Snowflake 用户编号。
+	decode := func(raw json.RawMessage) any {
+		var value any
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&value); err != nil {
+			return nil
+		}
+		return normalizeBillingNumbers(value)
 	}
-	normA, err := json.Marshal(va)
-	if err != nil {
-		return false
+	return reflect.DeepEqual(decode(a), decode(b))
+}
+
+// normalizeBillingNumbers 精确比较数值，并让旧快照中的 1、1.0、1e0 保持等价。
+// 分别保存有效数字和十进制指数，避免按指数大小展开数字。
+func normalizeBillingNumbers(v any) any {
+	switch n := v.(type) {
+	case json.Number:
+		token := string(n)
+		mantissa, exp, _ := strings.Cut(strings.ToLower(token), "e")
+		whole, frac, _ := strings.Cut(mantissa, ".")
+		digits := strings.TrimLeft(strings.TrimPrefix(whole, "-")+frac, "0")
+		if digits == "" {
+			return json.Number("0")
+		}
+		significant := strings.TrimRight(digits, "0")
+		shift := big.NewInt(int64(len(digits) - len(significant) - len(frac)))
+		if exp != "" {
+			// token 来自 json.Decoder，指数一定是有效的十进制整数。
+			exponent, _ := new(big.Int).SetString(exp, 10)
+			shift.Add(shift, exponent)
+		}
+		if strings.HasPrefix(whole, "-") {
+			significant = "-" + significant
+		}
+		return json.Number(significant + "e" + shift.String())
+	case []any:
+		for i, item := range n {
+			n[i] = normalizeBillingNumbers(item)
+		}
+	case map[string]any:
+		for k, item := range n {
+			n[k] = normalizeBillingNumbers(item)
+		}
 	}
-	normB, err := json.Marshal(vb)
-	if err != nil {
-		return false
-	}
-	return string(normA) == string(normB)
+	return v
 }

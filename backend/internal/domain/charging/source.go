@@ -1,6 +1,7 @@
 package charging
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -194,7 +195,9 @@ func buildBaseSource(orderID uint64, ord sourceOrderEntity, snapRaw, meterRaw []
 		return nil, pricing.Rule{}, nil, pricing.Offer{}, err
 	}
 	var offerMap map[string]any
-	if err := json.Unmarshal(snap.Offer, &offerMap); err != nil || rule.Spec.Scheme == nil || offerMap == nil {
+	offerDecoder := json.NewDecoder(bytes.NewReader(snap.Offer))
+	offerDecoder.UseNumber()
+	if err := offerDecoder.Decode(&offerMap); err != nil || rule.Spec.Scheme == nil || offerMap == nil {
 		return nil, pricing.Rule{}, nil, pricing.Offer{}, ErrConflict
 	}
 	var endMeter EndMeter

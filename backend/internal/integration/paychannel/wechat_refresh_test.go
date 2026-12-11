@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -23,8 +24,11 @@ import (
 func TestWechatSharedCertificateRefreshSurvivesFirstCallerCancellation(t *testing.T) {
 	started, release, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	var response []byte
+	var downloads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		close(started)
+		if downloads.Add(1) == 1 {
+			close(started)
+		}
 		select {
 		case <-r.Context().Done():
 			return
@@ -119,4 +123,14 @@ func TestWechatSharedCertificateRefreshSurvivesFirstCallerCancellation(t *testin
 	case <-ctx.Done():
 		t.Fatal("共享刷新未完成")
 	}
+	unknown.Set("Wechatpay-Serial", "ABSENT")
+	for range 2 {
+		if err := client.verifySignature(ctx, unknown, body); err == nil {
+			t.Fatal("清单未收录的证书不能通过验证")
+		}
+	}
+	if n := downloads.Load(); n != 1 {
+		t.Fatalf("成功刷新后的连续未命中不应再次下载，实际 %d 次", n)
+	}
+
 }

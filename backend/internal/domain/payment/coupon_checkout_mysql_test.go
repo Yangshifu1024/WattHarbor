@@ -191,11 +191,20 @@ func TestCouponCheckoutConcurrencyMySQL(t *testing.T) {
 						OrderNo: intent.merchant, Transaction: "SIM" + uuid.NewString(), OpenID: fixtureKey, Cents: 300, At: time.Now().UTC()}
 				}
 				late := verified(winner)
-				for i := range 2 {
-					reply, err := ApplyVerifiedPayment(ctx, pool, late)
-					if err != nil || !reply.RefundRequired || reply.Replayed != (i == 1) || reply.ChargeOrderID != nil {
-						t.Fatalf("旧意图迟到应排期现金退款，实际 %+v，错误 %v", reply, err)
-					}
+				late.Provider = "wechat_direct"
+				if _, err := db.Exec(ctx, `INSERT INTO charge_prepay (payment_order_id,params_json,next_query_at)
+                   VALUES (?,JSON_OBJECT('provider','wechat_direct'),UTC_TIMESTAMP(3))`, winner.paymentID); err != nil {
+					return err
+				}
+				row := recoveryPaymentEntity{ID: winner.paymentID, OrderNo: winner.merchant, Pending: true}
+				if err := recoverPayment(ctx, pool, queryPaymentFunc(func(context.Context, string) (paychannel.PaymentQueryReply, error) {
+					return paychannel.PaymentQueryReply{Payment: &late}, nil
+				}), row); err != nil {
+					return err
+				}
+				replay, err := ApplyVerifiedPayment(ctx, pool, late)
+				if err != nil || !replay.Replayed || !replay.RefundRequired || replay.ChargeOrderID != nil {
+					t.Fatalf("过期意图查单到账后只允许重放退款: %+v, %v", replay, err)
 				}
 				if reserved, err := db.Table("coupon_grant").WhereEq("id", grantID).Value[string](ctx, "reserved_intent_id"); err != nil || reserved != held.id {
 					t.Fatalf("旧回调不能释放新意图的券，当前绑定 %q，错误 %v", reserved, err)

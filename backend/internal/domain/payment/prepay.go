@@ -56,8 +56,8 @@ func PreparePrepay(ctx context.Context, sqlDB *sql.DB, provider *paychannel.Prov
 	}
 	if _, err := db.Exec(
 		ctx,
-		"INSERT INTO charge_prepay (payment_order_id, params_json, prepay_id) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE payment_order_id = payment_order_id",
-		paymentID, string(rawParams), generated.PrepayID,
+		"INSERT INTO charge_prepay (payment_order_id, params_json, prepay_id, next_query_at) VALUES (?, ?, ?, IF(? = 'wechat_direct',UTC_TIMESTAMP(3) + INTERVAL 1 MINUTE,NULL)) ON DUPLICATE KEY UPDATE payment_order_id = payment_order_id",
+		paymentID, string(rawParams), generated.PrepayID, generated.Provider,
 	); err != nil {
 		return paychannel.PrepayReply{}, err
 	}

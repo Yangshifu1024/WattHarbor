@@ -214,10 +214,10 @@ func QuoteCheckout(
 		return QuoteReply{}, err
 	}
 	items, err := db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) ([]QuotedCoupon, error) {
-		if err := ReleaseExpiredCtx(ctx, userID, ""); err != nil {
+		if err := releaseCheckoutExpiredCtx(ctx, userID, "", in.CouponGrantID); err != nil {
 			return nil, err
 		}
-		return ListForCheckoutCtx(ctx, userID, quote.Estimate.TotalCents)
+		return ListForCheckoutCtx(ctx, userID, quote.Estimate.TotalCents, in.CouponGrantID)
 	})
 	if err != nil {
 		return QuoteReply{}, err
@@ -354,7 +354,7 @@ func reserveCheckoutIntentCtx(ctx context.Context, userID uint64, in CheckoutReq
 	return db.TransactionValue(mysql.ReadCommitted(ctx), func(ctx context.Context) (checkoutIntentEntity, error) {
 		expiresAt := dbtime.UTCMillis(time.Now().UTC().Add(5 * time.Minute))
 		intentID := uuid.NewString()
-		if err := ReleaseExpiredCtx(ctx, userID, quote.Port.PortID); err != nil {
+		if err := releaseCheckoutExpiredCtx(ctx, userID, quote.Port.PortID, in.CouponGrantID); err != nil {
 			return checkoutIntentEntity{}, err
 		}
 		var discount int64
@@ -596,7 +596,7 @@ func reserveBalanceCheckoutCtx(ctx context.Context, userID uint64, in CheckoutRe
 		if !lockedW.Active() {
 			return StartReply{}, ErrWalletFrozen
 		}
-		if err := ReleaseExpiredCtx(ctx, userID, quote.Port.PortID); err != nil {
+		if err := releaseCheckoutExpiredCtx(ctx, userID, quote.Port.PortID, in.CouponGrantID); err != nil {
 			return StartReply{}, err
 		}
 		var discount int64
