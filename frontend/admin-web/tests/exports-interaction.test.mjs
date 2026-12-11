@@ -24,6 +24,7 @@ function harness(values, options = {}) {
   const hooks = [], effects = [], requests = [], downloads = [], errors = [];
   const react = {
     useState(initial) { const i = cursor++; hooks[i] ??= { value: initial }; return [hooks[i].value, value => { hooks[i].value = value; }]; },
+    useRef(initial) { const i = cursor++; return hooks[i] ??= { current: initial }; },
     useCallback(fn) { return fn; },
     useEffect(fn) { cursor++; effects.push(fn); },
   };
@@ -44,7 +45,7 @@ function harness(values, options = {}) {
   };
   const module = { exports: {} };
   vm.runInNewContext(compiled, {
-    module, exports: module.exports, AbortController, crypto: { randomUUID: () => '11111111-1111-4111-8111-111111111111' },
+    module, exports: module.exports, AbortController, crypto: { randomUUID: () => options.uuid?.() ?? '11111111-1111-4111-8111-111111111111' },
     localStorage: { getItem: key => {
       if (key === ADMIN_TOKEN_KEY) throw new Error('下载不得读取令牌');
       if (key === ADMIN_PROFILE_KEY) return JSON.stringify({ permissions: options.permissions ?? ['export.create'] });
@@ -64,11 +65,12 @@ function harness(values, options = {}) {
       if (name === '../api/client') return {
         apiGet: async path => {
           options.gets?.push(path);
+          if (path.endsWith('/resources') && options.resourceError) throw new Error('加载失败');
           return path.endsWith('/resources')
             ? { items: ['bills', 'devices'], formats: ['csv', 'xlsx'], max_rows: 100 }
             : { items: options.rows || [], total: options.rows?.length || 0 };
         },
-        apiPost: async (path, body) => { requests.push({ path, body }); return { status: 'completed', row_count: 1 }; },
+        apiPost: async (path, body) => { requests.push({ path, body }); if (options.failFirst && requests.length === 1) throw new Error('网络中断'); return { status: 'completed', row_count: 1 }; },
         apiDownloadBlob: async path => {
           requests.push({ path, body: null });
           return { blob: { kind: 'file' }, filename: options.filename ?? null };
@@ -126,6 +128,17 @@ for (const period of [undefined, [dayjs('2026-10-01')], [null, dayjs('2026-10-01
     const f = harness({ resource: 'bills', period }); await f.submit(); assert.equal(f.requests.length, 0);
   });
 }
+test('导出响应丢失后，同一表单重试复用请求号', async () => {
+  let generated = 0;
+  const f = harness({ resource: 'devices' }, { failFirst: true, uuid: () => String(++generated) });
+  await f.submit();
+  f.render();
+  await f.submit();
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[0].body.request_id, f.requests[1].body.request_id);
+  assert.equal(generated, 1);
+});
+
 test('从账单切到设备导出，不提交旧日期筛选', async () => {
   const values = { resource: 'bills', period: [dayjs('2026-10-01'), dayjs('2026-10-31')] }, f = harness(values);
   values.resource = 'devices'; f.render(); await f.submit();
@@ -202,4 +215,12 @@ test('持有 export.create 时才请求资源清单', () => {
   const gets = [];
   harness({ resource: 'devices' }, { permissions: ['finance.read', 'export.create'], gets });
   assert.equal(gets.some(path => String(path).endsWith('/resources')), true);
+});
+
+test('资源清单加载失败时显示可重试的读取错误', async () => {
+  const f = harness({ resource: 'devices' }, { resourceError: true });
+  await new Promise(resolve => setImmediate(resolve));
+  f.render();
+  assert.ok(f.find('LoadError', props => props.title === '导出资源读取失败'));
+  assert.ok(!f.find('Alert', props => props.message === '当前账号没有任何导出权限'));
 });

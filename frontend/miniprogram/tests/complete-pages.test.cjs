@@ -53,6 +53,22 @@ test('coupon list requests the selected status and paginates without dropping pr
   assert.equal(page.data.items.length, 2);
 });
 
+test('慢定位返回后使用等待期间选择的半径', async () => {
+  let locate;
+  const calls = [];
+  const page = loadPage('pages/stations/nearby.js', {
+    request: async (_method, _url, query) => { calls.push(query); return { items: [] }; },
+  }, { getLocation: options => { locate = options; } });
+  page.onLoad();
+  const ready = page.locate();
+  page.pickRadius({ currentTarget: { dataset: { idx: 2 } } });
+  locate.success({ latitude: 31, longitude: 121 });
+  await ready;
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].radius_km, 10);
+  assert.equal(page.data.latitude, 31);
+});
+
 test('phone binding sends only the one-time WeChat authorization code', async () => {
   const calls = [];
   const app = { globalData: { token: 'token' }, _generation: 3, request: async (...args) => { calls.push(args); return { bound: true }; } };
@@ -70,6 +86,26 @@ test('phone binding does not post when the user declines authorization', async (
   await page.onGetPhoneNumber({ detail: { errMsg: 'getPhoneNumber:fail user deny' } });
   assert.equal(called, false);
   assert.match(page.data.error, /取消|未取得/);
+});
+
+test('开票确定失败后允许更正，网络结果未知时保留原申请', async () => {
+  const posts = [];
+  const app = { globalData: { token: 'test' }, _generation: 1, request: async (_m, _u, body) => {
+    posts.push(body);
+    throw Object.assign(new Error('请求失败'), { status: posts.length === 1 ? 422 : 503 });
+  } };
+  const page = loadPage('pages/invoice/apply.js', app);
+  page.data.selected = { order_no: 'A' };
+  page.onTitle({ detail: { value: '甲' } });
+  await page.submit();
+  assert.equal(page.data.frozen, false);
+  page.onTitle({ detail: { value: '乙' } });
+  await page.submit();
+  assert.equal(page.data.frozen, true);
+  await page.submit();
+  assert.equal(posts[1].title, '乙');
+  assert.notEqual(posts[0].request_id, posts[1].request_id);
+  assert.deepEqual(posts[1], posts[2]);
 });
 
 test('invoice application derives the payable amount from the server order detail', async () => {
@@ -466,3 +502,15 @@ test('charge detail formats order feedback and updates local feedback summary af
   assert.equal(detailPage.data.order.feedback.content, '速度很快');
 });
 
+
+test('附近站点追加后续页，刷新重置为第一页', async () => {
+  const page = loadPage('pages/stations/nearby.js', {
+    request: async (_method, _url, query) => ({ items: [{ id: query.page ?? 1 }], has_more: !query.page }),
+  });
+  await page.load();
+  await page.loadMore();
+  assert.equal(page.data.items.map(item => item.id).join(','), '1,2');
+  assert.equal(page.data.hasMore, false);
+  await page.load();
+  assert.equal(page.data.items.length, 1);
+});

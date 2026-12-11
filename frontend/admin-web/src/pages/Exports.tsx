@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, App, Button, DatePicker, Form, Modal, Select, Space, Table, Tag, Typography } from 'antd';
 import { DownloadOutlined, ReloadOutlined } from '@ant-design/icons';
 import { apiDownloadBlob, apiGet, apiPost } from '../api/client';
@@ -73,9 +73,13 @@ export default function ExportsPage() {
   const { pagination, tablePagination } = useTablePagination();
   const [allowed, setAllowed] = useState<string[]>([]);
   const [formats, setFormats] = useState<ExportFormat[]>([...exportFormats]);
+  const [resourceStatus, setResourceStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [resourceError, setResourceError] = useState('');
   const [maxRows, setMaxRows] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // 未收到服务端确认时保留原请求号，以便重放同一任务。
+  const retry = useRef<{ key: string; requestId: string } | null>(null);
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
@@ -103,14 +107,18 @@ export default function ExportsPage() {
   // 资源清单只用于创建导出，接口要求 export.create。查看列表的账号没有该权限时不请求。
   const loadResources = useCallback(async (signal?: AbortSignal) => {
     if (!canCreate) return;
+    setResourceStatus('loading');
     try {
       const resources = await apiGet<{ items: string[]; formats?: string[]; max_rows: number }>(`${endpoint}/resources`, undefined, signal);
       if (signal?.aborted) return;
+      setResourceStatus('ready');
       setAllowed(resources.items || []);
       setFormats(normalizeFormats(resources.formats));
       setMaxRows(resources.max_rows || 0);
     } catch (cause: unknown) {
       if (isAbortError(cause) || signal?.aborted) return;
+      setResourceError(errorText(cause, '导出资源读取失败'));
+      setResourceStatus('error');
       setAllowed([]);
       setFormats([...exportFormats]);
       setMaxRows(0);
@@ -128,12 +136,22 @@ export default function ExportsPage() {
     return () => controller.abort();
   }, [loadResources]);
 
+  const postExport = async (payload: { resource: string; format: ExportFormat; filter: Record<string, string> }) => {
+    const key = JSON.stringify(payload);
+    if (retry.current?.key !== key) retry.current = { key, requestId: crypto.randomUUID() };
+    const result = await apiPost<{ status: string; row_count: number }>(endpoint, {
+      ...payload, request_id: retry.current.requestId,
+    });
+    retry.current = null;
+    return result;
+  };
+
   const create = async () => {
     try {
       const values = await form.validateFields();
       setSaving(true);
-      const result = await apiPost<{ status: string; row_count: number }>(endpoint, {
-        request_id: crypto.randomUUID(), resource: values.resource, format: selectedFormat(values.format),
+      const result = await postExport({
+        resource: values.resource, format: selectedFormat(values.format),
         filter: values.resource === 'bills'
           ? { from: values.period[0].format('YYYY-MM-DD'), to: values.period[1].format('YYYY-MM-DD') }
           : {
@@ -175,11 +193,15 @@ export default function ExportsPage() {
     <div className="page-container">
       <Space style={{ marginBottom: 12 }} wrap>
         <Button icon={<ReloadOutlined />} onClick={() => { void load(); void loadResources(); }} loading={loading}>刷新</Button>
-        <Button type="primary" disabled={!canCreate || allowed.length === 0} onClick={() => setCreating(true)}>创建导出</Button>
+        <Button type="primary" disabled={!canCreate || resourceStatus !== 'ready' || allowed.length === 0} onClick={() => setCreating(true)}>创建导出</Button>
         {error && <LoadError title="导出记录加载失败" detail={error} onRetry={() => void load()} />}
       </Space>
       {!canCreate ? (
         <Alert type="info" showIcon message="当前账号可查看导出记录，但无导出权限" description="创建与下载需要 export.create，导出属于批量数据出域操作，仅授予客户管理员。请联系客户管理员开通。" />
+      ) : resourceStatus === 'error' ? (
+        <LoadError title="导出资源读取失败" detail={resourceError} onRetry={() => void loadResources()} />
+      ) : resourceStatus === 'loading' ? (
+        <Text type="secondary">正在读取可导出的资源…</Text>
       ) : allowed.length === 0 ? (
         <Alert type="warning" showIcon message="当前账号没有任何导出权限" description="请联系客户管理员授予 export.create 及对应资源权限。" />
       ) : (

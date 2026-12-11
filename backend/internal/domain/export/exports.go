@@ -646,7 +646,9 @@ func RunCleanup(ctx context.Context, sqlDB *sql.DB, dir *Directory, scanners *di
 			return
 		case <-ticker.C:
 			runFn := func() error {
-				return cleanupBatch(ctx, sqlDB, dir)
+				batchCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+				defer cancel()
+				return cleanupBatch(batchCtx, sqlDB, dir)
 			}
 			var err error
 			if scanners != nil {
@@ -669,18 +671,39 @@ func cleanupBatch(ctx context.Context, sqlDB *sql.DB, dir *Directory) error {
 			return err
 		}
 	}
+	// 游标越过失败项，满页继续扫描，单项错误留到下一轮重试。
+	var firstErr error
+	var after uint64
+	for {
+		next, err := cleanupPage(ctx, dir, after)
+		if firstErr == nil {
+			firstErr = err
+		}
+		if next == 0 {
+			return firstErr
+		}
+		after = next
+	}
+}
+
+func cleanupPage(ctx context.Context, dir *Directory, after uint64) (uint64, error) {
 	ids, err := db.Table("export_task").
 		Select("id").
-		WhereIn("status", []string{"completed", "failed"}).
+		WhereIn("status", []string{"completed", "failed", "pending", "running"}).
 		WhereRaw("expires_at <= UTC_TIMESTAMP(3)").
 		OrderBy("id").
 		Limit(1000).
+		WhereGt("id", after).
 		Get[uint64](ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
+	var firstErr error
 	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return 0, errors.Join(firstErr, err)
+		}
 		if err := db.Transaction(mysql.ReadCommitted(ctx), func(ctx context.Context) error {
 			row, err := GetTaskByIDCtx(ctx, id, true)
 			if db.IsNotFound(err) {
@@ -689,15 +712,22 @@ func cleanupBatch(ctx context.Context, sqlDB *sql.DB, dir *Directory) error {
 			if err != nil {
 				return err
 			}
-			if (row.Status == "completed" || row.Status == "failed") && isTaskExpired(row) {
+			// 持有任务行锁后按最新状态和期限复核，避免误清理已发生变化的任务。
+			if row.Status != "expired" && isTaskExpired(row) {
 				return expireTaskCtx(ctx, dir, row)
 			}
 			return nil
 		}); err != nil {
-			return err
+			slog.Warn("过期导出清理失败，将在下轮重试", "task_id", id, "error", err)
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
-	return nil
+	if len(ids) < 1000 {
+		return 0, firstErr
+	}
+	return ids[len(ids)-1], firstErr
 }
 
 func expireTaskCtx(ctx context.Context, dir *Directory, row *Task) error {

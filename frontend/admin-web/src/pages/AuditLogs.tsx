@@ -9,6 +9,14 @@ import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
 
 const { Text, Paragraph } = Typography;
 
+const auditModules: Record<string, string> = {
+  auth: '认证', admin_user: '管理员', station: '站点', device: '设备', device_import: '设备导入',
+  vendor: '厂商', announcement: '公告', feedback: '反馈', device_fault_report: '设备报修',
+  coupon: '优惠券', coupon_activity: '营销活动', refund: '退款', invoice: '发票', billing: '账单',
+  payment: '支付', wallet_risk: '钱包风控', export_task: '导出', alert: '告警', diagnostics: '诊断',
+  pricing_template: '计价模板', pricing_rule: '计价规则', meter_review: '计量复核', manual_settlement: '人工结算',
+};
+
 interface AuditRow {
   id: number;
   actor_id: number;
@@ -65,8 +73,8 @@ export default function AuditLogsPage() {
     if (module) params.set('module', module);
     if (actor) params.set('actor', actor);
     if (range?.[0] && range?.[1]) {
-      params.set('from', range[0].toISOString());
-      params.set('to', range[1].toISOString());
+      params.set('from', range[0].startOf('day').toISOString());
+      params.set('to', range[1].endOf('day').toISOString());
     }
     apiGet<{ items: AuditRow[]; total: number }>(`/api/v1/admin/audit-logs?${params}`, undefined, controller.signal)
       .then((data) => {
@@ -101,9 +109,8 @@ export default function AuditLogsPage() {
           onPressEnter={() => commitActor(actorInput)} allowClear />
         <Select aria-label="模块" placeholder="全部模块" style={{ width: 160 }} value={module || undefined}
           onChange={v => { setModule(v || ''); setPage(1); }}
-          options={['auth', 'coupon', 'coupon_activity', 'station', 'device', 'admin_user', 'refund',
-            'invoice', 'wallet_risk', 'export_task', 'alert', 'pricing_template', 'pricing_rule']
-            .map(v => ({ value: v, label: v }))} allowClear />
+          showSearch optionFilterProp="label"
+          options={Object.entries(auditModules).map(([value, name]) => ({ value, label: `${name} (${value})` }))} allowClear />
         <DatePicker.RangePicker onChange={v => { setRange(v); setPage(1); }} />
       </Space>
       {error && <LoadError title="审计日志加载失败" detail={error} onRetry={() => setReload((value) => value + 1)} />}
