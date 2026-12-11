@@ -175,7 +175,7 @@ func ParseCoordinates(rawQuery string) (*[2]float64, error) {
 	if err1 != nil || err2 != nil {
 		return nil, ErrInvalidCoordinates{Message: "经纬度格式无效"}
 	}
-	if lon < -180 || lon > 180 || lat < -90 || lat > 90 {
+	if math.IsNaN(lon) || math.IsNaN(lat) || lon < -180 || lon > 180 || lat < -90 || lat > 90 {
 		return nil, ErrInvalidCoordinates{Message: "经纬度超出有效范围"}
 	}
 	pair := [2]float64{lon, lat}
@@ -189,7 +189,7 @@ func ParseRadiusKM(rawQuery string) (float64, error) {
 		return 50.0, nil
 	}
 	val, err := strconv.ParseFloat(rStr, 64)
-	if err != nil || val < 1.0 || val > 50.0 {
+	if err != nil || math.IsNaN(val) || val < 1.0 || val > 50.0 {
 		return 0, ErrInvalidCoordinates{Message: "搜索半径须为1至50公里"}
 	}
 	return val, nil
