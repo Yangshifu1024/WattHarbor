@@ -3,7 +3,6 @@ package alert
 import (
 	"context"
 	"database/sql"
-	"strings"
 	"time"
 
 	"go.laravel.com/db"
@@ -55,9 +54,7 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, ds scope.DataScope, req Admin
 	q := db.Table("alert_event as a")
 	if !ds.Unrestricted {
 		q = q.Join("device_meta as d", "d.live_device_id", "=", "a.device_id")
-		if scFrag, scArgs := ds.RestrictDevices("d"); scFrag != "" {
-			q = q.WhereRaw(strings.TrimPrefix(scFrag, " AND "), scArgs...)
-		}
+		q = ds.ApplyDevicesQuery(q, "d")
 	}
 	if req.Status != "" {
 		q = q.WhereEq("a.status", req.Status)
@@ -106,9 +103,7 @@ func CheckDeviceInScopeCtx(ctx context.Context, deviceID string, ds scope.DataSc
 	q := db.Table("device_meta as d").
 		Select("d.id").
 		WhereEq("d.live_device_id", deviceID)
-	if scFrag, scArgs := ds.RestrictDevices("d"); scFrag != "" {
-		q = q.WhereRaw(strings.TrimPrefix(scFrag, " AND "), scArgs...)
-	}
+	q = ds.ApplyDevicesQuery(q, "d")
 	_, err := q.SharedLock().First[uint64](ctx)
 	return err
 }

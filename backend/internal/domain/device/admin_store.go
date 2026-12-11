@@ -176,9 +176,7 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, req AdminListRequest) ([]Admi
 			return j.WhereColumn("s.id", "=", "d.station_id").WhereNull("s.deleted_at")
 		}).
 		WhereNull("d.deleted_at")
-	if scFrag, scArgs := req.Scope.RestrictDevices("d"); scFrag != "" {
-		q = q.WhereRaw(strings.TrimPrefix(scFrag, " AND "), scArgs...)
-	}
+	q = req.Scope.ApplyDevicesQuery(q, "d")
 	if req.StationID != nil {
 		q = q.WhereEq("d.station_id", *req.StationID)
 	}
@@ -200,13 +198,7 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, req AdminListRequest) ([]Admi
 			}
 			q = q.WhereIn("d.device_id", req.OnlineDeviceIDs)
 		} else if len(req.OnlineDeviceIDs) > 0 {
-			placeholders := make([]string, len(req.OnlineDeviceIDs))
-			args := make([]any, len(req.OnlineDeviceIDs))
-			for i, id := range req.OnlineDeviceIDs {
-				placeholders[i] = "?"
-				args[i] = id
-			}
-			q = q.WhereRaw("d.device_id NOT IN ("+strings.Join(placeholders, ", ")+")", args...)
+			q = q.WhereNotIn("d.device_id", req.OnlineDeviceIDs)
 		}
 	}
 

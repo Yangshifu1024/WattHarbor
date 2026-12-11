@@ -207,12 +207,7 @@ func QueryRecordsCtx(ctx context.Context, res *Resource, ds scope.DataScope, fil
 	case "stations":
 		q = ds.ApplyStationsQuery(q, "r")
 	case "devices":
-		if fragS, aS := ds.RestrictStations("r.station_id"); fragS != "" {
-			q = q.WhereRaw(strings.TrimPrefix(fragS, " AND "), aS...)
-		}
-		if fragV, aV := ds.RestrictVendors("r.vendor_id"); fragV != "" {
-			q = q.WhereRaw(strings.TrimPrefix(fragV, " AND "), aV...)
-		}
+		q = ds.ApplyDevicesQuery(q, "r")
 	case "bills":
 		from, to, ok := ParseBillPeriod(filter)
 		if !ok {
