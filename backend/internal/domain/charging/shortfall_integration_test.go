@@ -45,6 +45,7 @@ func TestBillingShortfallReviewMySQL(t *testing.T) {
 		{name: "短缺且有优惠时按实付发券", refunded: 800, expectedFinalShortfall: 200, discount: 100},
 		{name: "已待审的旧投递转为等待财务", oldManualReview: true},
 		{name: "错误的冻结身份转复核", badFrozen: "identity"},
+		{name: "相邻的大整数用户编号转复核", badFrozen: "user"},
 		{name: "缺少计算编号转复核", badFrozen: "calculation"},
 		{name: "足额预付仍正常结算"},
 	} {
@@ -125,6 +126,23 @@ func TestBillingShortfallReviewMySQL(t *testing.T) {
 				case "identity":
 					if _, err := db.Exec(ctx, `UPDATE fee_delivery SET payload_json=JSON_SET(payload_json,
 						'$.source.charge_order_id', ?) WHERE charge_order_id=?`, id+1, id); err != nil {
+						t.Fatal(err)
+					}
+				case "user":
+					raw, err := db.Table("fee_receipt").WhereEq("charge_order_id", id).Value[[]byte](ctx, "source_json")
+					if err != nil {
+						t.Fatal(err)
+					}
+					var changed Source
+					if err := json.Unmarshal(raw, &changed); err != nil {
+						t.Fatal(err)
+					}
+					changed.UserID++
+					if err := freezeBillingCalculationCtx(ctx, &changed, rule, pricing.Fee{}); !errors.Is(err, ErrConflict) {
+						t.Fatalf("仅大整数用户编号不同的重复冻结应返回冲突: %v", err)
+					}
+					if _, err := db.Exec(ctx, `UPDATE fee_delivery SET payload_json=JSON_SET(payload_json,
+                        '$.source.user_id', CAST(? AS UNSIGNED)) WHERE charge_order_id=?`, userID+1, id); err != nil {
 						t.Fatal(err)
 					}
 				case "calculation":

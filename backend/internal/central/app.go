@@ -35,6 +35,7 @@ import (
 	"wattharbor/internal/domain/identity"
 	"wattharbor/internal/domain/identity/rbac"
 	"wattharbor/internal/domain/identity/token"
+	"wattharbor/internal/domain/payment"
 	"wattharbor/internal/domain/refund"
 	"wattharbor/internal/integration/paychannel"
 	"wattharbor/internal/integration/wechat"
@@ -539,6 +540,7 @@ func Run(ctx context.Context, cfg Config) error {
 	launchWorker(func() { charging.RunBilling(workerCtx, rrDB, scanners) })
 	launchWorker(func() { export.RunCleanup(workerCtx, rrDB, exportDir, scanners) })
 	launchWorker(func() { sched.Run(workerCtx, scanners) })
+	launchWorker(func() { payment.RunMaintenance(workerCtx, rcDB, paymentProvider, scanners) })
 	if refundWorker.Enabled() {
 		launchWorker(func() { refundWorker.Run(workerCtx, scanners) })
 	}

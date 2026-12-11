@@ -172,6 +172,20 @@ func (p *Provider) VerifyPayment(ctx context.Context, headers http.Header, body 
 	return p.wechat.VerifyPayment(ctx, headers, body)
 }
 
+// PaymentQueryReply 表示已验签的渠道查单结果。未付款且未终结时两个字段均为零值。
+type PaymentQueryReply struct {
+	Payment     *VerifiedPayment
+	FinalUnpaid bool
+}
+
+// QueryPayment 仅在微信直连模式向商户接口查单。
+func (p *Provider) QueryPayment(ctx context.Context, orderNo string) (PaymentQueryReply, error) {
+	if !p.IsWechatDirect() {
+		return PaymentQueryReply{}, errors.New("当前渠道不支持微信查单")
+	}
+	return p.wechat.QueryPayment(ctx, orderNo)
+}
+
 // QueryRefund 查询渠道退款单状态；仅确认不存在时返回 (nil, nil)，其余错误保持在途等待对账。
 func (p *Provider) QueryRefund(ctx context.Context, req RefundRequest) (*RefundReceipt, error) {
 	if p == nil || p.mode == ModeSimulation {

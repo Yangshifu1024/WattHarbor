@@ -28,6 +28,7 @@ type evidenceMeter struct {
 }
 
 type storedHeartbeat struct {
+	PortStates    []byte          `json:"PortStates"`
 	DeviceID      string          `json:"DeviceID"`
 	Type          string          `json:"Type"`
 	ReceivedAt    time.Time       `json:"ReceivedAt"`
@@ -283,6 +284,20 @@ func parseEvidenceSample(rawJSON, device string, port uint8) (evidenceSample, bo
 		if m.Port == port {
 			ports = append(ports, m)
 			break
+		}
+	}
+	// DC589 大板的另一组分包也携带整板状态。该包不能更新本端口的读数或新鲜度；
+	// 真正漏报超过采样间隔仍由 Central 根据两次实测的时间差判定。
+	if len(ports) == 0 && len(hb.PortStates) > 12 && port > 0 && int(port) <= len(hb.PortStates) && hb.PortStates[port-1] == 1 {
+		otherGroup := true
+		for _, m := range hb.ChargingPorts {
+			if (m.Port <= 10) == (port <= 10) {
+				otherGroup = false
+				break
+			}
+		}
+		if otherGroup {
+			return evidenceSample{}, false, nil
 		}
 	}
 	return evidenceSample{

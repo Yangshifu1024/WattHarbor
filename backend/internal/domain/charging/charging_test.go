@@ -169,3 +169,12 @@ func TestMeasurementsAndReadLiveBatchSplitRecovery(t *testing.T) {
 		t.Fatalf("ReadLiveBatch 二分隔离结果异常: %+v", res)
 	}
 }
+
+func TestFrozenBillingSourcePrecision(t *testing.T) {
+	a := json.RawMessage(`{"meter":[{"user_id":18446744073709551615,"power":1.0}]}`)
+	b := json.RawMessage(`{"meter":[{"power":1e0,"user_id":18446744073709551615}]}`)
+	if !equalJSONValues(a, b) || equalJSONValues(a, json.RawMessage(strings.Replace(string(b), "615", "614", 1))) ||
+		equalJSONValues(a, append(b, 'x')) {
+		t.Fatal("冻结凭证必须精确比较用户编号，并兼容等价字段顺序和数值表示")
+	}
+}

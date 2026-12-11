@@ -11,7 +11,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -90,5 +92,87 @@ func TestWechatNotificationVerifyAndDecryptAESGCM(t *testing.T) {
 	// 篡改请求体必须验签失败。
 	if _, err := wc.VerifyPayment(context.Background(), hdrs, append(notifyBody, ' ')); err == nil {
 		t.Fatal("篡改报文必须验签失败")
+	}
+}
+
+func TestWechatQueryPaymentSignedTransaction(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, tc := range []struct {
+		name, field, value   string
+		wantErr, paid, final bool
+	}{
+		{name: "到账", paid: true}, {name: "等待", field: "trade_state", value: "NOTPAY"},
+		{name: "关闭", field: "trade_state", value: "CLOSED", final: true},
+		{name: "商户不匹配", field: "mchid", value: "other", wantErr: true},
+		{name: "应用不匹配", field: "appid", value: "other", wantErr: true},
+		{name: "订单不匹配", field: "out_trade_no", value: "P999999", wantErr: true},
+		{name: "交易号缺失", field: "transaction_id", wantErr: true},
+		{name: "币种不符", field: "currency", value: "USD", wantErr: true},
+		{name: "签名无效", field: "signature", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			order := "P123456"
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.RequestURI() != "/v3/pay/transactions/out-trade-no/P123456?mchid=1900001" {
+					t.Error("微信查单地址或查询参数错误")
+				}
+				fields := map[string]string{}
+				for _, part := range strings.Split(strings.TrimPrefix(r.Header.Get("Authorization"), "WECHATPAY2-SHA256-RSA2048 "), ",") {
+					k, v, _ := strings.Cut(part, "=")
+					fields[k] = strings.Trim(v, "\"")
+				}
+				msg := r.Method + "\n" + r.URL.RequestURI() + "\n" + fields["timestamp"] + "\n" + fields["nonce_str"] + "\n\n"
+				digest := sha256.Sum256([]byte(msg))
+				sig, err := base64.StdEncoding.DecodeString(fields["signature"])
+				if err != nil || rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, digest[:], sig) != nil {
+					t.Error("商户签名必须覆盖含查询参数的请求地址")
+				}
+				amount := map[string]any{"total": 500, "currency": "CNY"}
+				txn := map[string]any{"appid": "wx123456", "mchid": "1900001", "out_trade_no": order, "transaction_id": "WECHAT1", "trade_state": "SUCCESS", "trade_type": "JSAPI", "success_time": now, "payer": map[string]string{"openid": "payer"}, "amount": amount}
+				switch tc.field {
+				case "currency":
+					amount["currency"] = tc.value
+				case "", "signature":
+				default:
+					txn[tc.field] = tc.value
+				}
+				body, err := json.Marshal(txn)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				ts := strconv.FormatInt(now.Unix(), 10)
+				signed, err := signSHA256RSA(key, []byte(ts+"\nnonce\n"+string(body)+"\n"))
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				w.Header().Set("Wechatpay-Timestamp", ts)
+				w.Header().Set("Wechatpay-Nonce", "nonce")
+				w.Header().Set("Wechatpay-Serial", "PLAT")
+				w.Header().Set("Wechatpay-Signature", signed)
+				if tc.field == "signature" {
+					body = append(body, ' ')
+				}
+				_, _ = w.Write(body)
+			}))
+			defer srv.Close()
+			wc, err := NewWechatClient("wx123456", "1900001", "SERIAL", []byte("0123456789abcdef0123456789abcdef"), "https://example.com/notify", key, srv.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wc.SeedPlatformCert("PLAT", &key.PublicKey, now.Add(-time.Hour), now.Add(time.Hour))
+			result, err := wc.QueryPayment(t.Context(), order)
+			if (err != nil) != tc.wantErr || (result.Payment != nil) != tc.paid || result.FinalUnpaid != tc.final {
+				t.Fatalf("查单结果 %+v, %v", result, err)
+			}
+			if tc.paid && (result.Payment.Cents != 500 || result.Payment.OpenID != "payer" || result.Payment.Transaction != "WECHAT1" || !result.Payment.At.Equal(now)) {
+				t.Fatalf("到账字段不完整 %+v", result.Payment)
+			}
+		})
 	}
 }

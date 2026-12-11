@@ -97,11 +97,6 @@ type intentExpiryEntity struct {
 	Expired       int64         `db:"expired"`
 }
 
-type grantReleaseEntity struct {
-	ID             uint64         `db:"id"`
-	ReservedIntent sql.NullString `db:"reserved_intent_id"`
-}
-
 type redemptionRowEntity struct {
 	CouponID      uint64 `db:"coupon_id"`
 	UserID        uint64 `db:"user_id"`
@@ -218,27 +213,41 @@ func buildQuotedCoupon(totalCents int64, gid uint64, name, status string, unexpi
 	}
 }
 
-// ReleaseExpiredCtx 在 ctx 事务内按锁序（支付意图 -> 优惠券模板 -> 发放记录）释放已过期预占。
-func ReleaseExpiredCtx(ctx context.Context, userID uint64, portCode string) error {
-	q := db.Table("charge_payment_intent").
-		WhereEq("status", "initiated").
-		WhereRaw("expires_at <= UTC_TIMESTAMP(3)").
-		WhereGroup(func(g *db.Query) *db.Query {
-			g = g.WhereEq("user_id", userID)
-			if portCode != "" {
-				g = g.OrWhere("port_code", "=", portCode)
-			}
-			return g
-		}).
-		OrderBy("intent_id")
-	ids, err := q.Pluck[string](ctx, "intent_id")
+const expiryBatchSize = 32
+
+// releaseCheckoutExpiredCtx 优先清理本次报价或支付所需的端口和券，再处理用户名下的一小批历史意图。
+func releaseCheckoutExpiredCtx(ctx context.Context, userID uint64, portCode string, grantID uint64) error {
+	expired := func() *db.Query {
+		return db.Table("charge_payment_intent").WhereEq("status", "initiated").WhereRaw("expires_at <= UTC_TIMESTAMP(3)")
+	}
+	ids, err := expired().WhereEq("user_id", userID).OrderBy("expires_at").OrderBy("intent_id").
+		Limit(expiryBatchSize).Pluck[string](ctx, "intent_id")
 	if err != nil {
 		return err
 	}
+	// 两个生成列分别有唯一索引，命中的目标不受历史积压或分页排序影响。
+	if portCode != "" {
+		target, err := expired().WhereEq("active_port_code", portCode).Pluck[string](ctx, "intent_id")
+		if err != nil {
+			return err
+		}
+		ids = append(ids, target...)
+	}
+	if grantID != 0 {
+		target, err := expired().WhereEq("active_coupon_grant_id", grantID).WhereEq("user_id", userID).Pluck[string](ctx, "intent_id")
+		if err != nil {
+			return err
+		}
+		ids = append(ids, target...)
+	}
+	return releaseExpiredIDsCtx(ctx, ids)
+}
+
+// releaseExpiredIDsCtx 在事务内按意图、模板、发放记录的顺序锁定并复核。查询参数量受批大小限制。
+func releaseExpiredIDsCtx(ctx context.Context, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-
 	lRows, err := db.Select[intentExpiryEntity](
 		ctx,
 		`SELECT intent_id, coupon_grant_id, CAST(status AS CHAR) AS status,
@@ -249,13 +258,12 @@ func ReleaseExpiredCtx(ctx context.Context, userID uint64, portCode string) erro
 	if err != nil {
 		return err
 	}
-	expiredSet := make(map[string]struct{})
+
 	var expiredIDs []string
 	grantSet := make(map[uint64]struct{})
 	var grantIDs []uint64
 	for _, lr := range lRows {
 		if lr.Status == "initiated" && lr.Expired == 1 {
-			expiredSet[lr.IntentID] = struct{}{}
 			expiredIDs = append(expiredIDs, lr.IntentID)
 			if lr.CouponGrantID.Valid && lr.CouponGrantID.Int64 > 0 {
 				g := uint64(lr.CouponGrantID.Int64)
@@ -290,60 +298,41 @@ func ReleaseExpiredCtx(ctx context.Context, userID uint64, portCode string) erro
 				return err
 			}
 		}
-		lgRows, err := db.Table("coupon_grant").
-			Select("id", "reserved_intent_id").
-			WhereIn("id", grantIDs).
-			OrderBy("id").
-			LockForUpdate().
-			Get[grantReleaseEntity](ctx)
-		if err != nil {
+		if _, err := db.Table("coupon_grant").WhereIn("id", grantIDs).OrderBy("id").LockForUpdate().Pluck[uint64](ctx, "id"); err != nil {
 			return err
 		}
-		for _, lg := range lgRows {
-			if lg.ReservedIntent.Valid {
-				if _, match := expiredSet[lg.ReservedIntent.String]; match {
-					if _, err := db.Table("coupon_grant").
-						WhereEq("id", lg.ID).
-						WhereEq("status", "reserved").
-						WhereEq("reserved_intent_id", lg.ReservedIntent.String).
-						Update(ctx, db.Values{
-							"status":             "unused",
-							"reserved_intent_id": nil,
-						}); err != nil {
-						return err
-					}
-				}
-			}
-		}
-	}
-
-	for _, eid := range expiredIDs {
-		if _, err := db.Table("charge_payment_intent").
-			WhereEq("intent_id", eid).
-			WhereEq("status", "initiated").
-			WhereRaw("expires_at <= UTC_TIMESTAMP(3)").
-			Update(ctx, db.Values{"status": "expired"}); err != nil {
+		// 同时匹配意图与发放记录，迟到回调或重占后的新绑定不能被旧意图释放。
+		if _, err := db.Exec(ctx, `UPDATE coupon_grant g JOIN charge_payment_intent i
+			ON i.coupon_grant_id=g.id AND i.user_id=g.user_id AND i.intent_id=g.reserved_intent_id
+			SET g.status='unused',g.reserved_intent_id=NULL
+			WHERE i.intent_id IN (?) AND g.status='reserved'`, db.In(expiredIDs)); err != nil {
 			return err
 		}
 	}
-	return nil
+	_, err = db.Table("charge_payment_intent").WhereIn("intent_id", expiredIDs).WhereEq("status", "initiated").
+		WhereRaw("expires_at <= UTC_TIMESTAMP(3)").Update(ctx, db.Values{"status": "expired"})
+	return err
 }
 
-// ListForCheckoutCtx 在 ctx 事务内读取用户最多 100 张尚未使用的券并试算折扣。
-func ListForCheckoutCtx(ctx context.Context, userID uint64, totalCents int64) ([]QuotedCoupon, error) {
+// ListForCheckoutCtx 在 ctx 事务内读取用户的前 100 张候选券及明确指定的券，并试算折扣。
+func ListForCheckoutCtx(ctx context.Context, userID uint64, totalCents int64, selectedID uint64) ([]QuotedCoupon, error) {
 	nowParam := dbtime.FormatMySQLParam(time.Now().UTC())
-	rows, err := db.Select[checkoutCouponRowEntity](
-		ctx,
-		`SELECT g.id AS grant_id, c.name, CAST(g.status AS CHAR) AS status, g.expired_at > ? AS unexpired,
+	const query = `SELECT g.id AS grant_id, c.name, CAST(g.status AS CHAR) AS status, g.expired_at > ? AS unexpired,
 		 CAST(c.discount_type AS CHAR) AS discount_type, c.discount_value_cents,
 		 CAST(c.discount_percent * 100 AS SIGNED) AS percent_bp, c.min_charge_cents
 		 FROM coupon_grant g JOIN coupon c ON c.id = g.coupon_id AND c.deleted_at IS NULL AND c.status = 'active'
-		 WHERE g.user_id = ? AND g.deleted_at IS NULL AND g.status IN ('unused', 'reserved')
-		 AND g.expired_at > ? ORDER BY g.expired_at, g.id LIMIT 100`,
-		nowParam, userID, nowParam,
-	)
+		 WHERE g.user_id = ? AND g.deleted_at IS NULL AND g.status IN ('unused', 'reserved') AND g.expired_at > ?`
+	rows, err := db.Select[checkoutCouponRowEntity](ctx, query+" ORDER BY g.expired_at, g.id LIMIT 100", nowParam, userID, nowParam)
 	if err != nil {
 		return nil, err
+	}
+	// 默认列表有界。已选券未进入首页时使用主键并再次限定归属与效期。
+	if selectedID != 0 && !slices.ContainsFunc(rows, func(r checkoutCouponRowEntity) bool { return r.GrantID == selectedID }) {
+		selected, err := db.Select[checkoutCouponRowEntity](ctx, query+" AND g.id = ?", nowParam, userID, nowParam, selectedID)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, selected...)
 	}
 	items := make([]QuotedCoupon, 0, len(rows))
 	for _, r := range rows {

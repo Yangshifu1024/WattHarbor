@@ -73,11 +73,11 @@ type WechatClient struct {
 	origin     *url.URL
 	httpClient *http.Client
 
-	mu          sync.RWMutex
-	certs       map[string]platformCert
-	updatedAt   time.Time
-	lastFailure time.Time
-	refreshDone chan struct{}
+	mu                 sync.RWMutex
+	certs              map[string]platformCert
+	updatedAt          time.Time
+	lastRefreshAttempt time.Time
+	refreshDone        chan struct{}
 }
 
 // OpenWechat 读取商户配置、私钥并首次拉取微信平台证书，初始化直连客户端。
@@ -196,7 +196,7 @@ func (w *WechatClient) Prepay(ctx context.Context, req PrepayRequest) (PrepayRep
 	if err != nil {
 		return PrepayReply{}, err
 	}
-	resp, err := w.doSignedRequest(ctx, http.MethodPost, []string{"v3", "pay", "transactions", "jsapi"}, bodyBytes)
+	resp, err := w.doSignedRequest(ctx, http.MethodPost, []string{"v3", "pay", "transactions", "jsapi"}, bodyBytes, nil)
 	if err != nil {
 		return PrepayReply{}, err
 	}
@@ -256,27 +256,33 @@ func (w *WechatClient) VerifyPayment(ctx context.Context, headers http.Header, b
 	if err != nil {
 		return VerifiedPayment{}, err
 	}
-	var txn struct {
-		MchID         string    `json:"mchid"`
-		AppID         string    `json:"appid"`
-		OutTradeNo    string    `json:"out_trade_no"`
-		TransactionID string    `json:"transaction_id"`
-		TradeState    string    `json:"trade_state"`
-		TradeType     string    `json:"trade_type"`
-		SuccessTime   time.Time `json:"success_time"`
-		Payer         struct {
-			OpenID string `json:"openid"`
-		} `json:"payer"`
-		Amount struct {
-			Total    int64  `json:"total"`
-			Currency string `json:"currency"`
-		} `json:"amount"`
-	}
+	var txn wechatTransactionEntity
 	if err := json.Unmarshal(plain, &txn); err != nil {
 		return VerifiedPayment{}, errors.New("微信到账报文格式无效")
 	}
+	return w.verifiedTransaction(txn, env.ID)
+}
+
+type wechatTransactionEntity struct {
+	MchID         string    `json:"mchid"`
+	AppID         string    `json:"appid"`
+	OutTradeNo    string    `json:"out_trade_no"`
+	TransactionID string    `json:"transaction_id"`
+	TradeState    string    `json:"trade_state"`
+	TradeType     string    `json:"trade_type"`
+	SuccessTime   time.Time `json:"success_time"`
+	Payer         struct {
+		OpenID string `json:"openid"`
+	} `json:"payer"`
+	Amount struct {
+		Total    int64  `json:"total"`
+		Currency string `json:"currency"`
+	} `json:"amount"`
+}
+
+func (w *WechatClient) verifiedTransaction(txn wechatTransactionEntity, notifyID string) (VerifiedPayment, error) {
 	if txn.TradeState != "SUCCESS" || txn.TradeType != "JSAPI" ||
-		txn.MchID != w.mchid || txn.AppID != w.appID || txn.Amount.Currency != "CNY" {
+		txn.MchID != w.mchid || txn.AppID != w.appID || txn.Amount.Currency != "CNY" || txn.Amount.Total <= 0 || txn.Payer.OpenID == "" || txn.TransactionID == "" || txn.SuccessTime.IsZero() {
 		return VerifiedPayment{}, errors.New("微信到账状态、币种或商户身份不一致")
 	}
 	return VerifiedPayment{
@@ -288,13 +294,48 @@ func (w *WechatClient) VerifyPayment(ctx context.Context, headers http.Header, b
 		OpenID:      txn.Payer.OpenID,
 		Cents:       txn.Amount.Total,
 		At:          txn.SuccessTime.UTC(),
-		NotifyID:    env.ID,
+		NotifyID:    notifyID,
 	}, nil
+}
+
+// QueryPayment 读取商户订单的签名响应。只有明确终结的未付款交易可结束查单。
+func (w *WechatClient) QueryPayment(ctx context.Context, orderNo string) (PaymentQueryReply, error) {
+	if !validWechatOrderNo(orderNo) {
+		return PaymentQueryReply{}, errors.New("微信商户订单号无效")
+	}
+	resp, err := w.doSignedRequest(ctx, http.MethodGet, []string{"v3", "pay", "transactions", "out-trade-no", orderNo}, nil, url.Values{"mchid": {w.mchid}})
+	if err != nil {
+		return PaymentQueryReply{}, err
+	}
+	if resp.status != http.StatusOK {
+		return PaymentQueryReply{}, fmt.Errorf("微信查单返回 HTTP %d", resp.status)
+	}
+	if err := w.verifySignature(ctx, resp.headers, resp.body); err != nil {
+		return PaymentQueryReply{}, err
+	}
+	var txn wechatTransactionEntity
+	if err := json.Unmarshal(resp.body, &txn); err != nil || txn.OutTradeNo != orderNo || txn.MchID != w.mchid || txn.AppID != w.appID {
+		return PaymentQueryReply{}, errors.New("微信查单身份与请求不一致")
+	}
+	switch txn.TradeState {
+	case "SUCCESS":
+		v, err := w.verifiedTransaction(txn, "")
+		if err != nil {
+			return PaymentQueryReply{}, err
+		}
+		return PaymentQueryReply{Payment: &v}, nil
+	case "NOTPAY", "USERPAYING":
+		return PaymentQueryReply{}, nil
+	case "CLOSED", "REVOKED", "PAYERROR":
+		return PaymentQueryReply{FinalUnpaid: true}, nil
+	default:
+		return PaymentQueryReply{}, errors.New("微信交易状态需要核查")
+	}
 }
 
 // QueryRefund 按商户退款单号查询微信退款单；明确返回 RESOURCE_NOT_EXISTS 时返回 (nil, nil)。
 func (w *WechatClient) QueryRefund(ctx context.Context, req RefundRequest) (*RefundReceipt, error) {
-	resp, err := w.doSignedRequest(ctx, http.MethodGet, []string{"v3", "refund", "domestic", "refunds", req.RefundNo}, nil)
+	resp, err := w.doSignedRequest(ctx, http.MethodGet, []string{"v3", "refund", "domestic", "refunds", req.RefundNo}, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +377,7 @@ func (w *WechatClient) CreateRefund(ctx context.Context, req RefundRequest) (Ref
 	if err != nil {
 		return RefundReceipt{}, err
 	}
-	resp, err := w.doSignedRequest(ctx, http.MethodPost, []string{"v3", "refund", "domestic", "refunds"}, bodyBytes)
+	resp, err := w.doSignedRequest(ctx, http.MethodPost, []string{"v3", "refund", "domestic", "refunds"}, bodyBytes, nil)
 	if err != nil {
 		return RefundReceipt{}, err
 	}
@@ -394,7 +435,7 @@ type wechatHTTPReply struct {
 	body    []byte
 }
 
-func (w *WechatClient) doSignedRequest(ctx context.Context, method string, segments []string, body []byte) (wechatHTTPReply, error) {
+func (w *WechatClient) doSignedRequest(ctx context.Context, method string, segments []string, body []byte, query url.Values) (wechatHTTPReply, error) {
 	w.mu.RLock()
 	var bestSerial string
 	var bestExp time.Time
@@ -406,11 +447,12 @@ func (w *WechatClient) doSignedRequest(ctx context.Context, method string, segme
 		}
 	}
 	w.mu.RUnlock()
-	return w.sendHTTP(ctx, method, segments, body, bestSerial)
+	return w.sendHTTP(ctx, method, segments, body, bestSerial, query)
 }
 
-func (w *WechatClient) sendHTTP(ctx context.Context, method string, segments []string, body []byte, acceptSerial string) (wechatHTTPReply, error) {
+func (w *WechatClient) sendHTTP(ctx context.Context, method string, segments []string, body []byte, acceptSerial string, query url.Values) (wechatHTTPReply, error) {
 	u := *w.origin
+	u.RawQuery = query.Encode()
 	escaped := make([]string, len(segments))
 	for i, seg := range segments {
 		escaped[i] = url.PathEscape(seg)
@@ -423,7 +465,7 @@ func (w *WechatClient) sendHTTP(ctx context.Context, method string, segments []s
 	if err != nil {
 		return wechatHTTPReply{}, err
 	}
-	signedMsg := fmt.Sprintf("%s\n%s\n%s\n%s\n%s\n", method, u.Path, ts, nonceStr, string(body))
+	signedMsg := fmt.Sprintf("%s\n%s\n%s\n%s\n%s\n", method, u.RequestURI(), ts, nonceStr, string(body))
 	sig, err := signSHA256RSA(w.privKey, []byte(signedMsg))
 	if err != nil {
 		return wechatHTTPReply{}, err
@@ -551,7 +593,7 @@ func (w *WechatClient) verifySignature(ctx context.Context, h http.Header, body 
 	cert, known := w.certs[hdr.serial]
 	active := known && cert.active(hdr.at)
 	stale := w.updatedAt.IsZero() || time.Since(w.updatedAt) >= certRefreshEvery
-	if (active && !stale) || (!w.lastFailure.IsZero() && time.Since(w.lastFailure) < certRetryBackoff) {
+	if (active && !stale) || (!w.lastRefreshAttempt.IsZero() && time.Since(w.lastRefreshAttempt) < certRetryBackoff) {
 		w.mu.Unlock()
 		return verifyWithCert(cert, hdr, body)
 	}
@@ -583,9 +625,8 @@ func (w *WechatClient) refreshShared(ctx context.Context, previous map[string]pl
 			refreshErr = errors.New("微信平台证书刷新异常终止")
 		}
 		w.mu.Lock()
-		if refreshErr != nil {
-			w.lastFailure = time.Now()
-		}
+		// 清单成功刷新后仍未收录的序列号也共用冷却期。
+		w.lastRefreshAttempt = time.Now()
 		w.refreshDone = nil
 		close(done)
 		w.mu.Unlock()
@@ -605,7 +646,7 @@ func (w *WechatClient) verifyFromCurrentCerts(hdr parsedSignatureHeaders, body [
 
 // refreshCerts 通过证书快照验签并解析响应，网络请求完成后才加锁发布新证书。
 func (w *WechatClient) refreshCerts(ctx context.Context, previous map[string]platformCert) error {
-	resp, err := w.sendHTTP(ctx, http.MethodGet, []string{"v3", "certificates"}, nil, "")
+	resp, err := w.sendHTTP(ctx, http.MethodGet, []string{"v3", "certificates"}, nil, "", nil)
 	if err != nil {
 		return err
 	}
@@ -679,6 +720,7 @@ func (w *WechatClient) refreshCerts(ctx context.Context, previous map[string]pla
 	}
 	w.certs = slots
 	w.updatedAt = time.Now()
+	w.lastRefreshAttempt = w.updatedAt
 	return nil
 }
 
