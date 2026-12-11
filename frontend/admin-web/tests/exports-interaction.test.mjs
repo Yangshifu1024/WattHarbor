@@ -64,6 +64,7 @@ function harness(values, options = {}) {
       if (name === '../api/client') return {
         apiGet: async path => {
           options.gets?.push(path);
+          if (path.endsWith('/resources') && options.resourceError) throw new Error('加载失败');
           return path.endsWith('/resources')
             ? { items: ['bills', 'devices'], formats: ['csv', 'xlsx'], max_rows: 100 }
             : { items: options.rows || [], total: options.rows?.length || 0 };
@@ -182,4 +183,12 @@ test('持有 export.create 时才请求资源清单', () => {
   const gets = [];
   harness({ resource: 'devices' }, { permissions: ['finance.read', 'export.create'], gets });
   assert.equal(gets.some(path => String(path).endsWith('/resources')), true);
+});
+
+test('资源清单加载失败时显示可重试的读取错误', async () => {
+  const f = harness({ resource: 'devices' }, { resourceError: true });
+  await new Promise(resolve => setImmediate(resolve));
+  f.render();
+  assert.ok(f.find('LoadError', props => props.title === '导出资源读取失败'));
+  assert.ok(!f.find('Alert', props => props.message === '当前账号没有任何导出权限'));
 });
