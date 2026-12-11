@@ -448,6 +448,13 @@ test('审计操作人搜索防抖并回到第一页，取消的响应不覆盖�
     },
   }));
   const input = page.find((node) => node.type === 'Input');
+  const modules = page.find((node) => node.type === 'Select').props;
+  for (const code of ['vendor', 'announcement', 'feedback']) {
+    assert.ok(modules.options.some((option) => option.value === code));
+    modules.onChange(code);
+    page.render();
+    assert.equal(new URLSearchParams(requests.at(-1).split('?')[1]).get('module'), code);
+  }
   const beforeActor = requests.length;
   input.props.onChange({ target: { value: '张' } });
   page.render();
@@ -467,6 +474,12 @@ test('审计操作人搜索防抖并回到第一页，取消的响应不覆盖�
   page.render();
   const rows = page.find((node) => node.type === 'Table').props.dataSource;
   assert.equal(rows.some((row) => row.actor_name === '过期'), false);
+  const day = (await import('dayjs')).default('2026-08-31');
+  page.find((node) => node.type === 'RangePicker').props.onChange([day, day]);
+  page.render();
+  const query = new URLSearchParams(requests.at(-1).split('?')[1]);
+  assert.equal(query.get('from'), day.startOf('day').toISOString());
+  assert.equal(query.get('to'), day.endOf('day').toISOString());
 });
 
 test('在线卡保存失败显示在弹窗内，连点只发一次请求', async () => {

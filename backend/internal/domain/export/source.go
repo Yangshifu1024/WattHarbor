@@ -63,6 +63,7 @@ var AllResources = []Resource{
 			{Title: "站点", Field: "station_id"},
 			{Title: "厂商", Field: "vendor_id"},
 			{Title: "状态", Field: "status"},
+			{Title: "记录 ID", Field: "id"},
 		},
 	},
 	{
@@ -81,6 +82,7 @@ var AllResources = []Resource{
 			{Title: "电费(分)", Field: "electric_cents"},
 			{Title: "服务费(分)", Field: "service_cents"},
 			{Title: "合计(分)", Field: "total_cents"},
+			{Title: "记录 ID", Field: "id"},
 		},
 	},
 	{
@@ -91,6 +93,7 @@ var AllResources = []Resource{
 			{Title: "名称", Field: "name"},
 			{Title: "地址", Field: "address"},
 			{Title: "状态", Field: "status"},
+			{Title: "记录 ID", Field: "id"},
 		},
 	},
 }

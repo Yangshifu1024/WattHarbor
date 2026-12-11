@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"time"
 
@@ -146,6 +147,7 @@ type NearbyListReply struct {
 	Items    []Nearby `json:"items"`
 	Page     uint32   `json:"page"`
 	PageSize uint32   `json:"page_size"`
+	HasMore  bool     `json:"has_more"`
 	Located  bool     `json:"located"`
 }
 
@@ -173,7 +175,7 @@ func ParseCoordinates(rawQuery string) (*[2]float64, error) {
 	if err1 != nil || err2 != nil {
 		return nil, ErrInvalidCoordinates{Message: "经纬度格式无效"}
 	}
-	if lon < -180 || lon > 180 || lat < -90 || lat > 90 {
+	if math.IsNaN(lon) || math.IsNaN(lat) || lon < -180 || lon > 180 || lat < -90 || lat > 90 {
 		return nil, ErrInvalidCoordinates{Message: "经纬度超出有效范围"}
 	}
 	pair := [2]float64{lon, lat}
@@ -187,7 +189,7 @@ func ParseRadiusKM(rawQuery string) (float64, error) {
 		return 50.0, nil
 	}
 	val, err := strconv.ParseFloat(rStr, 64)
-	if err != nil || val < 1.0 || val > 50.0 {
+	if err != nil || math.IsNaN(val) || val < 1.0 || val > 50.0 {
 		return 0, ErrInvalidCoordinates{Message: "搜索半径须为1至50公里"}
 	}
 	return val, nil
@@ -234,11 +236,12 @@ func ListNearbyCtx(ctx context.Context, gw *serviceclient.Client, rawQuery strin
 			).
 			WhereNull("deleted_at").
 			WhereEq("status", "active")
+		inner = withinSearchBounds(inner, lon, lat, radius)
 		scanned, err = db.TableSub(inner, "nearby").
 			WhereLe("distance_km", radius).
 			OrderBy("distance_km").
 			OrderBy("id").
-			Limit(int(page.Size)).
+			Limit(int(page.Size) + 1).
 			Offset(int(page.Offset())).
 			Get[stationScanEntity](ctx)
 	} else {
@@ -248,7 +251,7 @@ func ListNearbyCtx(ctx context.Context, gw *serviceclient.Client, rawQuery strin
 			WhereEq("status", "active").
 			OrderByDesc("created_at").
 			OrderByDesc("id").
-			Limit(int(page.Size)).
+			Limit(int(page.Size) + 1).
 			Offset(int(page.Offset())).
 			Get[stationScanEntity](ctx)
 	}
@@ -256,6 +259,10 @@ func ListNearbyCtx(ctx context.Context, gw *serviceclient.Client, rawQuery strin
 		return nil, err
 	}
 
+	hasMore := len(scanned) > int(page.Size)
+	if hasMore {
+		scanned = scanned[:page.Size]
+	}
 	items := make([]Nearby, 0, len(scanned))
 	stationIndex := make(map[uint64]int, len(scanned))
 	stationIDs := make([]uint64, 0, len(scanned))
@@ -285,8 +292,33 @@ func ListNearbyCtx(ctx context.Context, gw *serviceclient.Client, rawQuery strin
 		Items:    items,
 		Page:     page.Number,
 		PageSize: page.Size,
+		HasMore:  hasMore,
 		Located:  coords != nil,
 	}, nil
+}
+
+// withinSearchBounds 先用经纬度索引筛选球冠包围框。精筛将公里数四舍五入至三位，
+// 因此边框额外包含半米，并为浮点舍入保留余量。覆盖极点时经度没有约束。
+func withinSearchBounds(q *db.Query, lon, lat, radiusKM float64) *db.Query {
+	const degrees = 180 / math.Pi
+	angle := (radiusKM + 0.000501) / 6371
+	south, north := lat-angle*degrees, lat+angle*degrees
+	q = q.WhereBetween("latitude", math.Max(-90, south), math.Min(90, north))
+	if south <= -90 || north >= 90 {
+		return q
+	}
+	span := math.Asin(math.Min(1, math.Sin(angle)/math.Cos(lat/degrees))) * degrees
+	west, east := lon-span, lon+span
+	if west < -180 {
+		west += 360
+	} else if east > 180 {
+		east -= 360
+	} else {
+		return q.WhereBetween("longitude", west, east)
+	}
+	return q.WhereGroup(func(bounds *db.Query) *db.Query {
+		return bounds.WhereGe("longitude", west).OrWhereLe("longitude", east)
+	})
 }
 
 // GetDetail 读取指定启用站点的详情、有效公告及关联设备实时端口情况；未找到返回 sql.ErrNoRows。

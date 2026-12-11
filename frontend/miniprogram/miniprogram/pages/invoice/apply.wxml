@@ -15,7 +15,7 @@
         wx:key="order_no"
         class="invoice-order-option {{orderIndex === index ? 'active' : ''}}"
         data-idx="{{index}}"
-        bindtap="pickOrder"
+        disabled="{{frozen || submitting}}" bindtap="pickOrder"
       >
         <view class="invoice-order-copy">
           <view class="invoice-order-title">{{item.title}}</view>
@@ -39,14 +39,14 @@
           wx:key="*this"
           class="filter-tab {{invoiceTypeIndex === index ? 'current' : ''}}"
           data-idx="{{index}}"
-          bindtap="pickType"
+          disabled="{{frozen || submitting}}" bindtap="pickType"
         >{{item}}</button>
       </view>
     </view>
-    <input placeholder="发票抬头" maxlength="128" value="{{title}}" bindinput="onTitle" />
-    <input wx:if="{{invoiceTypeIndex === 1}}" placeholder="纳税人识别号" maxlength="32" value="{{taxNo}}" bindinput="onTaxNo" />
-    <input placeholder="接收邮箱（选填）" maxlength="128" value="{{email}}" bindinput="onEmail" />
-    <button class="account-action" type="primary" bindtap="submit" loading="{{submitting}}" disabled="{{submitting || loadingDetail || !selected}}">提交申请</button>
+    <input placeholder="发票抬头" maxlength="128" value="{{title}}" disabled="{{frozen || submitting}}" bindinput="onTitle" />
+    <input wx:if="{{invoiceTypeIndex === 1}}" placeholder="纳税人识别号" maxlength="32" value="{{taxNo}}" disabled="{{frozen || submitting}}" bindinput="onTaxNo" />
+    <input placeholder="接收邮箱（选填）" maxlength="128" value="{{email}}" disabled="{{frozen || submitting}}" bindinput="onEmail" />
+    <button class="account-action" type="primary" bindtap="submit" loading="{{submitting}}" disabled="{{submitting || loadingDetail || !selected}}">{{frozen ? '重试原申请' : '提交申请'}}</button>
   </view>
   <view wx:if="{{loading}}" class="card">正在读取已完成订单…</view>
   <view wx:if="{{error}}" class="card error">

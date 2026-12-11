@@ -7,10 +7,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/xuri/excelize/v2"
 	"go.laravel.com/db"
 	_ "modernc.org/sqlite"
 
@@ -45,7 +45,7 @@ func TestCSVAndXLSXWriteVerifyAndFormulaEscape(t *testing.T) {
 			RowCount:    1,
 			ExpiresAt:   &future,
 		}
-		rows := [][]string{{"=站点A", "北京市", "active"}}
+		rows := [][]string{{"=站点A", "北京市", "active", "9007199254740993"}}
 		doc, err := NewDocument(task, res, ds, nil, rows)
 		if err != nil {
 			t.Fatalf("NewDocument(%s) 失败: %v", fmtName, err)
@@ -74,13 +74,25 @@ func TestCSVAndXLSXWriteVerifyAndFormulaEscape(t *testing.T) {
 
 		if fmtName == "csv" {
 			raw, _ := os.ReadFile(path)
-			if !strings.Contains(string(raw), "'=站点A") {
-				t.Fatalf("CSV 内容缺少公式转义: %s", string(raw))
+			if string(raw) != "名称,地址,状态,记录 ID\n'=站点A,北京市,active,9007199254740993\n" {
+				t.Fatalf("CSV 列名或内容不符: %s", raw)
 			}
 			// 验证篡改内容会触发 SHA256 校验失败。
 			_ = os.WriteFile(path, []byte("tampered"), 0o600)
 			if _, err := OpenVerified(context.Background(), dir, task, res, ds, nil); !errors.Is(err, ErrInvalidArtifact) {
 				t.Fatalf("篡改文件后期望 ErrInvalidArtifact，实际 %v", err)
+			}
+		} else {
+			book, err := excelize.OpenFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sheet := book.GetSheetName(0)
+			header, headerErr := book.GetCellValue(sheet, "D1")
+			value, valueErr := book.GetCellValue(sheet, "D2")
+			_ = book.Close()
+			if headerErr != nil || valueErr != nil || header != "记录 ID" || value != "9007199254740993" {
+				t.Fatalf("XLSX 记录 ID 列错误: %q %q (%v, %v)", header, value, headerErr, valueErr)
 			}
 		}
 		_ = RemoveArtifacts(dir, task)
@@ -190,7 +202,7 @@ func TestSplitLargeStationExport(t *testing.T) {
 	defer pool.Close()
 	_, err = pool.Exec(`CREATE TABLE station(id INTEGER PRIMARY KEY, name TEXT,address TEXT,status TEXT,deleted_at TEXT);
  INSERT INTO station(id,name,status) WITH RECURSIVE seq(id) AS
- (VALUES(1) UNION ALL SELECT id+1 FROM seq WHERE id<50001) SELECT id,CAST(id AS TEXT),'active' FROM seq`)
+ (VALUES(1) UNION ALL SELECT id+1 FROM seq WHERE id<50001) SELECT id,'测试站点','active' FROM seq`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +225,7 @@ func TestSplitLargeStationExport(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(rows) != tc.count || rows[0][0] != tc.first || rows[len(rows)-1][0] != tc.last {
+		if len(rows) != tc.count || rows[0][0] != "测试站点" || rows[0][3] != tc.first || rows[len(rows)-1][3] != tc.last {
 			t.Fatalf("区间 %v 返回 %d 行", tc.filter, len(rows))
 		}
 	}
