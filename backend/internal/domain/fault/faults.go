@@ -732,12 +732,7 @@ func scopeCanAccessDeviceCtx(ctx context.Context, sc scope.DataScope, deviceID s
 	q := db.Table("device_meta as d").
 		WhereNull("d.deleted_at").
 		WhereEq("d.device_id", deviceID)
-	if frag, fArgs := sc.RestrictStations("d.station_id"); frag != "" {
-		q = q.WhereRaw(strings.TrimPrefix(frag, " AND "), fArgs...)
-	}
-	if frag, fArgs := sc.RestrictVendors("d.vendor_id"); frag != "" {
-		q = q.WhereRaw(strings.TrimPrefix(frag, " AND "), fArgs...)
-	}
+	q = sc.ApplyDevicesQuery(q, "d")
 	return q.Exists(ctx)
 }
 
@@ -748,12 +743,7 @@ func adminFaultQuery(sc scope.DataScope, status string) *db.Query {
 			return j.WhereColumn("d.device_id", "=", "f.device_id").WhereNull("d.deleted_at")
 		})
 	}
-	if frag, fArgs := sc.RestrictStations("d.station_id"); frag != "" {
-		q = q.WhereRaw(strings.TrimPrefix(frag, " AND "), fArgs...)
-	}
-	if frag, fArgs := sc.RestrictVendors("d.vendor_id"); frag != "" {
-		q = q.WhereRaw(strings.TrimPrefix(frag, " AND "), fArgs...)
-	}
+	q = sc.ApplyDevicesQuery(q, "d")
 	if status != "" {
 		q = q.WhereEq("f.status", status)
 	}
