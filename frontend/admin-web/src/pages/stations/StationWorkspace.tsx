@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, App, Button, Card, Col, Descriptions, Form, Input, InputNumber, Row, Select, Space, Spin, Tabs, Tag, Typography } from 'antd';
+import { Alert, App, Button, Card, Col, Descriptions, Form, Input, InputNumber, Row, Select, Space, Spin, Switch, Tabs, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { adminSession, http, type ApiEnvelope } from '../../api/client';
 import { LoadError } from '../../components/LoadError';
@@ -8,7 +8,7 @@ import AppliedScheme from '../schemes/AppliedScheme';
 
 export interface StationRecord {
   id: number; name: string; address?: string; longitude: number; latitude: number;
-  status: string; contact_phone?: string;
+  status: string; contact_phone?: string; insurance_enabled?: boolean;
 }
 
 export const stationStatuses: Record<string, { label: string; color: string }> = {
@@ -65,8 +65,15 @@ export default function StationWorkspace({ station, permissions, revision = 0, i
   if (error || !detail) return <LoadError title="站点管理加载失败" detail={error || '站点详情不存在'} onRetry={() => void load()} />;
 
   const edit = () => {
-    form.setFieldsValue({ name: detail.name, status: detail.status, longitude: detail.longitude, latitude: detail.latitude,
-      address: detail.address || '', contact_phone: detail.contact_phone || '' });
+    form.setFieldsValue({
+      name: detail.name,
+      status: detail.status,
+      longitude: detail.longitude,
+      latitude: detail.latitude,
+      address: detail.address || '',
+      contact_phone: detail.contact_phone || '',
+      insurance_enabled: detail.insurance_enabled !== false,
+    });
     setSaveError(''); setEditing(true);
   };
   const save = async () => {
@@ -105,6 +112,9 @@ export default function StationWorkspace({ station, permissions, revision = 0, i
     <Card size="small" style={{ marginBottom: 16 }} title={<Space wrap>
       <Typography.Text strong copyable={{ text: String(detail.id) }}>{detail.name}（ID：{detail.id}）</Typography.Text>
       <Tag color={stationStatuses[detail.status]?.color}>{stationStatuses[detail.status]?.label || detail.status}</Tag>
+      <Tag color={detail.insurance_enabled !== false ? 'blue' : 'default'}>
+        {detail.insurance_enabled !== false ? '安心保障：开启' : '安心保障：关闭'}
+      </Tag>
     </Space>} extra={<Space wrap>
       <Button size="small" disabled={editing || saving} icon={<ReloadOutlined />} onClick={() => setRefresh(value => value + 1)}>刷新</Button>
       {permissions.includes('station.update') && (editing ? <>
@@ -123,12 +133,14 @@ export default function StationWorkspace({ station, permissions, revision = 0, i
             <InputNumber aria-label="经度" min={-180} max={180} precision={8} style={{ width: '100%' }} />
           </Form.Item></Col>
           <Col xs={24} sm={12} lg={8}><Form.Item name="latitude" label="纬度" rules={[{ required: true, message: '请输入纬度' }]}><InputNumber aria-label="纬度" min={-90} max={90} precision={8} style={{ width: '100%' }} /></Form.Item></Col>
+          <Col xs={24} sm={12} lg={8}><Form.Item name="insurance_enabled" label="充电安心保障" valuePropName="checked"><Switch aria-label="站点充电安心保障" checkedChildren="开启" unCheckedChildren="关闭" /></Form.Item></Col>
         </Row>
         {saveError && <Alert role="alert" type="error" showIcon message={saveError} />}
       </Form> : <Descriptions size="small" column={{ xs: 1, sm: 2 }} items={[
         { key: 'address', label: '地址', children: detail.address || '未填写' },
         { key: 'contact', label: '联系电话', children: detail.contact_phone || '未填写' },
         { key: 'coordinates', label: '经纬度', children: `${detail.longitude}, ${detail.latitude}` },
+        { key: 'insurance', label: '充电安心保障', children: detail.insurance_enabled !== false ? '开启' : '关闭' },
       ]} />}
     </Card>
     {detail.status !== 'active' && <Alert type="info" showIcon style={{ marginBottom: 16 }} message="当前站点尚未运营，可查看现有配置；启用后可新增设备和应用模板。" />}

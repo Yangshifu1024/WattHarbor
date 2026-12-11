@@ -21,7 +21,7 @@ func userBillSelect() *db.Query {
 		WhereColumn("c.id", "=", "charge_bill.charge_order_id").Limit(1)
 	return db.Table("charge_bill").
 		Select("id", "bill_no", "charge_order_id", "payment_order_id", "user_id", "device_id", "port_no",
-			"electric_cents", "service_cents", "total_cents", "prepaid_cents", "refund_cents", "shortfall_cents",
+			"electric_cents", "service_cents", "insurance_fee_cents", "total_cents", "prepaid_cents", "refund_cents", "shortfall_cents",
 			"charged_seconds", "issued_at", "settled_at").
 		SelectSub(orderNo, "order_no").
 		SelectRaw("COALESCE((SELECT c.discount_cents FROM charge_order c WHERE c.id = charge_bill.charge_order_id LIMIT 1), 0) AS discount_cents").
@@ -31,70 +31,73 @@ func userBillSelect() *db.Query {
 
 // UserBillReply 是用户端账单视图；金额单位为分，时间为 UTC，Read 由已读标记回填。
 type UserBillReply struct {
-	ID             string     `json:"id"`
-	BillNo         string     `json:"bill_no"`
-	OrderNo        string     `json:"order_no"`
-	ChargeOrderID  uint64     `json:"charge_order_id"`
-	PaymentOrderID *uint64    `json:"payment_order_id"`
-	UserID         string     `json:"user_id"`
-	DeviceID       string     `json:"device_id"`
-	PortNo         uint8      `json:"port_no"`
-	ElectricCents  int64      `json:"electric_cents"`
-	ServiceCents   int64      `json:"service_cents"`
-	TotalCents     int64      `json:"total_cents"`
-	DiscountCents  int64      `json:"discount_cents"`
-	PrepaidCents   int64      `json:"prepaid_cents"`
-	RefundCents    int64      `json:"refund_cents"`
-	ShortfallCents int64      `json:"shortfall_cents"`
-	ChargedKWh     *string    `json:"charged_kwh"`
-	ChargedSeconds *uint32    `json:"charged_seconds"`
-	Status         string     `json:"status"`
-	IssuedAt       time.Time  `json:"issued_at"`
-	SettledAt      *time.Time `json:"settled_at"`
-	Read           bool       `json:"read"`
+	ID                string     `json:"id"`
+	BillNo            string     `json:"bill_no"`
+	OrderNo           string     `json:"order_no"`
+	ChargeOrderID     uint64     `json:"charge_order_id"`
+	PaymentOrderID    *uint64    `json:"payment_order_id"`
+	UserID            string     `json:"user_id"`
+	DeviceID          string     `json:"device_id"`
+	PortNo            uint8      `json:"port_no"`
+	ElectricCents     int64      `json:"electric_cents"`
+	ServiceCents      int64      `json:"service_cents"`
+	InsuranceFeeCents int64      `json:"insurance_fee_cents"`
+	TotalCents        int64      `json:"total_cents"`
+	DiscountCents     int64      `json:"discount_cents"`
+	PrepaidCents      int64      `json:"prepaid_cents"`
+	RefundCents       int64      `json:"refund_cents"`
+	ShortfallCents    int64      `json:"shortfall_cents"`
+	ChargedKWh        *string    `json:"charged_kwh"`
+	ChargedSeconds    *uint32    `json:"charged_seconds"`
+	Status            string     `json:"status"`
+	IssuedAt          time.Time  `json:"issued_at"`
+	SettledAt         *time.Time `json:"settled_at"`
+	Read              bool       `json:"read"`
 }
 
 type userBillRowEntity struct {
-	ID             uint64         `db:"id"`
-	BillNo         string         `db:"bill_no"`
-	OrderNo        sql.NullString `db:"order_no"`
-	DiscountCents  int64          `db:"discount_cents"`
-	ChargeOrderID  uint64         `db:"charge_order_id"`
-	PaymentOrderID sql.NullInt64  `db:"payment_order_id"`
-	UserID         uint64         `db:"user_id"`
-	DeviceID       string         `db:"device_id"`
-	PortNo         uint8          `db:"port_no"`
-	ElectricCents  int64          `db:"electric_cents"`
-	ServiceCents   int64          `db:"service_cents"`
-	TotalCents     int64          `db:"total_cents"`
-	PrepaidCents   int64          `db:"prepaid_cents"`
-	RefundCents    int64          `db:"refund_cents"`
-	ShortfallCents int64          `db:"shortfall_cents"`
-	ChargedKWh     sql.NullString `db:"charged_kwh"`
-	ChargedSeconds sql.NullInt64  `db:"charged_seconds"`
-	Status         string         `db:"status"`
-	IssuedAt       time.Time      `db:"issued_at"`
-	SettledAt      sql.NullTime   `db:"settled_at"`
+	ID                uint64         `db:"id"`
+	BillNo            string         `db:"bill_no"`
+	OrderNo           sql.NullString `db:"order_no"`
+	DiscountCents     int64          `db:"discount_cents"`
+	ChargeOrderID     uint64         `db:"charge_order_id"`
+	PaymentOrderID    sql.NullInt64  `db:"payment_order_id"`
+	UserID            uint64         `db:"user_id"`
+	DeviceID          string         `db:"device_id"`
+	PortNo            uint8          `db:"port_no"`
+	ElectricCents     int64          `db:"electric_cents"`
+	ServiceCents      int64          `db:"service_cents"`
+	InsuranceFeeCents int64          `db:"insurance_fee_cents"`
+	TotalCents        int64          `db:"total_cents"`
+	PrepaidCents      int64          `db:"prepaid_cents"`
+	RefundCents       int64          `db:"refund_cents"`
+	ShortfallCents    int64          `db:"shortfall_cents"`
+	ChargedKWh        sql.NullString `db:"charged_kwh"`
+	ChargedSeconds    sql.NullInt64  `db:"charged_seconds"`
+	Status            string         `db:"status"`
+	IssuedAt          time.Time      `db:"issued_at"`
+	SettledAt         sql.NullTime   `db:"settled_at"`
 }
 
 func (r userBillRowEntity) toReply() (uint64, UserBillReply) {
 	b := UserBillReply{
-		ID:             strconv.FormatUint(r.ID, 10),
-		BillNo:         r.BillNo,
-		OrderNo:        r.OrderNo.String,
-		ChargeOrderID:  r.ChargeOrderID,
-		UserID:         strconv.FormatUint(r.UserID, 10),
-		DeviceID:       r.DeviceID,
-		PortNo:         r.PortNo,
-		ElectricCents:  r.ElectricCents,
-		ServiceCents:   r.ServiceCents,
-		TotalCents:     r.TotalCents,
-		DiscountCents:  r.DiscountCents,
-		PrepaidCents:   r.PrepaidCents,
-		RefundCents:    r.RefundCents,
-		ShortfallCents: r.ShortfallCents,
-		Status:         r.Status,
-		IssuedAt:       r.IssuedAt.UTC(),
+		ID:                strconv.FormatUint(r.ID, 10),
+		BillNo:            r.BillNo,
+		OrderNo:           r.OrderNo.String,
+		ChargeOrderID:     r.ChargeOrderID,
+		UserID:            strconv.FormatUint(r.UserID, 10),
+		DeviceID:          r.DeviceID,
+		PortNo:            r.PortNo,
+		ElectricCents:     r.ElectricCents,
+		ServiceCents:      r.ServiceCents,
+		InsuranceFeeCents: r.InsuranceFeeCents,
+		TotalCents:        r.TotalCents,
+		DiscountCents:     r.DiscountCents,
+		PrepaidCents:      r.PrepaidCents,
+		RefundCents:       r.RefundCents,
+		ShortfallCents:    r.ShortfallCents,
+		Status:            r.Status,
+		IssuedAt:          r.IssuedAt.UTC(),
 	}
 	if r.PaymentOrderID.Valid {
 		v := uint64(r.PaymentOrderID.Int64)

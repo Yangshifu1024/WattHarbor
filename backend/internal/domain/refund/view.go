@@ -15,83 +15,87 @@ import (
 
 // AdminQueueReply 描述后台退款审核与执行队列列表条目，字段精确对齐历史 JSON 契约。
 type AdminQueueReply struct {
-	ID              uint64     `json:"id"`
-	RefundNo        string     `json:"refund_no"`
-	PaymentOrderID  uint64     `json:"payment_order_id"`
-	UserID          uint64     `json:"user_id"`
-	BizType         string     `json:"biz_type"`
-	BizID           uint64     `json:"biz_id"`
-	RefundCents     int64      `json:"refund_cents"`
-	Reason          *string    `json:"reason"`
-	Status          string     `json:"status"`
-	RetryCount      uint32     `json:"retry_count"`
-	WechatRefundID  *string    `json:"wechat_refund_id"`
-	ClaimedBy       *uint64    `json:"claimed_by"`
-	ClaimedAt       *time.Time `json:"claimed_at"`
-	CompletedAt     *time.Time `json:"completed_at"`
-	FailureReason   *string    `json:"failure_reason"`
-	CreatedAt       *time.Time `json:"created_at"`
-	UpdatedAt       *time.Time `json:"updated_at"`
-	DeletedAt       *time.Time `json:"deleted_at"`
-	DeletedBy       *uint64    `json:"deleted_by"`
-	ExecutionPolicy string     `json:"execution_policy"`
-	NextAttemptAt   *time.Time `json:"next_attempt_at"`
-	RefundRecordID  *uint64    `json:"refund_record_id"`
-	SnapshotJSON    *string    `json:"snapshot_json"`
-	FirstSigner     *uint64    `json:"first_signer"`
-	FirstComment    *string    `json:"first_comment"`
-	SecondSigner    *uint64    `json:"second_signer"`
-	SecondComment   *string    `json:"second_comment"`
-	ApprovedAt      *time.Time `json:"approved_at"`
-	CanReview       bool       `json:"-"`
+	ID                uint64     `json:"id"`
+	RefundNo          string     `json:"refund_no"`
+	PaymentOrderID    uint64     `json:"payment_order_id"`
+	UserID            uint64     `json:"user_id"`
+	BizType           string     `json:"biz_type"`
+	BizID             uint64     `json:"biz_id"`
+	RefundCents       int64      `json:"refund_cents"`
+	InsuranceFeeCents int64      `json:"insurance_fee_cents"`
+	Reason            *string    `json:"reason"`
+	Status            string     `json:"status"`
+	RetryCount        uint32     `json:"retry_count"`
+	WechatRefundID    *string    `json:"wechat_refund_id"`
+	ClaimedBy         *uint64    `json:"claimed_by"`
+	ClaimedAt         *time.Time `json:"claimed_at"`
+	CompletedAt       *time.Time `json:"completed_at"`
+	FailureReason     *string    `json:"failure_reason"`
+	CreatedAt         *time.Time `json:"created_at"`
+	UpdatedAt         *time.Time `json:"updated_at"`
+	DeletedAt         *time.Time `json:"deleted_at"`
+	DeletedBy         *uint64    `json:"deleted_by"`
+	ExecutionPolicy   string     `json:"execution_policy"`
+	NextAttemptAt     *time.Time `json:"next_attempt_at"`
+	RefundRecordID    *uint64    `json:"refund_record_id"`
+	SnapshotJSON      *string    `json:"snapshot_json"`
+	FirstSigner       *uint64    `json:"first_signer"`
+	FirstComment      *string    `json:"first_comment"`
+	SecondSigner      *uint64    `json:"second_signer"`
+	SecondComment     *string    `json:"second_comment"`
+	ApprovedAt        *time.Time `json:"approved_at"`
+	CanReview         bool       `json:"-"`
 }
 
 // OrderRefundReply 描述订单维度下的只读退款明细条目。
 type OrderRefundReply struct {
-	RefundNo    string     `json:"refund_no"`
-	RefundCents int64      `json:"refund_cents"`
-	Status      string     `json:"status"`
-	Reason      *string    `json:"reason"`
-	CreatedAt   *time.Time `json:"created_at"`
+	RefundNo          string     `json:"refund_no"`
+	RefundCents       int64      `json:"refund_cents"`
+	InsuranceFeeCents int64      `json:"insurance_fee_cents"`
+	Status            string     `json:"status"`
+	Reason            *string    `json:"reason"`
+	CreatedAt         *time.Time `json:"created_at"`
 }
 
 type adminQueueRowEntity struct {
-	ID              uint64         `db:"id"`
-	RefundNo        string         `db:"refund_no"`
-	PaymentOrderID  uint64         `db:"payment_order_id"`
-	UserID          uint64         `db:"user_id"`
-	BizType         string         `db:"biz_type"`
-	BizID           uint64         `db:"biz_id"`
-	RefundCents     int64          `db:"refund_cents"`
-	Reason          sql.NullString `db:"reason"`
-	Status          string         `db:"status"`
-	RetryCount      uint32         `db:"retry_count"`
-	WechatRefundID  sql.NullString `db:"wechat_refund_id"`
-	ClaimedBy       sql.NullInt64  `db:"claimed_by"`
-	ClaimedAt       sql.NullTime   `db:"claimed_at"`
-	CompletedAt     sql.NullTime   `db:"completed_at"`
-	FailureReason   sql.NullString `db:"failure_reason"`
-	UpdatedAt       sql.NullTime   `db:"updated_at"`
-	DeletedAt       sql.NullTime   `db:"deleted_at"`
-	DeletedBy       sql.NullInt64  `db:"deleted_by"`
-	ExecutionPolicy string         `db:"execution_policy"`
-	NextAttemptAt   sql.NullTime   `db:"next_attempt_at"`
-	RefundRecordID  sql.NullInt64  `db:"refund_record_id"`
-	SnapshotJSON    sql.NullString `db:"snapshot_json"`
-	FirstSigner     sql.NullInt64  `db:"first_signer"`
-	FirstComment    sql.NullString `db:"first_comment"`
-	SecondSigner    sql.NullInt64  `db:"second_signer"`
-	SecondComment   sql.NullString `db:"second_comment"`
-	CreatedAt       sql.NullTime   `db:"created_at"`
-	ApprovedAt      sql.NullTime   `db:"approved_at"`
+	ID                uint64         `db:"id"`
+	RefundNo          string         `db:"refund_no"`
+	PaymentOrderID    uint64         `db:"payment_order_id"`
+	UserID            uint64         `db:"user_id"`
+	BizType           string         `db:"biz_type"`
+	BizID             uint64         `db:"biz_id"`
+	RefundCents       int64          `db:"refund_cents"`
+	InsuranceFeeCents int64          `db:"insurance_fee_cents"`
+	Reason            sql.NullString `db:"reason"`
+	Status            string         `db:"status"`
+	RetryCount        uint32         `db:"retry_count"`
+	WechatRefundID    sql.NullString `db:"wechat_refund_id"`
+	ClaimedBy         sql.NullInt64  `db:"claimed_by"`
+	ClaimedAt         sql.NullTime   `db:"claimed_at"`
+	CompletedAt       sql.NullTime   `db:"completed_at"`
+	FailureReason     sql.NullString `db:"failure_reason"`
+	UpdatedAt         sql.NullTime   `db:"updated_at"`
+	DeletedAt         sql.NullTime   `db:"deleted_at"`
+	DeletedBy         sql.NullInt64  `db:"deleted_by"`
+	ExecutionPolicy   string         `db:"execution_policy"`
+	NextAttemptAt     sql.NullTime   `db:"next_attempt_at"`
+	RefundRecordID    sql.NullInt64  `db:"refund_record_id"`
+	SnapshotJSON      sql.NullString `db:"snapshot_json"`
+	FirstSigner       sql.NullInt64  `db:"first_signer"`
+	FirstComment      sql.NullString `db:"first_comment"`
+	SecondSigner      sql.NullInt64  `db:"second_signer"`
+	SecondComment     sql.NullString `db:"second_comment"`
+	CreatedAt         sql.NullTime   `db:"created_at"`
+	ApprovedAt        sql.NullTime   `db:"approved_at"`
 }
 
 type orderRefundRowEntity struct {
-	RefundNo    string         `db:"refund_no"`
-	RefundCents int64          `db:"refund_cents"`
-	Status      string         `db:"status"`
-	Reason      sql.NullString `db:"reason"`
-	CreatedAt   sql.NullTime   `db:"created_at"`
+	RefundNo          string         `db:"refund_no"`
+	RefundCents       int64          `db:"refund_cents"`
+	InsuranceFeeCents int64          `db:"insurance_fee_cents"`
+	Status            string         `db:"status"`
+	Reason            sql.NullString `db:"reason"`
+	CreatedAt         sql.NullTime   `db:"created_at"`
 }
 
 const refundOrderScopeJoin = "r.biz_type='charge' AND scope_order.id=r.biz_id AND scope_order.payment_order_id=r.payment_order_id AND scope_order.user_id=r.user_id"
@@ -104,7 +108,7 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, num
 	}
 	q := db.Table("refund_record as r").
 		LeftJoin("refund_review as v", "v.refund_record_id", "=", "r.id").
-		Select("r.id", "r.refund_no", "r.payment_order_id", "r.user_id", "r.biz_id", "r.refund_cents", "r.reason",
+		Select("r.id", "r.refund_no", "r.payment_order_id", "r.user_id", "r.biz_id", "r.refund_cents", "r.insurance_fee_cents", "r.reason",
 			"r.retry_count", "r.wechat_refund_id", "r.claimed_by", "r.claimed_at", "r.completed_at", "r.failure_reason",
 			"r.updated_at", "r.deleted_at", "r.deleted_by", "r.next_attempt_at", "v.refund_record_id", "v.first_signer",
 			"v.first_comment", "v.second_signer", "v.second_comment", "r.created_at", "v.approved_at").
@@ -151,35 +155,36 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, num
 	for _, r := range rows {
 		creator := creators[r.RefundNo]
 		it := AdminQueueReply{
-			ID:              r.ID,
-			RefundNo:        r.RefundNo,
-			PaymentOrderID:  r.PaymentOrderID,
-			UserID:          r.UserID,
-			BizType:         r.BizType,
-			BizID:           r.BizID,
-			RefundCents:     r.RefundCents,
-			Reason:          nullStrPtr(r.Reason),
-			Status:          r.Status,
-			RetryCount:      r.RetryCount,
-			WechatRefundID:  nullStrPtr(r.WechatRefundID),
-			ClaimedBy:       nullUintPtr(r.ClaimedBy),
-			ClaimedAt:       nullTimePtr(r.ClaimedAt),
-			CompletedAt:     nullTimePtr(r.CompletedAt),
-			FailureReason:   nullStrPtr(r.FailureReason),
-			CreatedAt:       nullTimePtr(r.CreatedAt),
-			UpdatedAt:       nullTimePtr(r.UpdatedAt),
-			DeletedAt:       nullTimePtr(r.DeletedAt),
-			DeletedBy:       nullUintPtr(r.DeletedBy),
-			ExecutionPolicy: r.ExecutionPolicy,
-			NextAttemptAt:   nullTimePtr(r.NextAttemptAt),
-			RefundRecordID:  nullUintPtr(r.RefundRecordID),
-			SnapshotJSON:    nullStrPtr(r.SnapshotJSON),
-			FirstSigner:     nullUintPtr(r.FirstSigner),
-			FirstComment:    nullStrPtr(r.FirstComment),
-			SecondSigner:    nullUintPtr(r.SecondSigner),
-			SecondComment:   nullStrPtr(r.SecondComment),
-			ApprovedAt:      nullTimePtr(r.ApprovedAt),
-			CanReview:       creator != 0 && creator != reviewerID,
+			ID:                r.ID,
+			RefundNo:          r.RefundNo,
+			PaymentOrderID:    r.PaymentOrderID,
+			UserID:            r.UserID,
+			BizType:           r.BizType,
+			BizID:             r.BizID,
+			RefundCents:       r.RefundCents,
+			InsuranceFeeCents: r.InsuranceFeeCents,
+			Reason:            nullStrPtr(r.Reason),
+			Status:            r.Status,
+			RetryCount:        r.RetryCount,
+			WechatRefundID:    nullStrPtr(r.WechatRefundID),
+			ClaimedBy:         nullUintPtr(r.ClaimedBy),
+			ClaimedAt:         nullTimePtr(r.ClaimedAt),
+			CompletedAt:       nullTimePtr(r.CompletedAt),
+			FailureReason:     nullStrPtr(r.FailureReason),
+			CreatedAt:         nullTimePtr(r.CreatedAt),
+			UpdatedAt:         nullTimePtr(r.UpdatedAt),
+			DeletedAt:         nullTimePtr(r.DeletedAt),
+			DeletedBy:         nullUintPtr(r.DeletedBy),
+			ExecutionPolicy:   r.ExecutionPolicy,
+			NextAttemptAt:     nullTimePtr(r.NextAttemptAt),
+			RefundRecordID:    nullUintPtr(r.RefundRecordID),
+			SnapshotJSON:      nullStrPtr(r.SnapshotJSON),
+			FirstSigner:       nullUintPtr(r.FirstSigner),
+			FirstComment:      nullStrPtr(r.FirstComment),
+			SecondSigner:      nullUintPtr(r.SecondSigner),
+			SecondComment:     nullStrPtr(r.SecondComment),
+			ApprovedAt:        nullTimePtr(r.ApprovedAt),
+			CanReview:         creator != 0 && creator != reviewerID,
 		}
 		items = append(items, it)
 	}
@@ -223,7 +228,7 @@ func ListForOrder(ctx context.Context, sqlDB *sql.DB, orderID uint64, ds scope.D
 		return nil, err
 	}
 	rows, err := db.Table("refund_record").
-		Select("refund_no", "refund_cents").
+		Select("refund_no", "refund_cents", "insurance_fee_cents").
 		SelectRaw("CAST(status AS CHAR) AS status").
 		Select("reason", "created_at").
 		WhereEq("biz_type", "charge").
@@ -238,11 +243,12 @@ func ListForOrder(ctx context.Context, sqlDB *sql.DB, orderID uint64, ds scope.D
 	items := make([]OrderRefundReply, 0, len(rows))
 	for _, r := range rows {
 		items = append(items, OrderRefundReply{
-			RefundNo:    r.RefundNo,
-			RefundCents: r.RefundCents,
-			Status:      r.Status,
-			Reason:      nullStrPtr(r.Reason),
-			CreatedAt:   nullTimePtr(r.CreatedAt),
+			RefundNo:          r.RefundNo,
+			RefundCents:       r.RefundCents,
+			InsuranceFeeCents: r.InsuranceFeeCents,
+			Status:            r.Status,
+			Reason:            nullStrPtr(r.Reason),
+			CreatedAt:         nullTimePtr(r.CreatedAt),
 		})
 	}
 	return items, nil

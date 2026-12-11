@@ -33,6 +33,7 @@ func TestAdminStoreCRUDAndScope(t *testing.T) {
 			longitude REAL NOT NULL,
 			latitude REAL NOT NULL,
 			status TEXT NOT NULL,
+			insurance_enabled INTEGER NOT NULL DEFAULT 1,
 			contact_phone TEXT NULL,
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			deleted_at DATETIME NULL

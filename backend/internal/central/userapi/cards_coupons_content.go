@@ -18,6 +18,7 @@ import (
 	"wattharbor/internal/domain/device"
 	"wattharbor/internal/domain/fault"
 	"wattharbor/internal/domain/feedback"
+	"wattharbor/internal/domain/insurance"
 	"wattharbor/internal/domain/marketing"
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/kit/paging"
@@ -405,12 +406,23 @@ func (s *Service) handleScanOffers(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5003, "充电方案暂时无法读取"))
 	}
+	policy, err := insurance.ReadEffectivePolicy(r.Context(), s.db, scan.StationID)
+	if err != nil {
+		slog.Warn("扫码端口读取充电保险策略失败", "error", err)
+		return web.Fail(httpx.NewError(http.StatusServiceUnavailable, 5003, "充电方案暂时无法读取"))
+	}
+	if !policy.Enabled {
+		for i := range items {
+			items[i].InsuranceFeeCents = 0
+		}
+	}
 	return httpx.OK(r, map[string]any{
 		"station_id":     scan.StationID,
 		"port_id":        in.PortID,
 		"items":          items,
 		"display":        rule.Scheme.Display,
 		"stop_when_full": rule.Scheme.Stop.StopWhenFull,
+		"insurance":      policy,
 	})
 }
 

@@ -66,6 +66,7 @@ type CheckoutQuote struct {
 	Station  uint64
 	RuleID   uint64
 	Version  uint32
+	Offer    Offer
 	Estimate Estimate
 	Snapshot json.RawMessage
 }
@@ -344,6 +345,7 @@ func CheckoutScanOffer(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Cli
 		Station:  scan.StationID,
 		RuleID:   rule.ID,
 		Version:  rule.Version,
+		Offer:    *matched,
 		Estimate: est,
 		Snapshot: snapBytes,
 	}, nil

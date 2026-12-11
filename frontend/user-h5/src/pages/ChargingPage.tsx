@@ -7,6 +7,7 @@ import { Icon } from '../components/Icon';
 import { PowerCurve } from '../components/PowerCurve';
 import { formatOrder } from '../utils/order';
 import { findPaymentOrder } from '../utils/payment-order';
+import { formatPayoutYuan } from '../utils/scheme';
 
 const display = (value: unknown) => (value == null ? '暂无数据' : String(value));
 
@@ -171,6 +172,11 @@ export function ChargingPage() {
         energyText: display(s.charged_kwh),
         durationText:
           elapsed == null ? '暂无数据' : `${Math.floor(elapsed / 60)} 分 ${elapsed % 60} 秒`,
+        insurance_fee_cents: Number(s.insurance_fee_cents) || 0,
+        insurance_payout_cents: Number(s.insurance_payout_cents) || 0,
+        insuranceFeeText:
+          Number(s.insurance_fee_cents) > 0 ? '¥' + ((Number(s.insurance_fee_cents) || 0) / 100).toFixed(2) : '',
+        insurancePayoutText: formatPayoutYuan(s.insurance_payout_cents),
         ...chargingFee(s),
       });
       if (s.business_status === 'charging' && s.display?.show_power) {
@@ -317,6 +323,11 @@ export function ChargingPage() {
             </div>
           </div>
           {s.feeNotice && <Notice>{s.feeNotice}</Notice>}
+          {s.insurance_fee_cents > 0 && (
+            <Notice>
+              充电安心保障{s.business_status === 'pending_start' ? '待启动生效' : '已生效'} · 保费 {s.insuranceFeeText} · 最高保障 {s.insurancePayoutText}（启动失败自动退还，理赔请线下联系客服）
+            </Notice>
+          )}
           {s.business_status === 'charging' && (
             <div className="card">
               {!s.telemetry_available && <div className="text-secondary" style={{ marginBottom: 8 }}>暂未收到实时遥测数据。</div>}

@@ -33,12 +33,24 @@ const userOrderRefundStatusSQL = `CASE WHEN c.payment_order_id IS NOT NULL AND E
 	WHEN c.payment_status = 'partial_refunded' THEN 'partial_refunded'
 	ELSE 'none' END AS refund_status`
 
+const userOrderInsuranceRefundStatusSQL = `CASE WHEN c.payment_order_id IS NOT NULL AND EXISTS (
+		SELECT 1 FROM refund_record r WHERE r.payment_order_id = c.payment_order_id
+		AND r.insurance_fee_cents > 0 AND r.status = 'success' AND r.deleted_at IS NULL
+	) THEN 'refunded'
+	WHEN c.payment_order_id IS NOT NULL AND EXISTS (
+		SELECT 1 FROM refund_record r WHERE r.payment_order_id = c.payment_order_id
+		AND r.insurance_fee_cents > 0 AND r.status IN ('pending','processing') AND r.deleted_at IS NULL
+	) THEN 'processing'
+	ELSE 'none' END AS insurance_refund_status`
+
 func userOrderSummaryQuery() *db.Query {
 	return db.Table("charge_order as c").
-		Select("c.order_no", "c.device_id", "c.port_no", "c.started_at", "c.ended_at").
+		Select("c.order_no", "c.device_id", "c.port_no", "c.started_at", "c.ended_at",
+			"c.insurance_fee_cents", "c.insurance_payout_cents").
 		SelectRaw("CAST(c.business_status AS CHAR) AS business_status").
 		SelectRaw("CAST(c.payment_status AS CHAR) AS payment_status").
 		SelectRaw(userOrderRefundStatusSQL).
+		SelectRaw(userOrderInsuranceRefundStatusSQL).
 		WhereNull("c.deleted_at")
 }
 
@@ -59,35 +71,44 @@ var (
 
 // UserOrderSummary 描述 C 端订单公共摘要字段。
 type UserOrderSummary struct {
-	OrderNo        string     `json:"order_no"`
-	BusinessStatus string     `json:"business_status"`
-	PaymentStatus  string     `json:"payment_status"`
-	RefundStatus   string     `json:"refund_status"`
-	DeviceID       string     `json:"device_id"`
-	PortNo         uint8      `json:"port_no"`
-	StartedAt      *time.Time `json:"started_at"`
-	EndedAt        *time.Time `json:"ended_at"`
+	OrderNo               string     `json:"order_no"`
+	BusinessStatus        string     `json:"business_status"`
+	PaymentStatus         string     `json:"payment_status"`
+	RefundStatus          string     `json:"refund_status"`
+	InsuranceFeeCents     int64      `json:"insurance_fee_cents"`
+	InsurancePayoutCents  int64      `json:"insurance_payout_cents"`
+	InsuranceRefundStatus string     `json:"insurance_refund_status"`
+	DeviceID              string     `json:"device_id"`
+	PortNo                uint8      `json:"port_no"`
+	StartedAt             *time.Time `json:"started_at"`
+	EndedAt               *time.Time `json:"ended_at"`
 }
 
 type userOrderSummaryEntity struct {
-	OrderNo        string       `db:"order_no"`
-	DeviceID       string       `db:"device_id"`
-	PortNo         uint8        `db:"port_no"`
-	BusinessStatus string       `db:"business_status"`
-	PaymentStatus  string       `db:"payment_status"`
-	RefundStatus   string       `db:"refund_status"`
-	StartedAt      sql.NullTime `db:"started_at"`
-	EndedAt        sql.NullTime `db:"ended_at"`
+	OrderNo               string       `db:"order_no"`
+	DeviceID              string       `db:"device_id"`
+	PortNo                uint8        `db:"port_no"`
+	BusinessStatus        string       `db:"business_status"`
+	PaymentStatus         string       `db:"payment_status"`
+	RefundStatus          string       `db:"refund_status"`
+	InsuranceFeeCents     int64        `db:"insurance_fee_cents"`
+	InsurancePayoutCents  int64        `db:"insurance_payout_cents"`
+	InsuranceRefundStatus string       `db:"insurance_refund_status"`
+	StartedAt             sql.NullTime `db:"started_at"`
+	EndedAt               sql.NullTime `db:"ended_at"`
 }
 
 func (r userOrderSummaryEntity) toSummary() UserOrderSummary {
 	s := UserOrderSummary{
-		OrderNo:        r.OrderNo,
-		BusinessStatus: r.BusinessStatus,
-		PaymentStatus:  r.PaymentStatus,
-		RefundStatus:   r.RefundStatus,
-		DeviceID:       r.DeviceID,
-		PortNo:         r.PortNo,
+		OrderNo:               r.OrderNo,
+		BusinessStatus:        r.BusinessStatus,
+		PaymentStatus:         r.PaymentStatus,
+		RefundStatus:          r.RefundStatus,
+		InsuranceFeeCents:     r.InsuranceFeeCents,
+		InsurancePayoutCents:  r.InsurancePayoutCents,
+		InsuranceRefundStatus: r.InsuranceRefundStatus,
+		DeviceID:              r.DeviceID,
+		PortNo:                r.PortNo,
 	}
 	if r.StartedAt.Valid {
 		t := r.StartedAt.Time.UTC()
@@ -113,34 +134,40 @@ type UserHistoryReply struct {
 }
 
 type userHistoryRowEntity struct {
-	OrderNo        string         `db:"order_no"`
-	DeviceID       string         `db:"device_id"`
-	PortNo         uint8          `db:"port_no"`
-	BusinessStatus string         `db:"business_status"`
-	PaymentStatus  string         `db:"payment_status"`
-	RefundStatus   string         `db:"refund_status"`
-	StartedAt      sql.NullTime   `db:"started_at"`
-	EndedAt        sql.NullTime   `db:"ended_at"`
-	OrderID        uint64         `db:"id"`
-	ChargedKWh     sql.NullString `db:"charged_kwh"`
-	ChargedSeconds sql.NullInt64  `db:"charged_seconds"`
-	DiscountCents  int64          `db:"discount_cents"`
+	OrderNo               string         `db:"order_no"`
+	DeviceID              string         `db:"device_id"`
+	PortNo                uint8          `db:"port_no"`
+	BusinessStatus        string         `db:"business_status"`
+	PaymentStatus         string         `db:"payment_status"`
+	RefundStatus          string         `db:"refund_status"`
+	InsuranceFeeCents     int64          `db:"insurance_fee_cents"`
+	InsurancePayoutCents  int64          `db:"insurance_payout_cents"`
+	InsuranceRefundStatus string         `db:"insurance_refund_status"`
+	StartedAt             sql.NullTime   `db:"started_at"`
+	EndedAt               sql.NullTime   `db:"ended_at"`
+	OrderID               uint64         `db:"id"`
+	ChargedKWh            sql.NullString `db:"charged_kwh"`
+	ChargedSeconds        sql.NullInt64  `db:"charged_seconds"`
+	DiscountCents         int64          `db:"discount_cents"`
 }
 
 type ownedUserOrderRowEntity struct {
-	OrderNo        string         `db:"order_no"`
-	DeviceID       string         `db:"device_id"`
-	PortNo         uint8          `db:"port_no"`
-	BusinessStatus string         `db:"business_status"`
-	PaymentStatus  string         `db:"payment_status"`
-	RefundStatus   string         `db:"refund_status"`
-	StartedAt      sql.NullTime   `db:"started_at"`
-	EndedAt        sql.NullTime   `db:"ended_at"`
-	OrderID        uint64         `db:"id"`
-	ChargedKWh     sql.NullString `db:"charged_kwh"`
-	ChargedSeconds sql.NullInt64  `db:"charged_seconds"`
-	DiscountCents  int64          `db:"discount_cents"`
-	PaymentOrderID sql.NullInt64  `db:"payment_order_id"`
+	OrderNo               string         `db:"order_no"`
+	DeviceID              string         `db:"device_id"`
+	PortNo                uint8          `db:"port_no"`
+	BusinessStatus        string         `db:"business_status"`
+	PaymentStatus         string         `db:"payment_status"`
+	RefundStatus          string         `db:"refund_status"`
+	InsuranceFeeCents     int64          `db:"insurance_fee_cents"`
+	InsurancePayoutCents  int64          `db:"insurance_payout_cents"`
+	InsuranceRefundStatus string         `db:"insurance_refund_status"`
+	StartedAt             sql.NullTime   `db:"started_at"`
+	EndedAt               sql.NullTime   `db:"ended_at"`
+	OrderID               uint64         `db:"id"`
+	ChargedKWh            sql.NullString `db:"charged_kwh"`
+	ChargedSeconds        sql.NullInt64  `db:"charged_seconds"`
+	DiscountCents         int64          `db:"discount_cents"`
+	PaymentOrderID        sql.NullInt64  `db:"payment_order_id"`
 }
 
 type userFeeReceipt struct {
@@ -193,19 +220,21 @@ type UserPaymentReply struct {
 
 // UserRefundReply 描述订单关联的退款记录条目。
 type UserRefundReply struct {
-	RefundNo    string    `json:"refund_no"`
-	RefundCents int64     `json:"refund_cents"`
-	Status      string    `json:"status"`
-	Reason      *string   `json:"reason"`
-	CreatedAt   time.Time `json:"created_at"`
+	RefundNo          string    `json:"refund_no"`
+	RefundCents       int64     `json:"refund_cents"`
+	InsuranceFeeCents int64     `json:"insurance_fee_cents"`
+	Status            string    `json:"status"`
+	Reason            *string   `json:"reason"`
+	CreatedAt         time.Time `json:"created_at"`
 }
 
 type userOrderRefundRowEntity struct {
-	RefundNo    string         `db:"refund_no"`
-	RefundCents int64          `db:"refund_cents"`
-	Status      string         `db:"status"`
-	Reason      sql.NullString `db:"reason"`
-	CreatedAt   time.Time      `db:"created_at"`
+	RefundNo          string         `db:"refund_no"`
+	RefundCents       int64          `db:"refund_cents"`
+	InsuranceFeeCents int64          `db:"insurance_fee_cents"`
+	Status            string         `db:"status"`
+	Reason            sql.NullString `db:"reason"`
+	CreatedAt         time.Time      `db:"created_at"`
 }
 
 // UserFeedbackReply 描述订单详情内嵌的当前用户评价及官方回复摘要。
@@ -353,14 +382,17 @@ func ListUserHistory(ctx context.Context, sqlDB *sql.DB, userID uint64, page pag
 		item := UserHistoryReply{
 			OrderID: r.OrderID,
 			UserOrderSummary: (userOrderSummaryEntity{
-				OrderNo:        r.OrderNo,
-				DeviceID:       r.DeviceID,
-				PortNo:         r.PortNo,
-				BusinessStatus: r.BusinessStatus,
-				PaymentStatus:  r.PaymentStatus,
-				RefundStatus:   r.RefundStatus,
-				StartedAt:      r.StartedAt,
-				EndedAt:        r.EndedAt,
+				OrderNo:               r.OrderNo,
+				DeviceID:              r.DeviceID,
+				PortNo:                r.PortNo,
+				BusinessStatus:        r.BusinessStatus,
+				PaymentStatus:         r.PaymentStatus,
+				RefundStatus:          r.RefundStatus,
+				InsuranceFeeCents:     r.InsuranceFeeCents,
+				InsurancePayoutCents:  r.InsurancePayoutCents,
+				InsuranceRefundStatus: r.InsuranceRefundStatus,
+				StartedAt:             r.StartedAt,
+				EndedAt:               r.EndedAt,
 			}).toSummary(),
 			DiscountCents: r.DiscountCents,
 		}
@@ -452,14 +484,17 @@ func loadOwnedUserOrderCtx(ctx context.Context, userID uint64, rawOrderNo string
 	o := &ownedUserOrder{
 		id: row.OrderID,
 		summary: (userOrderSummaryEntity{
-			OrderNo:        row.OrderNo,
-			DeviceID:       row.DeviceID,
-			PortNo:         row.PortNo,
-			BusinessStatus: row.BusinessStatus,
-			PaymentStatus:  row.PaymentStatus,
-			RefundStatus:   row.RefundStatus,
-			StartedAt:      row.StartedAt,
-			EndedAt:        row.EndedAt,
+			OrderNo:               row.OrderNo,
+			DeviceID:              row.DeviceID,
+			PortNo:                row.PortNo,
+			BusinessStatus:        row.BusinessStatus,
+			PaymentStatus:         row.PaymentStatus,
+			RefundStatus:          row.RefundStatus,
+			InsuranceFeeCents:     row.InsuranceFeeCents,
+			InsurancePayoutCents:  row.InsurancePayoutCents,
+			InsuranceRefundStatus: row.InsuranceRefundStatus,
+			StartedAt:             row.StartedAt,
+			EndedAt:               row.EndedAt,
 		}).toSummary(),
 		discountCents: row.DiscountCents,
 	}
@@ -598,7 +633,7 @@ func GetUserOrderDetail(ctx context.Context, sqlDB *sql.DB, userID uint64, order
 		}
 	}
 	refRows, err := db.Table("refund_record").
-		Select("refund_no", "refund_cents").
+		Select("refund_no", "refund_cents", "insurance_fee_cents").
 		SelectRaw("CAST(status AS CHAR) AS status").
 		Select("reason", "created_at").
 		WhereEq("biz_type", "charge").
@@ -613,10 +648,11 @@ func GetUserOrderDetail(ctx context.Context, sqlDB *sql.DB, userID uint64, order
 	refunds := make([]UserRefundReply, 0, len(refRows))
 	for _, r := range refRows {
 		item := UserRefundReply{
-			RefundNo:    r.RefundNo,
-			RefundCents: r.RefundCents,
-			Status:      r.Status,
-			CreatedAt:   r.CreatedAt.UTC(),
+			RefundNo:          r.RefundNo,
+			RefundCents:       r.RefundCents,
+			InsuranceFeeCents: r.InsuranceFeeCents,
+			Status:            r.Status,
+			CreatedAt:         r.CreatedAt.UTC(),
 		}
 		if r.Reason.Valid {
 			v := r.Reason.String

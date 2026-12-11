@@ -143,6 +143,7 @@ func (s *Service) handleInvoiceApply(r *web.Request) *web.Response {
 		case errors.Is(err, invoice.ErrOrderUnfinished),
 			errors.Is(err, invoice.ErrOrderUnbilled),
 			errors.Is(err, invoice.ErrOrderZero),
+			errors.Is(err, invoice.ErrInsuranceRefundPending),
 			errors.Is(err, invoice.ErrDuplicate):
 			return web.Fail(httpx.NewError(http.StatusConflict, 2009, err.Error()))
 		default:

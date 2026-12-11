@@ -86,7 +86,9 @@ func RegisterRoutes(route *routing.Router, svcs ...*Service) {
 		r.Post("/device-imports/{import_id}/retry", svc.handleDeviceImportRetry)
 	})
 
-	// 计费方案模板、试算预览与站点/设备发布。
+	// 计费方案模板、试算预览、站点/设备发布及充电保险配置。
+	authed.Get("/insurance/settings", svc.handleInsuranceSettingsGet).Middleware(perm(rbac.PermInsuranceConfigRead))
+	authed.Put("/insurance/settings", svc.handleInsuranceSettingsUpdate).Middleware(perm(rbac.PermInsuranceConfigManage))
 	authed.Get("/settings/charging-schemes", svc.handlePricingTemplatesList).Middleware(perm(rbac.PermPricingRead))
 	authed.Post("/settings/charging-schemes", svc.handlePricingTemplateCreate).Middleware(perm(rbac.PermPricingRuleCreate))
 	authed.Post("/settings/charging-schemes/preview", svc.handlePricingPreview).
@@ -141,6 +143,7 @@ func RegisterRoutes(route *routing.Router, svcs ...*Service) {
 	authed.Get("/payment-orders", svc.handlePaymentOrdersList).Middleware(perm(rbac.PermOrderRead))
 	authed.Get("/orders/{id}/refunds", svc.handleOrderRefundsList).Middleware(perm(rbac.PermFinanceRefundRead))
 	authed.Post("/orders/{id}/refunds", svc.handleOrderRefundCreate).Middleware(perm(rbac.PermOrderRefundCreate))
+	authed.Post("/orders/{id}/insurance-refund", svc.handleOrderInsuranceRefundCreate).Middleware(perm(rbac.PermInsurancePremiumRefund))
 	authed.Get("/billing/refunds", svc.handleBillingRefundsList).Middleware(perm(rbac.PermFinanceRefundRead))
 	authed.Post("/billing/refunds/{number}/approve", svc.handleBillingRefundApprove).Middleware(perm(rbac.PermOrderRefundReview))
 	authed.Post("/billing/refunds/{number}/reject", svc.handleBillingRefundReject).Middleware(perm(rbac.PermOrderRefundReview))

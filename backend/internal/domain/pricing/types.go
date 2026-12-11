@@ -181,23 +181,27 @@ func stringsReplaceParagraphSeparators(s string) string {
 
 // Offer 表示展示给用户的单个可购买套餐。
 type Offer struct {
-	ServerDuration  bool   `json:"server_duration,omitempty"`
-	PackageID       uint64 `json:"package_id,omitempty"`
-	PurchaseCount   uint16 `json:"purchase_count,omitempty"`
-	EnergyWh        uint32 `json:"energy_wh,omitempty"`
-	MaxMinutes      uint16 `json:"max_minutes,omitempty"`
-	DeviceID        string `json:"device_id,omitempty"`
-	ID              uint64 `json:"id"`
-	StationID       uint64 `json:"station_id"`
-	Name            string `json:"name"`
-	Mode            string `json:"mode"`
-	PriceCents      int64  `json:"price_cents"`
-	DurationMinutes uint16 `json:"duration_minutes"`
+	ServerDuration    bool   `json:"server_duration,omitempty"`
+	PackageID         uint64 `json:"package_id,omitempty"`
+	PurchaseCount     uint16 `json:"purchase_count,omitempty"`
+	EnergyWh          uint32 `json:"energy_wh,omitempty"`
+	MaxMinutes        uint16 `json:"max_minutes,omitempty"`
+	DeviceID          string `json:"device_id,omitempty"`
+	ID                uint64 `json:"id"`
+	StationID         uint64 `json:"station_id"`
+	Name              string `json:"name"`
+	Mode              string `json:"mode"`
+	PriceCents        int64  `json:"price_cents"`
+	InsuranceFeeCents int64  `json:"insurance_fee_cents,omitempty"`
+	DurationMinutes   uint16 `json:"duration_minutes"`
 }
 
 // Valid 校验单笔订单/报价套餐的基本参数合法性。
 func (o Offer) Valid() bool {
 	if o.ServerDuration && o.Mode != "duration" {
+		return false
+	}
+	if o.InsuranceFeeCents < 0 || o.InsuranceFeeCents > MaxRateCents {
 		return false
 	}
 	cnt := max(int64(o.PurchaseCount), 1)
@@ -313,12 +317,13 @@ func (p Package) CardDuration() (uint16, int64, bool) {
 
 // Package 表示计费方案中的单一可购买套餐定义。
 type Package struct {
-	ID         uint64 `json:"id"`
-	Name       string `json:"name"`
-	Mode       string `json:"mode"`
-	PriceCents int64  `json:"price_cents"`
-	Minutes    uint16 `json:"minutes,omitempty"`
-	KWh        uint16 `json:"kwh,omitempty"`
+	ID                uint64 `json:"id"`
+	Name              string `json:"name"`
+	Mode              string `json:"mode"`
+	PriceCents        int64  `json:"price_cents"`
+	InsuranceFeeCents int64  `json:"insurance_fee_cents,omitempty"`
+	Minutes           uint16 `json:"minutes,omitempty"`
+	KWh               uint16 `json:"kwh,omitempty"`
 }
 
 // Scheme 表示运营保存并发布到站点/设备的完整计费方案。
@@ -404,6 +409,9 @@ func (s *Scheme) ValidateInput() error {
 		if pkgRunes < 1 || pkgRunes > 64 {
 			return errors.New("套餐编号须唯一（1～99），名称不能为空")
 		}
+		if pkg.InsuranceFeeCents < 0 || pkg.InsuranceFeeCents > MaxRateCents {
+			return errors.New("套餐充电保费须为0～10000元")
+		}
 		switch pkg.Mode {
 		case "amount":
 			hasAmount = true
@@ -451,16 +459,17 @@ func (s *Scheme) Offers(ruleID, stationID uint64, deviceID string) ([]Offer, err
 	for _, pkg := range s.Packages {
 		offerID := ruleID*100 + pkg.ID
 		out = append(out, Offer{
-			ID:              offerID,
-			PackageID:       pkg.ID,
-			StationID:       stationID,
-			DeviceID:        deviceID,
-			Name:            pkg.Name,
-			Mode:            pkg.Mode,
-			PriceCents:      pkg.PriceCents,
-			DurationMinutes: pkg.Minutes,
-			EnergyWh:        uint32(pkg.KWh) * 1000,
-			MaxMinutes:      minutesOrDefault(s.Policy.MaxMinutes),
+			ID:                offerID,
+			PackageID:         pkg.ID,
+			StationID:         stationID,
+			DeviceID:          deviceID,
+			Name:              pkg.Name,
+			Mode:              pkg.Mode,
+			PriceCents:        pkg.PriceCents,
+			InsuranceFeeCents: pkg.InsuranceFeeCents,
+			DurationMinutes:   pkg.Minutes,
+			EnergyWh:          uint32(pkg.KWh) * 1000,
+			MaxMinutes:        minutesOrDefault(s.Policy.MaxMinutes),
 		})
 	}
 	return out, nil

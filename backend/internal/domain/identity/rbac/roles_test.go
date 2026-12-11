@@ -22,8 +22,8 @@ func TestRolePermissionMatrixIntegrity(t *testing.T) {
 		}
 		seen[p] = struct{}{}
 	}
-	if len(allPerms) != 47 {
-		t.Fatalf("期望 47 项现役权限码，实际 %d", len(allPerms))
+	if len(allPerms) != 50 {
+		t.Fatalf("期望 50 项现役权限码，实际 %d", len(allPerms))
 	}
 
 	for _, role := range All() {
@@ -42,10 +42,10 @@ func TestRolePermissionMatrixIntegrity(t *testing.T) {
 
 	// 核对四个内置角色的精确权限计数与财务权限分离。
 	wantCounts := map[Role]int{
-		CustomerAdmin:   47,
-		CustomerOps:     22,
-		CustomerCS:      9,
-		CustomerFinance: 11,
+		CustomerAdmin:   50,
+		CustomerOps:     24,
+		CustomerCS:      10,
+		CustomerFinance: 13,
 	}
 	for role, want := range wantCounts {
 		if got := len(role.Permissions()); got != want {
@@ -53,14 +53,18 @@ func TestRolePermissionMatrixIntegrity(t *testing.T) {
 		}
 	}
 
-	// 核对财务专有权限不授予运营与客服。
+	// 核对财务专有权限不授予运营与客服，独立退保仅授予管理员、客服与财务。
 	ops := grantSet(CustomerOps)
-	if ops[PermOrderRefundReview] || ops[PermBillingMeterReview] {
-		t.Fatal("customer_ops 不得持有财务复核权限")
+	if ops[PermOrderRefundReview] || ops[PermBillingMeterReview] || ops[PermInsurancePremiumRefund] {
+		t.Fatal("customer_ops 不得持有财务复核或独立退保权限")
+	}
+	cs := grantSet(CustomerCS)
+	if !cs[PermInsurancePremiumRefund] {
+		t.Fatal("customer_cs 必须持有独立退保权限")
 	}
 	fin := grantSet(CustomerFinance)
-	if !fin[PermOrderRefundReview] || !fin[PermInvoiceReview] || !fin[PermBillingMeterReview] {
-		t.Fatal("customer_finance 必须持有退款、发票与计量复核权限")
+	if !fin[PermOrderRefundReview] || !fin[PermInvoiceReview] || !fin[PermBillingMeterReview] || !fin[PermInsurancePremiumRefund] {
+		t.Fatal("customer_finance 必须持有退款、发票、计量复核与独立退保权限")
 	}
 }
 

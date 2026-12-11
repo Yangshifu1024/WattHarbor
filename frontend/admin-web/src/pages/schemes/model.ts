@@ -2,7 +2,7 @@ export type PackageMode = 'amount' | 'duration' | 'energy';
 export type Algorithm = 'server_max_power' | 'server_realtime_power' | 'server_energy';
 export interface Tier { max_watts: number; electric_cents: number; service_cents: number }
 export interface Period { end_minute: number; electric_cents?: number; service_cents?: number; tiers?: Tier[] }
-export interface Package { id: number; name: string; mode: PackageMode; price_cents: number; minutes?: number; kwh?: number }
+export interface Package { id: number; name: string; mode: PackageMode; price_cents: number; insurance_fee_cents?: number; minutes?: number; kwh?: number }
 export interface Scheme {
   name: string; remark: string;
   amount?: { algorithm: Algorithm; periods: Period[] };
@@ -81,6 +81,9 @@ export function validateScheme(s: Scheme): SchemeIssue[] {
     const invalid = [];
     if (!p.name.trim()) invalid.push(`${path}.name`);
     if (!Number.isInteger(p.price_cents) || p.price_cents <= 0) invalid.push(`${path}.price_cents`);
+    if (p.insurance_fee_cents != null && (!Number.isInteger(p.insurance_fee_cents) || p.insurance_fee_cents < 0)) {
+      add(`套餐${p.id}充电保费`, step, `${path}.insurance_fee_cents`);
+    }
     if (invalid.length) add(`套餐${p.id}名称与价格`, step, ...invalid);
     if (p.mode === 'duration' && (!Number.isInteger(p.minutes) || !p.minutes || p.minutes < 1 || p.minutes > 4320)) add(`套餐${p.id}分钟数`, step, `${path}.minutes`);
     if (p.mode === 'energy' && (!p.kwh || !Number.isInteger(p.kwh) || p.kwh < 1 || p.kwh > 65)) add(`套餐${p.id}整数度数`, step, `${path}.kwh`);

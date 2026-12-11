@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Card, Col, Row, Space, Spin, Statistic, Typography } from 'antd';
-import { ReloadOutlined, ThunderboltOutlined, DollarOutlined, UserOutlined, AlertOutlined, ShoppingCartOutlined, TeamOutlined, UserAddOutlined, EnvironmentOutlined, ToolOutlined } from '@ant-design/icons';
+import { ReloadOutlined, ThunderboltOutlined, DollarOutlined, UserOutlined, AlertOutlined, ShoppingCartOutlined, TeamOutlined, UserAddOutlined, EnvironmentOutlined, ToolOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import { apiGet } from '../api/client';
 import { isAbortError } from '../api/errorMessage';
 import { LoadError } from '../components/LoadError';
@@ -18,6 +18,10 @@ interface DashboardMetrics {
   station_count: number;
   device_count: number;
   active_alerts: number;
+  insurance?: {
+    insured_orders_count: number;
+    premium_income_cents: number;
+  };
   daily_trend: TrendDay[];
   updated_at: string;
 }
@@ -119,6 +123,14 @@ export default function DashboardPage() {
           <Col xs={24} sm={8}><Statistic title="站点数" value={metrics ? metrics.station_count : '—'} prefix={<EnvironmentOutlined />} suffix="个" /></Col>
           <Col xs={24} sm={8}><Statistic title="设备数" value={metrics ? metrics.device_count : '—'} prefix={<ToolOutlined />} suffix="台" /></Col>
           <Col xs={24} sm={8}><Statistic title="待处理告警数" value={metrics ? metrics.active_alerts : '—'} prefix={<AlertOutlined />} suffix="条" valueStyle={{ color: metrics?.active_alerts ? '#cf1322' : undefined }} /></Col>
+          <Col xs={24} sm={8}>
+            <Statistic
+              title="净生效保费收入（生效投保单数）"
+              value={metrics?.insurance ? (metrics.insurance.premium_income_cents / 100).toFixed(2) : '—'}
+              prefix={<SafetyCertificateOutlined />}
+              suffix={metrics?.insurance ? `元（${metrics.insurance.insured_orders_count} 单）` : '元'}
+            />
+          </Col>
         </Row>
       </Card>
       <Row gutter={[16, 16]} style={{ marginTop: 16 }}>

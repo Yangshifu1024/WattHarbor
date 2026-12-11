@@ -29,6 +29,7 @@
     <view wx:if="{{selected}}" class="invoice-amount-bar">
       <view>订单计费金额：¥{{selected.amountText}}</view>
       <view class="text-secondary">开票金额由系统核定，优惠和退款会影响金额。</view>
+      <view wx:if="{{selected.hasActiveInsurance}}" class="text-secondary">注意：申请发票后将无法单独退还充电保费。</view>
     </view>
     <view class="invoice-step-title">2. 填写抬头信息</view>
     <view style="margin: 6px 0 4px;">

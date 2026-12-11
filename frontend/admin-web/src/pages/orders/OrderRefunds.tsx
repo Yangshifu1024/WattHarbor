@@ -7,6 +7,7 @@ import { refundRecordStatusLabel } from './presentation';
 interface Refund {
   refund_no: string;
   refund_cents: number;
+  insurance_fee_cents?: number;
   status: string;
   reason: string;
   created_at: string;
@@ -34,6 +35,7 @@ export default function OrderRefunds({ orderID }: { orderID: number }) {
     columns={[
       { title: '退款单号', dataIndex: 'refund_no' },
       { title: '金额', dataIndex: 'refund_cents', render: (cents: number) => `¥${(cents / 100).toFixed(2)}` },
+      { title: '含退保费', dataIndex: 'insurance_fee_cents', render: (cents?: number) => cents && cents > 0 ? `¥${(cents / 100).toFixed(2)}` : '—' },
       { title: '状态', dataIndex: 'status', render: (status: string) => refundRecordStatusLabel(status) },
       { title: '原因', dataIndex: 'reason' },
       { title: '申请时间', dataIndex: 'created_at' },

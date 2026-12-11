@@ -256,14 +256,29 @@ export function ChargeDetailPage() {
                   <div className="kv-row"><span>服务费</span><span>{order.serviceText}</span></div>
                 </>
               )}
+              {order.hasInsurance && (
+                <div className="kv-row"><span>充电保费</span><span>{order.insuranceFeeText}</span></div>
+              )}
+              {(order.discount_cents > 0 || order.hasInsurance) && (
+                <div className="kv-row"><span>费用合计</span><span>{order.totalText}</span></div>
+              )}
               {order.discount_cents > 0 && (
-                <>
-                  <div className="kv-row"><span>费用合计</span><span>{order.totalText}</span></div>
-                  <div className="kv-row">
-                    <span>优惠券抵扣{order.coupon_name ? `（${order.coupon_name}）` : ''}</span>
-                    <span>{order.discountText}</span>
-                  </div>
-                </>
+                <div className="kv-row">
+                  <span>优惠券抵扣{order.coupon_name ? `（${order.coupon_name}）` : ''}</span>
+                  <span>{order.discountText}</span>
+                </div>
+              )}
+              {order.hasInsurance && (
+                <div className="kv-row">
+                  <span>充电安心保障</span>
+                  <span>
+                    {order.insuranceRefundLabel
+                      ? order.insuranceRefundLabel
+                      : order.insuranceEffective
+                        ? `已生效 · 最高保障 ${order.insurancePayoutText}`
+                        : '未生效（启动前失败已退）'}
+                  </span>
+                </div>
               )}
               <div className="kv-row"><span>预付金额</span><span>{order.paidText}</span></div>
               <div className="kv-row">

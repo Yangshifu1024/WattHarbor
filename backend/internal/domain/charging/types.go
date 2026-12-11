@@ -174,29 +174,32 @@ type StopAcceptance struct {
 }
 
 type lockedOrderEntity struct {
-	userID         uint64
-	deviceID       string
-	portNo         uint8
-	paymentOrderID *uint64
-	businessStatus string
-	startedAt      *time.Time
+	userID            uint64
+	deviceID          string
+	portNo            uint8
+	paymentOrderID    *uint64
+	businessStatus    string
+	startedAt         *time.Time
+	insuranceFeeCents int64
 }
 
 type lockedOrderRowEntity struct {
-	UserID         uint64        `db:"user_id"`
-	DeviceID       string        `db:"device_id"`
-	PortNo         uint8         `db:"port_no"`
-	PaymentOrderID sql.NullInt64 `db:"payment_order_id"`
-	BusinessStatus string        `db:"business_status"`
-	StartedAt      sql.NullTime  `db:"started_at"`
+	UserID            uint64        `db:"user_id"`
+	DeviceID          string        `db:"device_id"`
+	PortNo            uint8         `db:"port_no"`
+	PaymentOrderID    sql.NullInt64 `db:"payment_order_id"`
+	BusinessStatus    string        `db:"business_status"`
+	StartedAt         sql.NullTime  `db:"started_at"`
+	InsuranceFeeCents int64         `db:"insurance_fee_cents"`
 }
 
 func toLockedOrder(r lockedOrderRowEntity) *lockedOrderEntity {
 	o := &lockedOrderEntity{
-		userID:         r.UserID,
-		deviceID:       r.DeviceID,
-		portNo:         r.PortNo,
-		businessStatus: r.BusinessStatus,
+		userID:            r.UserID,
+		deviceID:          r.DeviceID,
+		portNo:            r.PortNo,
+		businessStatus:    r.BusinessStatus,
+		insuranceFeeCents: r.InsuranceFeeCents,
 	}
 	if r.PaymentOrderID.Valid && r.PaymentOrderID.Int64 > 0 {
 		v := uint64(r.PaymentOrderID.Int64)
@@ -226,7 +229,7 @@ func lockOrderCtx(ctx context.Context, id uint64, orderNo string) (*lockedOrderE
 	row, err := db.Table("charge_order").
 		Select("user_id", "device_id", "port_no", "payment_order_id").
 		SelectRaw("CAST(business_status AS CHAR) AS business_status").
-		Select("started_at").
+		Select("started_at", "insurance_fee_cents").
 		WhereEq("id", id).
 		WhereEq("order_no", orderNo).
 		WhereNull("deleted_at").

@@ -31,13 +31,14 @@ func (e *HoldErr) Error() string { return e.Reason }
 
 // Redemption 描述支付成功且已生成充电订单后的核销入参（金额单位：分）。
 type Redemption struct {
-	GrantID  uint64
-	UserID   uint64
-	Payment  uint64
-	IntentID string
-	Total    int64
-	Discount int64
-	OrderNo  string
+	GrantID      uint64
+	UserID       uint64
+	Payment      uint64
+	IntentID     string
+	Total        int64
+	Discount     int64
+	InsuranceFee int64
+	OrderNo      string
 }
 
 // QuotedCoupon 描述扫码报价下发单张优惠券的试算折扣及可用性理由。
@@ -123,9 +124,33 @@ func PayableCents(total, discount int64) (int64, bool) {
 	return total - discount, true
 }
 
+// PayableWithInsuranceCents 计算含充电保费的实付现金（分）。
+// 未投保时至少保留 1 分充电实付；投保时优惠券可全额抵扣充电费用（仅保留保费部分），但不得抵扣保费且总实付不少于 1 分。
+func PayableWithInsuranceCents(total, discount, insuranceFee int64) (int64, bool) {
+	if total < 1 || discount < 0 || insuranceFee < 0 {
+		return 0, false
+	}
+	if insuranceFee == 0 {
+		return PayableCents(total, discount)
+	}
+	if discount > total {
+		return 0, false
+	}
+	payable := (total - discount) + insuranceFee
+	if payable < 1 {
+		return 0, false
+	}
+	return payable, true
+}
+
 // DiscountCents 按券型与最低门槛计算可抵扣金额（分），百分比券按四舍五入保留至少 1 分实付。
 func DiscountCents(total int64, kind string, fixed, percentBP *int64, threshold int64) (int64, string) {
-	if total < 1 || threshold < 0 {
+	return DiscountCentsWithInsurance(total, 0, kind, fixed, percentBP, threshold)
+}
+
+// DiscountCentsWithInsurance 按券型计算充电部分的抵扣金额（分）；投保时允许充电实付降至 0，门槛仍仅按充电标价计算。
+func DiscountCentsWithInsurance(total, insuranceFee int64, kind string, fixed, percentBP *int64, threshold int64) (int64, string) {
+	if total < 1 || insuranceFee < 0 || threshold < 0 {
 		return 0, "优惠券参数无效"
 	}
 	if threshold > total {
@@ -137,15 +162,22 @@ func DiscountCents(total int64, kind string, fixed, percentBP *int64, threshold 
 		if fixed == nil || *fixed <= 0 {
 			return 0, "优惠券参数无效"
 		}
-		discount = min(*fixed, total-1)
+		capDiscount := total - 1
+		if insuranceFee > 0 {
+			capDiscount = total
+		}
+		discount = min(*fixed, capDiscount)
 	case "percentage":
 		if percentBP == nil || *percentBP < 1 || *percentBP >= 10_000 {
 			return 0, "优惠券参数无效"
 		}
-		// keep = round_half_up(total * rate / 10000), clamped to [1, total]
+		minKeep := int64(1)
+		if insuranceFee > 0 {
+			minKeep = 0
+		}
 		keep := (total*(*percentBP) + 5_000) / 10_000
-		if keep < 1 {
-			keep = 1
+		if keep < minKeep {
+			keep = minKeep
 		} else if keep > total {
 			keep = total
 		}
@@ -161,7 +193,9 @@ func DiscountCents(total int64, kind string, fixed, percentBP *int64, threshold 
 	return discount, ""
 }
 
-func templateDiscount(total int64, tpl couponTemplateEntity) (int64, string) {
+// templateDiscountWithInsurance 按券型计算充电部分的抵扣金额（分）。
+
+func templateDiscountWithInsurance(total, insuranceFee int64, tpl couponTemplateEntity) (int64, string) {
 	var fixedPtr, bpPtr *int64
 	if tpl.Fixed.Valid {
 		v := tpl.Fixed.Int64
@@ -171,10 +205,10 @@ func templateDiscount(total int64, tpl couponTemplateEntity) (int64, string) {
 		v := tpl.PercentBP.Int64
 		bpPtr = &v
 	}
-	return DiscountCents(total, tpl.Kind, fixedPtr, bpPtr, tpl.Threshold)
+	return DiscountCentsWithInsurance(total, insuranceFee, tpl.Kind, fixedPtr, bpPtr, tpl.Threshold)
 }
 
-func judgeCoupon(total int64, status string, unexpired bool, tpl couponTemplateEntity) (bool, int64, string) {
+func judgeCoupon(total, insuranceFee int64, status string, unexpired bool, tpl couponTemplateEntity) (bool, int64, string) {
 	if !unexpired || status == "expired" {
 		return false, 0, "优惠券已过期"
 	}
@@ -187,18 +221,18 @@ func judgeCoupon(total int64, status string, unexpired bool, tpl couponTemplateE
 	if status != "unused" {
 		return false, 0, "优惠券不可用"
 	}
-	discount, reason := templateDiscount(total, tpl)
+	discount, reason := templateDiscountWithInsurance(total, insuranceFee, tpl)
 	if reason != "" {
 		return false, 0, reason
 	}
 	return true, discount, ""
 }
 
-func buildQuotedCoupon(totalCents int64, gid uint64, name, status string, unexpired bool, tpl couponTemplateEntity) QuotedCoupon {
-	usable, discount, reason := judgeCoupon(totalCents, status, unexpired, tpl)
-	payable := max(totalCents, 0)
+func buildQuotedCoupon(totalCents, insuranceFee int64, gid uint64, name, status string, unexpired bool, tpl couponTemplateEntity) QuotedCoupon {
+	usable, discount, reason := judgeCoupon(totalCents, insuranceFee, status, unexpired, tpl)
+	payable := max(totalCents, 0) + max(insuranceFee, 0)
 	if usable {
-		if p, ok := PayableCents(totalCents, discount); ok {
+		if p, ok := PayableWithInsuranceCents(totalCents, discount, insuranceFee); ok {
 			payable = p
 		}
 	}
@@ -332,6 +366,11 @@ func checkoutCouponQuery(nowParam any, userID uint64) *db.Query {
 
 // ListForCheckoutCtx 在 ctx 事务内读取用户的前 100 张候选券及明确指定的券，并试算折扣。
 func ListForCheckoutCtx(ctx context.Context, userID uint64, totalCents int64, selectedID uint64) ([]QuotedCoupon, error) {
+	return ListForCheckoutWithInsuranceCtx(ctx, userID, totalCents, 0, selectedID)
+}
+
+// ListForCheckoutWithInsuranceCtx 在 ctx 事务内读取候选券并按投保状态试算折扣。
+func ListForCheckoutWithInsuranceCtx(ctx context.Context, userID uint64, totalCents, insuranceFee int64, selectedID uint64) ([]QuotedCoupon, error) {
 	nowParam := dbtime.FormatMySQLParam(time.Now().UTC())
 	query := checkoutCouponQuery(nowParam, userID)
 	rows, err := query.OrderBy("g.expired_at").OrderBy("g.id").Limit(100).Get[checkoutCouponRowEntity](ctx)
@@ -348,7 +387,7 @@ func ListForCheckoutCtx(ctx context.Context, userID uint64, totalCents int64, se
 	}
 	items := make([]QuotedCoupon, 0, len(rows))
 	for _, r := range rows {
-		items = append(items, buildQuotedCoupon(totalCents, r.GrantID, r.Name, r.Status, r.Unexpired, couponTemplateEntity{
+		items = append(items, buildQuotedCoupon(totalCents, insuranceFee, r.GrantID, r.Name, r.Status, r.Unexpired, couponTemplateEntity{
 			Kind:      r.Kind,
 			Fixed:     r.Fixed,
 			PercentBP: r.PercentBP,
@@ -358,11 +397,11 @@ func ListForCheckoutCtx(ctx context.Context, userID uint64, totalCents int64, se
 	return items, nil
 }
 
-func evalHoldGrant(gr lockedGrantEntity, totalCents int64) (int64, error) {
+func evalHoldGrant(gr lockedGrantEntity, totalCents, insuranceFee int64) (int64, error) {
 	if gr.Status != "unused" || !gr.Unexpired {
 		return 0, &HoldErr{Reason: holdBlockReason(gr.Status, gr.Unexpired)}
 	}
-	discount, reason := templateDiscount(totalCents, gr.Template)
+	discount, reason := templateDiscountWithInsurance(totalCents, insuranceFee, gr.Template)
 	if reason != "" {
 		return 0, &HoldErr{Reason: reason}
 	}
@@ -371,11 +410,16 @@ func evalHoldGrant(gr lockedGrantEntity, totalCents int64) (int64, error) {
 
 // PrepareHoldCtx 在 ctx 写事务中先锁模板再锁发放记录，校验并计算本单折扣（分）。
 func PrepareHoldCtx(ctx context.Context, userID, grantID uint64, totalCents int64) (int64, error) {
+	return PrepareHoldWithInsuranceCtx(ctx, userID, grantID, totalCents, 0)
+}
+
+// PrepareHoldWithInsuranceCtx 在 ctx 写事务中按投保状态校验并计算优惠券折扣（分）。
+func PrepareHoldWithInsuranceCtx(ctx context.Context, userID, grantID uint64, totalCents, insuranceFee int64) (int64, error) {
 	gr, err := lockGrantInnerCtx(ctx, grantID, userID, true)
 	if err != nil {
 		return 0, err
 	}
-	return evalHoldGrant(gr, totalCents)
+	return evalHoldGrant(gr, totalCents, insuranceFee)
 }
 
 func holdBlockReason(status string, unexpired bool) string {
@@ -416,11 +460,11 @@ func validateRedemptionForGrant(gr lockedGrantEntity, r Redemption) error {
 	if gr.Status != "reserved" || !gr.ReservedIntent.Valid || gr.ReservedIntent.String != r.IntentID {
 		return ErrCouponHold
 	}
-	discount, reason := templateDiscount(r.Total, gr.Template)
+	discount, reason := templateDiscountWithInsurance(r.Total, r.InsuranceFee, gr.Template)
 	if reason != "" || discount != r.Discount {
 		return ErrCouponHold
 	}
-	if _, ok := PayableCents(r.Total, discount); !ok {
+	if _, ok := PayableWithInsuranceCents(r.Total, discount, r.InsuranceFee); !ok {
 		return ErrCouponHold
 	}
 	return nil

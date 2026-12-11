@@ -18,16 +18,19 @@
       <view class="fee-split-bar">
         <view class="fee-split-elec" style="width: {{bill.elecPct}}%;" />
         <view class="fee-split-svc" style="width: {{bill.svcPct}}%;" />
+        <view wx:if="{{bill.insPct > 0}}" style="width: {{bill.insPct}}%; background: #faad14;" />
       </view>
       <view class="fee-legend">
         <text>电费 {{bill.electricText}}</text>
         <text>服务费 {{bill.serviceText}}</text>
+        <text wx:if="{{bill.hasInsurance}}">充电保费 {{bill.insuranceFeeText}}</text>
       </view>
     </view>
     <view class="card">
       <view class="kv-row"><text>来源订单</text><text class="order-no">{{bill.order_no || '—'}}</text></view>
-      <block wx:if="{{bill.discount_cents > 0}}">
-        <view class="kv-row"><text>优惠券抵扣</text><text>{{bill.discountText}}</text></view>
+      <view wx:if="{{bill.hasInsurance}}" class="kv-row"><text>充电保费</text><text>{{bill.insuranceFeeText}}</text></view>
+      <block wx:if="{{bill.discount_cents > 0 || bill.hasInsurance}}">
+        <view wx:if="{{bill.discount_cents > 0}}" class="kv-row"><text>优惠券抵扣</text><text>{{bill.discountText}}</text></view>
         <view class="kv-row"><text>折后应付</text><text>{{bill.payableText}}</text></view>
       </block>
       <view class="kv-row"><text>设备编号</text><text class="order-no">{{bill.device_id || '—'}}</text></view>

@@ -28,6 +28,7 @@ type StationEntity struct {
 	Latitude          float64    `db:"latitude"`
 	ContactPhone      *string    `db:"contact_phone"`
 	Status            string     `db:"status"`
+	InsuranceEnabled  bool       `db:"insurance_enabled"`
 	PricingTemplateID *uint64    `db:"pricing_template_id"`
 	ConfigJSON        *string    `db:"config_json"`
 	CreatedAt         time.Time  `db:"created_at"`
@@ -40,32 +41,34 @@ type StationEntity struct {
 func (StationEntity) TableName() string { return "station" }
 
 type stationScanEntity struct {
-	ID           uint64   `db:"id"`
-	Name         string   `db:"name"`
-	Address      *string  `db:"address"`
-	Longitude    string   `db:"longitude"`
-	Latitude     string   `db:"latitude"`
-	Status       string   `db:"status"`
-	ContactPhone *string  `db:"contact_phone"`
-	DistanceKM   *float64 `db:"distance_km"`
+	ID               uint64   `db:"id"`
+	Name             string   `db:"name"`
+	Address          *string  `db:"address"`
+	Longitude        string   `db:"longitude"`
+	Latitude         string   `db:"latitude"`
+	Status           string   `db:"status"`
+	InsuranceEnabled bool     `db:"insurance_enabled"`
+	ContactPhone     *string  `db:"contact_phone"`
+	DistanceKM       *float64 `db:"distance_km"`
 }
 
 func selectStationCols(q *db.Query) *db.Query {
 	return q.Select("id", "name", "address").
 		SelectRaw("CAST(longitude AS CHAR) AS longitude, CAST(latitude AS CHAR) AS latitude, CAST(status AS CHAR) AS status").
-		Select("contact_phone")
+		Select("insurance_enabled", "contact_phone")
 }
 
 func (r stationScanEntity) toStation() Station {
 	return Station{
-		ID:           r.ID,
-		IDText:       strconv.FormatUint(r.ID, 10),
-		Name:         r.Name,
-		Address:      r.Address,
-		Longitude:    r.Longitude,
-		Latitude:     r.Latitude,
-		Status:       r.Status,
-		ContactPhone: r.ContactPhone,
+		ID:               r.ID,
+		IDText:           strconv.FormatUint(r.ID, 10),
+		Name:             r.Name,
+		Address:          r.Address,
+		Longitude:        r.Longitude,
+		Latitude:         r.Latitude,
+		Status:           r.Status,
+		InsuranceEnabled: r.InsuranceEnabled,
+		ContactPhone:     r.ContactPhone,
 	}
 }
 
@@ -81,14 +84,15 @@ var ErrStationIDInvalid = errors.New("站点 ID 无效")
 
 // Station 描述公开站点基础档案信息，ID 同时返回数值与十进制文本。
 type Station struct {
-	ID           uint64  `json:"id"`
-	IDText       string  `json:"id_text"`
-	Name         string  `json:"name"`
-	Address      *string `json:"address"`
-	Longitude    string  `json:"longitude"`
-	Latitude     string  `json:"latitude"`
-	Status       string  `json:"status"`
-	ContactPhone *string `json:"contact_phone"`
+	ID               uint64  `json:"id"`
+	IDText           string  `json:"id_text"`
+	Name             string  `json:"name"`
+	Address          *string `json:"address"`
+	Longitude        string  `json:"longitude"`
+	Latitude         string  `json:"latitude"`
+	Status           string  `json:"status"`
+	InsuranceEnabled bool    `json:"insurance_enabled"`
+	ContactPhone     *string `json:"contact_phone"`
 }
 
 // Counts 描述站点或设备的物理端口数量统计；未知运行态时保持为 nil。

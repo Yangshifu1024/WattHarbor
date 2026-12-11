@@ -12,6 +12,7 @@ interface Refund {
   user_id: string;
   payment_order_id: string;
   refund_cents: number;
+  insurance_fee_cents?: number;
   status: string;
   reason: string | null;
   failure_reason: string | null;
@@ -177,6 +178,12 @@ export default function Refunds() {
             dataIndex: 'refund_cents',
             width: 110,
             render: (v: number) => `¥${(v / 100).toFixed(2)}`,
+          },
+          {
+            title: '含退保费',
+            dataIndex: 'insurance_fee_cents',
+            width: 110,
+            render: (v?: number) => (v && v > 0 ? `¥${(v / 100).toFixed(2)}` : '—'),
           },
           {
             title: '状态',

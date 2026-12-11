@@ -36,7 +36,7 @@ func openInvoiceTestDB(t *testing.T) (context.Context, *sql.DB) {
 		`CREATE TABLE charge_order (
 			id INTEGER PRIMARY KEY AUTOINCREMENT, order_no TEXT NOT NULL, user_id INTEGER NOT NULL,
 			payment_order_id INTEGER, business_status TEXT NOT NULL, payment_status TEXT NOT NULL DEFAULT 'paid',
-			discount_cents INTEGER NOT NULL DEFAULT 0, deleted_at TEXT NULL
+			discount_cents INTEGER NOT NULL DEFAULT 0, insurance_fee_cents INTEGER NOT NULL DEFAULT 0, deleted_at TEXT NULL
 		)`,
 		`CREATE TABLE payment_order (
 			id INTEGER PRIMARY KEY, order_no TEXT NOT NULL, user_id INTEGER NOT NULL, biz_id INTEGER NOT NULL,
@@ -45,7 +45,7 @@ func openInvoiceTestDB(t *testing.T) (context.Context, *sql.DB) {
 		)`,
 		`CREATE TABLE refund_record (
 			id INTEGER PRIMARY KEY, payment_order_id INTEGER NOT NULL, status TEXT NOT NULL,
-			refund_cents INTEGER NOT NULL, deleted_at TEXT
+			refund_cents INTEGER NOT NULL, insurance_fee_cents INTEGER NOT NULL DEFAULT 0, deleted_at TEXT
 		)`,
 		`CREATE TABLE charge_fee_receipt (charge_order_id INTEGER PRIMARY KEY, result_json TEXT NOT NULL)`,
 		`CREATE TABLE invoice_request (

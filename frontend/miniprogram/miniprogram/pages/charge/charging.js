@@ -1,6 +1,7 @@
 const chargingApp = getApp();
 const { findPaymentOrder } = require('../../utils/payment-order');
 const { formatOrder } = require('../../utils/order');
+const { formatPayoutYuan } = require('../../utils/scheme');
 
 const display = (value) => (value == null ? '暂无数据' : String(value));
 
@@ -111,6 +112,10 @@ Page({
             (s.elapsed_seconds ?? s.charged_seconds) == null
               ? '暂无数据'
               : Math.floor((s.elapsed_seconds ?? s.charged_seconds) / 60) + ' 分 ' + ((s.elapsed_seconds ?? s.charged_seconds) % 60) + ' 秒',
+          insurance_fee_cents: Number(s.insurance_fee_cents) || 0,
+          insurance_payout_cents: Number(s.insurance_payout_cents) || 0,
+          insuranceFeeText: Number(s.insurance_fee_cents) > 0 ? '¥' + ((Number(s.insurance_fee_cents) || 0) / 100).toFixed(2) : '',
+          insurancePayoutText: formatPayoutYuan(s.insurance_payout_cents),
           ...chargingFee(s),
         },
       });

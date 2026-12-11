@@ -40,6 +40,7 @@ const linkIcons: Record<string, ReactNode> = {
   '/stations': <EnvironmentOutlined />,
   '/devices': <ToolOutlined />,
   '/templates': <LayoutOutlined />,
+  '/insurance-settings': <SafetyCertificateOutlined />,
   '/users': <TeamOutlined />,
   '/online-cards': <CreditCardOutlined />,
   '/coupons': <TagOutlined />,

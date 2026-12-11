@@ -144,3 +144,64 @@ export function refundRecordStatusLabel(status: string): string {
   return refundRecordStatuses[status] ?? status;
 }
 
+export const insuranceRefundStatuses: Record<string, string> = {
+  none: '未退保',
+  pending_review: '退保待审核',
+  processing: '退保处理中',
+  refunded: '保费已退还',
+};
+
+export function insuranceRefundStatusLabel(status?: string | null): string {
+  if (!status) return insuranceRefundStatuses.none;
+  return insuranceRefundStatuses[status] ?? status;
+}
+
+export const insuranceRefundBlockReasons: Record<string, string> = {
+  not_insured: '该订单未随单投保',
+  not_started: '设备未成功启动，未触发投保生效',
+  order_not_completed: '订单尚未结束，暂不可单独退还保费',
+  order_unsettled: '账单尚未出账结算，请等待或完成核对后再退保',
+  already_refunded: '该订单保费已退还，不可重复退保',
+  refund_in_progress: '当前已有保费退款处于处理中或待审核',
+  invoice_issued: '该订单已开具发票，不支持单独退还保费',
+  invoice_pending: '该订单存在审核中的发票申请，暂不可单独退还保费',
+};
+
+export function insuranceRefundBlockText(reason?: string | null): string {
+  if (!reason) return '当前状态不满足单独退还保费条件';
+  return insuranceRefundBlockReasons[reason] ?? reason;
+}
+
+export function isEffectiveInsuranceOrder(row: {
+  business_status?: string;
+  started_at?: string | null;
+  insurance_fee_cents?: number | null;
+}): boolean {
+  const ins = row.insurance_fee_cents;
+  return (
+    typeof ins === 'number' &&
+    Number.isFinite(ins) &&
+    ins > 0 &&
+    row.business_status !== 'failed' &&
+    row.business_status !== 'cancelled' &&
+    row.started_at !== null
+  );
+}
+
+// 含保险的折后应付（分）：优惠券仅抵扣充电费；保费已全额退还时不再计入净应付。
+export function actualOrderPayableCents(row: {
+  business_status?: string;
+  started_at?: string | null;
+  total_fee_cents: number | null | undefined;
+  discount_cents?: number | null | undefined;
+  insurance_fee_cents?: number | null | undefined;
+  insurance_refund_status?: string | null | undefined;
+}): number | null {
+  const chargingAfterDiscount = actualPayableCents(row.total_fee_cents, row.discount_cents);
+  if (chargingAfterDiscount == null) return null;
+  if (!isEffectiveInsuranceOrder(row) || row.insurance_refund_status === 'refunded') {
+    return chargingAfterDiscount;
+  }
+  return chargingAfterDiscount + (row.insurance_fee_cents || 0);
+}
+

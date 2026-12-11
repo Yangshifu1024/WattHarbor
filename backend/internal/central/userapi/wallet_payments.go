@@ -112,6 +112,10 @@ func mapCheckoutErr(err error) error {
 	if errors.As(err, &holdErr) {
 		return httpx.NewError(http.StatusConflict, 2001, holdErr.Reason)
 	}
+	var changedErr *payment.QuoteChangedError
+	if errors.As(err, &changedErr) {
+		return httpx.NewErrorWithData(http.StatusConflict, 2012, changedErr.Error(), changedErr.Quote)
+	}
 	switch {
 	case errors.Is(err, pricing.ErrCheckoutNotFound):
 		return httpx.NewError(http.StatusNotFound, 1004, "port not found")

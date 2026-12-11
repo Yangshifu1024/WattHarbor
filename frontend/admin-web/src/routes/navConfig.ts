@@ -26,6 +26,7 @@ export const NAV_SECTIONS: NavSectionConfig[] = [
       { key: '/stations', label: '站点', permission: 'station.read' },
       { key: '/devices', label: '设备', permission: 'device.read' },
       { key: '/templates', label: '模板', permission: 'pricing.read' },
+      { key: '/insurance-settings', label: '充电保险配置', permission: 'insurance.config.read' },
     ],
   },
   {

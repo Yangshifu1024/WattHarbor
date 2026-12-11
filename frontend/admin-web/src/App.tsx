@@ -27,6 +27,7 @@ const AuditLogsPage = lazy(() => import('./pages/AuditLogs'));
 const DiagnosticsPage = lazy(() => import('./pages/Diagnostics'));
 const TemplatesPage = lazy(() => import('./pages/Templates'));
 const OnlineCards = lazy(() => import('./pages/OnlineCards'));
+const InsuranceSettingsPage = lazy(() => import('./pages/InsuranceSettings'));
 
 const routeFallback = (
   <div style={{ padding: 64, textAlign: 'center' }}>
@@ -108,6 +109,7 @@ export default function App() {
           <Route path="vendors" element={withPermission('/vendors', <VendorsPage />)} />
           <Route path="stations" element={withPermission('/stations', <StationsPage />)} />
           <Route path="templates" element={withPermission('/templates', <TemplatesPage />)} />
+          <Route path="insurance-settings" element={withPermission('/insurance-settings', <InsuranceSettingsPage />)} />
           <Route path="pricing-templates" element={<Navigate to="/templates" replace />} />
           <Route path="package-templates" element={<Navigate to="/templates" replace />} />
 

@@ -6,17 +6,21 @@ const INVOICEABLE_BUSINESS_STATUS = 'completed';
 const ORDER_PAGE_SIZE = 20;
 
 function payableCents(order) {
-  const paid = Number(order?.total_cents ?? order?.total_fee_cents);
-  return Number.isSafeInteger(paid) && paid > 0 ? paid : null;
+  const base = Number(order?.total_cents ?? order?.total_fee_cents);
+  if (!Number.isSafeInteger(base) || base < 0) return null;
+  const discount = Number.isSafeInteger(order?.discount_cents) && order.discount_cents > 0 ? order.discount_cents : 0;
+  const insFee = Number.isSafeInteger(order?.insurance_fee_cents) && order.insurance_fee_cents > 0 ? order.insurance_fee_cents : 0;
+  const net = Math.max(base - discount, 0) + (order?.insurance_refund_status === 'refunded' ? 0 : insFee);
+  return net > 0 ? net : null;
 }
 function invoiceOrder(order) {
   return !!order && typeof order.order_no === 'string' && order.order_no.length > 0
     && order.business_status === INVOICEABLE_BUSINESS_STATUS && order.payment_status !== 'refunded'
-    && payableCents(order) != null;
+    && order.insurance_refund_status !== 'processing' && payableCents(order) != null;
 }
 function orderAmountText(order) {
-  const paid = Number(order?.total_cents ?? order?.total_fee_cents);
-  return Number.isSafeInteger(paid) ? (paid / 100).toFixed(2) : '—';
+  const paid = payableCents(order);
+  return paid != null ? (paid / 100).toFixed(2) : '—';
 }
 function orderLabel(order) {
   return `${order.order_no} · ${order.device_id ?? ''} · ¥${orderAmountText(order)}`;
@@ -161,18 +165,22 @@ Page({
     try {
       const detail = prefetched || await invoiceApp.request('GET', `/user/charge/${encodeURIComponent(order.order_no)}`);
       if (this._gone || generation !== this._generation) return;
-      const paid = Number(detail?.total_cents ?? detail?.total_fee_cents);
-      if (!detail || detail.order_no !== order.order_no || !invoiceOrder(detail)) {
-        throw new Error('该订单尚未完成计费、费用为零或已全额退款，暂不能申请发票');
+      const paid = payableCents(detail);
+      if (!detail || detail.order_no !== order.order_no || !invoiceOrder(detail) || paid == null) {
+        throw new Error(detail?.insurance_refund_status === 'processing'
+          ? '该订单保费退还处理中，暂不能申请发票'
+          : '该订单尚未完成计费、费用为零或已全额退款，暂不能申请发票');
       }
       this._invoiceRequestId = newRequestId();
       this._invoiceRequest = null;
+      const insFee = Number(detail.insurance_fee_cents) || 0;
       this.setData({
         selected: {
           order_id: order.order_id == null ? '' : String(order.order_id),
           order_no: order.order_no,
           amount_cents: paid,
           amountText: (paid / 100).toFixed(2),
+          hasActiveInsurance: insFee > 0 && detail.insurance_refund_status !== 'refunded',
         },
       });
     } catch (error) {

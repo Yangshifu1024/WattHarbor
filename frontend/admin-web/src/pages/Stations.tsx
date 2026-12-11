@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { App, Table, Space, Button, Modal, Form, Input, InputNumber, Select, Tag, Typography } from 'antd';
+import { App, Table, Space, Button, Modal, Form, Input, InputNumber, Select, Switch, Tag, Typography } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { apiGet, apiPost } from '../api/client';
 import { errorText, isFormValidationError } from '../api/errorMessage';
@@ -69,7 +69,7 @@ export default function StationsPage() {
   useEffect(() => { load(); return () => { generation.current++; }; }, [query]);
   const create = () => {
     form.resetFields();
-    form.setFieldsValue({status:'active'});
+    form.setFieldsValue({ status: 'active', insurance_enabled: true });
     setOpen(true);
   };
   const onSave = async () => {
@@ -105,6 +105,7 @@ export default function StationsPage() {
           { title: '名称', dataIndex: 'name', render: (name: string, station: Station) => <Button type="link" style={{ paddingInline: 0 }} onClick={() => showWorkspace(station)}>{name}</Button> },
           { title: '地址', dataIndex: 'address' },
           { title: '联系电话', dataIndex: 'contact_phone', render: (value?: string) => value || '—' },
+          { title: '安心保障', dataIndex: 'insurance_enabled', width: 100, render: (value?: boolean) => <Tag color={value !== false ? 'blue' : 'default'}>{value !== false ? '开启' : '关闭'}</Tag> },
           { title: '状态', dataIndex: 'status', width: 100, render:(value:string)=><Tag color={stationStatuses[value]?.color}>{stationStatuses[value]?.label || value}</Tag> },
           { title:'操作',key:'actions',width:100,render:(_:unknown,station:Station)=><Button type="link" onClick={() => showWorkspace(station)}>管理</Button> },
         ]}
@@ -122,6 +123,9 @@ export default function StationsPage() {
           <Form.Item name="latitude" label="纬度" rules={[{ required: true }]}><InputNumber min={-90} max={90} precision={8} style={{width:"100%"}} /></Form.Item>
           <Form.Item name="contact_phone" label="联系电话"><Input maxLength={32} /></Form.Item>
           <Form.Item name="status" label="状态" rules={[{required:true}]}><Select options={[{value:'active',label:'运营中'},{value:'disabled',label:'已停用'},{value:'construction',label:'建设中'}]} /></Form.Item>
+          <Form.Item name="insurance_enabled" label="充电安心保障" valuePropName="checked">
+            <Switch aria-label="站点开启充电安心保障" checkedChildren="开启" unCheckedChildren="关闭" />
+          </Form.Item>
         </Form>
       </Modal>
     </div>

@@ -254,9 +254,9 @@ func buildDemoScheme() (pricing.Scheme, string, error) {
 		},
 		Energy: &pricing.Energy{ElectricCents: 80, ServiceCents: 20},
 		Packages: []pricing.Package{
-			{ID: 1, Name: "3元金额", Mode: "amount", PriceCents: 300},
-			{ID: 2, Name: "120分钟", Mode: "duration", PriceCents: 200, Minutes: 120},
-			{ID: 3, Name: "3度", Mode: "energy", PriceCents: 300, KWh: 3},
+			{ID: 1, Name: "3元金额", Mode: "amount", PriceCents: 300, InsuranceFeeCents: 10},
+			{ID: 2, Name: "120分钟", Mode: "duration", PriceCents: 200, InsuranceFeeCents: 20, Minutes: 120},
+			{ID: 3, Name: "3度", Mode: "energy", PriceCents: 300, InsuranceFeeCents: 20, KWh: 3},
 		},
 		Card: pricing.CardPolicy{PackageID: 2, MaxMinutes: 600},
 		Display: pricing.Display{

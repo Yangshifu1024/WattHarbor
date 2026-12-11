@@ -1,4 +1,4 @@
-import { confirmationLabel } from './scheme';
+import { confirmationLabel, formatPayoutYuan } from './scheme';
 
 const businessStatuses: Record<string, string> = {
   pending_start: '等待设备启动',
@@ -19,6 +19,10 @@ const refunds: Record<string, string> = {
   partial_refunded: '部分退款',
   refunded: '已全额退款',
 };
+const insuranceRefundLabels: Record<string, string> = {
+  processing: '保费退还处理中',
+  refunded: '保费已退还',
+};
 
 function money(value: number | null | undefined): string {
   return value == null ? '待结算' : `¥${(value / 100).toFixed(2)}`;
@@ -36,21 +40,57 @@ export function formatOrder(order: any): any {
     typeof order.discount_cents === 'number' && Number.isFinite(order.discount_cents) && order.discount_cents > 0
       ? order.discount_cents
       : 0;
+  const insFeeCents =
+    typeof order.insurance_fee_cents === 'number' &&
+    Number.isFinite(order.insurance_fee_cents) &&
+    order.insurance_fee_cents > 0
+      ? order.insurance_fee_cents
+      : 0;
+  const insPayoutCents =
+    typeof order.insurance_payout_cents === 'number' &&
+    Number.isFinite(order.insurance_payout_cents) &&
+    order.insurance_payout_cents > 0
+      ? order.insurance_payout_cents
+      : 0;
+  const insuranceRefundStatus =
+    typeof order.insurance_refund_status === 'string' && order.insurance_refund_status
+      ? order.insurance_refund_status
+      : 'none';
+  // 未启动失败/已取消或未实际启动的订单不把保费计入生效费用，已启动订单折前总额 = 充电费 + 保费，优惠仅抵扣充电费。
+  const preStartVoided =
+    order.business_status === 'failed' || order.business_status === 'cancelled' || order.started_at === null;
+  const insuranceEffective = insFeeCents > 0 && !preStartVoided;
+  const grossTotal = rawTotal == null ? null : rawTotal + (insuranceEffective ? insFeeCents : 0);
+  const chargingAfterDiscount = rawTotal == null ? null : Math.max(rawTotal - discountCents, 0);
+  const effectivePayable =
+    chargingAfterDiscount == null
+      ? null
+      : chargingAfterDiscount + (insuranceEffective && insuranceRefundStatus !== 'refunded' ? insFeeCents : 0);
+
   return {
     ...order,
     display: order.display || {},
     meter_kwh: order.meter_kwh ?? order.charged_kwh,
     payment_order_no: order.payment_order_no ?? order.payment?.order_no,
     discount_cents: discountCents,
+    insurance_fee_cents: insFeeCents,
+    insurance_payout_cents: insPayoutCents,
+    insurance_refund_status: insuranceRefundStatus,
+    hasInsurance: insFeeCents > 0,
+    insuranceEffective,
+    insuranceFeeText: money(insFeeCents),
+    insurancePayoutText: formatPayoutYuan(insPayoutCents),
+    insuranceRefundLabel: insuranceRefundLabels[insuranceRefundStatus] || '',
     statusLabel: confirmationLabel(order) || businessStatuses[order.business_status] || order.business_status || '',
     paymentLabel:
       order.refund_status === 'processing'
         ? '退款处理中'
         : paymentStatuses[order.payment_status] || order.payment_status || '',
     refundLabel: refunds[order.refund_status || order.payment?.status] || order.refund_status || '无退款',
-    totalText: money(rawTotal),
+    totalText: money(grossTotal),
+    chargingTotalText: money(rawTotal),
     discountText: discountCents > 0 ? `-¥${(discountCents / 100).toFixed(2)}` : '',
-    payableText: money(rawTotal == null ? null : Math.max(rawTotal - discountCents, 0)),
+    payableText: money(effectivePayable),
     electricText: money(order.electric_fee_cents ?? order.electric_cents),
     serviceText: money(order.service_fee_cents ?? order.service_cents),
     paidText: money(order.paid_fee_cents ?? order.payment?.paid_cents),

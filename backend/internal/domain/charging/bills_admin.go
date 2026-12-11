@@ -26,15 +26,18 @@ type AdminBillRequest struct {
 
 // AdminBillReply 描述后台账单列表条目。金额均为整数分。
 type AdminBillReply struct {
-	BillNo         string    `db:"bill_no" json:"bill_no"`
-	OrderNo        *string   `db:"order_no" json:"order_no"`
-	StationID      *uint64   `db:"station_id" json:"station_id"`
-	DiscountCents  int64     `db:"discount_cents" json:"discount_cents"`
-	TotalCents     int64     `db:"total_cents" json:"total_cents"`
-	PrepaidCents   int64     `db:"prepaid_cents" json:"prepaid_cents"`
-	RefundCents    int64     `db:"refund_cents" json:"refund_cents"`
-	ShortfallCents int64     `db:"shortfall_cents" json:"shortfall_cents"`
-	IssuedAt       time.Time `db:"issued_at" json:"issued_at"`
+	BillNo            string    `db:"bill_no" json:"bill_no"`
+	OrderNo           *string   `db:"order_no" json:"order_no"`
+	StationID         *uint64   `db:"station_id" json:"station_id"`
+	ElectricCents     int64     `db:"electric_cents" json:"electric_cents"`
+	ServiceCents      int64     `db:"service_cents" json:"service_cents"`
+	InsuranceFeeCents int64     `db:"insurance_fee_cents" json:"insurance_fee_cents"`
+	DiscountCents     int64     `db:"discount_cents" json:"discount_cents"`
+	TotalCents        int64     `db:"total_cents" json:"total_cents"`
+	PrepaidCents      int64     `db:"prepaid_cents" json:"prepaid_cents"`
+	RefundCents       int64     `db:"refund_cents" json:"refund_cents"`
+	ShortfallCents    int64     `db:"shortfall_cents" json:"shortfall_cents"`
+	IssuedAt          time.Time `db:"issued_at" json:"issued_at"`
 }
 
 // ListAdminBills 使用与订单相同的站点及厂商归属，返回可见账单与总数。
@@ -75,8 +78,8 @@ func ListAdminBills(ctx context.Context, sqlDB *sql.DB, req AdminBillRequest) ([
 	if err != nil {
 		return nil, 0, err
 	}
-	items, err := q.Select("b.bill_no", "c.order_no", "i.station_id", "b.total_cents", "b.prepaid_cents",
-		"b.shortfall_cents", "b.issued_at").
+	items, err := q.Select("b.bill_no", "c.order_no", "i.station_id", "b.electric_cents", "b.service_cents", "b.insurance_fee_cents",
+		"b.total_cents", "b.prepaid_cents", "b.shortfall_cents", "b.issued_at").
 		SelectRaw("COALESCE(c.discount_cents, 0) AS discount_cents, COALESCE(p.refunded_cents, b.refund_cents) AS refund_cents").
 		OrderByDesc("b.issued_at").OrderByDesc("b.id").
 		Limit(int(req.Page.Size)).Offset(int(req.Page.Offset())).Get[AdminBillReply](ctx)

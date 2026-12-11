@@ -27,8 +27,10 @@ Page({
       const view = formatBill(bill);
       const totalCents = Number(bill.total_cents) || 0;
       const elecCents = Number(bill.electric_cents) || 0;
+      const insCents = Number(bill.insurance_fee_cents) || 0;
       view.elecPct = totalCents > 0 ? Math.max(0, Math.min(100, Math.round((elecCents / totalCents) * 100))) : 50;
-      view.svcPct = 100 - view.elecPct;
+      view.insPct = view.hasInsurance && totalCents > 0 ? Math.max(1, Math.min(100 - view.elecPct, Math.round((insCents / totalCents) * 100))) : 0;
+      view.svcPct = Math.max(0, 100 - view.elecPct - view.insPct);
       if (this._readBillID === bill.id && this._readConfirmed) view.unread = false;
       this.setData({ bill: view });
       if (!bill.read_at && bill.read !== true) await this.markRead();

@@ -85,22 +85,24 @@ type lockedPaymentEntity struct {
 }
 
 type lockedIntentEntity struct {
-	ID         string        `db:"intent_id"`
-	UserID     uint64        `db:"user_id"`
-	PaymentID  uint64        `db:"payment_order_id"`
-	PortNo     uint8         `db:"port_no"`
-	DeviceID   string        `db:"device_id"`
-	PortCode   string        `db:"port_code"`
-	TotalCents int64         `db:"total_cents"`
-	Discount   int64         `db:"discount_cents"`
-	OpenID     []byte        `db:"openid"`
-	Status     string        `db:"status"`
-	ExpiresAt  time.Time     `db:"expires_at"`
-	OrderID    sql.NullInt64 `db:"charge_order_id"`
-	CouponID   sql.NullInt64 `db:"coupon_grant_id"`
-	Mode       uint8         `db:"charge_mode"`
-	Quantity   uint16        `db:"charge_quantity"`
-	Snapshot   string        `db:"pricing_snapshot"`
+	ID              string        `db:"intent_id"`
+	UserID          uint64        `db:"user_id"`
+	PaymentID       uint64        `db:"payment_order_id"`
+	PortNo          uint8         `db:"port_no"`
+	DeviceID        string        `db:"device_id"`
+	PortCode        string        `db:"port_code"`
+	TotalCents      int64         `db:"total_cents"`
+	Discount        int64         `db:"discount_cents"`
+	InsuranceFee    int64         `db:"insurance_fee_cents"`
+	InsurancePayout int64         `db:"insurance_payout_cents"`
+	OpenID          []byte        `db:"openid"`
+	Status          string        `db:"status"`
+	ExpiresAt       time.Time     `db:"expires_at"`
+	OrderID         sql.NullInt64 `db:"charge_order_id"`
+	CouponID        sql.NullInt64 `db:"coupon_grant_id"`
+	Mode            uint8         `db:"charge_mode"`
+	Quantity        uint16        `db:"charge_quantity"`
+	Snapshot        string        `db:"pricing_snapshot"`
 }
 
 // ApplyVerifiedPayment 在 READ COMMITTED 事务内按严格锁序完成已验签微信/模拟回调入账与权益履约。
@@ -230,7 +232,7 @@ func lockPaymentOrderCtx(ctx context.Context, id uint64, orderNo string) (locked
 
 func lockPaymentIntentCtx(ctx context.Context, merchantOrderNo string) (lockedIntentEntity, error) {
 	it, err := db.Table("charge_payment_intent").
-		Select("intent_id", "user_id", "payment_order_id", "port_no", "device_id", "port_code", "total_cents", "discount_cents", "openid").
+		Select("intent_id", "user_id", "payment_order_id", "port_no", "device_id", "port_code", "total_cents", "discount_cents", "insurance_fee_cents", "insurance_payout_cents", "openid").
 		SelectRaw("CAST(status AS CHAR) AS status").
 		Select("expires_at", "charge_order_id", "coupon_grant_id", "charge_mode", "charge_quantity", "pricing_snapshot").
 		WhereEq("merchant_order_no", merchantOrderNo).
@@ -251,7 +253,7 @@ func applyChargePaymentCtx(ctx context.Context, payment lockedPaymentEntity, ver
 	if err != nil {
 		return CallbackReply{}, err
 	}
-	payable, ok := PayableCents(intent.TotalCents, intent.Discount)
+	payable, ok := PayableWithInsuranceCents(intent.TotalCents, intent.Discount, intent.InsuranceFee)
 	if !ok || intent.PaymentID != payment.ID || intent.UserID != payment.UserID ||
 		payable != payment.TotalCents || len(intent.OpenID) == 0 || intent.Quantity == 0 || intent.PortNo == 0 {
 		return CallbackReply{}, ErrConflict
@@ -311,13 +313,14 @@ func applyChargePaymentCtx(ctx context.Context, payment lockedPaymentEntity, ver
 	}
 	if intent.CouponID.Valid && intent.CouponID.Int64 > 0 {
 		if err := RedeemCtx(ctx, Redemption{
-			GrantID:  uint64(intent.CouponID.Int64),
-			UserID:   intent.UserID,
-			Payment:  payment.ID,
-			IntentID: intent.ID,
-			Total:    intent.TotalCents,
-			Discount: intent.Discount,
-			OrderNo:  orderNo,
+			GrantID:      uint64(intent.CouponID.Int64),
+			UserID:       intent.UserID,
+			Payment:      payment.ID,
+			IntentID:     intent.ID,
+			Total:        intent.TotalCents,
+			Discount:     intent.Discount,
+			InsuranceFee: intent.InsuranceFee,
+			OrderNo:      orderNo,
 		}); err != nil {
 			return CallbackReply{}, err
 		}
@@ -397,13 +400,14 @@ func markLatePaymentRefundCtx(ctx context.Context, intent lockedIntentEntity, pa
 	evID := "R" + dig[:32]
 	refundNo := "REF" + dig[:32]
 	if err := RecordChargeRefundCtx(ctx, ChargeRefund{
-		Number:  refundNo,
-		Payment: payment.ID,
-		User:    intent.UserID,
-		Order:   0,
-		Cents:   payment.TotalCents,
-		Reason:  "payment arrived after intent expired",
-		Status:  "pending",
+		Number:       refundNo,
+		Payment:      payment.ID,
+		User:         intent.UserID,
+		Order:        0,
+		Cents:        payment.TotalCents,
+		InsuranceFee: intent.InsuranceFee,
+		Reason:       "payment arrived after intent expired",
+		Status:       "pending",
 	}); err != nil {
 		return err
 	}
@@ -432,17 +436,19 @@ func createChargeOrderCtx(ctx context.Context, intent lockedIntentEntity, paymen
 	}
 
 	id64, err := db.Table("charge_order").InsertGetID(ctx, db.Values{
-		"order_no":         orderNo,
-		"user_id":          intent.UserID,
-		"device_id":        intent.DeviceID,
-		"port_no":          intent.PortNo,
-		"port_code":        intent.PortCode,
-		"payment_order_id": payment.ID,
-		"business_status":  "pending_start",
-		"payment_status":   "paid",
-		"charge_mode":      intent.Mode,
-		"charge_quantity":  intent.Quantity,
-		"discount_cents":   intent.Discount,
+		"order_no":               orderNo,
+		"user_id":                intent.UserID,
+		"device_id":              intent.DeviceID,
+		"port_no":                intent.PortNo,
+		"port_code":              intent.PortCode,
+		"payment_order_id":       payment.ID,
+		"business_status":        "pending_start",
+		"payment_status":         "paid",
+		"charge_mode":            intent.Mode,
+		"charge_quantity":        intent.Quantity,
+		"discount_cents":         intent.Discount,
+		"insurance_fee_cents":    intent.InsuranceFee,
+		"insurance_payout_cents": intent.InsurancePayout,
 	})
 	if err != nil {
 		return 0, "", err

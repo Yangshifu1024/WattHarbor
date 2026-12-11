@@ -43,10 +43,13 @@
           <view class="kv-row"><text>电费</text><text>{{order.electricText}}</text></view>
           <view class="kv-row"><text>服务费</text><text>{{order.serviceText}}</text></view>
         </block>
-        <block wx:if="{{order.discount_cents > 0}}">
-          <view class="kv-row"><text>费用合计</text><text>{{order.totalText}}</text></view>
-          <view class="kv-row"><text>优惠券抵扣{{order.coupon_name ? ('（' + order.coupon_name + '）') : ''}}</text><text>{{order.discountText}}</text></view>
-        </block>
+        <view wx:if="{{order.hasInsurance}}" class="kv-row"><text>充电保费</text><text>{{order.insuranceFeeText}}</text></view>
+        <view wx:if="{{order.discount_cents > 0 || order.hasInsurance}}" class="kv-row"><text>费用合计</text><text>{{order.totalText}}</text></view>
+        <view wx:if="{{order.discount_cents > 0}}" class="kv-row"><text>优惠券抵扣{{order.coupon_name ? ('（' + order.coupon_name + '）') : ''}}</text><text>{{order.discountText}}</text></view>
+        <view wx:if="{{order.hasInsurance}}" class="kv-row">
+          <text>充电安心保障</text>
+          <text>{{order.insuranceRefundLabel ? order.insuranceRefundLabel : (order.insuranceEffective ? ('已生效 · 最高保障 ' + order.insurancePayoutText) : '未生效（启动前失败已退）')}}</text>
+        </view>
         <view class="kv-row"><text>预付金额</text><text>{{order.paidText}}</text></view>
         <view class="kv-row">
           <text>结算与退款</text>

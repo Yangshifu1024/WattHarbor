@@ -40,6 +40,7 @@ export interface BillRow {
   total_cents: number;
   electric_cents: number;
   service_cents: number;
+  insurance_fee_cents?: number;
   issued_at: string;
   read_at: string | null;
   read?: boolean;

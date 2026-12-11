@@ -66,6 +66,7 @@ func openRefundSQLite(t *testing.T) context.Context {
 		biz_type TEXT NOT NULL,
 		biz_id INTEGER NOT NULL,
 		refund_cents INTEGER NOT NULL,
+		insurance_fee_cents INTEGER NOT NULL DEFAULT 0,
 		status TEXT NOT NULL,
 		retry_count INTEGER NOT NULL,
 		execution_policy TEXT NOT NULL,
