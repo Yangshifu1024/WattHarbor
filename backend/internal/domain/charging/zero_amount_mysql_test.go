@@ -86,7 +86,7 @@ func TestZeroAmountRequiresIndependentFinancialApprovalMySQL(t *testing.T) {
 		if result, changed, err := ResolveManualAmountCtx(ctx, amount); err != nil || changed || !result.AwaitingReview {
 			t.Fatalf("重复提案应重放: %+v %t %v", result, changed, err)
 		}
-		review, err := db.SelectOne[reviewRowEntity](ctx, selectReviewCols+" WHERE request_id=?", amount.RequestID)
+		review, err := meterReviewSelect().WhereEq("request_id", amount.RequestID).First[reviewRowEntity](ctx)
 		if err != nil {
 			return err
 		}

@@ -164,7 +164,7 @@ func (endUserCountsEntity) TableName() string { return "coupon_grant" }
 const rechargePaymentStatusExpr = `CASE WHEN paid_cents > 0 AND refunded_cents >= paid_cents THEN 'refunded'
  WHEN refunded_cents > 0 THEN 'partial_refunded'
  WHEN paid_cents > 0 OR status IN ('paid', 'partial_refunded', 'refunded') THEN 'paid'
- ELSE 'pending' END`
+ ELSE 'pending' END AS payment_status`
 
 type paymentOrderEntity struct {
 	PaymentOrderID uint64     `db:"id"`
@@ -411,7 +411,7 @@ func ListAdminRecharges(ctx context.Context, sqlDB *sql.DB, userID uint64, page 
 		SelectRaw("CAST(biz_type AS CHAR) AS biz_type").
 		SelectRaw("CAST(pay_method AS CHAR) AS pay_method").
 		SelectRaw("CAST(status AS CHAR) AS status").
-		SelectRaw(rechargePaymentStatusExpr + " AS payment_status").
+		SelectRaw(rechargePaymentStatusExpr).
 		OrderByDesc("created_at").
 		OrderByDesc("id").
 		Limit(int(page.Size)).

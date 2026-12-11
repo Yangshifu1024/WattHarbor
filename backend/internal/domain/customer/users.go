@@ -358,16 +358,18 @@ func LoadProfile(ctx context.Context, sqlDB *sql.DB, id uint64) (*Profile, error
 			return nil, err
 		}
 	}
-	row, err := db.SelectOne[userProfileEntity](
-		ctx,
-		`SELECT u.nickname, u.avatar_url, u.phone, u.first_seen_at, w.balance_cents, w.frozen_cents,
-		 CAST(w.status AS CHAR) AS wallet_status,
-		 (SELECT COUNT(*) FROM coupon_grant g WHERE g.user_id = u.id AND g.status = 'unused'
-		   AND g.expired_at > UTC_TIMESTAMP(3) AND g.deleted_at IS NULL) AS coupon_unused_count
-		 FROM `+"`user`"+` u JOIN wallet_account w ON w.user_id = u.id AND w.deleted_at IS NULL
-		 WHERE u.id = ? AND u.status = 'active' AND u.deleted_at IS NULL LIMIT 1`,
-		id,
-	)
+	row, err := db.Table("user as u").
+		JoinOn("wallet_account as w", func(q *db.Query) *db.Query {
+			return q.WhereColumn("w.user_id", "=", "u.id").WhereNull("w.deleted_at")
+		}).
+		Select("u.nickname", "u.avatar_url", "u.phone", "u.first_seen_at", "w.balance_cents", "w.frozen_cents").
+		SelectRaw("CAST(w.status AS CHAR) AS wallet_status").
+		SelectRaw(`(SELECT COUNT(*) FROM coupon_grant g WHERE g.user_id = u.id AND g.status = 'unused'
+		   AND g.expired_at > UTC_TIMESTAMP(3) AND g.deleted_at IS NULL) AS coupon_unused_count`).
+		WhereEq("u.id", id).
+		WhereEq("u.status", "active").
+		WhereNull("u.deleted_at").
+		First[userProfileEntity](ctx)
 	if err != nil {
 		return nil, err
 	}

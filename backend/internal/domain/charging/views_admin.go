@@ -23,15 +23,10 @@ import (
 	"wattharbor/internal/platform/serviceclient"
 )
 
-const (
-	adminOrderPaymentJoin = ` LEFT JOIN payment_order p ON p.id=c.payment_order_id AND p.user_id=c.user_id AND p.deleted_at IS NULL`
-	adminOrderIntentJoin  = ` LEFT JOIN charge_payment_intent i ON i.charge_order_id=c.id AND i.user_id=c.user_id AND i.device_id=c.device_id`
-	adminStartSource      = `(CASE
+const adminStartSource = `(CASE
 		WHEN EXISTS (SELECT 1 FROM card_charge cc WHERE cc.charge_order_id=c.id) THEN 'card'
 		WHEN p.pay_method='balance' THEN 'balance'
 		WHEN p.pay_method='wechat' THEN 'payment' ELSE NULL END)`
-	adminStationJoin = ` LEFT JOIN station s ON s.id=i.station_id AND s.deleted_at IS NULL`
-)
 
 // AdminOrderFilters 描述管理端充电订单列表的过滤参数。
 type AdminOrderFilters struct {
@@ -297,74 +292,93 @@ func (r adminOrderRowEntity) toAdminOrder() AdminOrder {
 	return o
 }
 
-func (f AdminOrderFilters) buildWhere() (string, []any) {
-	var b strings.Builder
-	var args []any
-	for _, pair := range []struct {
-		col string
-		val string
-	}{
-		{" AND c.business_status=", f.BusinessStatus},
-		{" AND c.payment_status=", f.PaymentStatus},
-		{" AND c.order_no=", f.OrderNo},
-		{" AND c.device_id=", f.DeviceID},
-	} {
-		if pair.val != "" {
-			b.WriteString(pair.col)
-			b.WriteString("?")
-			args = append(args, pair.val)
-		}
+func applyAdminOrderFilters(q *db.Query, f AdminOrderFilters) *db.Query {
+	if f.BusinessStatus != "" {
+		q = q.WhereEq("c.business_status", f.BusinessStatus)
+	}
+	if f.PaymentStatus != "" {
+		q = q.WhereEq("c.payment_status", f.PaymentStatus)
+	}
+	if f.OrderNo != "" {
+		q = q.WhereEq("c.order_no", f.OrderNo)
+	}
+	if f.DeviceID != "" {
+		q = q.WhereEq("c.device_id", f.DeviceID)
 	}
 	if f.StartSource != "" {
-		b.WriteString(" AND ")
-		b.WriteString(adminStartSource)
-		b.WriteString("=?")
-		args = append(args, f.StartSource)
+		q = q.WhereRaw(adminStartSource+" = ?", f.StartSource)
 	}
 	if f.StationID != nil {
-		b.WriteString(" AND i.station_id=?")
-		args = append(args, *f.StationID)
+		q = q.WhereEq("i.station_id", *f.StationID)
 	}
 	if f.StartedFrom != nil || f.StartedTo != nil {
-		b.WriteString(" AND ((c.started_at IS NOT NULL")
-		appendBounds(&b, &args, "c.started_at", f.StartedFrom, f.StartedTo)
-		b.WriteString(") OR (c.started_at IS NULL")
-		appendBounds(&b, &args, "c.created_at", f.StartedFrom, f.StartedTo)
-		b.WriteString("))")
+		q = q.WhereGroup(func(q *db.Query) *db.Query {
+			return q.WhereGroup(func(q *db.Query) *db.Query {
+				return applyAdminOrderBounds(q.WhereNotNull("c.started_at"), "c.started_at", f.StartedFrom, f.StartedTo)
+			}).OrWhereGroup(func(q *db.Query) *db.Query {
+				return applyAdminOrderBounds(q.WhereNull("c.started_at"), "c.created_at", f.StartedFrom, f.StartedTo)
+			})
+		})
 	}
-	return b.String(), args
+	return q
 }
 
-func appendBounds(b *strings.Builder, args *[]any, col string, from, to *time.Time) {
+func applyAdminOrderBounds(q *db.Query, col string, from, to *time.Time) *db.Query {
 	if from != nil {
-		b.WriteString(" AND ")
-		b.WriteString(col)
-		b.WriteString(">=?")
-		*args = append(*args, dbtime.FormatMySQLParam(*from))
+		q = q.WhereGe(col, dbtime.FormatMySQLParam(*from))
 	}
 	if to != nil {
-		b.WriteString(" AND ")
-		b.WriteString(col)
-		b.WriteString("<=?")
-		*args = append(*args, dbtime.FormatMySQLParam(*to))
+		q = q.WhereLe(col, dbtime.FormatMySQLParam(*to))
 	}
+	return q
 }
 
-func adminOrderRowsSQL(from string) string {
-	return `SELECT c.id AS order_id,c.order_no,c.user_id,c.device_id,c.port_no,i.station_id,s.name AS station_name,
-		CAST(c.business_status AS CHAR) AS business_status,
-		CAST(c.payment_status AS CHAR) AS payment_status,` +
-		adminStartSource + ` AS start_source,c.created_at,c.started_at,c.ended_at,c.charged_seconds AS duration_seconds,
-		CAST(c.charged_kwh AS CHAR) AS meter_kwh,c.electric_cents AS electric_fee_cents,
-		c.service_cents AS service_fee_cents,c.total_cents AS total_fee_cents,c.discount_cents,c.payment_order_id,
-		p.order_no AS payment_order_no,CAST(p.status AS CHAR) AS payment_order_status,p.paid_cents,
-		p.refunded_cents,c.failure_reason,
-		CASE WHEN EXISTS (SELECT 1 FROM refund_record r WHERE r.payment_order_id=p.id
+func adminOrderPaymentJoinOn(q *db.Query) *db.Query {
+	return q.LeftJoinOn("payment_order as p", func(q *db.Query) *db.Query {
+		return q.WhereColumn("p.id", "=", "c.payment_order_id").
+			WhereColumn("p.user_id", "=", "c.user_id").
+			WhereNull("p.deleted_at")
+	})
+}
+
+func adminOrderIntentJoinOn(q *db.Query) *db.Query {
+	return q.LeftJoinOn("charge_payment_intent as i", func(q *db.Query) *db.Query {
+		return q.WhereColumn("i.charge_order_id", "=", "c.id").
+			WhereColumn("i.user_id", "=", "c.user_id").
+			WhereColumn("i.device_id", "=", "c.device_id")
+	})
+}
+
+func adminOrderDetailQuery() *db.Query {
+	return adminOrderIntentJoinOn(adminOrderPaymentJoinOn(db.Table("charge_order as c"))).
+		LeftJoinOn("station as s", func(q *db.Query) *db.Query {
+			return q.WhereColumn("s.id", "=", "i.station_id").WhereNull("s.deleted_at")
+		}).
+		Select("c.id as order_id", "c.order_no", "c.user_id", "c.device_id", "c.port_no", "i.station_id", "s.name as station_name",
+			"c.created_at", "c.started_at", "c.ended_at", "c.charged_seconds as duration_seconds",
+			"c.electric_cents as electric_fee_cents", "c.service_cents as service_fee_cents", "c.total_cents as total_fee_cents",
+			"c.discount_cents", "c.payment_order_id", "p.order_no as payment_order_no", "p.paid_cents", "p.refunded_cents", "c.failure_reason").
+		SelectRaw("CAST(c.business_status AS CHAR) AS business_status").
+		SelectRaw("CAST(c.payment_status AS CHAR) AS payment_status").
+		SelectRaw(adminStartSource + " AS start_source").
+		SelectRaw("CAST(c.charged_kwh AS CHAR) AS meter_kwh").
+		SelectRaw("CAST(p.status AS CHAR) AS payment_order_status").
+		SelectRaw(`CASE WHEN EXISTS (SELECT 1 FROM refund_record r WHERE r.payment_order_id=p.id
 			AND r.status IN ('pending','processing') AND r.deleted_at IS NULL) THEN 'processing'
 		WHEN c.payment_status='refunded' THEN 'refunded'
 		WHEN p.refunded_cents>0 OR c.payment_status='partial_refunded' THEN 'partial_refunded'
-		ELSE 'none' END AS refund_status` +
-		from + adminOrderPaymentJoin + adminOrderIntentJoin + adminStationJoin
+		ELSE 'none' END AS refund_status`)
+}
+
+func adminOrderPageQuery(filters AdminOrderFilters, ds scope.DataScope) *db.Query {
+	q := db.Table("charge_order as c").WhereNull("c.deleted_at")
+	if filters.StartSource != "" {
+		q = adminOrderPaymentJoinOn(q)
+	}
+	if filters.StationID != nil {
+		q = adminOrderIntentJoinOn(q)
+	}
+	return orderscope.Apply(applyAdminOrderFilters(q, filters), ds, "c")
 }
 
 // ListAdminOrders 分页查询管理端充电订单并为进行中订单填充实时估算费用。
@@ -373,33 +387,25 @@ func ListAdminOrders(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.Clien
 	if err != nil {
 		return nil, 0, err
 	}
-	where, args := filters.buildWhere()
-	scopeSQL, scopeArgs := orderscope.Predicate(ds, "c")
-	where += scopeSQL
-	args = append(args, scopeArgs...)
-	search := " FROM charge_order c"
-	if filters.StartSource != "" {
-		search += adminOrderPaymentJoin
-	}
-	if filters.StationID != nil {
-		search += adminOrderIntentJoin
-	}
-	search += " WHERE c.deleted_at IS NULL" + where
+	filtered := adminOrderPageQuery(filters, ds)
+	pageIDs := filtered.Select("c.id").OrderByDesc("c.created_at").OrderByDesc("c.id").
+		Limit(int(page.Size)).Offset(int(page.Offset()))
 	// OFFSET 只作用在符合条件的订单 ID 上，支付、站点、退款等详情投影仅对这一页读取。
-	from := " FROM (SELECT c.id" + search + " ORDER BY c.created_at DESC,c.id DESC LIMIT ? OFFSET ?) AS requested_page" +
-		" JOIN charge_order c ON c.id=requested_page.id"
-	qArgs := append(append([]any{}, args...), int(page.Size), int(page.Offset()))
-	rows, err := db.Select[adminOrderRowEntity](ctx, adminOrderRowsSQL(from)+" ORDER BY c.created_at DESC,c.id DESC", qArgs...)
+	rows, err := adminOrderDetailQuery().
+		JoinSub(pageIDs, "requested_page", "c.id", "=", "requested_page.id").
+		OrderByDesc("c.created_at").OrderByDesc("c.id").
+		Get[adminOrderRowEntity](ctx)
 	if err != nil {
 		return nil, 0, err
 	}
 	// 非空尾页以及空的第一页可以直接推导总数，满页与超出末页的请求仍保留精确计数。
 	total := int64(page.Offset()) + int64(len(rows))
 	if len(rows) == int(page.Size) || (len(rows) == 0 && page.Offset() != 0) {
-		total, err = db.SelectOne[int64](ctx, "SELECT COUNT(*)"+search, args...)
-		if err != nil {
-			return nil, 0, err
+		counted, countErr := filtered.Count(ctx)
+		if countErr != nil {
+			return nil, 0, countErr
 		}
+		total = int64(counted)
 	}
 
 	items := make([]AdminOrder, 0, len(rows))
@@ -427,9 +433,8 @@ func GetAdminOrderDetail(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.C
 	if err != nil {
 		return nil, err
 	}
-	scopeSQL, args := orderscope.Predicate(ds, "c")
-	stmt := adminOrderRowsSQL(" FROM charge_order c") + " WHERE c.deleted_at IS NULL AND c.id=?" + scopeSQL + " LIMIT 1"
-	row, err := db.SelectOne[adminOrderRowEntity](ctx, stmt, append([]any{orderID}, args...)...)
+	row, err := orderscope.Apply(adminOrderDetailQuery().WhereNull("c.deleted_at").WhereEq("c.id", orderID), ds, "c").
+		First[adminOrderRowEntity](ctx)
 	if err != nil {
 		return nil, err
 	}

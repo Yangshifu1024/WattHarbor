@@ -314,21 +314,33 @@ func releaseExpiredIDsCtx(ctx context.Context, ids []string) error {
 	return err
 }
 
+func checkoutCouponQuery(nowParam any, userID uint64) *db.Query {
+	return db.Table("coupon_grant as g").
+		JoinOn("coupon as c", func(q *db.Query) *db.Query {
+			return q.WhereColumn("c.id", "=", "g.coupon_id").WhereNull("c.deleted_at").WhereEq("c.status", "active")
+		}).
+		Select("g.id as grant_id", "c.name", "c.discount_value_cents", "c.min_charge_cents").
+		SelectRaw("CAST(g.status AS CHAR) AS status").
+		SelectRaw("g.expired_at > ? AS unexpired", nowParam).
+		SelectRaw("CAST(c.discount_type AS CHAR) AS discount_type").
+		SelectRaw("CAST(c.discount_percent * 100 AS SIGNED) AS percent_bp").
+		WhereEq("g.user_id", userID).
+		WhereNull("g.deleted_at").
+		WhereIn("g.status", []string{"unused", "reserved"}).
+		WhereRaw("g.expired_at > ?", nowParam)
+}
+
 // ListForCheckoutCtx 在 ctx 事务内读取用户的前 100 张候选券及明确指定的券，并试算折扣。
 func ListForCheckoutCtx(ctx context.Context, userID uint64, totalCents int64, selectedID uint64) ([]QuotedCoupon, error) {
 	nowParam := dbtime.FormatMySQLParam(time.Now().UTC())
-	const query = `SELECT g.id AS grant_id, c.name, CAST(g.status AS CHAR) AS status, g.expired_at > ? AS unexpired,
-		 CAST(c.discount_type AS CHAR) AS discount_type, c.discount_value_cents,
-		 CAST(c.discount_percent * 100 AS SIGNED) AS percent_bp, c.min_charge_cents
-		 FROM coupon_grant g JOIN coupon c ON c.id = g.coupon_id AND c.deleted_at IS NULL AND c.status = 'active'
-		 WHERE g.user_id = ? AND g.deleted_at IS NULL AND g.status IN ('unused', 'reserved') AND g.expired_at > ?`
-	rows, err := db.Select[checkoutCouponRowEntity](ctx, query+" ORDER BY g.expired_at, g.id LIMIT 100", nowParam, userID, nowParam)
+	query := checkoutCouponQuery(nowParam, userID)
+	rows, err := query.OrderBy("g.expired_at").OrderBy("g.id").Limit(100).Get[checkoutCouponRowEntity](ctx)
 	if err != nil {
 		return nil, err
 	}
 	// 默认列表有界。已选券未进入首页时使用主键并再次限定归属与效期。
 	if selectedID != 0 && !slices.ContainsFunc(rows, func(r checkoutCouponRowEntity) bool { return r.GrantID == selectedID }) {
-		selected, err := db.Select[checkoutCouponRowEntity](ctx, query+" AND g.id = ?", nowParam, userID, nowParam, selectedID)
+		selected, err := checkoutCouponQuery(nowParam, userID).WhereEq("g.id", selectedID).Get[checkoutCouponRowEntity](ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -632,19 +644,25 @@ func lockGrantInnerCtx(ctx context.Context, grantID, userID uint64, requireActiv
 	}
 
 	nowParam := dbtime.FormatMySQLParam(time.Now().UTC())
-	joinCond := "JOIN coupon c ON c.id = g.coupon_id"
+	grantQ := db.Table("coupon_grant as g").
+		Select("g.coupon_id", "g.reserved_intent_id", "g.used_payment_order_id", "c.discount_value_cents", "c.min_charge_cents").
+		SelectRaw("CAST(g.status AS CHAR) AS status").
+		SelectRaw("g.expired_at > ? AS unexpired", nowParam).
+		SelectRaw("CAST(c.discount_type AS CHAR) AS discount_type").
+		SelectRaw("CAST(c.discount_percent * 100 AS SIGNED) AS percent_bp").
+		WhereEq("g.id", grantID).
+		WhereEq("g.user_id", userID).
+		WhereEq("g.coupon_id", couponID).
+		WhereNull("g.deleted_at").
+		LockForUpdate()
 	if requireActiveTpl {
-		joinCond = "JOIN coupon c ON c.id = g.coupon_id AND c.deleted_at IS NULL AND c.status = 'active'"
+		grantQ = grantQ.JoinOn("coupon as c", func(q *db.Query) *db.Query {
+			return q.WhereColumn("c.id", "=", "g.coupon_id").WhereNull("c.deleted_at").WhereEq("c.status", "active")
+		})
+	} else {
+		grantQ = grantQ.Join("coupon as c", "c.id", "=", "g.coupon_id")
 	}
-	row, err := db.SelectOne[lockedGrantRowEntity](
-		ctx,
-		`SELECT g.coupon_id, CAST(g.status AS CHAR) AS status, g.expired_at > ? AS unexpired,
-		 g.reserved_intent_id, g.used_payment_order_id, CAST(c.discount_type AS CHAR) AS discount_type,
-		 c.discount_value_cents, CAST(c.discount_percent * 100 AS SIGNED) AS percent_bp, c.min_charge_cents
-		 FROM coupon_grant g `+joinCond+`
-		 WHERE g.id = ? AND g.user_id = ? AND g.coupon_id = ? AND g.deleted_at IS NULL FOR UPDATE`,
-		nowParam, grantID, userID, couponID,
-	)
+	row, err := grantQ.First[lockedGrantRowEntity](ctx)
 	if db.IsNotFound(err) {
 		return lockedGrantEntity{}, &HoldErr{Reason: "优惠券不存在或已失效"}
 	}

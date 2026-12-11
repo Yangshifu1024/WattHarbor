@@ -64,44 +64,6 @@ type Task struct {
 	CompletedAt *time.Time `json:"completed_at"`
 }
 
-const taskCols = `SELECT id, task_no, resource, CAST(file_format AS CHAR) AS file_format,
-	CAST(status AS CHAR) AS status, requested_by, CAST(filter_json AS CHAR) AS filter_json,
-	row_count, file_path, error_msg, expires_at, created_at, completed_at FROM export_task`
-
-func scanTask(s interface{ Scan(...any) error }) (Task, error) {
-	var t Task
-	var filterJSON, filePath, errMsg sql.NullString
-	var exp, comp sql.NullTime
-	if err := s.Scan(
-		&t.ID, &t.TaskNo, &t.Resource, &t.FileFormat, &t.Status, &t.RequestedBy,
-		&filterJSON, &t.RowCount, &filePath, &errMsg, &exp, &t.CreatedAt, &comp,
-	); err != nil {
-		return Task{}, err
-	}
-	t.CreatedAt = t.CreatedAt.UTC()
-	if filterJSON.Valid {
-		v := filterJSON.String
-		t.FilterJSON = &v
-	}
-	if filePath.Valid {
-		v := filePath.String
-		t.FilePath = &v
-	}
-	if errMsg.Valid {
-		v := errMsg.String
-		t.ErrorMsg = &v
-	}
-	if exp.Valid {
-		v := exp.Time.UTC()
-		t.ExpiresAt = &v
-	}
-	if comp.Valid {
-		v := comp.Time.UTC()
-		t.CompletedAt = &v
-	}
-	return t, nil
-}
-
 type exportTaskEntity struct {
 	ID          uint64     `db:"id"`
 	TaskNo      string     `db:"task_no"`
@@ -205,21 +167,6 @@ func ListTasks(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, key
 	return items, int64(total), nil
 }
 
-// GetTaskByID 按主键读取导出任务详情；lock=true 时必须在写事务内调用并加 FOR UPDATE。
-func GetTaskByID(ctx context.Context, q interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, id uint64, lock bool) (*Task, error) {
-	query := taskCols + " WHERE id = ?"
-	if lock {
-		query += " FOR UPDATE"
-	}
-	t, err := scanTask(q.QueryRowContext(ctx, query, id))
-	if err != nil {
-		return nil, err
-	}
-	return &t, nil
-}
-
 // GetTaskByIDCtx 在当前上下文中按主键读取导出任务详情；lock=true 时在写事务内加 FOR UPDATE。
 func GetTaskByIDCtx(ctx context.Context, id uint64, lock bool) (*Task, error) {
 	q := taskQuery().WhereEq("id", id)
@@ -231,21 +178,6 @@ func GetTaskByIDCtx(ctx context.Context, id uint64, lock bool) (*Task, error) {
 		return nil, err
 	}
 	t := row.toTask()
-	return &t, nil
-}
-
-// GetTaskByNumber 按唯一任务编号读取导出任务；lock=true 时加 FOR UPDATE。
-func GetTaskByNumber(ctx context.Context, q interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, number string, lock bool) (*Task, error) {
-	query := taskCols + " WHERE task_no = ?"
-	if lock {
-		query += " FOR UPDATE"
-	}
-	t, err := scanTask(q.QueryRowContext(ctx, query, number))
-	if err != nil {
-		return nil, err
-	}
 	return &t, nil
 }
 

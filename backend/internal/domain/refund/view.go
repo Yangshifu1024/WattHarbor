@@ -3,7 +3,6 @@ package refund
 import (
 	"context"
 	"database/sql"
-	"slices"
 	"time"
 
 	"go.laravel.com/db"
@@ -103,38 +102,35 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, num
 	if err != nil {
 		return nil, 0, err
 	}
-	where := " FROM refund_record r LEFT JOIN refund_review v ON v.refund_record_id = r.id WHERE r.deleted_at IS NULL"
-	scopeSQL, args := orderscope.RelatedPredicate(ds, refundOrderScopeJoin)
-	where += scopeSQL
+	q := db.Table("refund_record as r").
+		LeftJoin("refund_review as v", "v.refund_record_id", "=", "r.id").
+		Select("r.id", "r.refund_no", "r.payment_order_id", "r.user_id", "r.biz_id", "r.refund_cents", "r.reason",
+			"r.retry_count", "r.wechat_refund_id", "r.claimed_by", "r.claimed_at", "r.completed_at", "r.failure_reason",
+			"r.updated_at", "r.deleted_at", "r.deleted_by", "r.next_attempt_at", "v.refund_record_id", "v.first_signer",
+			"v.first_comment", "v.second_signer", "v.second_comment", "r.created_at", "v.approved_at").
+		SelectRaw("CAST(r.biz_type AS CHAR) AS biz_type").
+		SelectRaw("CAST(r.status AS CHAR) AS status").
+		SelectRaw("CAST(r.execution_policy AS CHAR) AS execution_policy").
+		SelectRaw("CAST(v.snapshot_json AS CHAR) AS snapshot_json").
+		WhereNull("r.deleted_at")
+	q = orderscope.ApplyRelated(q, ds, refundOrderScopeJoin)
 	if status != "" {
-		where += " AND r.status = ?"
-		args = append(args, status)
+		q = q.WhereEq("r.status", status)
 	}
 	if keyword != "" {
-		where += " AND (r.refund_no LIKE ? ESCAPE '!' OR CAST(r.user_id AS CHAR) LIKE ? ESCAPE '!')"
 		match := paging.LikePattern(keyword)
-		args = append(args, match, match)
+		q = q.WhereRaw("(r.refund_no LIKE ? ESCAPE '!' OR CAST(r.user_id AS CHAR) LIKE ? ESCAPE '!')", match, match)
 	}
 	if number != "" {
-		where += " AND r.refund_no = ?"
-		args = append(args, number)
+		q = q.WhereEq("r.refund_no", number)
 	}
-	total, err := db.SelectOne[int64](ctx, "SELECT COUNT(*)"+where, args...)
+	totalInt, err := q.Count(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
+	total := int64(totalInt)
 
-	rows, err := db.Select[adminQueueRowEntity](
-		ctx,
-		`SELECT r.id, r.refund_no, r.payment_order_id, r.user_id, CAST(r.biz_type AS CHAR) AS biz_type,
-		 r.biz_id, r.refund_cents, r.reason, CAST(r.status AS CHAR) AS status, r.retry_count, r.wechat_refund_id,
-		 r.claimed_by, r.claimed_at, r.completed_at, r.failure_reason, r.updated_at, r.deleted_at,
-		 r.deleted_by, CAST(r.execution_policy AS CHAR) AS execution_policy, r.next_attempt_at,
-		 v.refund_record_id, CAST(v.snapshot_json AS CHAR) AS snapshot_json, v.first_signer, v.first_comment,
-		 v.second_signer, v.second_comment, r.created_at, v.approved_at`+
-			where+` ORDER BY r.id DESC LIMIT ? OFFSET ?`,
-		append(slices.Clone(args), page.Size, page.Offset())...,
-	)
+	rows, err := q.OrderByDesc("r.id").Limit(int(page.Size)).Offset(int(page.Offset())).Get[adminQueueRowEntity](ctx)
 	if err != nil {
 		return nil, 0, err
 	}
