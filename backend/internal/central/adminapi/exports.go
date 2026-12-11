@@ -137,6 +137,8 @@ func (s *Service) handleExportsCreate(r *web.Request) *web.Response {
 		if _, _, validPeriod := export.ParseBillPeriod(in.Filter); !validPeriod {
 			return failInvalid("账单导出需提供不超过 31 天的 from/to 日期")
 		}
+	} else if _, _, rangeErr := export.ParseIDRange(in.Filter); rangeErr != nil {
+		return failInvalid(rangeErr.Error())
 	}
 
 	taskNo := "EXP" + strings.ToUpper(hex.EncodeToString(parsedUUID[:]))

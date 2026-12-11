@@ -475,20 +475,11 @@ func generateExportFile(
 				return err
 			}
 		}
-		var periodPtr *[2]time.Time
-		if res.Name == "bills" {
-			from, toEx, ok := ParseBillPeriod(filter)
-			if !ok {
-				return ErrConflict
-			}
-			pair := [2]time.Time{from, toEx}
-			periodPtr = &pair
-		}
 		if ctx.Err() != nil {
 			return &FailureError{Message: "导出请求已取消"}
 		}
 
-		records, err := QueryRecordsCtx(ctx, res, ds, periodPtr, masks)
+		records, err := QueryRecordsCtx(ctx, res, ds, filter, masks)
 		if err != nil {
 			return err
 		}

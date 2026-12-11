@@ -36,7 +36,7 @@ function harness(values, options = {}) {
       catch { throw { errorFields: [{ name: 'period' }] }; }
     }
     return values;
-  }, resetFields() {} };
+  }, setFieldsValue(fields) { Object.assign(values, fields); }, resetFields() {} };
   const components = {
     Alert: 'Alert', Button: 'Button', Modal: 'Modal', Select: 'Select', Space: 'Space', Table: 'Table', Tag: 'Tag',
     App: { useApp: () => ({ message: { success() {}, warning() {}, error(text) { errors.push(String(text)); markSaved(); } } }) },
@@ -95,6 +95,7 @@ function harness(values, options = {}) {
         isFormValidationError: (cause) => Boolean(cause && typeof cause === 'object' && 'errorFields' in cause),
         errorText: (cause, fallback) => (cause instanceof Error && cause.message ? cause.message : fallback),
       };
+      if (name === '../components/ExportIdRangeFields') return { ExportIdRangeFields: 'ExportIdRangeFields' };
       if (name === '../utils/time') return { formatTime: value => value };
       if (name === '../components/LoadError') return { LoadError: 'LoadError' };
       if (name === '../utils/tablePagination') return { useTablePagination: () => ({ pagination: { page: 1, page_size: 20 }, tablePagination: {} }) };
@@ -145,6 +146,25 @@ test('从账单切到设备导出，不提交旧日期筛选', async () => {
   assert.equal(f.requests[0].body.format, 'csv');
   assert.deepEqual(JSON.parse(JSON.stringify(f.requests[0].body.filter)), {});
 });
+test('从订单切到设备时清除两个记录 ID 边界', async () => {
+  const values = { resource: 'orders', min_id: '20', max_id: '30' };
+  const f = harness(values);
+  values.resource = 'devices';
+  f.find('Form.Item', props => props.name === 'resource').props.children.props.onChange('devices');
+  f.render();
+  await f.submit();
+  assert.equal(f.requests[0].body.resource, 'devices');
+  assert.deepEqual(JSON.parse(JSON.stringify(f.requests[0].body.filter)), {});
+});
+
+test('非账单资源提交完整的十进制记录编号', async () => {
+  const f = harness({ resource: 'orders', min_id: '9007199254740993', max_id: '9007199254790992' });
+  await f.submit();
+  assert.deepEqual(JSON.parse(JSON.stringify(f.requests[0].body.filter)), {
+    min_id: '9007199254740993', max_id: '9007199254790992',
+  });
+});
+
 test('创建 xlsx 成功后关闭弹窗并提交格式', async () => {
   const f = harness({ resource: 'devices', format: 'xlsx' });
   f.find('Button', props => props.type === 'primary').props.onClick();
