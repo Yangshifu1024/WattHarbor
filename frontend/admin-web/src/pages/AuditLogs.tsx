@@ -65,8 +65,8 @@ export default function AuditLogsPage() {
     if (module) params.set('module', module);
     if (actor) params.set('actor', actor);
     if (range?.[0] && range?.[1]) {
-      params.set('from', range[0].toISOString());
-      params.set('to', range[1].toISOString());
+      params.set('from', range[0].startOf('day').toISOString());
+      params.set('to', range[1].endOf('day').toISOString());
     }
     apiGet<{ items: AuditRow[]; total: number }>(`/api/v1/admin/audit-logs?${params}`, undefined, controller.signal)
       .then((data) => {
