@@ -297,8 +297,10 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 		if err != nil || total != 1 || len(imports) != 1 || imports[0].ImportID != "issue79-0" {
 			t.Fatalf("只有全部目标符合站点和厂商的批次可见，实际 %v，总数 %d，错误 %v", imports, total, err)
 		}
+		// 同库的清理测试会并发创建导出任务，按本次夹具前缀核对可见范围。
+		taskPrefix := "EXP79-" + uuid.NewString()[:8] + "-"
 		for _, owner := range []uint64{actorID, actorID + 1} {
-			save("export_task", db.Values{"task_no": "EXP79-" + strconv.FormatUint(owner, 10), "resource": "stations",
+			save("export_task", db.Values{"task_no": taskPrefix + strconv.FormatUint(owner, 10), "resource": "stations",
 				"requested_by": owner, "file_format": "csv", "row_count": 7, "filter_json": `{"station":17001}`})
 		}
 		for _, profile := range []identity.AdminProfile{
@@ -306,7 +308,7 @@ func TestOrderDataScopeAcrossReadsExportsAndRefunds(t *testing.T) {
 			{ID: actorID, Permissions: []string{string(rbac.PermAdminUserRead)}},
 			{ID: actorID + 3, Permissions: []string{string(rbac.PermAdminUserRead)}},
 		} {
-			tasks, count, err := export.ListTasks(ctx, pool, page, "", "", &profile)
+			tasks, count, err := export.ListTasks(ctx, pool, page, "", taskPrefix, &profile)
 			want := int64(1)
 			if profile.ID != actorID {
 				want = 2
