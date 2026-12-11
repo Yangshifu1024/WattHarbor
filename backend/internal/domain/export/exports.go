@@ -698,7 +698,7 @@ func cleanupBatch(ctx context.Context, sqlDB *sql.DB, dir *Directory) error {
 func cleanupPage(ctx context.Context, dir *Directory, after uint64) (uint64, error) {
 	ids, err := db.Table("export_task").
 		Select("id").
-		WhereIn("status", []string{"completed", "failed"}).
+		WhereIn("status", []string{"completed", "failed", "pending", "running"}).
 		WhereRaw("expires_at <= UTC_TIMESTAMP(3)").
 		OrderBy("id").
 		Limit(1000).
@@ -721,7 +721,8 @@ func cleanupPage(ctx context.Context, dir *Directory, after uint64) (uint64, err
 			if err != nil {
 				return err
 			}
-			if (row.Status == "completed" || row.Status == "failed") && isTaskExpired(row) {
+			// 持有任务行锁后按最新状态和期限复核，避免误清理已发生变化的任务。
+			if row.Status != "expired" && isTaskExpired(row) {
 				return expireTaskCtx(ctx, dir, row)
 			}
 			return nil
