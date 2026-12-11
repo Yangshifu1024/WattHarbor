@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
@@ -16,6 +16,11 @@ export function ScanPage() {
   const [error, setError] = useState('');
   const [manualCode, setManualCode] = useState('');
   const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   async function openResult(code: string) {
     const valid = normalizeCode(code);
@@ -35,9 +40,9 @@ export function ScanPage() {
     try {
       await openResult(raw.trim());
     } catch (e) {
-      setError((e as Error).message || '设备查询打开失败，请重试');
+      if (mountedRef.current) setError((e as Error).message || '设备查询打开失败，请重试');
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
