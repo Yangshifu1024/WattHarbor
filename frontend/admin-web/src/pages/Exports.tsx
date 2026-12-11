@@ -225,12 +225,16 @@ function ModalLazy(props: {
     <Modal title="创建导出任务" open={props.open} onCancel={props.onCancel} onOk={props.onOk} confirmLoading={props.saving} okText="开始导出" cancelText="取消" destroyOnHidden>
       <Form form={props.form} layout="vertical" preserve={false}>
         <Form.Item name="resource" label="导出资源" rules={[{ required: true, message: '请选择资源' }]}>
-          <Select options={props.options.map((v) => ({ value: v, label: resourceLabel[v] || v }))} />
+          <Select onChange={() => props.form.setFieldsValue({ min_id: undefined, max_id: undefined })}
+            options={props.options.map((v) => ({ value: v, label: resourceLabel[v] || v }))} />
         </Form.Item>
         <Form.Item name="format" label="文件格式" initialValue="csv" rules={[{ required: true, message: '请选择文件格式' }]}>
           <Select options={props.formats.map((value) => ({ value, label: formatLabel(value) }))} />
         </Form.Item>
-        {resource && resource !== 'bills' && <ExportIdRangeFields />}
+        {resource && resource !== 'bills' && <>
+          <Paragraph type="secondary">区间使用导出文件中的「记录 ID」{resource === 'devices' && '（与设备号不同）'}。下一批可从上一批最后一条记录的 ID 加 1 开始。</Paragraph>
+          <ExportIdRangeFields />
+        </>}
         {resource === 'bills' && <Form.Item name="period" label="账单日期" rules={[
           { required: true, message: '请选择账单日期范围' },
           { validator: async (_, period) => {
