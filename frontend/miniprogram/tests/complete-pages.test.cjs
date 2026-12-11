@@ -53,6 +53,22 @@ test('coupon list requests the selected status and paginates without dropping pr
   assert.equal(page.data.items.length, 2);
 });
 
+test('慢定位返回后使用等待期间选择的半径', async () => {
+  let locate;
+  const calls = [];
+  const page = loadPage('pages/stations/nearby.js', {
+    request: async (_method, _url, query) => { calls.push(query); return { items: [] }; },
+  }, { getLocation: options => { locate = options; } });
+  page.onLoad();
+  const ready = page.locate();
+  page.pickRadius({ currentTarget: { dataset: { idx: 2 } } });
+  locate.success({ latitude: 31, longitude: 121 });
+  await ready;
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].radius_km, 10);
+  assert.equal(page.data.latitude, 31);
+});
+
 test('phone binding sends only the one-time WeChat authorization code', async () => {
   const calls = [];
   const app = { globalData: { token: 'token' }, _generation: 3, request: async (...args) => { calls.push(args); return { bound: true }; } };

@@ -28,6 +28,8 @@ export function NearbyStationsPage() {
   const [error, setError] = useState('');
   const [locationNotice, setLocationNotice] = useState('');
 
+  const locationGeneration = useRef(0);
+  const radiusRef = useRef(radiusIndex);
   const generationRef = useRef(0);
   const mountedRef = useRef(true);
 
@@ -36,6 +38,7 @@ export function NearbyStationsPage() {
     return () => {
       mountedRef.current = false;
       generationRef.current++;
+      locationGeneration.current++;
     };
   }, []);
 
@@ -72,7 +75,8 @@ export function NearbyStationsPage() {
   }, []);
 
   const locate = useCallback(() => {
-    const generation = ++generationRef.current;
+    const generation = ++locationGeneration.current;
+    generationRef.current++;
     setError('');
     setLocationNotice('');
     setLoading(true);
@@ -80,28 +84,28 @@ export function NearbyStationsPage() {
       setLatitude(null);
       setLongitude(null);
       setLocationNotice('未开启定位，以下按最新电站展示。');
-      load(null, null, radiusIndex);
+      load(null, null, radiusRef.current);
       return;
     }
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        if (!mountedRef.current || generation !== generationRef.current) return;
+        if (!mountedRef.current || generation !== locationGeneration.current) return;
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
         setLatitude(lat);
         setLongitude(lng);
-        load(lat, lng, radiusIndex);
+        load(lat, lng, radiusRef.current);
       },
       () => {
-        if (!mountedRef.current || generation !== generationRef.current) return;
+        if (!mountedRef.current || generation !== locationGeneration.current) return;
         setLatitude(null);
         setLongitude(null);
         setLocationNotice('未开启定位，以下按最新电站展示。');
-        load(null, null, radiusIndex);
+        load(null, null, radiusRef.current);
       },
       { timeout: 5000 },
     );
-  }, [load, radiusIndex]);
+  }, [load]);
 
   useEffect(() => {
     locate();
@@ -140,11 +144,13 @@ export function NearbyStationsPage() {
               type="button"
               key={r}
               role="radio"
+              disabled={!located && !!locationNotice}
               aria-checked={radiusIndex === idx}
               className={`filter-tab${radiusIndex === idx ? ' current' : ''}`}
               onClick={() => {
+                radiusRef.current = idx;
                 setRadiusIndex(idx);
-                load(latitude, longitude, idx);
+                if (located) load(latitude, longitude, idx);
               }}
             >
               {r} km
