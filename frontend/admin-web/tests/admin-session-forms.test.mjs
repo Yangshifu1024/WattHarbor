@@ -567,6 +567,7 @@ test('无令牌时进入登录页，Outlet 使用会话代际作为 key', async 
         }),
       };
       if (name === './utils/adminPermissions') return permissionModule;
+      if (name === './context/AdminViewportContext') return { AdminViewportProvider: 'AdminViewportProvider', useAdminViewport: () => ({ mode: 'auto', isMobileMedia: false, isMobileView: false, setMode: () => {} }) };
       if (name === './routes/navConfig') return navConfigStub;
       if (name.startsWith('./')) return { default: () => null };
       throw Error(name);
@@ -607,6 +608,9 @@ test('无令牌时进入登录页，Outlet 使用会话代际作为 key', async 
           hasPermission: (req) => permissionModule.holdsPermission(permissions.current, req),
         }),
       };
+      if (name === '../context/AdminViewportContext') return { useAdminViewport: () => ({ mode: 'auto', isMobileMedia: false, isMobileView: false, setMode: () => {} }) };
+      if (name === '../routes/navIcons') return { linkIcons: {}, sectionIcons: {} };
+      if (name === '../mobile/layout/MobileLayout') return { default: 'MobileLayout' };
       if (name === '../routes/navConfig') return navConfigStub;
       if (name === '../components/ErrorBoundary') return { ErrorBoundary: ({ children }) => children };
       if (name === '../components/ThemeToggle') return { ThemeToggle: 'ThemeToggle' };
@@ -619,7 +623,20 @@ test('无令牌时进入登录页，Outlet 使用会话代际作为 key', async 
   epoch = 'epoch-1';
   permissions.current = new Set(['dashboard.read']);
   layout.render();
-  const outlet = layout.find((node) => node.type === 'Outlet');
+  const desktop = layout.find((node) => typeof node.type === 'function');
+  const tree = desktop ? desktop.type(desktop.props) : layout.tree;
+  const outlet = (() => {
+    const walk = (node) => {
+      if (!node || typeof node !== 'object') return null;
+      if (Array.isArray(node)) {
+        for (const item of node) { const r = walk(item); if (r) return r; }
+        return null;
+      }
+      if (node.type === 'Outlet') return node;
+      return walk(node.props?.children);
+    };
+    return walk(tree);
+  })();
   assert.equal(outlet.key ?? outlet.props?.key, 'epoch-1');
   token = '';
   epoch = null;

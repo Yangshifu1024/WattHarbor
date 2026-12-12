@@ -4,6 +4,7 @@ import { Button, Result, Spin } from 'antd';
 import LoginPage from './pages/Login';
 import MainLayout from './layouts/MainLayout';
 import { AdminSessionProvider, useAdminSession } from './context/AdminSessionContext';
+import { useAdminViewport } from './context/AdminViewportContext';
 import { holdsPermission } from './utils/adminPermissions';
 import { DASHBOARD_NAV, NAV_LINKS, resolveDefaultPath } from './routes/navConfig';
 
@@ -29,6 +30,29 @@ const TemplatesPage = lazy(() => import('./pages/Templates'));
 const OnlineCards = lazy(() => import('./pages/OnlineCards'));
 const InsuranceSettingsPage = lazy(() => import('./pages/InsuranceSettings'));
 
+const MobileHubPage = lazy(() => import('./mobile/pages/MobileHub'));
+const MobileSecurityPage = lazy(() => import('./mobile/pages/MobileSecurity'));
+const MobileDashboardPage = lazy(() => import('./mobile/pages/MobileDashboard'));
+const MobileAlertsPage = lazy(() => import('./mobile/pages/MobileAlerts'));
+const MobileDevicesPage = lazy(() => import('./mobile/pages/MobileDevices'));
+const MobileStationsPage = lazy(() => import('./mobile/pages/MobileStations'));
+const MobileOrdersPage = lazy(() => import('./mobile/pages/MobileOrders'));
+const MobilePaymentOrdersPage = lazy(() => import('./mobile/pages/MobilePaymentOrders'));
+const MobileCaseworkPage = lazy(() => import('./mobile/pages/MobileCasework'));
+const MobileChargeUsersPage = lazy(() => import('./mobile/pages/MobileChargeUsers'));
+const MobileBillingPage = lazy(() => import('./mobile/pages/MobileBilling'));
+const MobileTemplatesPage = lazy(() => import('./mobile/pages/MobileTemplates'));
+const MobileInsuranceSettingsPage = lazy(() => import('./mobile/pages/MobileInsuranceSettings'));
+const MobileOnlineCardsPage = lazy(() => import('./mobile/pages/MobileOnlineCards'));
+const MobileCouponsPage = lazy(() => import('./mobile/pages/MobileCoupons'));
+const MobileAnnouncementsPage = lazy(() => import('./mobile/pages/MobileAnnouncements'));
+const MobileExportsPage = lazy(() => import('./mobile/pages/MobileExports'));
+const MobileVendorsPage = lazy(() => import('./mobile/pages/MobileVendors'));
+const MobileAdminUsersPage = lazy(() => import('./mobile/pages/MobileAdminUsers'));
+const MobileRolesPage = lazy(() => import('./mobile/pages/MobileRoles'));
+const MobileAuditLogsPage = lazy(() => import('./mobile/pages/MobileAuditLogs'));
+const MobileDiagnosticsPage = lazy(() => import('./mobile/pages/MobileDiagnostics'));
+
 const routeFallback = (
   <div style={{ padding: 64, textAlign: 'center' }}>
     <Spin size="large" />
@@ -38,6 +62,18 @@ const routeFallback = (
 const lazyRoute = (element: ReactElement) => (
   <Suspense fallback={routeFallback}>{element}</Suspense>
 );
+
+/** 根据当前视图形态分流桌面页面与懒加载移动页面，桌面访问零额外移动 chunk 开销。 */
+function DualPage({
+  desktop,
+  mobile,
+}: {
+  desktop: ReactElement;
+  mobile?: ReactElement;
+}) {
+  const { isMobileView } = useAdminViewport();
+  return lazyRoute(isMobileView && mobile ? mobile : desktop);
+}
 
 function RequireAuth({ children }: { children: ReactElement }) {
   const location = useLocation();
@@ -80,7 +116,16 @@ function DashboardEntry() {
   if (!holdsPermission(permissions, DASHBOARD_NAV.permission)) {
     return <Navigate to={resolveDefaultPath(permissions)} replace />;
   }
-  return <DashboardPage />;
+  return <DualPage desktop={<DashboardPage />} mobile={<MobileDashboardPage />} />;
+}
+
+function MoreEntry() {
+  const { isMobileView } = useAdminViewport();
+  const { permissions } = useAdminSession();
+  if (!isMobileView) {
+    return <Navigate to={resolveDefaultPath(permissions)} replace />;
+  }
+  return lazyRoute(<MobileHubPage />);
 }
 
 const routePermission = (path: string): string | readonly string[] => {
@@ -100,29 +145,30 @@ export default function App() {
         <Route path="/login" element={<LoginPage />} />
         <Route path="/" element={<RequireAuth><MainLayout /></RequireAuth>}>
           <Route index element={lazyRoute(<DashboardEntry />)} />
-          <Route path="orders" element={withPermission('/orders', <OrdersPage />)} />
-          <Route path="payment-orders" element={withPermission('/payment-orders', <PaymentOrdersPage />)} />
-          <Route path="security" element={lazyRoute(<SecurityPage />)} />
-          <Route path="users" element={withPermission('/users', <ChargeUsersPage />)} />
-          <Route path="online-cards" element={withPermission('/online-cards', <OnlineCards />)} />
-          <Route path="devices" element={withPermission('/devices', <DevicesPage />)} />
-          <Route path="vendors" element={withPermission('/vendors', <VendorsPage />)} />
-          <Route path="stations" element={withPermission('/stations', <StationsPage />)} />
-          <Route path="templates" element={withPermission('/templates', <TemplatesPage />)} />
-          <Route path="insurance-settings" element={withPermission('/insurance-settings', <InsuranceSettingsPage />)} />
+          <Route path="more" element={<MoreEntry />} />
+          <Route path="orders" element={withPermission('/orders', <DualPage desktop={<OrdersPage />} mobile={<MobileOrdersPage />} />)} />
+          <Route path="payment-orders" element={withPermission('/payment-orders', <DualPage desktop={<PaymentOrdersPage />} mobile={<MobilePaymentOrdersPage />} />)} />
+          <Route path="security" element={<DualPage desktop={<SecurityPage />} mobile={<MobileSecurityPage />} />} />
+          <Route path="users" element={withPermission('/users', <DualPage desktop={<ChargeUsersPage />} mobile={<MobileChargeUsersPage />} />)} />
+          <Route path="online-cards" element={withPermission('/online-cards', <DualPage desktop={<OnlineCards />} mobile={<MobileOnlineCardsPage />} />)} />
+          <Route path="devices" element={withPermission('/devices', <DualPage desktop={<DevicesPage />} mobile={<MobileDevicesPage />} />)} />
+          <Route path="vendors" element={withPermission('/vendors', <DualPage desktop={<VendorsPage />} mobile={<MobileVendorsPage />} />)} />
+          <Route path="stations" element={withPermission('/stations', <DualPage desktop={<StationsPage />} mobile={<MobileStationsPage />} />)} />
+          <Route path="templates" element={withPermission('/templates', <DualPage desktop={<TemplatesPage />} mobile={<MobileTemplatesPage />} />)} />
+          <Route path="insurance-settings" element={withPermission('/insurance-settings', <DualPage desktop={<InsuranceSettingsPage />} mobile={<MobileInsuranceSettingsPage />} />)} />
           <Route path="pricing-templates" element={<Navigate to="/templates" replace />} />
           <Route path="package-templates" element={<Navigate to="/templates" replace />} />
 
-          <Route path="admin-users" element={withPermission('/admin-users', <UsersPage />)} />
-          <Route path="roles" element={withPermission('/roles', <RolesPage />)} />
-          <Route path="alerts" element={withPermission('/alerts', <AlertsPage />)} />
-          <Route path="exports" element={withPermission('/exports', <ExportsPage />)} />
-          <Route path="audit-logs" element={withPermission('/audit-logs', <AuditLogsPage />)} />
-          <Route path="diagnostics" element={withPermission('/diagnostics', <DiagnosticsPage />)} />
-          <Route path="coupons" element={withPermission('/coupons', <CouponsPage />)} />
-          <Route path="billing" element={withPermission('/billing', <BillingPage />)} />
-          <Route path="announcements" element={withPermission('/announcements', <AnnouncementsPage />)} />
-          <Route path="casework" element={withPermission('/casework', <CaseworkPage />)} />
+          <Route path="admin-users" element={withPermission('/admin-users', <DualPage desktop={<UsersPage />} mobile={<MobileAdminUsersPage />} />)} />
+          <Route path="roles" element={withPermission('/roles', <DualPage desktop={<RolesPage />} mobile={<MobileRolesPage />} />)} />
+          <Route path="alerts" element={withPermission('/alerts', <DualPage desktop={<AlertsPage />} mobile={<MobileAlertsPage />} />)} />
+          <Route path="exports" element={withPermission('/exports', <DualPage desktop={<ExportsPage />} mobile={<MobileExportsPage />} />)} />
+          <Route path="audit-logs" element={withPermission('/audit-logs', <DualPage desktop={<AuditLogsPage />} mobile={<MobileAuditLogsPage />} />)} />
+          <Route path="diagnostics" element={withPermission('/diagnostics', <DualPage desktop={<DiagnosticsPage />} mobile={<MobileDiagnosticsPage />} />)} />
+          <Route path="coupons" element={withPermission('/coupons', <DualPage desktop={<CouponsPage />} mobile={<MobileCouponsPage />} />)} />
+          <Route path="billing" element={withPermission('/billing', <DualPage desktop={<BillingPage />} mobile={<MobileBillingPage />} />)} />
+          <Route path="announcements" element={withPermission('/announcements', <DualPage desktop={<AnnouncementsPage />} mobile={<MobileAnnouncementsPage />} />)} />
+          <Route path="casework" element={withPermission('/casework', <DualPage desktop={<CaseworkPage />} mobile={<MobileCaseworkPage />} />)} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>
