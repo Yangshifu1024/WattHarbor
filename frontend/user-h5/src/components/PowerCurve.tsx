@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTheme } from '../context/ThemeContext';
 import { curveMaxGapMs, powerSegments } from '../utils/curve';
 
 /**
@@ -16,6 +17,7 @@ export function PowerCurve({
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [drawError, setDrawError] = useState(false);
+  const { resolved } = useTheme();
   const maxGapMs = curveMaxGapMs(samplingIntervalSeconds);
   const groups = useMemo(() => powerSegments(series, maxGapMs), [series, maxGapMs]);
   const points = useMemo(() => groups.flat(), [groups]);
@@ -43,25 +45,30 @@ export function PowerCurve({
       const x = (at: number) => left + (last === first ? 0.5 : (at - first) / (last - first)) * (right - left);
       const y = (value: number) => bottom - (value / max) * (bottom - top);
 
+      const isDark = resolved === 'dark';
+      const gridStroke = isDark ? '#26323d' : '#E6ECEF';
+      const labelFill = isDark ? '#94a3b0' : '#8C9AA3';
+      const lineStroke = isDark ? '#34d399' : '#00B884';
+
       ctx.clearRect(0, 0, width, height);
       ctx.font = '10px sans-serif';
       for (let i = 0; i < 3; i++) {
         const v = (max * i) / 2;
-        ctx.strokeStyle = '#E6ECEF';
+        ctx.strokeStyle = gridStroke;
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(left, y(v));
         ctx.lineTo(right, y(v));
         ctx.stroke();
-        ctx.fillStyle = '#8C9AA3';
+        ctx.fillStyle = labelFill;
         ctx.fillText(String(Math.round(v)), 0, y(v) + 3);
       }
-      ctx.strokeStyle = '#00B884';
+      ctx.strokeStyle = lineStroke;
       ctx.lineWidth = 2.5;
       for (const group of groups) {
         if (group.length > 1) {
           const grad = ctx.createLinearGradient(0, top, 0, bottom);
-          grad.addColorStop(0, 'rgba(0, 184, 132, 0.24)');
+          grad.addColorStop(0, isDark ? 'rgba(52, 211, 153, 0.28)' : 'rgba(0, 184, 132, 0.24)');
           grad.addColorStop(1, 'rgba(0, 184, 132, 0.02)');
           ctx.beginPath();
           group.forEach((p, i) => (i ? ctx.lineTo(x(p.at), y(p.value)) : ctx.moveTo(x(p.at), y(p.value))));
@@ -76,12 +83,12 @@ export function PowerCurve({
         ctx.stroke();
         for (const p of group) {
           ctx.beginPath();
-          ctx.fillStyle = '#00B884';
+          ctx.fillStyle = lineStroke;
           ctx.arc(x(p.at), y(p.value), 2.5, 0, Math.PI * 2);
           ctx.fill();
         }
       }
-      ctx.fillStyle = '#8C9AA3';
+      ctx.fillStyle = labelFill;
       const crossDay = last - first >= 86400000;
       const time = (at: number) =>
         crossDay
@@ -95,7 +102,7 @@ export function PowerCurve({
     } catch {
       setDrawError(true);
     }
-  }, [groups, points, width, height]);
+  }, [groups, points, width, height, resolved]);
 
   return (
     <div>

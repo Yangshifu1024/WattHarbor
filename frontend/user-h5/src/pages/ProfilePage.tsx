@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import type { ChargeUserProfile } from '../api/models';
 import { session } from '../api/session';
 import { useSession } from '../api/SessionContext';
+import { useTheme, type ThemeMode } from '../context/ThemeContext';
 import { DevelopmentAccount } from '../components/DevelopmentAccount';
 import { MobileHeader, Notice } from '../components/Header';
 import { Icon, type IconName } from '../components/Icon';
@@ -28,9 +29,16 @@ type ProfileView = ChargeUserProfile & {
   registeredText: string;
 };
 
+const THEME_OPTIONS: { key: ThemeMode; label: string }[] = [
+  { key: 'system', label: '跟随系统' },
+  { key: 'light', label: '浅色' },
+  { key: 'dark', label: '深色' },
+];
+
 export function ProfilePage() {
   const navigate = useNavigate();
   const { token, generation: sessionGen, developmentLogin } = useSession();
+  const { mode, setMode } = useTheme();
 
   const [profile, setProfile] = useState<ProfileView | null>(null);
   const [recentOrder, setRecentOrder] = useState<any>(null);
@@ -259,6 +267,27 @@ export function ProfilePage() {
               <span className="chevron">›</span>
             </button>
           ))}
+        </div>
+        <div className="section-subtitle spaced">外观设置</div>
+        <div className="theme-setting-card">
+          <div className="theme-setting-head">
+            <span className="theme-setting-label">主题模式</span>
+            <span className="muted">默认跟随设备</span>
+          </div>
+          <div className="theme-segment" role="radiogroup" aria-label="外观设置">
+            {THEME_OPTIONS.map((option) => (
+              <button
+                key={option.key}
+                type="button"
+                role="radio"
+                aria-checked={mode === option.key}
+                className={`theme-segment-btn${mode === option.key ? ' active' : ''}`}
+                onClick={() => setMode(option.key)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
         </div>
         {profile && (
           <button type="button" className="account-logout" onClick={handleLogout}>
