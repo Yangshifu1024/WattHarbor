@@ -99,18 +99,31 @@
         </view>
       </view>
       <notice-card wx:if="{{quoteError}}" tone="error">{{quoteError}}</notice-card>
-      <view wx:if="{{showInsuranceCard}}" class="card">
-        <view style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px;">
-          <checkbox-group bindchange="toggleInsurance">
-            <label style="display: flex; align-items: center; gap: 6px; font-weight: 600;">
-              <checkbox value="buy" checked="{{buyInsurance}}" disabled="{{loading || paying || startAttempted}}" />
-              <text>充电安心保障</text>
-            </label>
-          </checkbox-group>
-          <text style="font-weight: 600;">+{{selectedOffer.insuranceFeeText}}</text>
+      <button
+        wx:if="{{showInsuranceCard}}"
+        class="insurance-card {{buyInsurance ? 'chosen' : ''}}"
+        disabled="{{loading || paying || startAttempted}}"
+        bindtap="toggleInsurance"
+      >
+        <view class="insurance-card-icon">
+          <ui-icon name="shield-check" size="{{18}}" color="{{buyInsurance ? '#ffffff' : '#64737c'}}" />
         </view>
-        <view class="muted" style="font-size: 13px;">最高保障 {{insurancePayoutText}} · 启动后生效，启动失败自动全额退还；理赔请线下联系客服</view>
-      </view>
+        <view class="insurance-card-body">
+          <view class="insurance-card-head">
+            <view class="insurance-card-title-group">
+              <text class="insurance-card-title">充电安心保障</text>
+              <text class="insurance-card-pill">最高保障 {{insurancePayoutText}}</text>
+            </view>
+            <view class="insurance-card-right">
+              <text class="insurance-card-price">+{{selectedOffer.insuranceFeeText}}</text>
+              <view class="insurance-card-check">
+                <view wx:if="{{buyInsurance}}" class="insurance-card-check-mark" />
+              </view>
+            </view>
+          </view>
+          <text class="insurance-card-desc">启动后生效，启动失败自动全额退还；理赔请线下联系客服</text>
+        </view>
+      </button>
       <view wx:if="{{selected && selected.selectable && selectedOffer}}" class="card">
         <view class="section-subtitle">支付方式</view>
         <view class="pay-method-list">

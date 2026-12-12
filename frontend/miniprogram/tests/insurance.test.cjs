@@ -182,9 +182,10 @@ test('scan-result: 3步切套餐保留取消勾选偏好，且 2012 刷新最新
   assert.equal(quoteBodies.at(-1).buy_insurance, true);
   assert.equal(p.data.payableText, '¥2.10');
 
-  // 取消勾选 -> 切至 0 保费套餐 B -> 切回套餐 C，仍保持取消勾选
-  await p.toggleInsurance({ detail: { value: [] } });
+  // 整卡点击取消 -> 切至 0 保费套餐 B -> 切回套餐 C，仍保持取消勾选
+  await p.toggleInsurance({});
   assert.equal(p.data.buyInsurance, false);
+  assert.equal(quoteBodies.at(-1).buy_insurance, false);
   await p.selectOffer({ currentTarget: { dataset: { id: 2 } } });
   assert.equal(p.data.showInsuranceCard, false);
   await p.selectOffer({ currentTarget: { dataset: { id: 3 } } });
@@ -192,9 +193,10 @@ test('scan-result: 3步切套餐保留取消勾选偏好，且 2012 刷新最新
   assert.equal(p.data.buyInsurance, false);
   assert.equal(quoteBodies[quoteBodies.length - 1].buy_insurance, false);
 
-  // 重新勾选后触发下单 2012 冲突，刷新为 ¥1000 且解冻可重下单状态
-  await p.toggleInsurance({ detail: { value: ['buy'] } });
+  // 整卡再次点击勾选后触发下单 2012 冲突，刷新为 ¥1000 且解冻可重下单状态
+  await p.toggleInsurance({});
   assert.equal(p.data.buyInsurance, true);
+  assert.equal(quoteBodies.at(-1).buy_insurance, true);
   await p.pay();
   assert.equal(p.data.startAttempted, false);
   assert.equal(p.data.insurancePayoutText, '¥1000');
