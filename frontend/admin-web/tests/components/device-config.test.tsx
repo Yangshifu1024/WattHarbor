@@ -437,10 +437,11 @@ describe('设备参数设置与模板管理桌面及移动端组件', () => {
 
     const hbHeader = screen.getByText('心跳周期（0xA6 空闲 / 充电双周期）');
     await user.click(hbHeader);
+    await waitFor(() => expect(screen.getByLabelText('充电中心跳间隔（秒，0xA6）')).not.toBeVisible());
     await user.click(screen.getByRole('button', { name: /保存并下发/ }));
 
     expect(await screen.findByText('充电中心跳间隔不应大于空闲心跳间隔')).toBeInTheDocument();
-    expect(await screen.findByLabelText('充电中心跳间隔（秒，0xA6）')).toBeVisible();
+    await waitFor(() => expect(screen.getByLabelText('充电中心跳间隔（秒，0xA6）')).toBeVisible());
     unmount();
 
     // 移动端：同样优先以实机快照预填，跨字段心跳校验失败时从基础 tab 自动切到心跳与控制 tab。
