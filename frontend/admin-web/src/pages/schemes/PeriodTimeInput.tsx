@@ -127,7 +127,7 @@ export default function PeriodTimeInput({
             onOpenChange={setPickerOpen}
             content={(
               <div role="dialog" aria-label={`${inputLabel}常用时间`} style={{ width: 248 }}>
-                <div style={{ marginBottom: 8, color: '#595959' }}>常用时间 · 每 15 分钟</div>
+                <div style={{ marginBottom: 8, color: 'var(--admin-text-secondary)' }}>常用时间 · 每 15 分钟</div>
                 {options.length ? (
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4, maxHeight: 228, overflowY: 'auto' }}>
                     {options.map(minute => (
@@ -143,8 +143,8 @@ export default function PeriodTimeInput({
                       </Button>
                     ))}
                   </div>
-                ) : <div style={{ color: '#8c8c8c' }}>本段没有可选的 15 分钟分界，请直接输入时间。</div>}
-                <div style={{ marginTop: 8, color: '#8c8c8c', fontSize: 12 }}>也可直接输入，精确到分钟</div>
+                ) : <div style={{ color: 'var(--admin-text-tertiary)' }}>本段没有可选的 15 分钟分界，请直接输入时间。</div>}
+                <div style={{ marginTop: 8, color: 'var(--admin-text-tertiary)', fontSize: 12 }}>也可直接输入，精确到分钟</div>
               </div>
             )}
           >
@@ -159,7 +159,7 @@ export default function PeriodTimeInput({
           </Popover>
         ) : undefined}
       />
-      {error && <div id={errorId} role="alert" style={{ marginTop: 4, color: '#ff4d4f', fontSize: 12 }}>{error}</div>}
+      {error && <div id={errorId} role="alert" style={{ marginTop: 4, color: 'var(--admin-error)', fontSize: 12 }}>{error}</div>}
     </div>
   );
 }

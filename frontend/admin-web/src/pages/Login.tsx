@@ -7,6 +7,7 @@ import { errorText } from '../api/errorMessage';
 import { useAdminSession } from '../context/AdminSessionContext';
 import { resolveDefaultPath } from '../routes/navConfig';
 import { resolveLoginRedirect } from '../utils/loginRedirect';
+import { ThemeToggle } from '../components/ThemeToggle';
 
 const { Title } = Typography;
 
@@ -59,9 +60,12 @@ export default function LoginPage() {
 
   return (
     <div className="login-bg">
+      <div className="login-theme-toggle">
+        <ThemeToggle variant="floating" />
+      </div>
       <Card className="login-card">
         <Title level={3} style={{ textAlign: 'center', marginBottom: 24 }}>
-          <span style={{ color: '#1677ff' }}>WattHarbor</span>
+          <span style={{ color: 'var(--admin-primary)' }}>WattHarbor</span>
         </Title>
         {challenge ? (
           <Alert

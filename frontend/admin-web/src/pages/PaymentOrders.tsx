@@ -31,7 +31,11 @@ const paymentMethods: Record<string, string> = { wechat: '微信支付', balance
 const businessTypeColors: Record<string, string> = { charge: 'blue', wallet_recharge: 'purple' };
 const paymentMethodColors: Record<string, string> = { wechat: 'green', balance: 'gold' };
 const presetTextColors: Record<string, string> = {
-  blue: '#0958d9', purple: '#531dab', green: '#389e0d', gold: '#d48806', orange: '#d46b08',
+  blue: 'var(--admin-tag-blue)',
+  purple: 'var(--admin-tag-purple)',
+  green: 'var(--admin-tag-green)',
+  gold: 'var(--admin-tag-gold)',
+  orange: 'var(--admin-tag-orange)',
 };
 const tagTextStyle = (color?: string) => color && presetTextColors[color] ? { color: presetTextColors[color] } : undefined;
 const time = (value: string | null) => value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '—';

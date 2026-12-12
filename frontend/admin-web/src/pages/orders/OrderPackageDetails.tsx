@@ -63,7 +63,7 @@ export default function OrderPackageDetails({ value }: { value: SelectedPackage 
       { key: 'minimum', label: '最低电费', children: scheme ? scheme.policy.min_electric_cents ? money(scheme.policy.min_electric_cents) : '不设下限' : '未记录' },
     ]} />}
     {scheme && <Descriptions bordered column={1} items={[
-      { key: 'full', label: '满充停止', children: <Tag style={scheme.stop.stop_when_full ? { color: '#389e0d' } : undefined}>{scheme.stop.stop_when_full ? '启用' : '关闭'}</Tag> },
+      { key: 'full', label: '满充停止', children: <Tag style={scheme.stop.stop_when_full ? { color: 'var(--admin-tag-green)' } : undefined}>{scheme.stop.stop_when_full ? '启用' : '关闭'}</Tag> },
     ]} />}
   </Space>;
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Card, Col, Row, Space, Spin, Statistic, Typography } from 'antd';
+import { Button, Card, Col, Row, Space, Spin, Statistic, Typography, theme } from 'antd';
 import { ReloadOutlined, ThunderboltOutlined, DollarOutlined, UserOutlined, AlertOutlined, ShoppingCartOutlined, TeamOutlined, UserAddOutlined, EnvironmentOutlined, ToolOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import { apiGet } from '../api/client';
 import { isAbortError } from '../api/errorMessage';
@@ -27,9 +27,10 @@ interface DashboardMetrics {
 }
 
 function TrendChart({ days, kind }: { days: TrendDay[]; kind: 'orders' | 'amount' }) {
+  const { token } = theme.useToken();
   const isAmount = kind === 'amount';
   const title = isAmount ? '结算金额（元）' : '完成订单（单）';
-  const color = isAmount ? '#52c41a' : '#1677ff';
+  const color = isAmount ? token.colorSuccess : token.colorPrimary;
   const valueOf = (day: TrendDay) => isAmount ? day.settled_cents : day.completed_orders;
   const format = (value: number) => isAmount ? (value / 100).toFixed(2) : String(value);
   const peak = Math.max(0, ...days.map(valueOf));
@@ -47,8 +48,8 @@ function TrendChart({ days, kind }: { days: TrendDay[]; kind: 'orders' | 'amount
       {[0, 1, 2, 3, 4].map(index => {
         const y = bottom - index / 4 * (bottom - top);
         return <g key={index}>
-          <line x1={left} x2={left + width} y1={y} y2={y} stroke="#f0f0f0" />
-          <text x={left - 10} y={y + 4} textAnchor="end" fill="#8c8c8c" fontSize={12}>{format(step * index)}</text>
+          <line x1={left} x2={left + width} y1={y} y2={y} stroke={token.colorBorderSecondary} />
+          <text x={left - 10} y={y + 4} textAnchor="end" fill={token.colorTextSecondary} fontSize={12}>{format(step * index)}</text>
         </g>;
       })}
       {days.map((day, index) => {
@@ -59,8 +60,8 @@ function TrendChart({ days, kind }: { days: TrendDay[]; kind: 'orders' | 'amount
           <rect x={x - barWidth / 2} y={bottom - height} width={barWidth} height={height} fill={color} rx={3}>
             <title>{day.day}：{format(value)}{isAmount ? '元' : '单'}</title>
           </rect>
-          <text x={x} y={bottom - height - 8} textAnchor="middle" fill="#434343" fontSize={13}>{format(value)}</text>
-          <text x={x} y={bottom + 24} textAnchor="middle" fill="#8c8c8c" fontSize={12}>{day.day.slice(5)}</text>
+          <text x={x} y={bottom - height - 8} textAnchor="middle" fill={token.colorText} fontSize={13}>{format(value)}</text>
+          <text x={x} y={bottom + 24} textAnchor="middle" fill={token.colorTextSecondary} fontSize={12}>{day.day.slice(5)}</text>
         </g>;
       })}
     </svg>
@@ -68,6 +69,7 @@ function TrendChart({ days, kind }: { days: TrendDay[]; kind: 'orders' | 'amount
 }
 
 export default function DashboardPage() {
+  const { token } = theme.useToken();
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -122,7 +124,7 @@ export default function DashboardPage() {
           <Col xs={24} sm={8}><Statistic title="本日充电用户数" value={metrics ? metrics.today_charging_users : '—'} prefix={<UserOutlined />} suffix="人" /></Col>
           <Col xs={24} sm={8}><Statistic title="站点数" value={metrics ? metrics.station_count : '—'} prefix={<EnvironmentOutlined />} suffix="个" /></Col>
           <Col xs={24} sm={8}><Statistic title="设备数" value={metrics ? metrics.device_count : '—'} prefix={<ToolOutlined />} suffix="台" /></Col>
-          <Col xs={24} sm={8}><Statistic title="待处理告警数" value={metrics ? metrics.active_alerts : '—'} prefix={<AlertOutlined />} suffix="条" valueStyle={{ color: metrics?.active_alerts ? '#cf1322' : undefined }} /></Col>
+          <Col xs={24} sm={8}><Statistic title="待处理告警数" value={metrics ? metrics.active_alerts : '—'} prefix={<AlertOutlined />} suffix="条" valueStyle={{ color: metrics?.active_alerts ? token.colorError : undefined }} /></Col>
           <Col xs={24} sm={8}>
             <Statistic
               title="净生效保费收入（生效投保单数）"
