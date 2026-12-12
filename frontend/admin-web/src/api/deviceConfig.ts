@@ -92,7 +92,10 @@ export function getDeviceConfig(deviceID: string, signal?: AbortSignal) {
   return apiGet<DeviceConfigReply>(`/api/v1/admin/devices/${encodeURIComponent(deviceID)}/config`, undefined, signal);
 }
 
-export function saveDeviceConfig(deviceID: string, payload: { config: DeviceConfigSpec; expected_version: number }) {
+export function saveDeviceConfig(
+  deviceID: string,
+  payload: { config: DeviceConfigSpec; expected_version: number; source_template_id?: number | null },
+) {
   return apiPut<DeviceConfigReply>(`/api/v1/admin/devices/${encodeURIComponent(deviceID)}/config`, payload);
 }
 

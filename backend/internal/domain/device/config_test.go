@@ -81,6 +81,24 @@ func openDeviceConfigUnitDB(t *testing.T) context.Context {
 			created_at DATETIME NOT NULL,
 			updated_at DATETIME NOT NULL
 		)`,
+		`CREATE TABLE device_port (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			device_id TEXT NOT NULL,
+			port_no INTEGER NOT NULL,
+			status TEXT NOT NULL DEFAULT 'idle',
+			current_order_id TEXT NULL,
+			deleted_at DATETIME NULL
+		)`,
+		`CREATE TABLE active_port_charge (
+			port_id INTEGER PRIMARY KEY,
+			device_id TEXT NOT NULL,
+			port_no INTEGER NOT NULL
+		)`,
+		`CREATE TABLE charge_command (
+			command_id TEXT PRIMARY KEY,
+			device_id TEXT NOT NULL,
+			status TEXT NOT NULL
+		)`,
 	}
 	for _, s := range stmts {
 		if _, err := sqlDB.Exec(s); err != nil {
@@ -155,7 +173,7 @@ func TestConfigTemplateCRUDAndBatchSnapshotIsolation(t *testing.T) {
 	// 修改模板后，之前已批量套用的设备配置版本与音量快照不受影响。
 	spec2 := spec1
 	spec2.Local.Volume = 8
-	_, updatedTpl, err := UpdateConfigTemplateCtx(ctx, 1, tpl.ID, "标准充电模板v2", nil, spec2, tpl.UpdatedAt)
+	_, updatedTpl, err := UpdateConfigTemplateCtx(ctx, 1, tpl.ID, "标准充电模板v2_100%", nil, spec2, tpl.UpdatedAt)
 	if err != nil {
 		t.Fatalf("编辑模板失败: %v", err)
 	}
@@ -176,15 +194,71 @@ func TestConfigTemplateCRUDAndBatchSnapshotIsolation(t *testing.T) {
 		t.Fatalf("修改模板不应改写已套用设备的期望快照: %+v", devState)
 	}
 
-	list, total, err := ListConfigTemplates(ctx, nil, paging.Page{Number: 1, Size: 10}, "v2")
-	if err != nil || total != 1 || len(list) != 1 || list[0].Name != "标准充电模板v2" {
-		t.Fatalf("分页过滤查询异常: total=%d len=%d err=%v", total, len(list), err)
+	// 通配符 % 与 _ 应严格按字面匹配而不误匹配其他模板。
+	if _, err := CreateConfigTemplateCtx(ctx, 1, "普通模板X", nil, spec2); err != nil {
+		t.Fatal(err)
+	}
+	list, total, err := ListConfigTemplates(ctx, nil, paging.Page{Number: 1, Size: 10}, "v2_100%")
+	if err != nil || total != 1 || len(list) != 1 || list[0].Name != "标准充电模板v2_100%" {
+		t.Fatalf("LIKE 通配符转义异常: total=%d len=%d list=%+v err=%v", total, len(list), list, err)
 	}
 	if _, err := DeleteConfigTemplateCtx(ctx, 1, tpl.ID); err != nil {
 		t.Fatalf("软删除模板失败: %v", err)
 	}
-	if _, err := CreateConfigTemplateCtx(ctx, 1, "标准充电模板v2", nil, spec2); err != nil {
+	if _, err := CreateConfigTemplateCtx(ctx, 1, "标准充电模板v2_100%", nil, spec2); err != nil {
 		t.Fatalf("软删除后应允许创建同名模板: %v", err)
+	}
+}
+
+func TestHasActiveChargingAndSaveConfigOverReportedSnapshot(t *testing.T) {
+	ctx := openDeviceConfigUnitDB(t)
+	board := "DEV-ACTIVE-1"
+
+	// 1. 历史 acked 命令与空闲端口不应被视为在充。
+	if _, err := db.Exec(ctx, `INSERT INTO device_port (device_id, port_no, status, current_order_id) VALUES (?, 1, 'idle', NULL)`, board); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO charge_command (command_id, device_id, status) VALUES ('cmd-history-1', ?, 'acked')`, board); err != nil {
+		t.Fatal(err)
+	}
+	active, err := HasActiveChargingCtx(ctx, board)
+	if err != nil || active {
+		t.Fatalf("历史 acked 不应判定在充，active=%v err=%v", active, err)
+	}
+
+	// 2. active_port_charge / 在途 charge_command / current_order_id 占用均须判定在充。
+	if _, err := db.Exec(ctx, `INSERT INTO active_port_charge (port_id, device_id, port_no) VALUES (1, ?, 1)`, board); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := HasActiveChargingCtx(ctx, board); err != nil || !active {
+		t.Fatalf("active_port_charge 占用应判定在充: active=%v err=%v", active, err)
+	}
+	if _, err := db.Exec(ctx, `DELETE FROM active_port_charge WHERE device_id = ?`, board); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO charge_command (command_id, device_id, status) VALUES ('cmd-stopping-1', ?, 'stopping')`, board); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := HasActiveChargingCtx(ctx, board); err != nil || !active {
+		t.Fatalf("stopping 命令应判定在充: active=%v err=%v", active, err)
+	}
+
+	// 3. 已有 Gateway SaveReportedConfig 写入的 desired_version=0 快照行时，保存期望配置需保留实机快照并正常推进版本。
+	if _, err := db.Exec(ctx, `INSERT INTO device_config_state
+		(device_id, protocol_adapter, desired_version, reported_local_json, reported_remove_power_deciwatts,
+		 sync_status, local_sync_status, remove_power_sync_status, heartbeat_sync_status, synced_version, created_at, updated_at)
+		VALUES (?, 'dc589', 0, '{"volume":7}', 180, 'unconfigured', 'unconfigured', 'unconfigured', 'unconfigured', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+		board); err != nil {
+		t.Fatal(err)
+	}
+	spec := DefaultDeviceConfigSpec()
+	spec.Local.Volume = 5
+	before, after, err := SaveDesiredConfigCtx(ctx, 1, board, "dc589", spec, 0, nil, nil)
+	if err != nil {
+		t.Fatalf("覆盖已有快照行保存期望配置失败: %v", err)
+	}
+	if before.DesiredVersion != 0 || after.DesiredVersion != 1 || after.ReportedRemovePowerDeciwatts == nil || *after.ReportedRemovePowerDeciwatts != 180 {
+		t.Fatalf("保存期望配置应保留原有实机快照并推进版本: before=%+v after=%+v", before, after)
 	}
 }
 

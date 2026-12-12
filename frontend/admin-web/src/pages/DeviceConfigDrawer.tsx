@@ -19,7 +19,12 @@ import {
   type RemoteControlAction,
 } from '../api/deviceConfig';
 import { errorText } from '../api/errorMessage';
-import { DeviceConfigFormFields } from '../components/DeviceConfigFormFields';
+import {
+  ALL_DEVICE_CONFIG_SECTIONS,
+  DeviceConfigFormFields,
+  extractFirstFormError,
+  type DeviceConfigSectionKey,
+} from '../components/DeviceConfigFormFields';
 import { LoadError } from '../components/LoadError';
 import {
   computeDeviceConfigDiffs,
@@ -54,6 +59,8 @@ export default function DeviceConfigDrawer({
   const [saving, setSaving] = useState(false);
   const [readingLive, setReadingLive] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [expandedSections, setExpandedSections] = useState<DeviceConfigSectionKey[]>(ALL_DEVICE_CONFIG_SECTIONS);
+  const [importedTemplateID, setImportedTemplateID] = useState<number>();
 
   const [rcAction, setRcAction] = useState<RemoteControlAction>('reset');
   const [useNewUpgradeID, setUseNewUpgradeID] = useState(false);
@@ -66,6 +73,7 @@ export default function DeviceConfigDrawer({
   const applyFormFromReply = useCallback((reply: DeviceConfigReply) => {
     const baseSpec = reply.desired ?? reply.defaults ?? createDefaultDeviceConfigSpec();
     form.setFieldsValue(specToFormValues(baseSpec));
+    setImportedTemplateID(undefined);
   }, [form]);
 
   const load = useCallback(async () => {
@@ -121,6 +129,7 @@ export default function DeviceConfigDrawer({
       const updated = await saveDeviceConfig(deviceID, {
         config: spec,
         expected_version: detail.desired_version,
+        source_template_id: importedTemplateID,
       });
       setDetail(updated);
       applyFormFromReply(updated);
@@ -133,7 +142,12 @@ export default function DeviceConfigDrawer({
       }
       onComplete?.();
     } catch (cause: unknown) {
-      if (cause && typeof cause === 'object' && 'errorFields' in cause) return;
+      const formErr = extractFirstFormError(cause);
+      if (formErr) {
+        setExpandedSections((prev) => (prev.includes(formErr.section) ? prev : [...prev, formErr.section]));
+        setActionError(formErr.message);
+        return;
+      }
       setActionError(errorText(cause, '保存或下发参数失败'));
     } finally {
       setSaving(false);
@@ -165,6 +179,7 @@ export default function DeviceConfigDrawer({
         remove_power_deciwatts: detail.reported_remove_power_deciwatts ?? base.remove_power_deciwatts,
       }),
     );
+    setImportedTemplateID(undefined);
     message.info('已将实机快照填入编辑表单，保存后生效');
   };
 
@@ -329,19 +344,37 @@ export default function DeviceConfigDrawer({
                 style={{ width: '100%' }}
                 placeholder="选择一个已保存的参数模板快速填入下方表单（仅填入本地编辑，保存后生效）"
                 allowClear
+                value={importedTemplateID}
                 options={templates.map((tpl) => ({ value: tpl.id, label: tpl.description ? `${tpl.name}（${tpl.description}）` : tpl.name }))}
                 onChange={(tplID) => {
                   const hit = templates.find((item) => item.id === tplID);
-                  if (!hit) return;
+                  if (!hit) {
+                    setImportedTemplateID(undefined);
+                    return;
+                  }
                   form.setFieldsValue(specToFormValues(hit.config));
+                  setImportedTemplateID(hit.id);
                   message.info(`已填入模板「${hit.name}」，请确认后点击「保存并下发」`);
                 }}
               />
             </Card>
           )}
 
-          <Form form={form} layout="vertical" disabled={!canOperate || busy}>
-            <DeviceConfigFormFields form={form} disabled={!canOperate || busy} diffs={diffs} />
+          <Form
+            form={form}
+            layout="vertical"
+            disabled={!canOperate || busy}
+            onValuesChange={() => {
+              if (importedTemplateID !== undefined) setImportedTemplateID(undefined);
+            }}
+          >
+            <DeviceConfigFormFields
+              form={form}
+              disabled={!canOperate || busy}
+              expandedKeys={expandedSections}
+              onExpandedKeysChange={setExpandedSections}
+              diffs={diffs}
+            />
           </Form>
 
           {canOperate && (
@@ -387,7 +420,13 @@ export default function DeviceConfigDrawer({
                 {rcAction !== 'reset' && (
                   <Space wrap>
                     <span>使用新升级 ID：</span>
-                    <Switch checked={useNewUpgradeID} onChange={setUseNewUpgradeID} />
+                    <Switch
+                      checked={useNewUpgradeID}
+                      onChange={(checked) => {
+                        setUseNewUpgradeID(checked);
+                        if (!checked) setUpgradeID('');
+                      }}
+                    />
                     {useNewUpgradeID && (
                       <Input
                         style={{ width: 200 }}

@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	configCommandTimeout    = 5 * time.Second
+	configCommandTimeout    = 3 * time.Second
 	remoteControlWaitWindow = 1500 * time.Millisecond
 	interFrameInterval      = 20 * time.Millisecond
 )
@@ -29,7 +29,7 @@ var (
 type DeviceConfigReadReply struct {
 	DeviceID                 string                `json:"device_id"`
 	Local                    dc589.LocalConfigSpec `json:"local"`
-	RemovePowerDeciWatts     uint16                `json:"remove_power_deciwatts"`
+	RemovePowerDeciWatts     *uint16               `json:"remove_power_deciwatts,omitempty"`
 	IdleHeartbeatSeconds     uint16                `json:"idle_heartbeat_seconds"`
 	ChargingHeartbeatSeconds uint16                `json:"charging_heartbeat_seconds"`
 	ReportedAt               time.Time             `json:"reported_at"`
@@ -79,6 +79,7 @@ func waitFrameGap(ctx context.Context) error {
 }
 
 // ReadDeviceConfig 向在线设备依次发送 C5（读取本地参数表）与 E0（查询移除检测功率），并持久化实机快照。
+// 若 C6 读取成功但旧固件未响应或拒绝 E0，仍保存并返回 C6 本地参数快照（移除检测功率置 nil）。
 func ReadDeviceConfig(
 	ctx context.Context,
 	db *sql.DB,
@@ -116,27 +117,39 @@ func ReadDeviceConfig(
 	if err != nil {
 		return DeviceConfigReadReply{}, err
 	}
-	e1Frame, err := reg.SendAndWait(ctx, board, dc589.QueryRemovePowerFrame(s2), dc589.CmdPowerControlReply, configCommandTimeout)
-	if err != nil {
-		return DeviceConfigReadReply{}, err
-	}
-	rpReply, err := dc589.ParseRemovePowerReply(e1Frame)
-	if err != nil {
-		return DeviceConfigReadReply{}, err
-	}
-	if rpReply.Failed {
-		return DeviceConfigReadReply{}, errors.New("设备拒绝查询 E0 移除检测功率")
+	var removePower *uint16
+	e1Frame, e1Err := reg.SendAndWait(ctx, board, dc589.QueryRemovePowerFrame(s2), dc589.CmdPowerControlReply, configCommandTimeout)
+	switch {
+	case e1Err == nil:
+		rpReply, rerr := dc589.ParseRemovePowerReply(e1Frame)
+		if rerr != nil {
+			if ctx.Err() == nil {
+				_ = store.SaveReportedConfig(ctx, db, board, &localSpec, nil, time.Now().UTC().Truncate(time.Millisecond))
+			}
+			return DeviceConfigReadReply{}, rerr
+		}
+		if !rpReply.Failed {
+			v := rpReply.ValueDeciWatts
+			removePower = &v
+		}
+	case errors.Is(e1Err, ErrWaitReplyTimeout):
+		// 旧固件可能不支持 0xE0/0xE1；保留已读到的 C6 本地参数快照，移除检测功率置空返回。
+	default:
+		if ctx.Err() == nil {
+			_ = store.SaveReportedConfig(ctx, db, board, &localSpec, nil, time.Now().UTC().Truncate(time.Millisecond))
+		}
+		return DeviceConfigReadReply{}, e1Err
 	}
 
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	if err := store.SaveReportedConfig(ctx, db, board, &localSpec, &rpReply.ValueDeciWatts, now); err != nil {
+	if err := store.SaveReportedConfig(ctx, db, board, &localSpec, removePower, now); err != nil {
 		return DeviceConfigReadReply{}, err
 	}
 	idlePeriod, chargingPeriod := reg.HeartbeatPeriods(board)
 	return DeviceConfigReadReply{
 		DeviceID:                 board,
 		Local:                    localSpec,
-		RemovePowerDeciWatts:     rpReply.ValueDeciWatts,
+		RemovePowerDeciWatts:     removePower,
 		IdleHeartbeatSeconds:     idlePeriod,
 		ChargingHeartbeatSeconds: chargingPeriod,
 		ReportedAt:               now,
@@ -313,9 +326,13 @@ func SyncDeviceConfig(
 		out.LastErrorMsg = nil
 		out.LastSyncedAt = &now
 		syncedAt = &now
-	} else {
+	} else if firstErrMsg != nil {
 		out.LastErrorCode = firstErrCode
 		out.LastErrorMsg = firstErrMsg
+	} else {
+		// 本轮补发 pending 子项成功但仍有历史 failed 子项，保留原有错误码与诊断说明。
+		out.LastErrorCode = state.LastErrorCode
+		out.LastErrorMsg = state.LastErrorMsg
 	}
 
 	updated, err := store.UpdateConfigSyncOutcome(ctx, db, board, state.DesiredVersion, store.ConfigSyncUpdateRequest{

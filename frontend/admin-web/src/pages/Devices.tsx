@@ -113,6 +113,8 @@ export default function DevicesPage({ station, embedded = false, onConfigure }: 
     finally{if(current===generation.current && !controller.signal.aborted)setLoading(false);}
   };
   useEffect(()=>{
+    setSelectedRowKeys([]);
+    setSelectedDeviceIDs([]);
     void load();
     const timer = window.setInterval(() => {
       setNow(Date.now());
@@ -177,6 +179,6 @@ export default function DevicesPage({ station, embedded = false, onConfigure }: 
       ]}/>
     {editing && <DeviceEdit key={editing} deviceID={editing} onClose={() => setEditing(undefined)} onComplete={() => void load()} />}
     {configuring && <DeviceConfigDrawer key={configuring} deviceID={configuring} canOperate={canOperate} onClose={() => setConfiguring(undefined)} onComplete={() => void load()} />}
-    <DeviceBatchConfigModal open={batchOpen} selectedDeviceIDs={selectedDeviceIDs} defaultStationID={station?.id} onClose={() => setBatchOpen(false)} onComplete={() => { setSelectedRowKeys([]); setSelectedDeviceIDs([]); void load(); }} />
+    <DeviceBatchConfigModal open={batchOpen} selectedDeviceIDs={selectedDeviceIDs} defaultStationID={station?.id} canReadStations={permissions.includes('station.read')} onClose={() => setBatchOpen(false)} onComplete={() => { setSelectedRowKeys([]); setSelectedDeviceIDs([]); void load(); }} />
   </div>;
 }

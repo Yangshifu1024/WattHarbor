@@ -112,11 +112,22 @@ func exchangeLoop(
 	audit *store.SessionAudit,
 	charging bool,
 ) string {
+	var (
+		needAutoSync   bool
+		deferInitialA6 bool
+	)
 	if rt.DB != nil {
-		if idle, chg, err := store.ReadDeviceHeartbeatConfig(sessCtx, rt.DB, board); err == nil {
+		cfgState, cfgFound, err := store.ReadDeviceConfigState(sessCtx, rt.DB, board)
+		if err != nil {
+			slog.Warn("读取设备期望参数配置失败，沿用默认心跳周期", "device", board, "error", err)
+		} else if cfgFound && cfgState.Desired != nil {
+			idle, chg := clampHeartbeatPeriods(cfgState.Desired.IdleHeartbeatSeconds, cfgState.Desired.ChargingHeartbeatSeconds)
 			rt.Registry.UpdateHeartbeatConfig(board, idle, chg)
-		} else {
-			slog.Warn("读取设备期望心跳配置失败，沿用默认周期", "device", board, "error", err)
+			needAutoSync = cfgState.LocalSyncStatus == store.ConfigSyncPending ||
+				cfgState.RemovePowerSyncStatus == store.ConfigSyncPending ||
+				cfgState.HeartbeatSyncStatus == store.ConfigSyncPending
+			// 心跳配置处于待同步时由随后的 SyncDeviceConfig 统一下发 A6，避免紧邻重复发送两条 A6。
+			deferInitialA6 = cfgState.HeartbeatSyncStatus == store.ConfigSyncPending
 		}
 	}
 	rt.Registry.SetCharging(board, charging)
@@ -130,17 +141,27 @@ func exchangeLoop(
 	if err := sendSessionFrame(sessCtx, conn, audit, regReply); err != nil {
 		return closeReasonFromCtx(parentCtx, sessCtx, "protocol_error")
 	}
-	initPeriod := idlePeriod
-	if charging {
-		initPeriod = chargingPeriod
+	if !deferInitialA6 {
+		if err := waitFrameGap(sessCtx); err != nil {
+			return closeReasonFromCtx(parentCtx, sessCtx, "context_ended")
+		}
+		initPeriod := idlePeriod
+		if charging {
+			initPeriod = chargingPeriod
+		}
+		if err := heartbeat.request(sessCtx, conn, audit, initPeriod, time.Now()); err != nil {
+			slog.Debug("下发 A6 失败", "error", err)
+			return closeReasonFromCtx(parentCtx, sessCtx, "protocol_error")
+		}
 	}
-	if err := heartbeat.request(sessCtx, conn, audit, initPeriod, time.Now()); err != nil {
-		slog.Debug("下发 A6 失败", "error", err)
-		return closeReasonFromCtx(parentCtx, sessCtx, "protocol_error")
-	}
-	if rt.DB != nil {
+	if rt.DB != nil && needAutoSync {
 		if _, spawned := rt.Registry.SpawnTask(func() any {
-			_, _ = SyncDeviceConfig(context.Background(), rt.DB, rt.Registry, board, false)
+			taskCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			if err := waitFrameGap(taskCtx); err != nil {
+				return nil
+			}
+			_, _ = SyncDeviceConfig(taskCtx, rt.DB, rt.Registry, board, false)
 			return nil
 		}); !spawned {
 			slog.Debug("网关正在停机，跳过上线参数自动补发", "device", board)
@@ -427,7 +448,12 @@ func handleInboundFrame(
 			}
 			if rt.DB != nil {
 				if _, spawned := rt.Registry.SpawnTask(func() any {
-					_, _ = SyncDeviceConfig(context.Background(), rt.DB, rt.Registry, board, true)
+					taskCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					defer cancel()
+					if err := waitFrameGap(taskCtx); err != nil {
+						return nil
+					}
+					_, _ = SyncDeviceConfig(taskCtx, rt.DB, rt.Registry, board, true)
 					return nil
 				}); !spawned {
 					slog.Debug("网关正在停机，忽略 0xC7 参数请求", "device", board)

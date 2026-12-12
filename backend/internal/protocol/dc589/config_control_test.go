@@ -1,6 +1,7 @@
 package dc589
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 )
@@ -14,7 +15,7 @@ func TestLocalConfigSpecRoundTripAndValidation(t *testing.T) {
 		CardDeductDeciYuan: 15,
 		CardRefund:         1,
 		TierDeciWatts:      [5]uint16{1250, 2255, 3500, 4805, 6500},
-		TierRatioPercent:   [5]uint8{100, 95, 90, 85, 80},
+		TierRatioPercent:   TierRatios{100, 95, 90, 85, 80},
 		StopWhenFull:       1,
 		FloatDeciWatts:     125,
 		FloatSeconds:       2400,
@@ -159,5 +160,29 @@ func TestRemovePowerAndRemoteControlFrames(t *testing.T) {
 	}
 	if _, err := RemoteControlFrame(session, RemoteControlCommand{Action: RemoteControlUpgradeMode2, UseNewUpgradeID: true, UpgradeID: "BAD ID"}); err == nil {
 		t.Fatal("包含空格的升级 ID 应被拒绝")
+	}
+}
+
+func TestTierRatiosJSONArrayCodec(t *testing.T) {
+	in := TierRatios{100, 95, 90, 85, 80}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "[100,95,90,85,80]" {
+		t.Fatalf("TierRatios 必须编码为整数数组，实际 %s", raw)
+	}
+	var out TierRatios
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("解码合法整数数组失败: %v", err)
+	}
+	if out != in {
+		t.Fatalf("TierRatios 解码不一致: got=%v want=%v", out, in)
+	}
+	for _, bad := range []string{`"ZGRkZGQ="`, `[100,90]`, `[100,90,80,70,256]`, `null`} {
+		var tmp TierRatios
+		if err := json.Unmarshal([]byte(bad), &tmp); err == nil {
+			t.Fatalf("非法 TierRatios 输入 %s 应被拒绝", bad)
+		}
 	}
 }

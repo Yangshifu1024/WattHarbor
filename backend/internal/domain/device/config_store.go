@@ -142,14 +142,14 @@ func HasActiveCharging(ctx context.Context, sqlDB *sql.DB, deviceID string) (boo
 	return HasActiveChargingCtx(ctx, deviceID)
 }
 
-// HasActiveChargingCtx 核验指定设备是否存在在充端口、未结束启停命令或进行中订单。
+// HasActiveChargingCtx 核验指定设备是否存在在充端口、实时端口占用或进行中启停命令。
 func HasActiveChargingCtx(ctx context.Context, deviceID string) (bool, error) {
 	active, err := db.SelectOne[int64](
 		ctx,
 		`SELECT (
-			EXISTS(SELECT 1 FROM device_port WHERE device_id = ? AND status = 'charging' AND deleted_at IS NULL)
-			OR EXISTS(SELECT 1 FROM charge_command WHERE device_id = ? AND status IN ('pending', 'sent', 'acked', 'stopping'))
-			OR EXISTS(SELECT 1 FROM charge_order WHERE device_id = ? AND deleted_at IS NULL AND business_status IN ('pending_start', 'charging'))
+			EXISTS(SELECT 1 FROM device_port WHERE device_id = ? AND deleted_at IS NULL AND (status = 'charging' OR current_order_id IS NOT NULL))
+			OR EXISTS(SELECT 1 FROM active_port_charge WHERE device_id = ?)
+			OR EXISTS(SELECT 1 FROM charge_command WHERE device_id = ? AND status IN ('pending', 'sent', 'stopping'))
 		)`,
 		deviceID, deviceID, deviceID,
 	)
@@ -196,20 +196,8 @@ func upsertDesiredConfigRowCtx(
 	}
 	now := dbtime.UTCMillis(time.Now().UTC())
 	nextVer := before.DesiredVersion + 1
-	if before.DesiredVersion == 0 && before.UpdatedAt == nil {
-		if _, err := db.Exec(
-			ctx,
-			`INSERT INTO device_config_state
-			 (device_id, protocol_adapter, desired_version, desired_config_json, source_template_id, source_template_name,
-			  sync_status, local_sync_status, remove_power_sync_status, heartbeat_sync_status,
-			  synced_version, updated_by, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, 'pending', 'pending', 'pending', 'pending', 0, ?, ?, ?)`,
-			deviceID, protocolAdapter, nextVer, string(raw), sourceTemplateID, sourceTemplateName, actorID, now, now,
-		); err != nil {
-			return DeviceConfigStateEntity{}, DeviceConfigStateEntity{}, err
-		}
-	} else {
-		if _, err := db.Exec(
+	updateExisting := func(expectedVer uint64) error {
+		res, uerr := db.Exec(
 			ctx,
 			`UPDATE device_config_state
 			 SET protocol_adapter = ?,
@@ -225,11 +213,45 @@ func upsertDesiredConfigRowCtx(
 			     last_error_msg = NULL,
 			     updated_by = ?,
 			     updated_at = ?
-			 WHERE device_id = ?`,
-			protocolAdapter, nextVer, string(raw), sourceTemplateID, sourceTemplateName, actorID, now, deviceID,
-		); err != nil {
-			return DeviceConfigStateEntity{}, DeviceConfigStateEntity{}, err
+			 WHERE device_id = ? AND desired_version = ?`,
+			protocolAdapter, nextVer, string(raw), sourceTemplateID, sourceTemplateName, actorID, now, deviceID, expectedVer,
+		)
+		if uerr != nil {
+			return uerr
 		}
+		if aff, _ := res.RowsAffected(); aff == 0 {
+			return ErrConfigVersionConflict
+		}
+		return nil
+	}
+
+	if before.DesiredVersion == 0 && before.UpdatedAt == nil {
+		if _, err := db.Exec(
+			ctx,
+			`INSERT INTO device_config_state
+			 (device_id, protocol_adapter, desired_version, desired_config_json, source_template_id, source_template_name,
+			  sync_status, local_sync_status, remove_power_sync_status, heartbeat_sync_status,
+			  synced_version, updated_by, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, 'pending', 'pending', 'pending', 'pending', 0, ?, ?, ?)`,
+			deviceID, protocolAdapter, nextVer, string(raw), sourceTemplateID, sourceTemplateName, actorID, now, now,
+		); err != nil {
+			if !isTemplateDupErr(err) {
+				return DeviceConfigStateEntity{}, DeviceConfigStateEntity{}, err
+			}
+			// 并发窗口内可能被 Gateway SaveReportedConfig 抢先插入 desired_version=0 快照行；回锁后核对版本并按条件更新以保留实机快照。
+			cur, ferr := FindConfigStateCtx(ctx, deviceID, protocolAdapter, true)
+			if ferr != nil {
+				return DeviceConfigStateEntity{}, DeviceConfigStateEntity{}, ferr
+			}
+			if cur.DesiredVersion != before.DesiredVersion {
+				return DeviceConfigStateEntity{}, DeviceConfigStateEntity{}, ErrConfigVersionConflict
+			}
+			if uerr := updateExisting(before.DesiredVersion); uerr != nil {
+				return DeviceConfigStateEntity{}, DeviceConfigStateEntity{}, uerr
+			}
+		}
+	} else if err := updateExisting(before.DesiredVersion); err != nil {
+		return DeviceConfigStateEntity{}, DeviceConfigStateEntity{}, err
 	}
 	after, err := FindConfigStateCtx(ctx, deviceID, protocolAdapter, false)
 	if err != nil {
@@ -309,8 +331,8 @@ func ListConfigTemplates(ctx context.Context, sqlDB *sql.DB, page paging.Page, k
 	where := "deleted_at IS NULL"
 	var args []any
 	if kw := strings.TrimSpace(keyword); kw != "" {
-		where += " AND (name LIKE ? OR description LIKE ?)"
-		like := "%" + escapeLikeLiteral(kw) + "%"
+		where += " AND (name LIKE ? ESCAPE '!' OR description LIKE ? ESCAPE '!')"
+		like := paging.LikePattern(kw)
 		args = append(args, like, like)
 	}
 	total, err := db.SelectOne[int64](ctx, "SELECT COUNT(*) FROM device_config_template WHERE "+where, args...)
@@ -568,11 +590,6 @@ func BatchSaveDesiredConfigCtx(
 		}
 	}
 	return nil
-}
-
-func escapeLikeLiteral(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(s)
 }
 
 func isTemplateDupErr(err error) bool {

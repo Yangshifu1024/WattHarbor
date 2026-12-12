@@ -41,7 +41,11 @@ func callGatewayConfigJSON[T any](
 ) (T, error) {
 	var zero T
 	if gw == nil {
-		return zero, errors.New("gateway 未配置")
+		return zero, &GatewayServiceError{
+			HTTPStatus: http.StatusServiceUnavailable,
+			Code:       5003,
+			Message:    "设备网关未配置",
+		}
 	}
 	var reader *bytes.Reader
 	if body != nil {
@@ -63,7 +67,11 @@ func callGatewayConfigJSON[T any](
 	}
 	resp, err := gw.Send(req)
 	if err != nil {
-		return zero, err
+		return zero, &GatewayServiceError{
+			HTTPStatus: http.StatusServiceUnavailable,
+			Code:       5003,
+			Message:    "设备网关暂不可达或响应超时，请稍后重试",
+		}
 	}
 	defer func() { _ = resp.Body.Close() }()
 

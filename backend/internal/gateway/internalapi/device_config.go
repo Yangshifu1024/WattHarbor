@@ -6,12 +6,15 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"time"
 
 	"go.laravel.com/web"
 
 	"wattharbor/internal/gateway/session"
 	"wattharbor/internal/protocol/dc589"
 )
+
+const deviceConfigTaskTimeout = 20 * time.Second
 
 type deviceConfigSyncRequest struct {
 	ForceLocal bool `json:"force_local"`
@@ -34,7 +37,9 @@ func (h *handler) deviceConfigRead(r *web.Request) *web.Response {
 		err   error
 	}
 	ch, spawned := h.deps.Registry.SpawnTask(func() any {
-		reply, err := session.ReadDeviceConfig(context.Background(), h.deps.DB, h.deps.Registry, deviceID)
+		taskCtx, cancel := context.WithTimeout(context.Background(), deviceConfigTaskTimeout)
+		defer cancel()
+		reply, err := session.ReadDeviceConfig(taskCtx, h.deps.DB, h.deps.Registry, deviceID)
 		return outcome{reply: reply, err: err}
 	})
 	if !spawned {
@@ -63,7 +68,9 @@ func (h *handler) deviceConfigSync(r *web.Request) *web.Response {
 		err   error
 	}
 	ch, spawned := h.deps.Registry.SpawnTask(func() any {
-		reply, err := session.SyncDeviceConfig(context.Background(), h.deps.DB, h.deps.Registry, deviceID, req.ForceLocal)
+		taskCtx, cancel := context.WithTimeout(context.Background(), deviceConfigTaskTimeout)
+		defer cancel()
+		reply, err := session.SyncDeviceConfig(taskCtx, h.deps.DB, h.deps.Registry, deviceID, req.ForceLocal)
 		return outcome{reply: reply, err: err}
 	})
 	if !spawned {
@@ -100,7 +107,9 @@ func (h *handler) deviceRemoteControl(r *web.Request) *web.Response {
 		err   error
 	}
 	ch, spawned := h.deps.Registry.SpawnTask(func() any {
-		reply, err := session.SendRemoteControl(context.Background(), h.deps.DB, h.deps.Registry, deviceID, cmd)
+		taskCtx, cancel := context.WithTimeout(context.Background(), deviceConfigTaskTimeout)
+		defer cancel()
+		reply, err := session.SendRemoteControl(taskCtx, h.deps.DB, h.deps.Registry, deviceID, cmd)
 		return outcome{reply: reply, err: err}
 	})
 	if !spawned {

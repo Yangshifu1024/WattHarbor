@@ -1,4 +1,4 @@
-import { DeleteOutlined, EditOutlined, PlusOutlined, SendOutlined } from '@ant-design/icons';
+import { CopyOutlined, DeleteOutlined, EditOutlined, PlusOutlined, SendOutlined } from '@ant-design/icons';
 import { Alert, App, Button, Drawer, Form, Input, Popconfirm, Space, Table, Tag, Typography } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -9,7 +9,12 @@ import {
   type ConfigTemplateEntity,
 } from '../api/deviceConfig';
 import { errorText, isAbortError } from '../api/errorMessage';
-import { DeviceConfigFormFields } from '../components/DeviceConfigFormFields';
+import {
+  ALL_DEVICE_CONFIG_SECTIONS,
+  DeviceConfigFormFields,
+  extractFirstFormError,
+  type DeviceConfigSectionKey,
+} from '../components/DeviceConfigFormFields';
 import { LoadError } from '../components/LoadError';
 import { useAdminSession } from '../context/AdminSessionContext';
 import {
@@ -31,6 +36,7 @@ export default function DeviceParamTemplatesPage() {
   const { message } = App.useApp();
   const { permissions } = useAdminSession();
   const canOperate = permissions.has('device.operate');
+  const canReadStations = permissions.has('station.read');
   const [form] = Form.useForm<TemplateFormValues>();
   const [items, setItems] = useState<ConfigTemplateEntity[]>([]);
   const [total, setTotal] = useState(0);
@@ -41,6 +47,7 @@ export default function DeviceParamTemplatesPage() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editing, setEditing] = useState<ConfigTemplateEntity | null>(null);
+  const [expandedSections, setExpandedSections] = useState<DeviceConfigSectionKey[]>(ALL_DEVICE_CONFIG_SECTIONS);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [applyTarget, setApplyTarget] = useState<ConfigTemplateEntity>();
@@ -80,11 +87,27 @@ export default function DeviceParamTemplatesPage() {
   const openEditor = (tpl?: ConfigTemplateEntity) => {
     setSaveError('');
     setEditing(tpl ?? null);
+    setExpandedSections(ALL_DEVICE_CONFIG_SECTIONS);
     const spec = tpl ? tpl.config : createDefaultDeviceConfigSpec();
     form.setFieldsValue({
       name: tpl ? tpl.name : '',
       description: tpl?.description || '',
       ...specToFormValues(spec),
+    });
+    setDrawerOpen(true);
+  };
+
+  const openCopy = (tpl: ConfigTemplateEntity) => {
+    setSaveError('');
+    setEditing(null);
+    setExpandedSections(ALL_DEVICE_CONFIG_SECTIONS);
+    const suffix = ' 副本';
+    const maxBase = 64 - suffix.length;
+    const copyName = `${Array.from(tpl.name).slice(0, maxBase).join('')}${suffix}`;
+    form.setFieldsValue({
+      name: copyName,
+      description: tpl.description || '',
+      ...specToFormValues(tpl.config),
     });
     setDrawerOpen(true);
   };
@@ -120,7 +143,12 @@ export default function DeviceParamTemplatesPage() {
       setDrawerOpen(false);
       await load();
     } catch (cause: unknown) {
-      if (cause && typeof cause === 'object' && 'errorFields' in cause) return;
+      const formErr = extractFirstFormError(cause);
+      if (formErr) {
+        setExpandedSections((prev) => (prev.includes(formErr.section) ? prev : [...prev, formErr.section]));
+        setSaveError(formErr.message);
+        return;
+      }
       setSaveError(errorText(cause, '保存参数模板失败'));
     } finally {
       setSaving(false);
@@ -201,7 +229,12 @@ export default function DeviceParamTemplatesPage() {
                   {canOperate ? '编辑' : '查看'}
                 </Button>
                 {canOperate && (
-                  <Button type="link" icon={<SendOutlined />} onClick={() => setApplyTarget(tpl)}>
+                  <Button type="link" icon={<CopyOutlined />} onClick={() => openCopy(tpl)}>
+                    复制
+                  </Button>
+                )}
+                {canOperate && (
+                  <Button type="link" icon={<SendOutlined />} disabled={!canReadStations} onClick={() => setApplyTarget(tpl)}>
                     按站点下发
                   </Button>
                 )}
@@ -238,7 +271,12 @@ export default function DeviceParamTemplatesPage() {
           <Form.Item name="description" label="用途备注" rules={[{ max: 255, message: '最多 255 个字符' }]}>
             <Input maxLength={255} placeholder="选填，描述适用站点或主板版本" />
           </Form.Item>
-          <DeviceConfigFormFields form={form as unknown as ReturnType<typeof Form.useForm<DeviceConfigFormValues>>[0]} disabled={!canOperate || saving} />
+          <DeviceConfigFormFields
+            form={form as unknown as ReturnType<typeof Form.useForm<DeviceConfigFormValues>>[0]}
+            disabled={!canOperate || saving}
+            expandedKeys={expandedSections}
+            onExpandedKeysChange={setExpandedSections}
+          />
         </Form>
       </Drawer>
 
@@ -246,6 +284,7 @@ export default function DeviceParamTemplatesPage() {
         open={Boolean(applyTarget)}
         selectedDeviceIDs={[]}
         fixedTemplate={applyTarget}
+        canReadStations={canReadStations}
         onClose={() => setApplyTarget(undefined)}
       />
     </div>

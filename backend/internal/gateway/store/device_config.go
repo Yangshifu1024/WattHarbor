@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
 
@@ -168,7 +169,7 @@ func ReadDeviceHeartbeatConfig(ctx context.Context, db *sql.DB, deviceID string)
 	return idle, charging, nil
 }
 
-// HasChargingPort 核验指定设备当前是否存在在充端口、在途启停命令或进行中订单。
+// HasChargingPort 核验指定设备当前是否存在在充端口、订单占用或进行中启停命令。
 func HasChargingPort(ctx context.Context, db *sql.DB, deviceID string) (bool, error) {
 	if db == nil {
 		return false, nil
@@ -177,11 +178,10 @@ func HasChargingPort(ctx context.Context, db *sql.DB, deviceID string) (bool, er
 	err := db.QueryRowContext(
 		ctx,
 		`SELECT (
-			EXISTS(SELECT 1 FROM device_port WHERE device_id = ? AND status = 'charging' AND deleted_at IS NULL)
-			OR EXISTS(SELECT 1 FROM charge_command WHERE device_id = ? AND status IN ('pending', 'sent', 'acked', 'stopping'))
-			OR EXISTS(SELECT 1 FROM charge_order WHERE device_id = ? AND deleted_at IS NULL AND business_status IN ('pending_start', 'charging'))
+			EXISTS(SELECT 1 FROM device_port WHERE device_id = ? AND deleted_at IS NULL AND (status = 'charging' OR current_order_id IS NOT NULL))
+			OR EXISTS(SELECT 1 FROM charge_command WHERE device_id = ? AND status IN ('pending', 'sent', 'stopping'))
 		)`,
-		deviceID, deviceID, deviceID,
+		deviceID, deviceID,
 	).Scan(&active)
 	if err != nil {
 		return false, fmt.Errorf("检查设备在充状态: %w", err)
@@ -279,6 +279,10 @@ func UpdateConfigSyncOutcome(
 	if req.LastSyncedAt != nil {
 		syncedAt = mysqlTime(*req.LastSyncedAt)
 	}
+	var lastErrMsg any
+	if req.LastErrorMsg != nil {
+		lastErrMsg = truncateRunes(*req.LastErrorMsg, 255)
+	}
 	res, err := db.ExecContext(
 		ctx,
 		`UPDATE device_config_state
@@ -298,7 +302,7 @@ func UpdateConfigSyncOutcome(
 		req.HeartbeatSyncStatus,
 		req.SyncedVersion,
 		req.LastErrorCode,
-		req.LastErrorMsg,
+		lastErrMsg,
 		syncedAt,
 		now,
 		deviceID,
@@ -309,6 +313,20 @@ func UpdateConfigSyncOutcome(
 	}
 	affected, _ := res.RowsAffected()
 	return affected > 0, nil
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	count := 0
+	for idx := range s {
+		if count == maxRunes {
+			return s[:idx]
+		}
+		count++
+	}
+	return s
 }
 
 func isDuplicateKeyOrConstraint(err error) bool {

@@ -1,5 +1,5 @@
 import { EditOutlined, EnvironmentOutlined, FundOutlined, PoweroffOutlined, SendOutlined, SlidersOutlined } from '@ant-design/icons';
-import { Alert, App, Button, Descriptions, Form, Input, Select, Space, Spin, Tag, Typography } from 'antd';
+import { Alert, App, Button, Descriptions, Form, Input, Radio, Select, Space, Spin, Tag, Typography } from 'antd';
 import axios from 'axios';
 import dayjs, { type Dayjs } from 'dayjs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -396,9 +396,11 @@ export default function MobileDevices({
   const [editing, setEditing] = useState<string>();
   const [configuring, setConfiguring] = useState<string>();
   const [batchOpen, setBatchOpen] = useState(false);
+  const [batchTargetType, setBatchTargetType] = useState<'station' | 'devices'>('station');
   const [batchStations, setBatchStations] = useState<{ id: number; name: string }[]>([]);
   const [batchTemplates, setBatchTemplates] = useState<ConfigTemplateEntity[]>([]);
   const [batchStationID, setBatchStationID] = useState<number | undefined>(station?.id);
+  const [batchSelectedIDs, setBatchSelectedIDs] = useState<string[]>([]);
   const [batchTemplateID, setBatchTemplateID] = useState<number | undefined>();
   const [batchSubmitting, setBatchSubmitting] = useState(false);
   const [batchError, setBatchError] = useState('');
@@ -499,28 +501,43 @@ export default function MobileDevices({
   ];
 
   const advFilterCount = Number(Boolean(statusFilter)) + Number(Boolean(onlineFilter));
+  const canReadStations = Boolean(station) || permissions.includes('station.read');
   const openBatchSheet = () => {
     setBatchOutcome(undefined);
     setBatchError('');
+    setBatchTargetType(canReadStations ? 'station' : 'devices');
     setBatchStationID(station?.id);
+    setBatchSelectedIDs([]);
     setBatchTemplateID(undefined);
     setBatchOpen(true);
-    void Promise.all([
-      listDeviceParamTemplates({ page: 1, page_size: 100 }).then((r) => r.items || []),
-      station ? Promise.resolve([{ id: station.id, name: station.name }]) : apiGet<{ items: { id: number; name: string }[] }>('/api/v1/admin/stations', { page: 1, page_size: 100 }).then((r) => r.items || []),
-    ]).then(([tpls, sts]) => {
+    const tplPromise = listDeviceParamTemplates({ page: 1, page_size: 100 })
+      .then((r) => r.items || [])
+      .catch(() => [] as ConfigTemplateEntity[]);
+    const stPromise = station
+      ? Promise.resolve([{ id: station.id, name: station.name }])
+      : canReadStations
+        ? apiGet<{ items: { id: number; name: string }[] }>('/api/v1/admin/stations', { page: 1, page_size: 100 })
+            .then((r) => r.items || [])
+            .catch(() => [] as { id: number; name: string }[])
+        : Promise.resolve([] as { id: number; name: string }[]);
+    void Promise.all([tplPromise, stPromise]).then(([tpls, sts]) => {
       setBatchTemplates(tpls);
       setBatchStations(sts);
-    }).catch(() => undefined);
+    });
   };
   const submitMobileBatch = async () => {
     if (batchSubmitting) return;
-    if (!batchStationID) { setBatchError('请选择站点'); return; }
+    if (batchTargetType === 'station' && !batchStationID) { setBatchError('请选择站点'); return; }
+    if (batchTargetType === 'devices' && batchSelectedIDs.length === 0) { setBatchError('请选择至少一台设备'); return; }
     if (!batchTemplateID) { setBatchError('请选择参数模板'); return; }
     setBatchSubmitting(true);
     setBatchError('');
     try {
-      const reply = await batchApplyDeviceConfig({ station_id: batchStationID, template_id: batchTemplateID });
+      const reply = await batchApplyDeviceConfig({
+        station_id: batchTargetType === 'station' ? batchStationID : undefined,
+        device_ids: batchTargetType === 'devices' ? batchSelectedIDs : undefined,
+        template_id: batchTemplateID,
+      });
       setBatchOutcome(reply);
       void list.refresh();
     } catch (cause: unknown) {
@@ -571,13 +588,20 @@ export default function MobileDevices({
         />
       )}
 
-      {embedded && permissions.includes('device.import') && (!station || station.status === 'active') && (
-        <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
-          <DeviceCreate
-            station={station}
-            canReadStations={permissions.includes('station.read')}
-            onComplete={() => void list.refresh()}
-          />
+      {embedded && (permissions.includes('device.operate') || (permissions.includes('device.import') && (!station || station.status === 'active'))) && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginBottom: 8 }}>
+          {permissions.includes('device.operate') && (
+            <Button size="small" icon={<SendOutlined />} onClick={openBatchSheet}>
+              批量下发
+            </Button>
+          )}
+          {permissions.includes('device.import') && (!station || station.status === 'active') && (
+            <DeviceCreate
+              station={station}
+              canReadStations={permissions.includes('station.read')}
+              onComplete={() => void list.refresh()}
+            />
+          )}
         </div>
       )}
 
@@ -814,7 +838,7 @@ export default function MobileDevices({
       <BottomSheet
         open={batchOpen}
         onClose={() => { if (!batchSubmitting) setBatchOpen(false); }}
-        title="按站点批量下发参数模板"
+        title="批量下发参数模板"
         footer={
           batchOutcome ? (
             <Button type="primary" block onClick={() => setBatchOpen(false)}>完成</Button>
@@ -830,16 +854,46 @@ export default function MobileDevices({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <Alert type="info" showIcon message="按快照下发：离线设备将在重新上线后自动补发。" />
             <div>
-              <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>目标站点</Typography.Text>
-              <Select
-                style={{ width: '100%' }}
-                disabled={Boolean(station)}
-                placeholder="选择站点"
-                value={batchStationID}
-                onChange={setBatchStationID}
-                options={batchStations.map((s) => ({ value: s.id, label: s.name }))}
-              />
+              <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>下发方式</Typography.Text>
+              <Radio.Group
+                value={batchTargetType}
+                onChange={(e) => setBatchTargetType(e.target.value as 'station' | 'devices')}
+              >
+                <Radio value="station" disabled={!canReadStations}>按站点</Radio>
+                <Radio value="devices">从已加载列表多选</Radio>
+              </Radio.Group>
             </div>
+            {batchTargetType === 'station' ? (
+              <div>
+                <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>目标站点</Typography.Text>
+                <Select
+                  style={{ width: '100%' }}
+                  disabled={Boolean(station)}
+                  placeholder="选择站点"
+                  value={batchStationID}
+                  onChange={setBatchStationID}
+                  options={batchStations.map((s) => ({ value: s.id, label: s.name }))}
+                />
+              </div>
+            ) : (
+              <div>
+                <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
+                  选择设备（已加载 {list.items.length} 台，最多选 100 台）
+                </Typography.Text>
+                <Select
+                  mode="multiple"
+                  style={{ width: '100%' }}
+                  maxCount={100}
+                  placeholder="勾选要批量套用模板的设备"
+                  value={batchSelectedIDs}
+                  onChange={setBatchSelectedIDs}
+                  options={list.items.map((d) => ({
+                    value: d.device_id,
+                    label: d.station_name ? `${d.device_id}（${d.station_name}）` : d.device_id,
+                  }))}
+                />
+              </div>
+            )}
             <div>
               <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>参数模板</Typography.Text>
               <Select
@@ -860,9 +914,16 @@ export default function MobileDevices({
               message={`共 ${batchOutcome.total} 台：成功 ${batchOutcome.synced_count}，待同步 ${batchOutcome.pending_count}，失败 ${batchOutcome.failed_count}`}
             />
             {batchOutcome.items.map((item) => (
-              <div key={item.device_id} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--admin-border)' }}>
-                <span>{item.device_id}</span>
-                <Tag color={SYNC_STATUS_META[item.sync_status]?.color || 'default'}>{SYNC_STATUS_META[item.sync_status]?.label || item.sync_status}</Tag>
+              <div key={item.device_id} style={{ padding: '6px 0', borderBottom: '1px solid var(--admin-border)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>{item.device_id}</span>
+                  <Tag color={SYNC_STATUS_META[item.sync_status]?.color || 'default'}>{SYNC_STATUS_META[item.sync_status]?.label || item.sync_status}</Tag>
+                </div>
+                {item.error_msg && (
+                  <Typography.Text type="danger" style={{ fontSize: 12, display: 'block', marginTop: 2 }}>
+                    {item.error_msg}
+                  </Typography.Text>
+                )}
               </div>
             ))}
           </div>

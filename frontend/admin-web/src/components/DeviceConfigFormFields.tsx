@@ -5,19 +5,81 @@ import { RUN_MODE_OPTIONS, type DeviceConfigDiffItem, type DeviceConfigFormValue
 
 export type DeviceConfigSectionKey = 'basic' | 'local_consume' | 'tiers' | 'heartbeat';
 
+export const ALL_DEVICE_CONFIG_SECTIONS: DeviceConfigSectionKey[] = ['basic', 'local_consume', 'tiers', 'heartbeat'];
+
 const TIER_INDEXES = [0, 1, 2, 3, 4] as const;
+
+export function resolveDeviceConfigFieldSection(namePath: ReadonlyArray<string | number>): DeviceConfigSectionKey {
+  const root = String(namePath[0] ?? '');
+  if (root === 'local_coin_quantity' || root === 'local_card_quantity' || root === 'card_deduct_yuan' || root === 'card_refund') {
+    return 'local_consume';
+  }
+  if (root === 'tier_watts' || root === 'tier_ratio_percent') {
+    return 'tiers';
+  }
+  if (root === 'idle_heartbeat_seconds' || root === 'charging_heartbeat_seconds') {
+    return 'heartbeat';
+  }
+  return 'basic';
+}
+
+export function extractFirstFormError(cause: unknown): {
+  section: DeviceConfigSectionKey;
+  message: string;
+} | null {
+  if (!cause || typeof cause !== 'object' || !('errorFields' in cause)) return null;
+  const raw = (cause as { errorFields?: Array<{ name?: Array<string | number>; errors?: string[] }> }).errorFields;
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const first = raw[0];
+  return {
+    section: resolveDeviceConfigFieldSection(first?.name || []),
+    message: first?.errors?.[0] || '请检查表单填写项',
+  };
+}
+
+function NumericPasswordInput({
+  id,
+  value,
+  onChange,
+  disabled,
+}: {
+  id?: string;
+  value?: number;
+  onChange?: (val: number | undefined) => void;
+  disabled?: boolean;
+}) {
+  const text = value === undefined || value === null || Number.isNaN(value) ? '' : String(value);
+  return (
+    <Input.Password
+      id={id}
+      inputMode="numeric"
+      maxLength={5}
+      disabled={disabled}
+      placeholder="0 至 65535，默认 8888"
+      value={text}
+      onChange={(e) => {
+        const digits = e.target.value.replace(/\D+/g, '').slice(0, 5);
+        onChange?.(digits === '' ? undefined : Number(digits));
+      }}
+    />
+  );
+}
 
 export function DeviceConfigFormFields({
   form,
   disabled = false,
   compact = false,
   activeSection = 'all',
+  expandedKeys,
+  onExpandedKeysChange,
   diffs = [],
 }: {
   form: FormInstance<DeviceConfigFormValues>;
   disabled?: boolean;
   compact?: boolean;
   activeSection?: DeviceConfigSectionKey | 'all';
+  expandedKeys?: DeviceConfigSectionKey[];
+  onExpandedKeysChange?: (keys: DeviceConfigSectionKey[]) => void;
   diffs?: DeviceConfigDiffItem[];
 }) {
   const runMode = Form.useWatch('run_mode', form);
@@ -95,9 +157,17 @@ export function DeviceConfigFormFields({
         name="password"
         label="分体板密码"
         extra={diffExtra('password', '0 至 65535，默认 8888；审计日志脱敏')}
-        rules={[{ required: true, message: '请输入分体板密码' }]}
+        rules={[
+          { required: true, message: '请输入分体板密码' },
+          {
+            validator: (_, val?: number) =>
+              val === undefined || (Number.isInteger(val) && val >= 0 && val <= 65535)
+                ? Promise.resolve()
+                : Promise.reject(new Error('分体板密码必须为 0 至 65535 整数')),
+          },
+        ]}
       >
-        <InputNumber min={0} max={65535} precision={0} style={{ width: '100%' }} disabled={disabled} />
+        <NumericPasswordInput disabled={disabled} />
       </Form.Item>
       <Form.Item
         name="temp_guard_enabled"
@@ -250,7 +320,12 @@ export function DeviceConfigFormFields({
 
   return (
     <Collapse
-      defaultActiveKey={['basic', 'local_consume', 'tiers', 'heartbeat']}
+      {...(expandedKeys !== undefined
+        ? {
+            activeKey: expandedKeys,
+            onChange: (keys) => onExpandedKeysChange?.((Array.isArray(keys) ? keys : [keys]) as DeviceConfigSectionKey[]),
+          }
+        : { defaultActiveKey: ALL_DEVICE_CONFIG_SECTIONS })}
       items={[
         { key: 'basic', label: '基础与安全保护（音量 / 浮充 / 拔除 / 移除功率 / 温保）', children: basicBody },
         { key: 'local_consume', label: '本地消费（投币 / 离线刷卡与退费）', children: localConsumeBody },

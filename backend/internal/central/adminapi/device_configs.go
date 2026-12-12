@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"go.laravel.com/db"
 	"go.laravel.com/web"
@@ -22,6 +24,7 @@ import (
 
 const (
 	batchConfigSyncConcurrency = 5
+	batchConfigSyncTimeout     = 30 * time.Second
 	deviceConfigTargetMissing  = "目标设备或模板不存在或无访问权限"
 )
 
@@ -162,8 +165,23 @@ func (s *Service) handleDeviceConfigSave(r *web.Request) *web.Response {
 			return httpx.NewError(http.StatusConflict, 2009, deviceConflictMsg)
 		}
 
+		var (
+			tplID   *uint64
+			tplName *string
+		)
+		if input.SourceTemplateID != nil && *input.SourceTemplateID > 0 {
+			tpl, err := device.FindConfigTemplateCtx(txCtx, *input.SourceTemplateID, false)
+			if err != nil {
+				return err
+			}
+			id := tpl.ID
+			name := tpl.Name
+			tplID = &id
+			tplName = &name
+		}
+
 		before, after, err := device.SaveDesiredConfigCtx(
-			txCtx, current.ID, row.DeviceID, "dc589", spec, expectedVersion, nil, nil,
+			txCtx, current.ID, row.DeviceID, "dc589", spec, expectedVersion, tplID, tplName,
 		)
 		if err != nil {
 			return err
@@ -190,7 +208,9 @@ func (s *Service) handleDeviceConfigSave(r *web.Request) *web.Response {
 	}
 
 	if s.gateway != nil {
-		_, _ = device.TriggerConfigSync(r.Context(), s.gateway, dev.DeviceID, false)
+		if _, serr := device.TriggerConfigSync(r.Context(), s.gateway, dev.DeviceID, false); serr != nil {
+			slog.Warn("保存期望配置后触发 Gateway 同步失败，已保留待同步状态", "device", dev.DeviceID, "error", serr)
+		}
 	}
 	reply, err := s.buildDeviceConfigReply(r.Context(), dev)
 	if err != nil {
@@ -293,8 +313,16 @@ func (s *Service) handleDeviceConfigRetry(r *web.Request) *web.Response {
 		return respondDeviceConfigError(r, err)
 	}
 
-	if s.gateway != nil {
-		_, _ = device.TriggerConfigSync(r.Context(), s.gateway, dev.DeviceID, true)
+	if s.gateway == nil {
+		return respondDeviceConfigError(r, &device.GatewayServiceError{
+			HTTPStatus: http.StatusServiceUnavailable,
+			Code:       5003,
+			Message:    "设备网关未配置，无法执行重试下发",
+		})
+	}
+	if _, serr := device.TriggerConfigSync(r.Context(), s.gateway, dev.DeviceID, true); serr != nil {
+		slog.Warn("手动重试下发设备参数时 Gateway 同步失败", "device", dev.DeviceID, "error", serr)
+		return respondDeviceConfigError(r, serr)
 	}
 	reply, err := s.buildDeviceConfigReply(r.Context(), dev)
 	if err != nil {
@@ -373,25 +401,39 @@ func (s *Service) handleDeviceRemoteControl(r *web.Request) *web.Response {
 		return respondDeviceConfigError(r, err)
 	}
 
-	_ = db.Transaction(mysql.ReadCommitted(txCtx), func(txCtx context.Context) error {
-		return audit.AppendCtx(txCtx, audit.Actor{
-			ID:       actor.ID,
-			Username: actor.Username,
-			ClientIP: s.clientIP(r),
-		}, audit.Change{
-			Module:    "device",
-			Action:    "device.remote_control",
-			TargetID:  dev.ID,
-			RequestID: httpx.RequestID(r),
-			After: map[string]any{
-				"device_id":          dev.DeviceID,
-				"action":             actionName,
-				"use_new_upgrade_id": cmd.UseNewUpgradeID,
-				"upgrade_id":         cmd.UpgradeID,
-				"accepted":           reply.Accepted,
-			},
+	auditBaseCtx, auditCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer auditCancel()
+	auditTxCtx, aerr := mysql.EnsureContext(auditBaseCtx, s.db)
+	if aerr == nil {
+		aerr = db.Transaction(mysql.ReadCommitted(auditTxCtx), func(txCtx context.Context) error {
+			return audit.AppendCtx(txCtx, audit.Actor{
+				ID:       actor.ID,
+				Username: actor.Username,
+				ClientIP: s.clientIP(r),
+			}, audit.Change{
+				Module:    "device",
+				Action:    "device.remote_control",
+				TargetID:  dev.ID,
+				RequestID: httpx.RequestID(r),
+				After: map[string]any{
+					"device_id":          dev.DeviceID,
+					"action":             actionName,
+					"use_new_upgrade_id": cmd.UseNewUpgradeID,
+					"upgrade_id":         cmd.UpgradeID,
+					"accepted":           reply.Accepted,
+				},
+			})
 		})
-	})
+	}
+	if aerr != nil {
+		slog.Error("记录设备远程控制审计日志失败",
+			"request_id", httpx.RequestID(r),
+			"actor_id", actor.ID,
+			"device_id", dev.DeviceID,
+			"action", actionName,
+			"error", aerr,
+		)
+	}
 	return httpx.OK(r, reply)
 }
 
@@ -518,6 +560,8 @@ func (s *Service) handleDeviceBatchConfig(r *web.Request) *web.Response {
 	if len(targets) < workerCount {
 		workerCount = len(targets)
 	}
+	syncBudgetCtx, syncBudgetCancel := context.WithTimeout(r.Context(), batchConfigSyncTimeout)
+	defer syncBudgetCancel()
 	var wg sync.WaitGroup
 	for w := 0; w < workerCount; w++ {
 		wg.Add(1)
@@ -525,7 +569,17 @@ func (s *Service) handleDeviceBatchConfig(r *web.Request) *web.Response {
 			defer wg.Done()
 			for idx := range jobs {
 				devID := targets[idx].DeviceID
-				syncRes, serr := device.TriggerConfigSync(r.Context(), s.gateway, devID, false)
+				if syncBudgetCtx.Err() != nil {
+					msg := "批量同步已达单次超时上限，已保留待同步状态"
+					outcomes[idx] = device.BatchApplyDeviceOutcome{
+						DeviceID:   devID,
+						Online:     true,
+						SyncStatus: "pending",
+						ErrorMsg:   &msg,
+					}
+					continue
+				}
+				syncRes, serr := device.TriggerConfigSync(syncBudgetCtx, s.gateway, devID, false)
 				if serr != nil {
 					msg := serr.Error()
 					outcomes[idx] = device.BatchApplyDeviceOutcome{

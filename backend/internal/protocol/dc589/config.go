@@ -2,6 +2,7 @@ package dc589
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 )
 
@@ -24,22 +25,50 @@ const (
 	PowerControlFailure uint16 = 0xfff1
 )
 
+// TierRatios 表示五档按比例收费百分比。
+// 显式实现 JSON 整数数组编解码，避免 Go json/v2 将定长 [5]uint8 编码为 Base64 字符串。
+type TierRatios [5]uint8
+
+// MarshalJSON 将五档百分比编码为 5 元素 JSON 整数数组。
+func (r TierRatios) MarshalJSON() ([]byte, error) {
+	vals := [5]uint16{uint16(r[0]), uint16(r[1]), uint16(r[2]), uint16(r[3]), uint16(r[4])}
+	return json.Marshal(vals)
+}
+
+// UnmarshalJSON 从 5 元素 JSON 整数数组（每项 0..255）解码五档百分比。
+func (r *TierRatios) UnmarshalJSON(data []byte) error {
+	var vals []uint16
+	if err := json.Unmarshal(data, &vals); err != nil {
+		return err
+	}
+	if len(vals) != 5 {
+		return fmt.Errorf("tier_ratio_percent 长度必须为 5，实际为 %d", len(vals))
+	}
+	for i, v := range vals {
+		if v > 255 {
+			return fmt.Errorf("tier_ratio_percent[%d] 超出 0..255 范围: %d", i, v)
+		}
+		r[i] = uint8(v)
+	}
+	return nil
+}
+
 // LocalConfigSpec 描述 DC589 标准五档（33 字节，22 项）完整本地参数表。
 type LocalConfigSpec struct {
-	RunMode            uint8     `json:"run_mode"`
-	Volume             uint8     `json:"volume"`
-	LocalCoinQuantity  uint16    `json:"local_coin_quantity"`
-	LocalCardQuantity  uint16    `json:"local_card_quantity"`
-	CardDeductDeciYuan uint8     `json:"card_deduct_deci_yuan"`
-	CardRefund         uint8     `json:"card_refund"`
-	TierDeciWatts      [5]uint16 `json:"tier_deci_watts"`
-	TierRatioPercent   [5]uint8  `json:"tier_ratio_percent"`
-	StopWhenFull       uint8     `json:"stop_when_full"`
-	FloatDeciWatts     uint16    `json:"float_deci_watts"`
-	FloatSeconds       uint16    `json:"float_seconds"`
-	RemoveSeconds      uint16    `json:"remove_seconds"`
-	Password           uint16    `json:"password"`
-	TemperatureGuard   uint8     `json:"temperature_guard"`
+	RunMode            uint8      `json:"run_mode"`
+	Volume             uint8      `json:"volume"`
+	LocalCoinQuantity  uint16     `json:"local_coin_quantity"`
+	LocalCardQuantity  uint16     `json:"local_card_quantity"`
+	CardDeductDeciYuan uint8      `json:"card_deduct_deci_yuan"`
+	CardRefund         uint8      `json:"card_refund"`
+	TierDeciWatts      [5]uint16  `json:"tier_deci_watts"`
+	TierRatioPercent   TierRatios `json:"tier_ratio_percent"`
+	StopWhenFull       uint8      `json:"stop_when_full"`
+	FloatDeciWatts     uint16     `json:"float_deci_watts"`
+	FloatSeconds       uint16     `json:"float_seconds"`
+	RemoveSeconds      uint16     `json:"remove_seconds"`
+	Password           uint16     `json:"password"`
+	TemperatureGuard   uint8      `json:"temperature_guard"`
 }
 
 // DefaultLocalConfigSpec 返回对齐 DC589 附件一的默认五档本地参数。
@@ -52,7 +81,7 @@ func DefaultLocalConfigSpec() LocalConfigSpec {
 		CardDeductDeciYuan: 10,
 		CardRefund:         0,
 		TierDeciWatts:      [5]uint16{1000, 2000, 3000, 4000, 5000},
-		TierRatioPercent:   [5]uint8{100, 100, 100, 100, 100},
+		TierRatioPercent:   TierRatios{100, 100, 100, 100, 100},
 		StopWhenFull:       1,
 		FloatDeciWatts:     100,
 		FloatSeconds:       1800,
@@ -237,7 +266,7 @@ func (p Parameters) LocalSpec() LocalConfigSpec {
 		CardDeductDeciYuan: d[6],
 		CardRefund:         d[7],
 		TierDeciWatts:      tiers,
-		TierRatioPercent:   [5]uint8{d[18], d[19], d[20], d[21], d[22]},
+		TierRatioPercent:   TierRatios{d[18], d[19], d[20], d[21], d[22]},
 		StopWhenFull:       d[23],
 		FloatDeciWatts:     word(d, 24),
 		FloatSeconds:       word(d, 26),

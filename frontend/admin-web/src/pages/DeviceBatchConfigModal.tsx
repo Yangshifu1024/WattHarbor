@@ -8,7 +8,13 @@ import {
   type ConfigTemplateEntity,
 } from '../api/deviceConfig';
 import { errorText } from '../api/errorMessage';
-import { DeviceConfigFormFields } from '../components/DeviceConfigFormFields';
+import {
+  ALL_DEVICE_CONFIG_SECTIONS,
+  DeviceConfigFormFields,
+  extractFirstFormError,
+  type DeviceConfigSectionKey,
+} from '../components/DeviceConfigFormFields';
+import { useAdminSession } from '../context/AdminSessionContext';
 import {
   createDefaultDeviceConfigSpec,
   formValuesToSpec,
@@ -28,6 +34,7 @@ export default function DeviceBatchConfigModal({
   selectedDeviceIDs,
   defaultStationID,
   fixedTemplate,
+  canReadStations,
   onClose,
   onComplete,
 }: {
@@ -35,10 +42,13 @@ export default function DeviceBatchConfigModal({
   selectedDeviceIDs: string[];
   defaultStationID?: number;
   fixedTemplate?: ConfigTemplateEntity;
+  canReadStations?: boolean;
   onClose: () => void;
   onComplete?: () => void;
 }) {
   const { message } = App.useApp();
+  const { hasPermission } = useAdminSession();
+  const effectiveCanReadStations = canReadStations ?? hasPermission('station.read');
   const [form] = Form.useForm<DeviceConfigFormValues>();
   const [targetType, setTargetType] = useState<'devices' | 'station'>(
     selectedDeviceIDs.length > 0 && !fixedTemplate ? 'devices' : 'station',
@@ -48,6 +58,7 @@ export default function DeviceBatchConfigModal({
   const [templateID, setTemplateID] = useState<number | undefined>(fixedTemplate?.id);
   const [templates, setTemplates] = useState<ConfigTemplateEntity[]>([]);
   const [stations, setStations] = useState<StationOption[]>([]);
+  const [expandedSections, setExpandedSections] = useState<DeviceConfigSectionKey[]>(ALL_DEVICE_CONFIG_SECTIONS);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [outcome, setOutcome] = useState<BatchApplyConfigReply>();
@@ -56,23 +67,27 @@ export default function DeviceBatchConfigModal({
     if (!open) return;
     setOutcome(undefined);
     setSubmitError('');
+    setExpandedSections(ALL_DEVICE_CONFIG_SECTIONS);
     setTargetType(selectedDeviceIDs.length > 0 && !fixedTemplate ? 'devices' : 'station');
-    if (defaultStationID) setStationID(defaultStationID);
-    if (fixedTemplate) {
-      setSourceType('template');
-      setTemplateID(fixedTemplate.id);
-    }
+    setStationID(defaultStationID);
+    setSourceType('template');
+    setTemplateID(fixedTemplate?.id);
     form.setFieldsValue(specToFormValues(createDefaultDeviceConfigSpec()));
-    void Promise.all([
-      fixedTemplate
-        ? Promise.resolve([fixedTemplate])
-        : listDeviceParamTemplates({ page: 1, page_size: 100 }).then((r) => r.items || []),
-      apiGet<{ items: StationOption[] }>('/api/v1/admin/stations', { page: 1, page_size: 100 }).then((r) => r.items || []),
-    ]).then(([tplList, stList]) => {
+    const tplPromise = fixedTemplate
+      ? Promise.resolve([fixedTemplate])
+      : listDeviceParamTemplates({ page: 1, page_size: 100 })
+          .then((r) => r.items || [])
+          .catch(() => [] as ConfigTemplateEntity[]);
+    const stPromise = effectiveCanReadStations
+      ? apiGet<{ items: StationOption[] }>('/api/v1/admin/stations', { page: 1, page_size: 100 })
+          .then((r) => r.items || [])
+          .catch(() => [] as StationOption[])
+      : Promise.resolve([] as StationOption[]);
+    void Promise.all([tplPromise, stPromise]).then(([tplList, stList]) => {
       setTemplates(tplList);
       setStations(stList);
-    }).catch(() => undefined);
-  }, [defaultStationID, fixedTemplate, form, open, selectedDeviceIDs.length]);
+    });
+  }, [defaultStationID, effectiveCanReadStations, fixedTemplate, form, open, selectedDeviceIDs.length]);
 
   const handleSubmit = async () => {
     if (submitting) return;
@@ -111,12 +126,19 @@ export default function DeviceBatchConfigModal({
       message.success(`批量任务完成：成功 ${reply.synced_count} 台，待同步 ${reply.pending_count} 台，失败 ${reply.failed_count} 台`);
       onComplete?.();
     } catch (cause: unknown) {
-      if (cause && typeof cause === 'object' && 'errorFields' in cause) return;
+      const formErr = extractFirstFormError(cause);
+      if (formErr) {
+        setExpandedSections((prev) => (prev.includes(formErr.section) ? prev : [...prev, formErr.section]));
+        setSubmitError(formErr.message);
+        return;
+      }
       setSubmitError(errorText(cause, '批量下发参数失败'));
     } finally {
       setSubmitting(false);
     }
   };
+
+  const stationSelectionAllowed = effectiveCanReadStations || Boolean(defaultStationID);
 
   return (
     <Modal
@@ -156,7 +178,9 @@ export default function DeviceBatchConfigModal({
                 <Radio value="devices" disabled={selectedDeviceIDs.length === 0}>
                   已勾选设备（{selectedDeviceIDs.length} 台）
                 </Radio>
-                <Radio value="station">按站点批量下发</Radio>
+                <Radio value="station" disabled={!stationSelectionAllowed}>
+                  按站点批量下发
+                </Radio>
               </Radio.Group>
             </div>
           )}
@@ -164,16 +188,25 @@ export default function DeviceBatchConfigModal({
           {targetType === 'station' && (
             <div>
               <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>选择站点</Typography.Text>
-              <Select
-                aria-label="选择目标站点"
-                style={{ width: '100%' }}
-                placeholder="请选择要整站下发参数的站点"
-                value={stationID}
-                onChange={setStationID}
-                showSearch
-                optionFilterProp="label"
-                options={stations.map((s) => ({ value: s.id, label: `${s.name}（#${s.id}）` }))}
-              />
+              {!stationSelectionAllowed ? (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message="当前账号缺少站点读取权限（station.read），请在设备列表勾选设备后批量下发。"
+                />
+              ) : (
+                <Select
+                  aria-label="选择目标站点"
+                  style={{ width: '100%' }}
+                  placeholder="请选择要整站下发参数的站点"
+                  disabled={!effectiveCanReadStations && Boolean(defaultStationID)}
+                  value={stationID}
+                  onChange={setStationID}
+                  showSearch
+                  optionFilterProp="label"
+                  options={stations.map((s) => ({ value: s.id, label: `${s.name}（#${s.id}）` }))}
+                />
+              )}
             </div>
           )}
 
@@ -204,7 +237,11 @@ export default function DeviceBatchConfigModal({
 
           {sourceType === 'custom' && (
             <Form form={form} layout="vertical">
-              <DeviceConfigFormFields form={form} />
+              <DeviceConfigFormFields
+                form={form}
+                expandedKeys={expandedSections}
+                onExpandedKeysChange={setExpandedSections}
+              />
             </Form>
           )}
         </Space>

@@ -160,8 +160,9 @@ type DeviceConfigReply struct {
 
 // SaveDeviceConfigRequest 为单设备期望配置保存请求。
 type SaveDeviceConfigRequest struct {
-	Config          *DeviceConfigSpec `json:"config"`
-	ExpectedVersion *uint64           `json:"expected_version"`
+	Config           *DeviceConfigSpec `json:"config"`
+	ExpectedVersion  *uint64           `json:"expected_version"`
+	SourceTemplateID *uint64           `json:"source_template_id,omitempty"`
 }
 
 // ParseAndValidate 校验单设备配置保存请求的完整性与协议规则。
@@ -361,7 +362,7 @@ type ConfigSyncReply struct {
 type LiveConfigReadReply struct {
 	DeviceID                 string                `json:"device_id"`
 	Local                    dc589.LocalConfigSpec `json:"local"`
-	RemovePowerDeciWatts     uint16                `json:"remove_power_deciwatts"`
+	RemovePowerDeciWatts     *uint16               `json:"remove_power_deciwatts,omitempty"`
 	IdleHeartbeatSeconds     uint16                `json:"idle_heartbeat_seconds"`
 	ChargingHeartbeatSeconds uint16                `json:"charging_heartbeat_seconds"`
 	ReportedAt               time.Time             `json:"reported_at"`

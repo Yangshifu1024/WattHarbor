@@ -29,7 +29,7 @@ func TestSimulatorConfigRoundTripRejectionAndRemoteUpgrade(t *testing.T) {
 		CardDeductDeciYuan: 25,
 		CardRefund:         1,
 		TierDeciWatts:      [5]uint16{1150, 2250, 3350, 4450, 5550},
-		TierRatioPercent:   [5]uint8{100, 90, 80, 70, 60},
+		TierRatioPercent:   dc589.TierRatios{100, 90, 80, 70, 60},
 		StopWhenFull:       1,
 		FloatDeciWatts:     155,
 		FloatSeconds:       2100,

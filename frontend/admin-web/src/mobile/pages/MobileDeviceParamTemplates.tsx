@@ -1,4 +1,4 @@
-import { DeleteOutlined, EditOutlined, PlusOutlined, SendOutlined } from '@ant-design/icons';
+import { CopyOutlined, DeleteOutlined, EditOutlined, PlusOutlined, SendOutlined } from '@ant-design/icons';
 import { Alert, App, Button, Form, Input, Select, Tag, Typography } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import { apiGet } from '../../api/client';
@@ -12,7 +12,11 @@ import {
   type ConfigTemplateEntity,
 } from '../../api/deviceConfig';
 import { errorText } from '../../api/errorMessage';
-import { DeviceConfigFormFields, type DeviceConfigSectionKey } from '../../components/DeviceConfigFormFields';
+import {
+  DeviceConfigFormFields,
+  extractFirstFormError,
+  type DeviceConfigSectionKey,
+} from '../../components/DeviceConfigFormFields';
 import { useAdminSession } from '../../context/AdminSessionContext';
 import { useMobileListPagination } from '../../hooks/useMobileListPagination';
 import {
@@ -50,6 +54,7 @@ export default function MobileDeviceParamTemplates() {
   const { message } = App.useApp();
   const { permissions } = useAdminSession();
   const canOperate = permissions.has('device.operate');
+  const canReadStations = permissions.has('station.read');
   const [form] = Form.useForm<TemplateFormValues>();
 
   const [keywordInput, setKeywordInput] = useState('');
@@ -87,10 +92,14 @@ export default function MobileDeviceParamTemplates() {
     setApplyOutcome(undefined);
     setApplyError('');
     setStationID(undefined);
+    if (!canReadStations) {
+      setStations([]);
+      return;
+    }
     void apiGet<{ items: StationOption[] }>('/api/v1/admin/stations', { page: 1, page_size: 100 })
       .then((res) => setStations(res.items || []))
-      .catch(() => undefined);
-  }, [applyTarget]);
+      .catch(() => setStations([]));
+  }, [applyTarget, canReadStations]);
 
   const openEditor = (tpl?: ConfigTemplateEntity) => {
     setSaveError('');
@@ -100,6 +109,21 @@ export default function MobileDeviceParamTemplates() {
       name: tpl ? tpl.name : '',
       description: tpl?.description || '',
       ...specToFormValues(tpl ? tpl.config : createDefaultDeviceConfigSpec()),
+    });
+    setEditorOpen(true);
+  };
+
+  const openCopy = (tpl: ConfigTemplateEntity) => {
+    setSaveError('');
+    setSection('basic');
+    setEditing(null);
+    const suffix = ' 副本';
+    const maxBase = 64 - suffix.length;
+    const copyName = `${Array.from(tpl.name).slice(0, maxBase).join('')}${suffix}`;
+    form.setFieldsValue({
+      name: copyName,
+      description: tpl.description || '',
+      ...specToFormValues(tpl.config),
     });
     setEditorOpen(true);
   };
@@ -135,7 +159,12 @@ export default function MobileDeviceParamTemplates() {
       setEditorOpen(false);
       await list.refresh();
     } catch (cause: unknown) {
-      if (cause && typeof cause === 'object' && 'errorFields' in cause) return;
+      const formErr = extractFirstFormError(cause);
+      if (formErr) {
+        setSection(formErr.section);
+        setSaveError(formErr.message);
+        return;
+      }
       setSaveError(errorText(cause, '保存参数模板失败'));
     } finally {
       setSaving(false);
@@ -226,7 +255,12 @@ export default function MobileDeviceParamTemplates() {
                   {canOperate ? '编辑' : '查看'}
                 </Button>
                 {canOperate && (
-                  <Button size="small" icon={<SendOutlined />} onClick={() => setApplyTarget(tpl)}>
+                  <Button size="small" icon={<CopyOutlined />} onClick={() => openCopy(tpl)}>
+                    复制
+                  </Button>
+                )}
+                {canOperate && (
+                  <Button size="small" icon={<SendOutlined />} disabled={!canReadStations} onClick={() => setApplyTarget(tpl)}>
                     按站点下发
                   </Button>
                 )}
@@ -307,7 +341,7 @@ export default function MobileDeviceParamTemplates() {
           applyOutcome ? (
             <Button type="primary" block onClick={() => setApplyTarget(null)}>完成</Button>
           ) : (
-            <Button type="primary" block loading={applying} onClick={() => void handleApplyStation()}>确认批量下发</Button>
+            <Button type="primary" block loading={applying} disabled={!canReadStations} onClick={() => void handleApplyStation()}>确认批量下发</Button>
           )
         }
       >
@@ -315,14 +349,20 @@ export default function MobileDeviceParamTemplates() {
         {!applyOutcome ? (
           <div>
             <Alert type="info" showIcon style={{ marginBottom: 10 }} message="套用即快照拷贝：离线设备将在重新上线后自动下发。" />
-            <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>目标站点</Typography.Text>
-            <Select
-              style={{ width: '100%' }}
-              placeholder="请选择要整站套用模板的站点"
-              value={stationID}
-              onChange={setStationID}
-              options={stations.map((s) => ({ value: s.id, label: s.name }))}
-            />
+            {!canReadStations ? (
+              <Alert type="warning" showIcon message="当前账号缺少站点读取权限（station.read），无法按站点下发。" />
+            ) : (
+              <>
+                <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>目标站点</Typography.Text>
+                <Select
+                  style={{ width: '100%' }}
+                  placeholder="请选择要整站套用模板的站点"
+                  value={stationID}
+                  onChange={setStationID}
+                  options={stations.map((s) => ({ value: s.id, label: s.name }))}
+                />
+              </>
+            )}
           </div>
         ) : (
           <div>
@@ -333,9 +373,16 @@ export default function MobileDeviceParamTemplates() {
               message={`共 ${applyOutcome.total} 台：成功 ${applyOutcome.synced_count}，待同步 ${applyOutcome.pending_count}，失败 ${applyOutcome.failed_count}`}
             />
             {applyOutcome.items.map((item) => (
-              <div key={item.device_id} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--admin-border)' }}>
-                <span>{item.device_id}</span>
-                <Tag color={SYNC_STATUS_META[item.sync_status]?.color || 'default'}>{SYNC_STATUS_META[item.sync_status]?.label || item.sync_status}</Tag>
+              <div key={item.device_id} style={{ padding: '6px 0', borderBottom: '1px solid var(--admin-border)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>{item.device_id}</span>
+                  <Tag color={SYNC_STATUS_META[item.sync_status]?.color || 'default'}>{SYNC_STATUS_META[item.sync_status]?.label || item.sync_status}</Tag>
+                </div>
+                {item.error_msg && (
+                  <Typography.Text type="danger" style={{ fontSize: 12, display: 'block', marginTop: 2 }}>
+                    {item.error_msg}
+                  </Typography.Text>
+                )}
               </div>
             ))}
           </div>

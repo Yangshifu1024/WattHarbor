@@ -247,11 +247,11 @@ func (r *Registry) Send(ctx context.Context, board string, frame dc589.Frame) er
 	var sessCtx context.Context
 	if ok {
 		sender = sess.send
+		sessCtx = sess.ctx
 	}
 	r.sessMu.Unlock()
-	_ = sessCtx
 
-	if !ok || sender == nil {
+	if !ok || sender == nil || (sessCtx != nil && sessCtx.Err() != nil) {
 		return ErrDeviceOffline
 	}
 
@@ -263,6 +263,11 @@ func (r *Registry) Send(ctx context.Context, board string, frame dc589.Frame) er
 		return errors.New("设备写队列不可用")
 	}
 
+	var sessDone <-chan struct{}
+	if sessCtx != nil {
+		sessDone = sessCtx.Done()
+	}
+
 	timer := time.NewTimer(sendDeadline)
 	defer timer.Stop()
 	select {
@@ -271,6 +276,16 @@ func (r *Registry) Send(ctx context.Context, board string, frame dc589.Frame) er
 			return ErrDeviceOffline
 		}
 		return err
+	case <-sessDone:
+		select {
+		case err, received := <-done:
+			if !received {
+				return ErrDeviceOffline
+			}
+			return err
+		default:
+			return ErrDeviceOffline
+		}
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:

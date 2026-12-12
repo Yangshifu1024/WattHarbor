@@ -18,7 +18,11 @@ import {
   type RemoteControlAction,
 } from '../../api/deviceConfig';
 import { errorText } from '../../api/errorMessage';
-import { DeviceConfigFormFields, type DeviceConfigSectionKey } from '../../components/DeviceConfigFormFields';
+import {
+  DeviceConfigFormFields,
+  extractFirstFormError,
+  type DeviceConfigSectionKey,
+} from '../../components/DeviceConfigFormFields';
 import { LoadError } from '../../components/LoadError';
 import {
   computeDeviceConfigDiffs,
@@ -57,6 +61,7 @@ export default function MobileDeviceConfig({
   const [section, setSection] = useState<DeviceConfigSectionKey>('basic');
   const [detail, setDetail] = useState<DeviceConfigReply>();
   const [templates, setTemplates] = useState<ConfigTemplateEntity[]>([]);
+  const [importedTemplateID, setImportedTemplateID] = useState<number>();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
@@ -77,6 +82,7 @@ export default function MobileDeviceConfig({
   const applyFormFromReply = useCallback((reply: DeviceConfigReply) => {
     const base = reply.desired ?? reply.defaults ?? createDefaultDeviceConfigSpec();
     form.setFieldsValue(specToFormValues(base));
+    setImportedTemplateID(undefined);
   }, [form]);
 
   const load = useCallback(async () => {
@@ -132,13 +138,25 @@ export default function MobileDeviceConfig({
       const updated = await saveDeviceConfig(deviceID, {
         config: spec,
         expected_version: detail.desired_version,
+        source_template_id: importedTemplateID,
       });
       setDetail(updated);
       applyFormFromReply(updated);
-      message.success(updated.sync_status === 'synced' ? '参数已保存并同步' : '参数已保存，离线设备将在上线后同步');
+      if (updated.sync_status === 'synced') {
+        message.success('期望参数已保存并同步至实机');
+      } else if (updated.sync_status === 'failed') {
+        message.warning(updated.last_error_msg || '期望参数已保存，但设备拒绝了部分参数');
+      } else {
+        message.info('期望参数已保存，设备离线或未回执，已记为待同步');
+      }
       onComplete?.();
     } catch (cause: unknown) {
-      if (cause && typeof cause === 'object' && 'errorFields' in cause) return;
+      const formErr = extractFirstFormError(cause);
+      if (formErr) {
+        setSection(formErr.section);
+        setActionError(formErr.message);
+        return;
+      }
       setActionError(errorText(cause, '保存设备参数失败'));
     } finally {
       setSaving(false);
@@ -167,7 +185,13 @@ export default function MobileDeviceConfig({
     try {
       const updated = await retryDeviceConfigSync(deviceID);
       setDetail(updated);
-      message.info(updated.sync_status === 'synced' ? '重试下发成功' : '已重新标记待同步');
+      if (updated.sync_status === 'synced') {
+        message.success('参数重新下发成功');
+      } else if (updated.sync_status === 'failed') {
+        message.warning(updated.last_error_msg || '设备拒绝参数设置');
+      } else {
+        message.info('已重新标记待同步');
+      }
       onComplete?.();
     } catch (cause: unknown) {
       setActionError(errorText(cause, '重新下发失败'));
@@ -239,32 +263,32 @@ export default function MobileDeviceConfig({
       {detail && (
         <Space direction="vertical" size={10} style={{ width: '100%' }}>
           <div className="wh-mob-card">
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 6 }}>
-              <Tag color={detail.online ? 'green' : 'default'}>{detail.online ? '在线' : '离线'}</Tag>
-              <Tag color={statusMeta.color}>{statusMeta.label}</Tag>
-              {detail.has_charging_port && <Tag color="blue">充电中</Tag>}
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                版本 v{detail.desired_version}
-              </Typography.Text>
-              {detail.source_template_name && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                <Tag color={detail.online ? 'green' : 'default'}>{detail.online ? '在线' : '离线'}</Tag>
+                <Tag color={statusMeta.color}>{statusMeta.label}</Tag>
+                {detail.has_charging_port && <Tag color="blue">充电中</Tag>}
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  模板：{detail.source_template_name}
+                  版本 v{detail.desired_version}
                 </Typography.Text>
+                {detail.source_template_name && (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    模板：{detail.source_template_name}
+                  </Typography.Text>
+                )}
+              </div>
+              {canOperate && detail.sync_status !== 'unconfigured' && (
+                <Button size="small" icon={<RedoOutlined />} loading={retrying} disabled={busy} onClick={() => void handleRetry()}>
+                  重新下发
+                </Button>
               )}
             </div>
-            {detail.sync_status === 'failed' && detail.last_error_msg && (
+            {detail.sync_status === 'failed' && (
               <Alert
                 type="error"
                 showIcon
                 style={{ marginBottom: 8 }}
-                message={detail.last_error_msg}
-                action={
-                  canOperate && (
-                    <Button size="small" icon={<RedoOutlined />} loading={retrying} onClick={() => void handleRetry()}>
-                      重试
-                    </Button>
-                  )
-                }
+                message={detail.last_error_msg || '设备拒绝了部分参数，请检查后重试'}
               />
             )}
             {detail.reported_local && diffs.length > 0 && (
@@ -283,6 +307,7 @@ export default function MobileDeviceConfig({
                           local: detail.reported_local!,
                           remove_power_deciwatts: detail.reported_remove_power_deciwatts ?? base.remove_power_deciwatts,
                         }));
+                        setImportedTemplateID(undefined);
                         message.info('已按实机值填充表单');
                       }}
                     >
@@ -303,11 +328,16 @@ export default function MobileDeviceConfig({
                 style={{ width: '100%' }}
                 placeholder="选择已保存模板快速填充"
                 allowClear
+                value={importedTemplateID}
                 options={templates.map((t) => ({ value: t.id, label: t.name }))}
                 onChange={(tplID) => {
                   const hit = templates.find((item) => item.id === tplID);
-                  if (!hit) return;
+                  if (!hit) {
+                    setImportedTemplateID(undefined);
+                    return;
+                  }
                   form.setFieldsValue(specToFormValues(hit.config));
+                  setImportedTemplateID(hit.id);
                   message.info(`已填充模板「${hit.name}」`);
                 }}
               />
@@ -333,7 +363,14 @@ export default function MobileDeviceConfig({
           </div>
 
           <div className="wh-mob-card">
-            <Form form={form} layout="vertical" disabled={!canOperate || busy}>
+            <Form
+              form={form}
+              layout="vertical"
+              disabled={!canOperate || busy}
+              onValuesChange={() => {
+                if (importedTemplateID !== undefined) setImportedTemplateID(undefined);
+              }}
+            >
               <DeviceConfigFormFields form={form} disabled={!canOperate || busy} compact activeSection={section} diffs={diffs} />
             </Form>
           </div>
@@ -377,7 +414,13 @@ export default function MobileDeviceConfig({
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 10 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <span>使用新升级 ID：</span>
-                    <Switch checked={useNewUpgradeID} onChange={setUseNewUpgradeID} />
+                    <Switch
+                      checked={useNewUpgradeID}
+                      onChange={(checked) => {
+                        setUseNewUpgradeID(checked);
+                        if (!checked) setUpgradeID('');
+                      }}
+                    />
                   </div>
                   {useNewUpgradeID && (
                     <Input
