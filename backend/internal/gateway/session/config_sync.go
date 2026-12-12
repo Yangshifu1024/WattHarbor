@@ -371,7 +371,6 @@ func SyncDeviceConfig(
 		if a6Err != nil {
 			out.HeartbeatSyncStatus = store.ConfigSyncFailed
 			setErr(nil, a6Err.Error())
-			progressed = true
 		} else {
 			a7Frame, serr := reg.SendAndWait(ctx, board, a6Frame, dc589.CmdHeartbeatSettingReply, configCommandTimeout)
 			if serr != nil {
@@ -388,7 +387,6 @@ func SyncDeviceConfig(
 				out.HeartbeatSyncStatus = store.ConfigSyncSynced
 				reg.UpdateHeartbeatConfig(board, idle, charging)
 			}
-			progressed = true
 		}
 	}
 
