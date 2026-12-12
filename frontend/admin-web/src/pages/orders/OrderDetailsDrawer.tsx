@@ -1,9 +1,10 @@
-import { Alert, Button, Descriptions, Drawer, Space, Spin, Tabs, Tag, Timeline, Tooltip, Typography } from 'antd';
+import { Alert, Button, Descriptions, Drawer, Input, Modal, Space, Spin, Tabs, Tag, Timeline, Tooltip, Typography } from 'antd';
 import { CreditCardOutlined, QrcodeOutlined, WalletOutlined } from '@ant-design/icons';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import dayjs from 'dayjs';
 import axios from 'axios';
 import { adminSession, type ApiEnvelope, http } from '../../api/client';
+import { createInsurancePremiumRefund } from '../../api/insurance';
 import { ADMIN_SESSION_EVENT, readAdminProfile } from '../../api/session';
 import { LoadError } from '../../components/LoadError';
 import { isChargeUserID } from '../../utils/chargeUserID';
@@ -13,7 +14,11 @@ import type { StationRecord } from '../stations/StationWorkspace';
 import OrderPackageDetails, { type SelectedPackage } from './OrderPackageDetails';
 import OrderPowerCurve from './OrderPowerCurve';
 import OrderRefunds from './OrderRefunds';
-import { businessStatusInfo, paymentStatusInfo, paymentStatusColors, chargingDuration, refundedAmount, actualPayableCents, discountAmount } from './presentation';
+import {
+  businessStatusInfo, paymentStatusInfo, paymentStatusColors, chargingDuration, refundedAmount,
+  actualOrderPayableCents, discountAmount, insuranceRefundStatusLabel, insuranceRefundBlockText,
+  isEffectiveInsuranceOrder,
+} from './presentation';
 
 export interface Order {
   live?: { at: string; stale: boolean; kwh: number; seconds: number; fee?: { electric_cents: number; service_cents: number; total_cents: number }; fee_unavailable?: string };
@@ -43,6 +48,11 @@ export interface Order {
   coupon_name?: string | null;
   refund_status: string;
   refunded_cents: number | null;
+  insurance_fee_cents?: number;
+  insurance_payout_cents?: number;
+  insurance_refund_status?: string;
+  can_refund_premium?: boolean;
+  insurance_refund_block_reason?: string;
   failure_reason?: string | null;
 }
 interface OrderTimeline { order_id: number; timeline: { event_id: string; at: string; event: string; actor: string; detail: string }[] }
@@ -122,6 +132,12 @@ function OrderDetailsContent({ orderID, onClose, onChanged, onUserSelect, childr
   const [permissions, setPermissions] = useState(cachedPermissions);
   const [orderStation, setOrderStation] = useState<StationReference | null>(null);
   const [expired, setExpired] = useState(false);
+  const [insRefundOpen, setInsRefundOpen] = useState(false);
+  const [insRefundReason, setInsRefundReason] = useState('');
+  const [insRefundBusy, setInsRefundBusy] = useState(false);
+  const [insRefundError, setInsRefundError] = useState('');
+  const [insRefundNotice, setInsRefundNotice] = useState('');
+  const insRefundReqIdRef = useRef<string | null>(null);
   const session = useRef(adminSession.epoch());
   const mounted = useRef(true);
   const request = useRef<AbortController | undefined>(undefined);
@@ -131,6 +147,7 @@ function OrderDetailsContent({ orderID, onClose, onChanged, onUserSelect, childr
   changedRef.current = onChanged;
   const canReadChargeUsers = permissions.includes('user.read');
   const canReadStations = permissions.includes('station.read');
+  const canRefundPremium = permissions.includes('insurance.premium.refund');
   const isCurrent = () => mounted.current && currentOrderID.current === orderID && !expired && session.current === adminSession.epoch();
 
   useEffect(() => {
@@ -140,6 +157,8 @@ function OrderDetailsContent({ orderID, onClose, onChanged, onUserSelect, childr
       if (session.current === adminSession.epoch()) return;
       request.current?.abort();
       setExpired(true); setDetail(null); setTimeline(null); setOrderStation(null);
+      setInsRefundOpen(false);
+      insRefundReqIdRef.current = null;
       closeRef.current();
     };
     window.addEventListener(ADMIN_SESSION_EVENT, updateSession);
@@ -204,6 +223,41 @@ function OrderDetailsContent({ orderID, onClose, onChanged, onUserSelect, childr
     changed();
   };
 
+  const submitInsuranceRefund = async () => {
+    if (!detail || insRefundBusy || !isCurrent()) return;
+    const reason = insRefundReason.trim();
+    if (!reason || reason.length > 255) {
+      setInsRefundError('请填写 1～255 字的退保原因');
+      return;
+    }
+    const reqID = insRefundReqIdRef.current || (insRefundReqIdRef.current = crypto.randomUUID());
+    const requestEpoch = session.current;
+    setInsRefundBusy(true);
+    setInsRefundError('');
+    try {
+      const reply = await createInsurancePremiumRefund(detail.order_id, { request_id: reqID, reason });
+      if (!isCurrent() || requestEpoch !== adminSession.epoch()) return;
+      insRefundReqIdRef.current = null;
+      setInsRefundOpen(false);
+      setInsRefundReason('');
+      setInsRefundNotice(
+        reply.pay_method === 'balance'
+          ? `保费退还成功：已原路退回用户钱包余额（退款单号 ${reply.refund_no}）`
+          : `保费退还申请已提交，请财务人员在退款管理中人工审核后打款（退款单号 ${reply.refund_no}）`,
+      );
+      changed();
+    } catch (error: unknown) {
+      if (!isCurrent()) return;
+      const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+      if (status && [400, 403, 404, 409, 422].includes(status)) {
+        insRefundReqIdRef.current = null;
+      }
+      setInsRefundError(errorMessage(error));
+    } finally {
+      if (mounted.current) setInsRefundBusy(false);
+    }
+  };
+
   if (expired || currentOrderID.current !== orderID || session.current !== adminSession.epoch()) return null;
   return <>
       {detailLoading && <Spin />}
@@ -240,7 +294,34 @@ function OrderDetailsContent({ orderID, onClose, onChanged, onUserSelect, childr
         <Descriptions bordered column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 2, xxl: 2 }} items={[
           { key: 'electric', label: '电费', children: orderFee(detail, 'electric') },
           { key: 'service', label: '服务费', children: orderFee(detail, 'service') },
-          { key: 'total', label: '总费用', children: orderFee(detail, 'total') },
+          {
+            key: 'insurance-fee',
+            label: '充电保费',
+            children: detail.insurance_fee_cents && detail.insurance_fee_cents > 0 ? money(detail.insurance_fee_cents) : '未投保',
+          },
+          ...(detail.insurance_fee_cents && detail.insurance_fee_cents > 0 ? [
+            {
+              key: 'insurance-payout',
+              label: '冻结保额',
+              children: detail.insurance_payout_cents ? money(detail.insurance_payout_cents) : '—',
+            },
+            {
+              key: 'insurance-status',
+              label: '保障/退保状态',
+              children: insuranceRefundStatusLabel(detail.insurance_refund_status),
+            },
+          ] : []),
+          {
+            key: 'total',
+            label: '总费用',
+            children: detail.business_status === 'charging'
+              ? orderFee(detail, 'total')
+              : money(
+                  detail.total_fee_cents == null
+                    ? null
+                    : detail.total_fee_cents + (isEffectiveInsuranceOrder(detail) ? (detail.insurance_fee_cents || 0) : 0),
+                ),
+          },
           {
             key: 'discount',
             label: '优惠券抵扣',
@@ -253,7 +334,7 @@ function OrderDetailsContent({ orderID, onClose, onChanged, onUserSelect, childr
             label: '折后应付',
             children: detail.business_status === 'charging'
               ? '待结算'
-              : money(actualPayableCents(detail.total_fee_cents, detail.discount_cents)),
+              : money(actualOrderPayableCents(detail)),
           },
           { key: 'paid', label: '预付实付', children: detail.paid_cents == null ? '—' : money(detail.paid_cents) },
           { key: 'payment', label: '支付单号', children: detail.payment_order_no || '—', span: 'filled' },
@@ -262,7 +343,60 @@ function OrderDetailsContent({ orderID, onClose, onChanged, onUserSelect, childr
           { key: 'refund', label: '退款进度', children: refunds[detail.refund_status] || detail.refund_status },
           { key: 'refunded', label: '退款金额', children: refundedAmount(detail.refunded_cents) },
         ]} />
+        {canRefundPremium && (detail.insurance_fee_cents ?? 0) > 0 && (
+          <Space direction="vertical" size="small" style={{ width: '100%' }}>
+            <Space wrap>
+              <Button
+                disabled={!detail.can_refund_premium}
+                onClick={() => {
+                  setInsRefundError('');
+                  setInsRefundOpen(true);
+                }}
+              >
+                单独退还保费
+              </Button>
+              {!detail.can_refund_premium && (
+                <Typography.Text type="secondary">
+                  {insuranceRefundBlockText(detail.insurance_refund_block_reason)}
+                </Typography.Text>
+              )}
+            </Space>
+            {insRefundNotice && <Alert type="success" showIcon message={insRefundNotice} />}
+          </Space>
+        )}
         {detail.refund_applicant_id && <ManualRefund key={`${detail.order_id}:${detail.refund_applicant_id}:${session.current}`} orderId={detail.order_id} orderNo={detail.order_no} actorId={detail.refund_applicant_id} onCreated={changed} />}
+        <Modal
+          title="单独退还充电保费"
+          open={insRefundOpen}
+          confirmLoading={insRefundBusy}
+          closable={!insRefundBusy}
+          maskClosable={!insRefundBusy}
+          onCancel={() => {
+            if (!insRefundBusy) {
+              setInsRefundOpen(false);
+              insRefundReqIdRef.current = null;
+            }
+          }}
+          onOk={() => void submitInsuranceRefund()}
+          okText={insRefundReqIdRef.current && insRefundError ? '重试同一申请' : '确认退保'}
+          cancelText="取消"
+        >
+          <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+            <Typography.Text>
+              订单号：{detail.order_no} · 拟退还保费：{money(detail.insurance_fee_cents ?? 0)}
+            </Typography.Text>
+            <Input.TextArea
+              aria-label="退保原因"
+              placeholder="请填写单独退还保费原因（如用户联系客服要求退保）"
+              rows={3}
+              maxLength={255}
+              value={insRefundReason}
+              disabled={insRefundBusy}
+              onChange={(e) => setInsRefundReason(e.target.value)}
+            />
+            {insRefundError && <Alert role="alert" type="error" showIcon message={insRefundError} />}
+          </Space>
+        </Modal>
           </Space> },
           { key: 'timeline', label: '事件时间线', children: <>
         {!timeline?.timeline.length && <Typography.Text type="secondary">暂无已记录的事件</Typography.Text>}

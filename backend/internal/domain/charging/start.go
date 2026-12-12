@@ -277,7 +277,7 @@ func ApplyStartResult(ctx context.Context, sqlDB *sql.DB, res *StartReply) (bool
 			eventName = "start_acked"
 			streamName = "charge_started_stream"
 		} else {
-			if err := rejectStartCtx(ctx, res, payInfo, rejectedPay, lockedWallet, occurredUTC); err != nil {
+			if err := rejectStartCtx(ctx, res, payInfo, rejectedPay, lockedWallet, order.insuranceFeeCents, occurredUTC); err != nil {
 				return false, err
 			}
 			eventName = "start_rejected"
@@ -365,7 +365,7 @@ func lockRejectedStartPaymentCtx(ctx context.Context, orderID uint64, pay startP
 	return row, err
 }
 
-func rejectStartCtx(ctx context.Context, res *StartReply, pay startPaymentLockEntity, payRow rejectPaymentRowEntity, lockedWallet *wallet.LockedWallet, at time.Time) error {
+func rejectStartCtx(ctx context.Context, res *StartReply, pay startPaymentLockEntity, payRow rejectPaymentRowEntity, lockedWallet *wallet.LockedWallet, insuranceFeeCents int64, at time.Time) error {
 	payID, payUser, payMethod := pay.ID, pay.UserID, pay.PayMethod
 	reason := fmt.Sprintf("device START rejected: %d", res.ResultCode)
 	aff, err := db.Table("charge_order").
@@ -428,13 +428,14 @@ func rejectStartCtx(ctx context.Context, res *StartReply, pay startPaymentLockEn
 				return ErrConflict
 			}
 			if err := payment.RecordChargeRefundCtx(ctx, payment.ChargeRefund{
-				Number:  refundNo,
-				Payment: payID,
-				User:    payUser,
-				Order:   res.ChargeOrderID,
-				Cents:   remaining,
-				Reason:  reason,
-				Status:  "success",
+				Number:       refundNo,
+				Payment:      payID,
+				User:         payUser,
+				Order:        res.ChargeOrderID,
+				Cents:        remaining,
+				InsuranceFee: min(insuranceFeeCents, remaining),
+				Reason:       reason,
+				Status:       "success",
 			}); err != nil {
 				return err
 			}
@@ -465,13 +466,14 @@ func rejectStartCtx(ctx context.Context, res *StartReply, pay startPaymentLockEn
 	refundNo := "RF" + suffix
 	eventID := "R" + suffix
 	if err := payment.RecordChargeRefundCtx(ctx, payment.ChargeRefund{
-		Number:  refundNo,
-		Payment: payID,
-		User:    payUser,
-		Order:   res.ChargeOrderID,
-		Cents:   remaining,
-		Reason:  reason,
-		Status:  "pending",
+		Number:       refundNo,
+		Payment:      payID,
+		User:         payUser,
+		Order:        res.ChargeOrderID,
+		Cents:        remaining,
+		InsuranceFee: min(insuranceFeeCents, remaining),
+		Reason:       reason,
+		Status:       "pending",
 	}); err != nil {
 		return err
 	}

@@ -116,6 +116,13 @@ const (
 	PermVendorCreate Permission = "vendor.create"
 	// PermVendorUpdate 允许编辑及启停设备厂商。
 	PermVendorUpdate Permission = "vendor.update"
+
+	// PermInsuranceConfigRead 允许查看全局充电保险配置。
+	PermInsuranceConfigRead Permission = "insurance.config.read"
+	// PermInsuranceConfigManage 允许修改全局充电保险配置。
+	PermInsuranceConfigManage Permission = "insurance.config.manage"
+	// PermInsurancePremiumRefund 允许发起订单充电保险独立退保。
+	PermInsurancePremiumRefund Permission = "insurance.premium.refund"
 )
 
 // DeniedMessage 实现 grant.Permission 接口，返回与现有后台契约一致的中文拒权文案。
@@ -173,6 +180,9 @@ func AllPermissions() []Permission {
 		PermVendorCreate,
 		PermVendorUpdate,
 		PermOnlineCardManage,
+		PermInsuranceConfigRead,
+		PermInsuranceConfigManage,
+		PermInsurancePremiumRefund,
 	}
 }
 
@@ -224,6 +234,8 @@ func (r Role) Permissions() []grant.Permission {
 			PermVendorRead,
 			PermVendorCreate,
 			PermVendorUpdate,
+			PermInsuranceConfigRead,
+			PermInsuranceConfigManage,
 		}
 	case CustomerCS:
 		return []grant.Permission{
@@ -236,6 +248,7 @@ func (r Role) Permissions() []grant.Permission {
 			PermOrderRead,
 			PermAdminUserRead,
 			PermUserRead,
+			PermInsurancePremiumRefund,
 		}
 	case CustomerFinance:
 		return []grant.Permission{
@@ -250,6 +263,8 @@ func (r Role) Permissions() []grant.Permission {
 			PermOrderRead,
 			PermFinanceRead,
 			PermBillingMeterReview,
+			PermInsuranceConfigRead,
+			PermInsurancePremiumRefund,
 		}
 	default:
 		return nil

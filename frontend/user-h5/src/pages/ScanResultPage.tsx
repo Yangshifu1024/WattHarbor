@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { executeH5Payment, session } from '../api/session';
+import { ApiError, executeH5Payment, session } from '../api/session';
 import { useSession } from '../api/SessionContext';
 import { ChargingBanner } from '../components/ChargingBanner';
 import { MobileHeader, Notice } from '../components/Header';
 import { TabBar } from '../components/TabBar';
 import { newRequestId, paymentParams } from '../utils/payment';
 import { deviceView, normalizeCode, portView } from '../utils/scan';
-import { offerView, type OfferView } from '../utils/scheme';
+import { formatPayoutYuan, offerView, type OfferView } from '../utils/scheme';
 
 const modes: { key: 'amount' | 'duration' | 'energy'; label: string }[] = [
   { key: 'amount', label: '按金额' },
@@ -51,9 +51,19 @@ export function ScanResultPage() {
   const [quoteError, setQuoteError] = useState('');
   const [payMethod, setPayMethod] = useState<'wechat' | 'balance'>('wechat');
   const [walletBalance, setWalletBalance] = useState<{ available_cents: number; status: string } | null>(null);
+  const [insurancePolicy, setInsurancePolicy] = useState<{ enabled: boolean; payout_cents: number }>({
+    enabled: false,
+    payout_cents: 0,
+  });
+  const [userOptedOutInsurance, setUserOptedOutInsurance] = useState(false);
 
   const generationRef = useRef(0);
   const quoteTicketRef = useRef(0);
+  const insurancePolicyRef = useRef<{ enabled: boolean; payout_cents: number }>({
+    enabled: false,
+    payout_cents: 0,
+  });
+  const userOptedOutRef = useRef(false);
   const payingRef = useRef(false);
   const startAttemptedRef = useRef(false);
   const requestIdRef = useRef<string | null>(null);
@@ -106,6 +116,17 @@ export function ScanResultPage() {
       (['amount', 'duration', 'energy'] as const).find((mode) =>
         nextOffers.some((offer: OfferView) => offer.mode === mode),
       ) || 'amount';
+    const nextPolicy = {
+      enabled: !!result.insurance?.enabled,
+      payout_cents:
+        Number.isSafeInteger(result.insurance?.payout_cents) && result.insurance.payout_cents > 0
+          ? result.insurance.payout_cents
+          : 0,
+    };
+    insurancePolicyRef.current = nextPolicy;
+    setInsurancePolicy(nextPolicy);
+    userOptedOutRef.current = false;
+    setUserOptedOutInsurance(false);
     setOffers(nextOffers);
     setOfferMode(nextMode);
     setSelectedOffer(null);
@@ -175,14 +196,7 @@ export function ScanResultPage() {
     load();
   }, [load]);
 
-  const loadQuote = useCallback(async (portID: string, offerID: number, grantID: number) => {
-    const ticket = ++quoteTicketRef.current;
-    const result = await session.request('POST', '/user/scan/coupon-quote', {
-      port_id: portID,
-      offer_id: offerID,
-      coupon_grant_id: grantID || 0,
-    });
-    if (!mountedRef.current || ticket !== quoteTicketRef.current) return null;
+  const applyQuotePayload = useCallback((result: any, grantID: number) => {
     if (
       !result ||
       !Array.isArray(result.items) ||
@@ -199,11 +213,51 @@ export function ScanResultPage() {
       payableText: centsText(item.payable_cents || 0),
     }));
     const applied = result.coupon_grant_id;
+    const nextPolicy = {
+      enabled:
+        typeof result.insurance_policy_enabled === 'boolean'
+          ? result.insurance_policy_enabled
+          : insurancePolicyRef.current.enabled,
+      payout_cents:
+        Number.isSafeInteger(result.policy_payout_cents) && result.policy_payout_cents > 0
+          ? result.policy_payout_cents
+          : Number.isSafeInteger(result.insurance_payout_cents) && result.insurance_payout_cents > 0
+            ? result.insurance_payout_cents
+            : insurancePolicyRef.current.payout_cents,
+    };
+    insurancePolicyRef.current = nextPolicy;
+    setInsurancePolicy(nextPolicy);
+    if (Number.isSafeInteger(result.offer_id) && Number.isSafeInteger(result.offer_insurance_fee_cents)) {
+      const nextFee = result.offer_insurance_fee_cents;
+      setOffers((prev) =>
+        prev.map((item) =>
+          item.id === result.offer_id
+            ? { ...item, insurance_fee_cents: nextFee, insuranceFeeText: centsText(nextFee) }
+            : item,
+        ),
+      );
+      setSelectedOffer((prev) =>
+        prev && prev.id === result.offer_id
+          ? { ...prev, insurance_fee_cents: nextFee, insuranceFeeText: centsText(nextFee) }
+          : prev,
+      );
+    }
+    const insFeeCents =
+      Number.isSafeInteger(result.insurance_fee_cents) && result.insurance_fee_cents > 0
+        ? result.insurance_fee_cents
+        : 0;
+    const insPayoutCents =
+      Number.isSafeInteger(result.insurance_payout_cents) && result.insurance_payout_cents > 0
+        ? result.insurance_payout_cents
+        : 0;
     const nextQuote = {
       total_cents: result.total_cents,
       discount_cents: result.discount_cents,
       payable_cents: result.payable_cents,
       coupon_grant_id: applied,
+      buy_insurance: !!result.buy_insurance,
+      insurance_fee_cents: insFeeCents,
+      insurance_payout_cents: insPayoutCents,
       payableText: centsText(result.payable_cents),
       discountText: centsText(result.discount_cents),
     };
@@ -213,6 +267,31 @@ export function ScanResultPage() {
     setQuoteError(grantID && applied !== grantID ? result.selection_reason || '优惠券不可用' : '');
     return nextQuote;
   }, []);
+
+  const loadQuote = useCallback(
+    async (
+      portID: string,
+      offerID: number,
+      grantID: number,
+      buyInsuranceFlag?: boolean,
+      payMethodVal?: 'wechat' | 'balance',
+    ) => {
+      const ticket = ++quoteTicketRef.current;
+      const body: Record<string, unknown> = {
+        port_id: portID,
+        offer_id: offerID,
+        coupon_grant_id: grantID || 0,
+        pay_method: payMethodVal || payMethod,
+      };
+      if (typeof buyInsuranceFlag === 'boolean') {
+        body.buy_insurance = buyInsuranceFlag;
+      }
+      const result = await session.request('POST', '/user/scan/coupon-quote', body);
+      if (!mountedRef.current || ticket !== quoteTicketRef.current) return null;
+      return applyQuotePayload(result, grantID);
+    },
+    [applyQuotePayload, payMethod],
+  );
 
   async function selectPort(id: string) {
     const chosen = ports.find((p) => p.port_id === id);
@@ -253,6 +332,7 @@ export function ScanResultPage() {
 
   function selectMode(mode: 'amount' | 'duration' | 'energy') {
     if (loading || payingRef.current || startAttemptedRef.current || mode === offerMode) return;
+    quoteTicketRef.current++;
     requestIdRef.current = null;
     setOfferMode(mode);
     setSelectedOffer(null);
@@ -275,8 +355,25 @@ export function ScanResultPage() {
     setQuote(null);
     setQuoteError('');
     if (!token || !selected) return;
+    const buyIns =
+      insurancePolicyRef.current.enabled && chosen.insurance_fee_cents > 0 && !userOptedOutRef.current;
     try {
-      await loadQuote(selected.port_id, chosen.id, 0);
+      await loadQuote(selected.port_id, chosen.id, 0, buyIns);
+    } catch (e) {
+      if (mountedRef.current) setQuoteError((e as Error).message || '优惠券报价失败');
+    }
+  }
+
+  async function toggleInsurance(checked: boolean) {
+    if (loading || payingRef.current || startAttemptedRef.current || !selectedOffer || !selected) return;
+    const nextOptedOut = !checked;
+    userOptedOutRef.current = nextOptedOut;
+    setUserOptedOutInsurance(nextOptedOut);
+    requestIdRef.current = null;
+    setError('');
+    if (!token) return;
+    try {
+      await loadQuote(selected.port_id, selectedOffer.id, couponGrantId, checked);
     } catch (e) {
       if (mountedRef.current) setQuoteError((e as Error).message || '优惠券报价失败');
     }
@@ -290,8 +387,10 @@ export function ScanResultPage() {
     requestIdRef.current = null;
     setCouponGrantId(id);
     setError('');
+    const buyIns =
+      insurancePolicyRef.current.enabled && selectedOffer.insurance_fee_cents > 0 && !userOptedOutRef.current;
     try {
-      await loadQuote(selected.port_id, selectedOffer.id, id);
+      await loadQuote(selected.port_id, selectedOffer.id, id, buyIns);
     } catch (e) {
       if (mountedRef.current) {
         setQuoteError((e as Error).message || '优惠券报价失败');
@@ -355,13 +454,19 @@ export function ScanResultPage() {
       }
       if (!mountedRef.current) return;
       const currentGen = session.generation;
-      let payableCentsVal = offer!.price_cents;
-      let payableText = offer!.priceText;
+      const intendedBuyIns =
+        insurancePolicyRef.current.enabled && offer!.insurance_fee_cents > 0 && !userOptedOutRef.current;
+      const expectedInsFeeFallback = intendedBuyIns ? offer!.insurance_fee_cents : 0;
+      const expectedInsPayoutFallback = intendedBuyIns ? insurancePolicyRef.current.payout_cents : 0;
+      let payableCentsVal = offer!.price_cents + expectedInsFeeFallback;
+      let payableText = centsText(payableCentsVal);
       let discountNote = '';
+      let activeQuote: any = null;
       if (!checkoutRef.current && session.token) {
         try {
-          const freshQuote = await loadQuote(port.port_id, offer!.id, couponGrantId);
+          const freshQuote = await loadQuote(port.port_id, offer!.id, couponGrantId, intendedBuyIns);
           if (freshQuote && Number.isSafeInteger(freshQuote.payable_cents)) {
+            activeQuote = freshQuote;
             payableCentsVal = freshQuote.payable_cents;
             payableText = freshQuote.payableText;
             if (freshQuote.discount_cents > 0) discountNote = '优惠 ' + freshQuote.discountText + '，';
@@ -401,6 +506,13 @@ export function ScanResultPage() {
           port_id: port.port_id,
           offer_id: offer!.id,
           coupon_grant_id: couponGrantId || 0,
+          buy_insurance: activeQuote ? activeQuote.buy_insurance : intendedBuyIns,
+          expected_total_cents: activeQuote ? activeQuote.total_cents : offer!.price_cents,
+          expected_insurance_fee_cents: activeQuote ? activeQuote.insurance_fee_cents : expectedInsFeeFallback,
+          expected_insurance_payout_cents: activeQuote
+            ? activeQuote.insurance_payout_cents
+            : expectedInsPayoutFallback,
+          expected_payable_cents: payableCentsVal,
         };
         if (payMethod === 'balance') {
           startBody.pay_method = 'balance';
@@ -449,6 +561,25 @@ export function ScanResultPage() {
       openCharging();
     } catch (e: any) {
       if (mountedRef.current) {
+        if (e instanceof ApiError && e.code === 2012) {
+          startAttemptedRef.current = false;
+          setStartAttempted(false);
+          requestIdRef.current = null;
+          checkoutRef.current = null;
+          setCanRetryPayment(false);
+          if (e.data && Array.isArray(e.data.items) && Number.isSafeInteger(e.data.payable_cents)) {
+            try {
+              applyQuotePayload(e.data, couponGrantId);
+            } catch {
+              // 降级重拉报价
+            }
+          } else if (port && offer) {
+            void loadOffers(port.port_id, generationRef.current).catch(() => {});
+          }
+          setQuoteError(e.message || '保障政策或报价已变更，请核对最新金额后重试');
+          setPaymentNotice('');
+          return;
+        }
         if (balanceRequestedInAttempt && (e?.status === 400 || e?.status === 409)) {
           startAttemptedRef.current = false;
           setStartAttempted(false);
@@ -473,8 +604,14 @@ export function ScanResultPage() {
   const canChoose = selected?.selectable;
   const availableModes = modes.filter((mode) => offers.some((offer) => offer.mode === mode.key));
   const visibleOffers = offers.filter((offer) => offer.mode === offerMode);
-  const payableCentsVal = quote?.payable_cents ?? selectedOffer?.price_cents ?? null;
-  const payableText = quote?.payableText || selectedOffer?.priceText;
+  const selectedOfferInsFee = selectedOffer?.insurance_fee_cents ?? 0;
+  const showInsuranceCard =
+    !!canChoose && !!selectedOffer && insurancePolicy.enabled && selectedOfferInsFee > 0;
+  const buyInsurance = showInsuranceCard && !userOptedOutInsurance;
+  const activeInsFee = quote ? quote.insurance_fee_cents : buyInsurance ? selectedOfferInsFee : 0;
+  const fallbackPayableCents = selectedOffer ? selectedOffer.price_cents + (buyInsurance ? selectedOfferInsFee : 0) : null;
+  const payableCentsVal = quote?.payable_cents ?? fallbackPayableCents;
+  const payableText = quote?.payableText ?? (fallbackPayableCents != null ? centsText(fallbackPayableCents) : '');
   const walletFrozen = !!walletBalance && walletBalance.status !== 'active';
   const balanceInsufficient =
     !!walletBalance && payableCentsVal != null && walletBalance.available_cents < payableCentsVal;
@@ -649,6 +786,35 @@ export function ScanResultPage() {
             )}
             {quoteError && <Notice tone="error">{quoteError}</Notice>}
 
+            {showInsuranceCard && (
+              <div className="card">
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    marginBottom: 4,
+                  }}
+                >
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, whiteSpace: 'nowrap' }}>
+                    <input
+                      type="checkbox"
+                      aria-label="勾选充电安心保障"
+                      checked={buyInsurance}
+                      disabled={loading || locked}
+                      onChange={(e) => void toggleInsurance(e.target.checked)}
+                    />
+                    <span>充电安心保障</span>
+                  </label>
+                  <span style={{ fontWeight: 600 }}>+{selectedOffer!.insuranceFeeText}</span>
+                </div>
+                <div className="muted" style={{ fontSize: 13 }}>
+                  最高保障 {formatPayoutYuan(insurancePolicy.payout_cents)} · 启动后生效，启动失败自动全额退还；理赔请线下联系客服
+                </div>
+              </div>
+            )}
+
             {canChoose && selectedOffer && (
               <div className="card">
                 <div className="section-subtitle">支付方式</div>
@@ -720,7 +886,11 @@ export function ScanResultPage() {
             <div className="checkout-bar-card">
               <div className="checkout-price-col">
                 <span className="checkout-price-label">
-                  {quote?.discount_cents > 0 ? `实付金额（已优惠 ${quote.discountText}）` : '预付金额'}
+                  {quote?.discount_cents > 0
+                    ? `实付金额（已优惠 ${quote.discountText}${activeInsFee > 0 ? `，含保费 ${centsText(activeInsFee)}` : ''}）`
+                    : activeInsFee > 0
+                      ? `预付金额（含保费 ${centsText(activeInsFee)}）`
+                      : '预付金额'}
                 </span>
                 <span className="checkout-price-value">{payableText || '—'}</span>
               </div>

@@ -30,12 +30,13 @@ var (
 )
 
 type refundIdentityEntity struct {
-	number  string
-	payment uint64
-	userID  uint64
-	bizType string
-	bizID   uint64
-	cents   int64
+	number       string
+	payment      uint64
+	userID       uint64
+	bizType      string
+	bizID        uint64
+	cents        int64
+	insuranceFee int64
 }
 
 type refundEntity struct {
@@ -54,6 +55,7 @@ type refundRowDBEntity struct {
 	BizType         string `db:"biz_type"`
 	BizID           uint64 `db:"biz_id"`
 	RefundCents     int64  `db:"refund_cents"`
+	InsuranceFee    int64  `db:"insurance_fee_cents"`
 	ExecutionPolicy string `db:"policy"`
 	Status          string `db:"status"`
 	RetryCount      uint32 `db:"retry_count"`
@@ -266,7 +268,7 @@ func loadRefundRowCtx(ctx context.Context, id uint64, lock bool) (refundEntity, 
 	q := db.Table("refund_record").
 		Select("refund_no", "payment_order_id", "user_id").
 		SelectRaw("CAST(biz_type AS CHAR) AS biz_type").
-		Select("biz_id", "refund_cents").
+		Select("biz_id", "refund_cents", "insurance_fee_cents").
 		SelectRaw("CAST(execution_policy AS CHAR) AS policy, CAST(status AS CHAR) AS status").
 		Select("retry_count").
 		SelectRaw("next_attempt_at <= UTC_TIMESTAMP(3) AS ready").
@@ -282,12 +284,13 @@ func loadRefundRowCtx(ctx context.Context, id uint64, lock bool) (refundEntity, 
 	return refundEntity{
 		id: id,
 		identity: refundIdentityEntity{
-			number:  row.RefundNo,
-			payment: row.PaymentOrderID,
-			userID:  row.UserID,
-			bizType: row.BizType,
-			bizID:   row.BizID,
-			cents:   row.RefundCents,
+			number:       row.RefundNo,
+			payment:      row.PaymentOrderID,
+			userID:       row.UserID,
+			bizType:      row.BizType,
+			bizID:        row.BizID,
+			cents:        row.RefundCents,
+			insuranceFee: row.InsuranceFee,
 		},
 		policy:   row.ExecutionPolicy,
 		status:   row.Status,
@@ -502,24 +505,72 @@ func sumReservedRefundsCtx(ctx context.Context, paymentID uint64, excluding *uin
 	return sumAmountsChecked(amounts)
 }
 
+// InvoiceFundingEntity 描述开票锁定支付单时的实付净额以及退保在途/已退金额。
+type InvoiceFundingEntity struct {
+	NetPaidCents           int64
+	HasPendingInsurance    bool
+	RefundedInsuranceCents int64
+}
+
+type invoiceRefundRowEntity struct {
+	RefundCents       int64  `db:"refund_cents"`
+	InsuranceFeeCents int64  `db:"insurance_fee_cents"`
+	Status            string `db:"status"`
+}
+
 // LockChargeNetPaidCtx 在调用方事务内锁定归属一致的支付单并返回扣除成功及在途退款的实付净额（分）。
 // 调用方在加锁充电订单前取得该锁，与结算和退款使用同一支付单加锁顺序。
 func LockChargeNetPaidCtx(ctx context.Context, paymentID, orderID, userID uint64) (int64, error) {
+	funding, err := LockChargeInvoiceFundingCtx(ctx, paymentID, orderID, userID)
+	if err != nil {
+		return 0, err
+	}
+	return funding.NetPaidCents, nil
+}
+
+// LockChargeInvoiceFundingCtx 在调用方事务内锁定支付单并返回开票所需的实付净额、在途退保标记及已成功退保额。
+func LockChargeInvoiceFundingCtx(ctx context.Context, paymentID, orderID, userID uint64) (InvoiceFundingEntity, error) {
 	pay, err := loadPaymentRowCtx(ctx, paymentID, false)
 	if err != nil {
-		return 0, err
+		return InvoiceFundingEntity{}, err
 	}
 	if pay.kind != "charge" || pay.bizID != orderID || pay.userID != userID {
-		return 0, sql.ErrNoRows
+		return InvoiceFundingEntity{}, sql.ErrNoRows
 	}
-	if pay.status != "paid" && pay.status != "partial_refunded" {
-		return 0, nil
-	}
-	reserved, err := sumReservedRefundsCtx(ctx, paymentID, nil)
+	rows, err := db.Table("refund_record").
+		Select("refund_cents", "insurance_fee_cents").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("payment_order_id", paymentID).
+		WhereIn("status", []string{"pending", "processing", "success"}).
+		WhereNull("deleted_at").
+		LockForUpdate().
+		Get[invoiceRefundRowEntity](ctx)
 	if err != nil {
-		return 0, err
+		return InvoiceFundingEntity{}, err
 	}
-	return max(pay.paid-pay.refunded-reserved, 0), nil
+	var res InvoiceFundingEntity
+	var reserved int64
+	for _, r := range rows {
+		if r.Status == "pending" || r.Status == "processing" {
+			if r.RefundCents <= 0 {
+				return InvoiceFundingEntity{}, ErrConflict
+			}
+			next := reserved + r.RefundCents
+			if next < reserved {
+				return InvoiceFundingEntity{}, ErrConflict
+			}
+			reserved = next
+			if r.InsuranceFeeCents > 0 {
+				res.HasPendingInsurance = true
+			}
+		} else if r.Status == "success" && r.InsuranceFeeCents > 0 {
+			res.RefundedInsuranceCents += r.InsuranceFeeCents
+		}
+	}
+	if pay.status == "paid" || pay.status == "partial_refunded" {
+		res.NetPaidCents = max(pay.paid-pay.refunded-reserved, 0)
+	}
+	return res, nil
 }
 
 func lockedOrderSettlementCtx(ctx context.Context, orderID uint64, bizStatus string, started bool) error {
@@ -543,7 +594,7 @@ func requireSettlementCtx(ctx context.Context, ref refundEntity) error {
 	}
 	ord, err := db.Table("charge_order").
 		SelectRaw("CAST(business_status AS CHAR) AS business_status").
-		Select("started_at").
+		Select("started_at", "insurance_fee_cents").
 		WhereEq("id", ref.identity.bizID).
 		WhereNull("deleted_at").
 		SharedLock().
@@ -554,6 +605,12 @@ func requireSettlementCtx(ctx context.Context, ref refundEntity) error {
 	}
 	if err != nil {
 		return err
+	}
+	if ref.identity.insuranceFee > 0 {
+		isStartFailureRefund := ref.policy == "automatic" && !ord.StartedAt.Valid && ord.BusinessStatus == "failed"
+		if !isStartFailureRefund && (!ord.StartedAt.Valid || ord.BusinessStatus != "completed" || ord.InsuranceFeeCents <= 0) {
+			return ErrUnsettled
+		}
 	}
 	return lockedOrderSettlementCtx(ctx, ref.identity.bizID, ord.BusinessStatus, ord.StartedAt.Valid)
 }

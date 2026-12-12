@@ -67,6 +67,9 @@ var permissionCatalog = []PermissionMeta{
 	{ID: 83, Code: string(PermVendorCreate), Name: "新建厂商", Module: "vendor", Description: ""},
 	{ID: 84, Code: string(PermVendorUpdate), Name: "编辑及启停厂商", Module: "vendor", Description: ""},
 	{ID: 85, Code: string(PermOnlineCardManage), Name: "管理在线卡绑定与状态", Module: "user", Description: ""},
+	{ID: 86, Code: string(PermInsuranceConfigRead), Name: "查看充电保险配置", Module: "insurance", Description: "查看平台全局充电保险（安心保障）开关与赔付上限"},
+	{ID: 87, Code: string(PermInsuranceConfigManage), Name: "修改充电保险配置", Module: "insurance", Description: "开启或关闭平台全局充电保险总开关并配置赔付上限"},
+	{ID: 88, Code: string(PermInsurancePremiumRefund), Name: "发起独立退保", Module: "insurance", Description: "在已结算投保订单详情中发起独立退保（仅退回保费，不退电费服务费）"},
 }
 
 var roleCatalog = []RoleMeta{

@@ -4,12 +4,14 @@ import type { UserLogin } from './models';
 export class ApiError extends Error {
   status?: number;
   code?: number;
+  data?: any;
 
-  constructor(message: string, status?: number, code?: number) {
+  constructor(message: string, status?: number, code?: number, data?: any) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.data = data;
   }
 }
 
@@ -270,7 +272,7 @@ export class SessionStore {
     if (response.ok && body && body.code === 0) {
       return body.data as T;
     }
-    throw new ApiError(body?.message || '请求失败', response.status, body?.code);
+    throw new ApiError(body?.message || '请求失败', response.status, body?.code, body?.data);
   }
 }
 

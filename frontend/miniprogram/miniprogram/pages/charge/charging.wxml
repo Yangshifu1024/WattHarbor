@@ -43,6 +43,7 @@
       </view>
     </view>
     <notice-card wx:if="{{snapshot.feeNotice}}">{{snapshot.feeNotice}}</notice-card>
+    <notice-card wx:if="{{snapshot.insurance_fee_cents > 0}}">充电安心保障{{snapshot.business_status === 'pending_start' ? '待启动生效' : '已生效'}} · 保费 {{snapshot.insuranceFeeText}} · 最高保障 {{snapshot.insurancePayoutText}}（启动失败自动退还，理赔请线下联系客服）</notice-card>
     <view wx:if="{{snapshot.business_status === 'charging'}}" class="card">
       <view wx:if="{{!snapshot.telemetry_available}}" class="text-secondary" style="margin-bottom: 8px;">暂未收到实时遥测数据。</view>
       <view class="telemetry-pills">

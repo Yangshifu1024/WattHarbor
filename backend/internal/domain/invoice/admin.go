@@ -341,16 +341,17 @@ func chargeInvoiceReviewCents(ctx context.Context, request invoiceLockedEntity) 
 	// 与申请使用同一资金锁，再锁发票行，保证退款与开具在资金变更前后有确定顺序。
 	query := db.Table("charge_order").WhereEq("id", request.BizID).
 		WhereEq("user_id", request.UserID).WhereNull("deleted_at")
-	order, netPaid, err := lockChargeInvoiceOrder(ctx, query)
+	order, funding, err := lockChargeInvoiceOrder(ctx, query)
 	if err == nil {
 		var amount int64
-		amount, err = invoiceableChargeCents(ctx, order, netPaid)
+		amount, err = invoiceableChargeCents(ctx, order, funding)
 		if err == nil {
 			return amount, nil
 		}
 	}
 	if db.IsNotFound(err) || errors.Is(err, ErrOrderUnfinished) ||
-		errors.Is(err, ErrOrderUnbilled) || errors.Is(err, ErrOrderZero) {
+		errors.Is(err, ErrOrderUnbilled) || errors.Is(err, ErrOrderZero) ||
+		errors.Is(err, ErrInsuranceRefundPending) {
 		return 0, ErrInvoiceFundingChanged
 	}
 	return 0, err

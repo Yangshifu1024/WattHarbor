@@ -15,13 +15,14 @@ import (
 // AdminEntity 是管理端站点表映射，同时作为接口出参与审计快照。
 // Address、ContactPhone 为 nil 表示库内为 NULL；经纬度单位为度（WGS84）。
 type AdminEntity struct {
-	ID           uint64  `json:"id" db:"id"`
-	Name         string  `json:"name" db:"name"`
-	Address      *string `json:"address" db:"address"`
-	Longitude    float64 `json:"longitude" db:"longitude"`
-	Latitude     float64 `json:"latitude" db:"latitude"`
-	Status       string  `json:"status" db:"status"`
-	ContactPhone *string `json:"contact_phone" db:"contact_phone"`
+	ID               uint64  `json:"id" db:"id"`
+	Name             string  `json:"name" db:"name"`
+	Address          *string `json:"address" db:"address"`
+	Longitude        float64 `json:"longitude" db:"longitude"`
+	Latitude         float64 `json:"latitude" db:"latitude"`
+	Status           string  `json:"status" db:"status"`
+	InsuranceEnabled bool    `json:"insurance_enabled" db:"insurance_enabled"`
+	ContactPhone     *string `json:"contact_phone" db:"contact_phone"`
 }
 
 // TableName 返回站点表名。
@@ -46,24 +47,26 @@ func (r stationScanEntity) toAdminEntity() (AdminEntity, error) {
 		return AdminEntity{}, err
 	}
 	return AdminEntity{
-		ID:           r.ID,
-		Name:         r.Name,
-		Address:      r.Address,
-		Longitude:    lon,
-		Latitude:     lat,
-		Status:       r.Status,
-		ContactPhone: r.ContactPhone,
+		ID:               r.ID,
+		Name:             r.Name,
+		Address:          r.Address,
+		Longitude:        lon,
+		Latitude:         lat,
+		Status:           r.Status,
+		InsuranceEnabled: r.InsuranceEnabled,
+		ContactPhone:     r.ContactPhone,
 	}, nil
 }
 
 func adminValues(e AdminEntity) db.Values {
 	return db.Values{
-		"name":          e.Name,
-		"address":       e.Address,
-		"longitude":     e.Longitude,
-		"latitude":      e.Latitude,
-		"status":        e.Status,
-		"contact_phone": e.ContactPhone,
+		"name":              e.Name,
+		"address":           e.Address,
+		"longitude":         e.Longitude,
+		"latitude":          e.Latitude,
+		"status":            e.Status,
+		"insurance_enabled": e.InsuranceEnabled,
+		"contact_phone":     e.ContactPhone,
 	}
 }
 

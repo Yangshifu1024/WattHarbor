@@ -9,9 +9,10 @@ const algorithms = {
 
 export default function SchemeDetails({ scheme }: { scheme: Scheme }) {
   const packages = (mode: PackageMode) => <Card size="small" title={`${modes[mode]}套餐`}>
-    <Table size="middle" rowKey="id" pagination={false} dataSource={scheme.packages.filter(p => p.mode === mode)} scroll={{ x: 480 }} columns={[
+    <Table size="middle" rowKey="id" pagination={false} dataSource={scheme.packages.filter(p => p.mode === mode)} scroll={{ x: 560 }} columns={[
       { title: '套餐', dataIndex: 'name' },
       { title: mode === 'amount' ? '充电预算' : '支付价格', render: (_, p) => money(p.price_cents) },
+      { title: '充电保费', render: (_, p) => money(p.insurance_fee_cents ?? 0) },
       ...(mode === 'duration' ? [{ title: '购买时长', render: (_: unknown, p: Scheme['packages'][number]) => `${p.minutes} 分钟` }]
         : mode === 'energy' ? [{ title: '购买电量', render: (_: unknown, p: Scheme['packages'][number]) => `${p.kwh} 度` }] : []),
     ]} />

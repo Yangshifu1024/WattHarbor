@@ -79,7 +79,7 @@ func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
 	}
 }
 
-func TestSchemaMigrationsCoverAll85Tables(t *testing.T) {
+func TestSchemaMigrationsCoverAll86Tables(t *testing.T) {
 	migDir := filepath.Clean(filepath.Join("..", "..", "..", "migrations"))
 	entries, err := os.ReadDir(migDir)
 	if err != nil {
@@ -99,8 +99,8 @@ func TestSchemaMigrationsCoverAll85Tables(t *testing.T) {
 		tableCount += strings.Count(text, "schema.Create(ctx,")
 		combined.WriteString(text)
 	}
-	if tableCount != 85 {
-		t.Fatalf("期望 schema.Create 定义 85 张表，实际统计 %d 张", tableCount)
+	if tableCount != 86 {
+		t.Fatalf("期望 schema.Create 定义 86 张表，实际统计 %d 张", tableCount)
 	}
 	allText := combined.String()
 	for _, token := range []string{
@@ -109,7 +109,9 @@ func TestSchemaMigrationsCoverAll85Tables(t *testing.T) {
 		`"admin_event_outbox"`,
 		`"scheduled_task"`,
 		`"role_assignments"`,
+		`"insurance_setting"`,
 		`"uk_invoice_active"`,
+		`uk_payment_active_insurance_refund`,
 		`"uk_coupon_grant_reserved_intent"`,
 		`"uk_active_coupon_grant"`,
 		`"uk_coupon_redemption_biz"`,

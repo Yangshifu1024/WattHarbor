@@ -37,12 +37,40 @@ func maintenanceTestDB(t *testing.T, listener db.Listener) (context.Context, *sq
 	return conn.Context(t.Context()), pool
 }
 
+// checkoutRuleFixture 为直调下单事务的测试准备可通过二次校验的独立站点和方案。
+func checkoutRuleFixture(t *testing.T, ctx context.Context) (stationID, ruleID uint64) {
+	t.Helper()
+	scheme := pricing.Scheme{
+		Name:     "真库下单测试方案",
+		Packages: []pricing.Package{{ID: 1, Name: "测试套餐", Mode: "duration", Minutes: 10, PriceCents: 500}},
+	}
+	spec, err := pricing.FirstPackageSpec(&scheme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := db.Table("station").InsertGetID(ctx, db.Values{
+		"name": "下单夹具-" + uuid.NewString(), "longitude": 121.4, "latitude": 31.2, "status": "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rid, err := db.Table("pricing_rule").InsertGetID(ctx, db.Values{
+		"station_id": sid, "name": scheme.Name, "spec_json": spec,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return uint64(sid), uint64(rid)
+}
+
 func TestCheckoutExpiryBudgetMySQL(t *testing.T) {
 	var queries []string
 	ctx, _ := maintenanceTestDB(t, func(_ context.Context, q db.ExecutedQuery) { queries = append(queries, q.SQL) })
 	rollback := errors.New("回滚积压夹具")
 	err := db.Transaction(ctx, func(ctx context.Context) error {
 		const user = 904000000000000187
+		stationID, ruleID := checkoutRuleFixture(t, ctx)
+		offerID := ruleID*100 + 1
 		if err := db.Table("user").Insert(ctx, db.Values{"id": user, "openid": uuid.NewString()}); err != nil {
 			return err
 		}
@@ -73,9 +101,10 @@ func TestCheckoutExpiryBudgetMySQL(t *testing.T) {
 		var intents []checkoutIntentEntity
 		reserve := func(port string, grant uint64) (checkoutIntentEntity, error) {
 			quote := &pricing.CheckoutQuote{Port: device.DiscoveryPort{PortID: port, DeviceID: "test-187", PortNo: 1},
-				Estimate: pricing.Estimate{TotalCents: 500, ElectricCents: 500, EstimatedMinutes: 10, ChargeMode: 1, ChargeQuantity: 1}, Station: 1, RuleID: 1, Version: 1,
-				Snapshot: []byte(`{"estimate":{"total_cents":500},"offer":{"id":1}}`)}
-			req := CheckoutRequest{ClientRequestID: uuid.NewString(), PortID: port, OfferID: 1, CouponGrantID: grant}
+				Estimate: pricing.Estimate{TotalCents: 500, ElectricCents: 500, EstimatedMinutes: 10, ChargeMode: 1, ChargeQuantity: 1}, Station: stationID, RuleID: ruleID, Version: 1,
+				Offer:    pricing.Offer{ID: offerID},
+				Snapshot: fmt.Appendf(nil, `{"estimate":{"total_cents":500},"offer":{"id":%d}}`, offerID)}
+			req := CheckoutRequest{ClientRequestID: uuid.NewString(), PortID: port, OfferID: offerID, CouponGrantID: grant}
 			return reserveOrReplayCheckoutIntentCtx(ctx, user, req, quote)
 		}
 		for i := range expiryBatchSize + 5 {

@@ -135,7 +135,13 @@ export function BillDetailPage() {
       {bill && (() => {
         const totalCents = Number(bill.total_cents) || 0;
         const elecCents = Number(bill.electric_cents) || 0;
+        const insCents = Number(bill.insurance_fee_cents) || 0;
         const elecPct = totalCents > 0 ? Math.max(0, Math.min(100, Math.round((elecCents / totalCents) * 100))) : 50;
+        const insPct =
+          bill.hasInsurance && totalCents > 0
+            ? Math.max(1, Math.min(100 - elecPct, Math.round((insCents / totalCents) * 100)))
+            : 0;
+        const svcPct = Math.max(0, 100 - elecPct - insPct);
         return (
           <>
             <div className="card">
@@ -143,18 +149,30 @@ export function BillDetailPage() {
               <div className="bill-amount">{bill.totalText}</div>
               <div className="fee-split-bar">
                 <div className="fee-split-elec" style={{ width: `${elecPct}%` }} />
-                <div className="fee-split-svc" style={{ width: `${100 - elecPct}%` }} />
+                <div className="fee-split-svc" style={{ width: `${svcPct}%` }} />
+                {insPct > 0 && <div style={{ width: `${insPct}%`, background: '#faad14' }} />}
               </div>
               <div className="fee-legend">
                 <span><i className="legend-dot elec" />电费 {bill.electricText}</span>
                 <span><i className="legend-dot svc" />服务费 {bill.serviceText}</span>
+                {bill.hasInsurance && (
+                  <span><i className="legend-dot" style={{ background: '#faad14' }} />充电保费 {bill.insuranceFeeText}</span>
+                )}
               </div>
             </div>
             <div className="card">
               <div className="kv-row"><span>来源订单</span><span className="order-no">{bill.order_no || '—'}</span></div>
-              {bill.discount_cents > 0 && (
+              {bill.hasInsurance && (
+                <div className="kv-row"><span>充电保费</span><span>{bill.insuranceFeeText}</span></div>
+              )}
+              {bill.hasInsurance && bill.insuranceRefundLabel && (
+                <div className="kv-row"><span>保费状态</span><span>{bill.insuranceRefundLabel}</span></div>
+              )}
+              {(bill.discount_cents > 0 || bill.hasInsurance) && (
                 <>
-                  <div className="kv-row"><span>优惠券抵扣</span><span>{bill.discountText}</span></div>
+                  {bill.discount_cents > 0 && (
+                    <div className="kv-row"><span>优惠券抵扣</span><span>{bill.discountText}</span></div>
+                  )}
                   <div className="kv-row"><span>折后应付</span><span>{bill.payableText}</span></div>
                 </>
               )}

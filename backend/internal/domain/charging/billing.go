@@ -49,14 +49,20 @@ type feeReceiptLockEntity struct {
 }
 
 type issueBillOrderEntity struct {
-	UserID         uint64         `db:"user_id"`
-	DeviceID       string         `db:"device_id"`
-	PortNo         uint64         `db:"port_no"`
-	PaymentOrderID sql.NullInt64  `db:"payment_order_id"`
-	Energy         sql.NullString `db:"energy"`
-	Seconds        sql.NullInt64  `db:"charged_seconds"`
-	Started        sql.NullTime   `db:"started_at"`
-	Discount       int64          `db:"discount_cents"`
+	UserID            uint64         `db:"user_id"`
+	DeviceID          string         `db:"device_id"`
+	PortNo            uint64         `db:"port_no"`
+	PaymentOrderID    sql.NullInt64  `db:"payment_order_id"`
+	Energy            sql.NullString `db:"energy"`
+	Seconds           sql.NullInt64  `db:"charged_seconds"`
+	Started           sql.NullTime   `db:"started_at"`
+	Discount          int64          `db:"discount_cents"`
+	InsuranceFeeCents int64          `db:"insurance_fee_cents"`
+}
+
+type billingOrderSettlementEntity struct {
+	Discount          int64 `db:"discount_cents"`
+	InsuranceFeeCents int64 `db:"insurance_fee_cents"`
 }
 
 type issueBillPaymentEntity struct {
@@ -508,14 +514,20 @@ func applyFeeDelivery(ctx context.Context, orderID uint64) (bool, error) {
 				return false, ErrConflict
 			}
 		} else {
-			discount, err := db.Table("charge_order").WhereEq("id", orderID).Value[int64](ctx, "discount_cents")
+			orderSettlement, err := db.Table("charge_order").
+				Select("discount_cents", "insurance_fee_cents").
+				WhereEq("id", orderID).
+				First[billingOrderSettlementEntity](ctx)
 			if err != nil {
 				return false, err
 			}
-			due, err := CashDueCents(frozen.Fee.TotalCents, discount)
+			discount := orderSettlement.Discount
+			insFee := orderSettlement.InsuranceFeeCents
+			chargingDue, err := CashDueCents(frozen.Fee.TotalCents, discount)
 			if err != nil {
 				return false, err
 			}
+			due := chargingDue + insFee
 			remaining := pay.paid - pay.refunded
 			shortfall := max(due-remaining, 0)
 			surplus := max(remaining-due, 0)
@@ -526,8 +538,8 @@ func applyFeeDelivery(ctx context.Context, orderID uint64) (bool, error) {
 					return false, err
 				}
 				if !approved {
-					reason := fmt.Sprintf("计费应收 %d 分，剩余实付 %d 分（电费 %d 分，服务费 %d 分），需财务核对收费金额",
-						due, remaining, frozen.Fee.ElectricCents, frozen.Fee.ServiceCents)
+					reason := fmt.Sprintf("计费应收 %d 分，剩余实付 %d 分（电费 %d 分，服务费 %d 分，保费 %d 分），需财务核对收费金额",
+						due, remaining, frozen.Fee.ElectricCents, frozen.Fee.ServiceCents, insFee)
 					return false, parkUnpostedCalculationCtx(ctx, src, reason)
 				}
 			}
@@ -556,7 +568,8 @@ func applyFeeDelivery(ctx context.Context, orderID uint64) (bool, error) {
 			evKey := "order:" + target.OrderNo
 			grantCents := frozen.Fee.TotalCents
 			if shortfall > 0 {
-				grantCents = remaining
+				// 满额/节假日返券口径仅按充电费桶核算，不包含充电保费。
+				grantCents = max(remaining-insFee, 0)
 			}
 			for _, trigger := range []string{"threshold_redeem", "holiday"} {
 				if err := marketing.GrantForCtx(ctx, trigger, target.UserID, evKey, grantCents, now); err != nil {
@@ -793,7 +806,7 @@ func recoverBillsCtx(ctx context.Context) error {
 	ids, err := db.Select[uint64](
 		ctx,
 		`SELECT c.id FROM charge_fee_receipt f JOIN charge_order c ON c.id = f.charge_order_id AND c.deleted_at IS NULL
-		 WHERE CAST(JSON_UNQUOTE(JSON_EXTRACT(f.result_json, '$.total_cents')) AS SIGNED) > 0
+		 WHERE (CAST(JSON_UNQUOTE(JSON_EXTRACT(f.result_json, '$.total_cents')) AS SIGNED) > 0 OR c.insurance_fee_cents > 0)
 		 AND NOT EXISTS (SELECT 1 FROM charge_bill b WHERE b.charge_order_id = c.id)
 		 ORDER BY c.id LIMIT 50`,
 	)
@@ -836,7 +849,7 @@ func issueBillCtx(ctx context.Context, orderID uint64) error {
 		ord, err := db.Table("charge_order").
 			Select("user_id", "device_id", "port_no", "payment_order_id").
 			SelectRaw("CAST(charged_kwh AS CHAR) AS energy").
-			Select("charged_seconds", "started_at", "discount_cents").
+			Select("charged_seconds", "started_at", "discount_cents", "insurance_fee_cents").
 			WhereEq("id", orderID).
 			WhereNull("deleted_at").
 			LockForUpdate().
@@ -845,7 +858,7 @@ func issueBillCtx(ctx context.Context, orderID uint64) error {
 			return err
 		}
 		if payNull.Valid != ord.PaymentOrderID.Valid || (payNull.Valid && payNull.Int64 != ord.PaymentOrderID.Int64) ||
-			paid < 0 || refunded < 0 || refunded > paid || ord.Discount < 0 {
+			paid < 0 || refunded < 0 || refunded > paid || ord.Discount < 0 || ord.InsuranceFeeCents < 0 {
 			return ErrConflict
 		}
 
@@ -876,11 +889,12 @@ func issueBillCtx(ctx context.Context, orderID uint64) error {
 			return nil //nolint:nilerr // 回执字段未就绪时跳过账单生成，不阻断结算事务
 		}
 		elec, svc, total := *fees.Electric, *fees.Service, *fees.Total
-		if elec < 0 || svc < 0 || total <= 0 || elec+svc != total {
+		if elec < 0 || svc < 0 || total < 0 || elec+svc != total || (total == 0 && ord.InsuranceFeeCents <= 0) {
 			return nil
 		}
+		billTotal := total + ord.InsuranceFeeCents
 		shortfall := rec.Shortfall
-		due := max(total-ord.Discount, 0)
+		due := max(total-ord.Discount, 0) + ord.InsuranceFeeCents
 		if shortfall <= 0 && due > paid {
 			shortfall = due - paid
 		}
@@ -903,27 +917,28 @@ func issueBillCtx(ctx context.Context, orderID uint64) error {
 			secArg = ord.Seconds.Int64
 		}
 		if err := db.Table("charge_bill").Insert(ctx, db.Values{
-			"bill_no":          billNo,
-			"charge_order_id":  orderID,
-			"payment_order_id": payArg,
-			"user_id":          ord.UserID,
-			"device_id":        ord.DeviceID,
-			"port_no":          uint8(ord.PortNo),
-			"electric_cents":   elec,
-			"service_cents":    svc,
-			"total_cents":      total,
-			"prepaid_cents":    paid,
-			"refund_cents":     refunded,
-			"shortfall_cents":  shortfall,
-			"charged_kwh":      energyArg,
-			"charged_seconds":  secArg,
-			"status":           "issued",
-			"issued_at":        dbtime.FormatMySQLParam(issued),
+			"bill_no":             billNo,
+			"charge_order_id":     orderID,
+			"payment_order_id":    payArg,
+			"user_id":             ord.UserID,
+			"device_id":           ord.DeviceID,
+			"port_no":             uint8(ord.PortNo),
+			"electric_cents":      elec,
+			"service_cents":       svc,
+			"insurance_fee_cents": ord.InsuranceFeeCents,
+			"total_cents":         billTotal,
+			"prepaid_cents":       paid,
+			"refund_cents":        refunded,
+			"shortfall_cents":     shortfall,
+			"charged_kwh":         energyArg,
+			"charged_seconds":     secArg,
+			"status":              "issued",
+			"issued_at":           dbtime.FormatMySQLParam(issued),
 		}); err != nil {
 			return err
 		}
 		evID := EventIDFor("bill-issued", billNo)
-		detail := fmt.Sprintf("bill=%s total=%d prepaid=%d shortfall=%d", billNo, total, paid, shortfall)
+		detail := fmt.Sprintf("bill=%s total=%d prepaid=%d shortfall=%d", billNo, billTotal, paid, shortfall)
 		return db.Table("charge_event_log").Insert(ctx, db.Values{
 			"charge_order_id": orderID,
 			"event_id":        evID,

@@ -27,6 +27,8 @@ var (
 	ErrOrderUnbilled = errors.New("订单尚未计费，暂不能申请发票")
 	// ErrOrderZero 表示订单没有可开票的实付金额。
 	ErrOrderZero = errors.New("订单无可开票实付金额，暂不能申请发票")
+	// ErrInsuranceRefundPending 表示订单存在待处理中的退保申请，须待退保终局后再申请发票。
+	ErrInsuranceRefundPending = errors.New("该订单存在处理中的退保申请，请等待退保完成后再试")
 	// ErrDuplicate 表示同一请求参数冲突或该订单已有在途/已开发票（uk_invoice_active）。
 	ErrDuplicate = errors.New("该订单已申请过发票")
 	// ErrLookup 表示订单查询阶段存储不可用。
@@ -90,12 +92,13 @@ type UserReply struct {
 }
 
 type chargeOrderStatusEntity struct {
-	ID             uint64           `db:"id"`
-	UserID         uint64           `db:"user_id"`
-	PaymentOrderID sql.Null[uint64] `db:"payment_order_id"`
-	BusinessStatus string           `db:"business_status"`
-	PaymentStatus  string           `db:"payment_status"`
-	DiscountCents  int64            `db:"discount_cents"`
+	ID                uint64           `db:"id"`
+	UserID            uint64           `db:"user_id"`
+	PaymentOrderID    sql.Null[uint64] `db:"payment_order_id"`
+	BusinessStatus    string           `db:"business_status"`
+	PaymentStatus     string           `db:"payment_status"`
+	DiscountCents     int64            `db:"discount_cents"`
+	InsuranceFeeCents int64            `db:"insurance_fee_cents"`
 }
 
 // TableName 指定 chargeOrderStatusEntity 对应的数据库表名。
@@ -168,7 +171,7 @@ func ApplyUser(ctx context.Context, sqlDB *sql.DB, userID uint64, in Application
 			WhereEq("order_no", in.OrderNo).
 			WhereEq("user_id", userID).
 			WhereNull("deleted_at")
-		order, netPaid, err := lockChargeInvoiceOrder(txCtx, orderQuery)
+		order, funding, err := lockChargeInvoiceOrder(txCtx, orderQuery)
 		if db.IsNotFound(err) {
 			return Applied{}, ErrOrderMissing
 		}
@@ -198,7 +201,7 @@ func ApplyUser(ctx context.Context, sqlDB *sql.DB, userID uint64, in Application
 		if !db.IsNotFound(err) {
 			return Applied{}, err
 		}
-		totalCents, err := invoiceableChargeCents(txCtx, order, netPaid)
+		totalCents, err := invoiceableChargeCents(txCtx, order, funding)
 		if err != nil {
 			return Applied{}, err
 		}
@@ -255,40 +258,43 @@ func optionalInvoiceText(value *string) string {
 }
 
 // lockChargeInvoiceOrder 仅对已结束订单按支付单、订单的顺序加锁，未结束订单仍由启动或刷卡续费处理。
-func lockChargeInvoiceOrder(ctx context.Context, query *db.Query) (chargeOrderStatusEntity, int64, error) {
+func lockChargeInvoiceOrder(ctx context.Context, query *db.Query) (chargeOrderStatusEntity, refund.InvoiceFundingEntity, error) {
 	locator, err := query.Select("id", "user_id", "payment_order_id").
 		SelectRaw("CAST(business_status AS CHAR) AS business_status").First[chargeOrderStatusEntity](ctx)
 	if err != nil {
-		return chargeOrderStatusEntity{}, 0, err
+		return chargeOrderStatusEntity{}, refund.InvoiceFundingEntity{}, err
 	}
 	if locator.BusinessStatus != "completed" {
-		return chargeOrderStatusEntity{}, 0, ErrOrderUnfinished
+		return chargeOrderStatusEntity{}, refund.InvoiceFundingEntity{}, ErrOrderUnfinished
 	}
-	var netPaid int64
+	var funding refund.InvoiceFundingEntity
 	if locator.PaymentOrderID.Valid {
-		netPaid, err = refund.LockChargeNetPaidCtx(ctx, locator.PaymentOrderID.V, locator.ID, locator.UserID)
+		funding, err = refund.LockChargeInvoiceFundingCtx(ctx, locator.PaymentOrderID.V, locator.ID, locator.UserID)
 		if err != nil && !db.IsNotFound(err) {
-			return chargeOrderStatusEntity{}, 0, err
+			return chargeOrderStatusEntity{}, refund.InvoiceFundingEntity{}, err
 		}
 	}
 	order, err := query.
-		SelectRaw("id, user_id, payment_order_id, discount_cents, CAST(business_status AS CHAR) AS business_status, CAST(payment_status AS CHAR) AS payment_status").
+		SelectRaw("id, user_id, payment_order_id, discount_cents, insurance_fee_cents, CAST(business_status AS CHAR) AS business_status, CAST(payment_status AS CHAR) AS payment_status").
 		LockForUpdate().First[chargeOrderStatusEntity](ctx)
 	if err != nil {
-		return chargeOrderStatusEntity{}, 0, err
+		return chargeOrderStatusEntity{}, refund.InvoiceFundingEntity{}, err
 	}
 	if order.ID != locator.ID || order.UserID != locator.UserID || order.PaymentOrderID != locator.PaymentOrderID {
-		return chargeOrderStatusEntity{}, 0, ErrLookup
+		return chargeOrderStatusEntity{}, refund.InvoiceFundingEntity{}, ErrLookup
 	}
 	if order.BusinessStatus != "completed" {
-		return chargeOrderStatusEntity{}, 0, ErrOrderUnfinished
+		return chargeOrderStatusEntity{}, refund.InvoiceFundingEntity{}, ErrOrderUnfinished
 	}
-	return order, netPaid, nil
+	return order, funding, nil
 }
 
-func invoiceableChargeCents(ctx context.Context, order chargeOrderStatusEntity, netPaid int64) (int64, error) {
+func invoiceableChargeCents(ctx context.Context, order chargeOrderStatusEntity, funding refund.InvoiceFundingEntity) (int64, error) {
 	if order.PaymentStatus == "refunded" {
 		return 0, ErrOrderZero
+	}
+	if funding.HasPendingInsurance {
+		return 0, ErrInsuranceRefundPending
 	}
 	resultRaw, err := db.Table("charge_fee_receipt").
 		WhereEq("charge_order_id", order.ID).
@@ -303,11 +309,16 @@ func invoiceableChargeCents(ctx context.Context, order chargeOrderStatusEntity, 
 		TotalCents *int64 `json:"total_cents"`
 	}
 	if err := json.Unmarshal([]byte(resultRaw), &receipt); err != nil || receipt.TotalCents == nil ||
-		*receipt.TotalCents <= 0 || order.DiscountCents < 0 {
+		*receipt.TotalCents < 0 || order.DiscountCents < 0 || order.InsuranceFeeCents < 0 {
 		return 0, ErrOrderZero
 	}
-	// 预付余额可能大于计费净额，优惠券抵扣部分也不属于用户实际支付。
-	totalCents := min(*receipt.TotalCents-order.DiscountCents, netPaid)
+	if *receipt.TotalCents == 0 && order.InsuranceFeeCents == 0 {
+		return 0, ErrOrderZero
+	}
+	// 可开票上限 = max(电费+服务费 - 优惠抵扣, 0) + (冻结保费 - 已成功退保额)，再与实付净额取小。
+	remainingIns := max(order.InsuranceFeeCents-funding.RefundedInsuranceCents, 0)
+	allowable := max(*receipt.TotalCents-order.DiscountCents, 0) + remainingIns
+	totalCents := min(allowable, funding.NetPaidCents)
 	if totalCents <= 0 {
 		return 0, ErrOrderZero
 	}

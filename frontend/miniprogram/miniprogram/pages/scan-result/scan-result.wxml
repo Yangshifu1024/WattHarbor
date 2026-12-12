@@ -99,6 +99,18 @@
         </view>
       </view>
       <notice-card wx:if="{{quoteError}}" tone="error">{{quoteError}}</notice-card>
+      <view wx:if="{{showInsuranceCard}}" class="card">
+        <view style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px;">
+          <checkbox-group bindchange="toggleInsurance">
+            <label style="display: flex; align-items: center; gap: 6px; font-weight: 600;">
+              <checkbox value="buy" checked="{{buyInsurance}}" disabled="{{loading || paying || startAttempted}}" />
+              <text>充电安心保障</text>
+            </label>
+          </checkbox-group>
+          <text style="font-weight: 600;">+{{selectedOffer.insuranceFeeText}}</text>
+        </view>
+        <view class="muted" style="font-size: 13px;">最高保障 {{insurancePayoutText}} · 启动后生效，启动失败自动全额退还；理赔请线下联系客服</view>
+      </view>
       <view wx:if="{{selected && selected.selectable && selectedOffer}}" class="card">
         <view class="section-subtitle">支付方式</view>
         <view class="pay-method-list">
@@ -138,7 +150,7 @@
       </view>
       <view class="checkout-bar-card">
         <view class="checkout-price-col">
-          <text class="checkout-price-label">{{quote && quote.discount_cents > 0 ? ('实付金额（已优惠 ' + quote.discountText + '）') : '预付金额'}}</text>
+          <text class="checkout-price-label">{{quote && quote.discount_cents > 0 ? ('实付金额（已优惠 ' + quote.discountText + (activeInsFee > 0 ? ('，含保费 ' + activeInsFeeText) : '') + '）') : (activeInsFee > 0 ? ('预付金额（含保费 ' + activeInsFeeText + '）') : '预付金额')}}</text>
           <text class="checkout-price-value">{{payableText || '—'}}</text>
         </view>
         <button

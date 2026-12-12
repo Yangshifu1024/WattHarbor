@@ -40,6 +40,8 @@ export interface BillRow {
   total_cents: number;
   electric_cents: number;
   service_cents: number;
+  insurance_fee_cents?: number;
+  insurance_refund_status?: 'none' | 'processing' | 'refunded';
   issued_at: string;
   read_at: string | null;
   read?: boolean;

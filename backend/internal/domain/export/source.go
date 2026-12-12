@@ -47,6 +47,7 @@ var AllResources = []Resource{
 			{Title: "设备号", Field: "device_id"},
 			{Title: "电费(分)", Field: "electric_cents"},
 			{Title: "服务费(分)", Field: "service_cents"},
+			{Title: "充电保费(分)", Field: "insurance_fee_cents"},
 			{Title: "合计(分)", Field: "total_cents"},
 			{Title: "退款(分)", Field: "refund_cents"},
 			{Title: "状态", Field: "status"},
@@ -81,6 +82,7 @@ var AllResources = []Resource{
 			{Title: "结束时间", Field: "ended_at"},
 			{Title: "电费(分)", Field: "electric_cents"},
 			{Title: "服务费(分)", Field: "service_cents"},
+			{Title: "充电保费(分)", Field: "insurance_fee_cents"},
 			{Title: "合计(分)", Field: "total_cents"},
 			{Title: "记录 ID", Field: "id"},
 		},
@@ -195,6 +197,8 @@ func addExportColumn(q *db.Query, field string) (*db.Query, error) {
 		return q.SelectRaw("CAST(`r`.`electric_cents` AS CHAR) AS `electric_cents`"), nil
 	case "service_cents":
 		return q.SelectRaw("CAST(`r`.`service_cents` AS CHAR) AS `service_cents`"), nil
+	case "insurance_fee_cents":
+		return q.SelectRaw("CAST(`r`.`insurance_fee_cents` AS CHAR) AS `insurance_fee_cents`"), nil
 	case "total_cents":
 		return q.SelectRaw("CAST(`r`.`total_cents` AS CHAR) AS `total_cents`"), nil
 	case "refund_cents":

@@ -131,6 +131,7 @@ App({
           const error = new Error((body && body.message) || '请求失败');
           error.status = response.statusCode;
           error.code = body && body.code;
+          error.data = body && body.data;
           reject(error);
         },
         fail: (e) => reject(new Error((e && e.errMsg) || '网络连接失败')),

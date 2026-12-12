@@ -181,8 +181,11 @@ func TestClientIPAndStrictValidationAndMiddleware(t *testing.T) {
 		) VALUES (1, '旧邀请活动', 'invite_reward', 99, 20, 7, 2, 'active',
 			'2026-01-01 00:00:00', '2036-01-01 00:00:00', '2026-01-01 00:00:00')`,
 		`CREATE TABLE charge_bill (id INTEGER PRIMARY KEY, bill_no TEXT, charge_order_id INTEGER, user_id INTEGER,
-			payment_order_id INTEGER, total_cents INTEGER, prepaid_cents INTEGER, refund_cents INTEGER, shortfall_cents INTEGER, issued_at DATETIME)`,
-		`CREATE TABLE charge_order (id INTEGER PRIMARY KEY, user_id INTEGER, device_id TEXT, order_no TEXT, discount_cents INTEGER)`,
+			payment_order_id INTEGER, electric_cents INTEGER NOT NULL DEFAULT 0, service_cents INTEGER NOT NULL DEFAULT 0,
+			insurance_fee_cents INTEGER NOT NULL DEFAULT 0, total_cents INTEGER, prepaid_cents INTEGER, refund_cents INTEGER,
+			shortfall_cents INTEGER, issued_at DATETIME)`,
+		`CREATE TABLE charge_order (id INTEGER PRIMARY KEY, user_id INTEGER, device_id TEXT, order_no TEXT,
+			discount_cents INTEGER, insurance_fee_cents INTEGER NOT NULL DEFAULT 0, insurance_payout_cents INTEGER NOT NULL DEFAULT 0)`,
 		`CREATE TABLE charge_payment_intent (charge_order_id INTEGER, user_id INTEGER, device_id TEXT, station_id INTEGER)`,
 		`CREATE TABLE payment_order (id INTEGER PRIMARY KEY, user_id INTEGER, biz_id INTEGER, biz_type TEXT, deleted_at DATETIME, refunded_cents INTEGER)`,
 		`CREATE TABLE announcement (

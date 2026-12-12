@@ -304,6 +304,7 @@ export default function SchemeEditor({
                     mode,
                     name: '',
                     price_cents: NaN,
+                    insurance_fee_cents: 0,
                     ...(mode === 'duration' ? { minutes: 0 } : mode === 'energy' ? { kwh: 1 } : {}),
                   },
                 ],
@@ -419,6 +420,29 @@ export default function SchemeEditor({
                       }
                     />
                   ),
+              },
+              {
+                title: '充电保费（元）',
+                width: 150,
+                render: (_, p) => (
+                  <InputNumber
+                    {...fieldProps(`packages.${p.id}.insurance_fee_cents`)}
+                    aria-label="充电保费（元）"
+                    min={0}
+                    max={100}
+                    precision={2}
+                    value={Number.isFinite(p.insurance_fee_cents) ? (p.insurance_fee_cents ?? 0) / 100 : 0}
+                    onChange={(v) =>
+                      patch({
+                        packages: scheme.packages.map((a) =>
+                          a.id === p.id
+                            ? { ...a, insurance_fee_cents: v == null ? 0 : Math.round(v * 100) }
+                            : a,
+                        ),
+                      })
+                    }
+                  />
+                ),
               },
               {
                 title: '操作',

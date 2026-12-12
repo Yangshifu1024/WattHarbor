@@ -1,5 +1,5 @@
 const app = getApp();
-const { offerView } = require('../../utils/scheme');
+const { offerView, formatPayoutYuan } = require('../../utils/scheme');
 const { normalizeCode, portView, deviceView } = require('../../utils/scan');
 const { paymentParams, newRequestId } = require('../../utils/payment');
 
@@ -15,10 +15,17 @@ function derivedView(data) {
   const availableModes = ALL_MODES.filter((mode) => (data.offers || []).some((o) => o.mode === mode.key));
   const hasVisibleOffers = (data.offers || []).some((o) => o.mode === data.offerMode);
   const canChoose = !!(data.selected && data.selected.selectable);
+  const selectedOfferInsFee = data.selectedOffer ? (data.selectedOffer.insurance_fee_cents || 0) : 0;
+  const showInsuranceCard = canChoose && !!data.selectedOffer && !!(data.insurancePolicy && data.insurancePolicy.enabled) && selectedOfferInsFee > 0;
+  const buyInsurance = showInsuranceCard && !data.userOptedOutInsurance;
+  const activeInsFee = data.quote ? (data.quote.insurance_fee_cents || 0) : (buyInsurance ? selectedOfferInsFee : 0);
+  const fallbackPayable = data.selectedOffer ? data.selectedOffer.price_cents + (buyInsurance ? selectedOfferInsFee : 0) : null;
   const payableCents = data.quote && Number.isSafeInteger(data.quote.payable_cents)
     ? data.quote.payable_cents
-    : (data.selectedOffer ? data.selectedOffer.price_cents : null);
-  const payableText = (data.quote && data.quote.payableText) || (data.selectedOffer && data.selectedOffer.priceText) || '';
+    : fallbackPayable;
+  const payableText = (data.quote && data.quote.payableText) || (fallbackPayable != null ? centsText(fallbackPayable) : '');
+  const insurancePayoutText = formatPayoutYuan(data.insurancePolicy && data.insurancePolicy.payout_cents);
+  const activeInsFeeText = activeInsFee > 0 ? centsText(activeInsFee) : '';
   const walletFrozen = !!(data.walletBalance && data.walletBalance.status !== 'active');
   const balanceInsufficient = !!(data.walletBalance && payableCents != null && data.walletBalance.available_cents < payableCents);
   const balanceBlocked = data.payMethod === 'balance' && (walletFrozen || balanceInsufficient);
@@ -49,6 +56,7 @@ function derivedView(data) {
   return {
     freePortCount, availableModes, hasVisibleOffers, submitLabel,
     walletFrozen, balanceInsufficient, balanceBlocked, walletSubtitle, payableText,
+    showInsuranceCard, buyInsurance, insurancePayoutText, activeInsFee, activeInsFeeText,
   };
 }
 
@@ -62,6 +70,8 @@ Page({
     quote: null, quoteError: '', freePortCount: 0, hasVisibleOffers: false, submitLabel: '请选择端口',
     payMethod: 'wechat', walletBalance: null, walletFrozen: false, balanceInsufficient: false,
     balanceBlocked: false, walletSubtitle: '优先使用账户可用余额直接扣除', payableText: '',
+    insurancePolicy: { enabled: false, payout_cents: 0 }, userOptedOutInsurance: false,
+    showInsuranceCard: false, buyInsurance: false, insurancePayoutText: '—', activeInsFee: 0, activeInsFeeText: '',
   },
   _patch(patch, cb) {
     const merged = { ...this.data, ...patch };
@@ -181,14 +191,20 @@ Page({
       };
     });
     const offerMode = ['amount', 'duration', 'energy'].find((mode) => offers.some((offer) => offer.mode === mode)) || 'amount';
+    const insurancePolicy = {
+      enabled: !!(result.insurance && result.insurance.enabled),
+      payout_cents: Number.isSafeInteger(result.insurance && result.insurance.payout_cents) && result.insurance.payout_cents > 0 ? result.insurance.payout_cents : 0,
+    };
     this._patch({
       offers, offerMode, selectedOffer: null, display: result.display || {},
       stopWhenFull: !!result.stop_when_full, coupons: [], couponGrantId: 0, quote: null, quoteError: '',
+      insurancePolicy, userOptedOutInsurance: false,
     });
   },
   selectMode(event) {
     const mode = event.currentTarget.dataset.mode;
     if (this.data.loading || this._paying || this.data.startAttempted || !['amount', 'duration', 'energy'].includes(mode) || mode === this.data.offerMode) return;
+    this._quoteTicket++;
     this._requestID = null;
     this._patch({ offerMode: mode, selectedOffer: null, error: '', coupons: [], couponGrantId: 0, quote: null, quoteError: '' });
   },
@@ -200,10 +216,28 @@ Page({
     this._requestID = null;
     this._patch({ selectedOffer: selected, error: '', couponGrantId: 0, coupons: [], quote: null, quoteError: '' });
     if (!app.globalData.token) return;
+    const buyIns = !!(this.data.insurancePolicy && this.data.insurancePolicy.enabled) && (selected.insurance_fee_cents || 0) > 0 && !this.data.userOptedOutInsurance;
     try {
-      await this.loadQuote(this.data.selected.port_id, selected.id, 0);
+      await this.loadQuote(this.data.selected.port_id, selected.id, 0, buyIns);
     } catch (e) {
       if (!this._gone) this._patch({ quoteError: e.message || '优惠券报价失败', quote: null });
+    }
+  },
+  async toggleInsurance(event) {
+    if (this.data.loading || this._paying || this.data.startAttempted || !this.data.selectedOffer) return;
+    const rawVal = event && event.detail ? event.detail.value : undefined;
+    const checked = Array.isArray(rawVal)
+      ? rawVal.length > 0
+      : typeof rawVal === 'boolean'
+        ? rawVal
+        : !this.data.buyInsurance;
+    this._requestID = null;
+    this._patch({ userOptedOutInsurance: !checked, error: '' });
+    if (!app.globalData.token || !this.data.selected) return;
+    try {
+      await this.loadQuote(this.data.selected.port_id, this.data.selectedOffer.id, this.data.couponGrantId, checked);
+    } catch (e) {
+      if (!this._gone) this._patch({ quoteError: e.message || '优惠券报价失败' });
     }
   },
   async selectCoupon(event) {
@@ -214,16 +248,14 @@ Page({
     if (id !== 0 && (!item || !item.usable)) return;
     this._requestID = null;
     this._patch({ couponGrantId: id, error: '' });
+    const buyIns = !!(this.data.insurancePolicy && this.data.insurancePolicy.enabled) && (this.data.selectedOffer.insurance_fee_cents || 0) > 0 && !this.data.userOptedOutInsurance;
     try {
-      await this.loadQuote(this.data.selected.port_id, this.data.selectedOffer.id, id);
+      await this.loadQuote(this.data.selected.port_id, this.data.selectedOffer.id, id, buyIns);
     } catch (e) {
       if (!this._gone) this._patch({ quoteError: e.message || '优惠券报价失败', quote: null, couponGrantId: 0 });
     }
   },
-  async loadQuote(portID, offerID, grantID) {
-    const ticket = ++this._quoteTicket;
-    const result = await app.request('POST', '/user/scan/coupon-quote', { port_id: portID, offer_id: offerID, coupon_grant_id: grantID || 0 });
-    if (this._gone || ticket !== this._quoteTicket) return;
+  applyQuotePayload(result, grantID) {
     if (!result || !Array.isArray(result.items) || !Number.isSafeInteger(result.payable_cents) || !Number.isSafeInteger(result.discount_cents) || !Number.isSafeInteger(result.total_cents) || !Number.isSafeInteger(result.coupon_grant_id)) {
       throw new Error('优惠券报价响应异常');
     }
@@ -233,7 +265,27 @@ Page({
       payableText: centsText(item.payable_cents || 0),
     }));
     const applied = result.coupon_grant_id;
+    const curPolicy = this.data.insurancePolicy || { enabled: false, payout_cents: 0 };
+    const nextPolicy = {
+      enabled: typeof result.insurance_policy_enabled === 'boolean' ? result.insurance_policy_enabled : curPolicy.enabled,
+      payout_cents: Number.isSafeInteger(result.policy_payout_cents) && result.policy_payout_cents > 0
+        ? result.policy_payout_cents
+        : (Number.isSafeInteger(result.insurance_payout_cents) && result.insurance_payout_cents > 0 ? result.insurance_payout_cents : curPolicy.payout_cents),
+    };
+    let nextOffers = this.data.offers;
+    let nextSelectedOffer = this.data.selectedOffer;
+    if (Number.isSafeInteger(result.offer_id) && Number.isSafeInteger(result.offer_insurance_fee_cents)) {
+      const nextFee = result.offer_insurance_fee_cents;
+      const patchOffer = (o) => (o.id === result.offer_id ? { ...o, insurance_fee_cents: nextFee, insuranceFeeText: centsText(nextFee) } : o);
+      nextOffers = nextOffers.map(patchOffer);
+      if (nextSelectedOffer) nextSelectedOffer = patchOffer(nextSelectedOffer);
+    }
+    const insFee = Number.isSafeInteger(result.insurance_fee_cents) && result.insurance_fee_cents > 0 ? result.insurance_fee_cents : 0;
+    const insPayout = Number.isSafeInteger(result.insurance_payout_cents) && result.insurance_payout_cents > 0 ? result.insurance_payout_cents : 0;
     this._patch({
+      offers: nextOffers,
+      selectedOffer: nextSelectedOffer,
+      insurancePolicy: nextPolicy,
       coupons,
       couponGrantId: applied,
       quote: {
@@ -241,11 +293,22 @@ Page({
         discount_cents: result.discount_cents,
         payable_cents: result.payable_cents,
         coupon_grant_id: applied,
+        buy_insurance: !!result.buy_insurance,
+        insurance_fee_cents: insFee,
+        insurance_payout_cents: insPayout,
         payableText: centsText(result.payable_cents),
         discountText: centsText(result.discount_cents),
       },
       quoteError: grantID && applied !== grantID ? (result.selection_reason || '优惠券不可用') : '',
     });
+  },
+  async loadQuote(portID, offerID, grantID, buyInsFlag) {
+    const ticket = ++this._quoteTicket;
+    const body = { port_id: portID, offer_id: offerID, coupon_grant_id: grantID || 0, pay_method: this.data.payMethod };
+    if (typeof buyInsFlag === 'boolean') body.buy_insurance = buyInsFlag;
+    const result = await app.request('POST', '/user/scan/coupon-quote', body);
+    if (this._gone || ticket !== this._quoteTicket) return;
+    this.applyQuotePayload(result, grantID);
   },
   selectPayMethod(event) {
     const method = event.currentTarget.dataset.method;
@@ -283,12 +346,15 @@ Page({
       }
       if (this._gone || this._unloaded) return;
       const session = app._generation;
-      let payableCentsVal = offer.price_cents;
-      let payableText = offer.priceText;
+      const intendedBuyIns = !!(this.data.insurancePolicy && this.data.insurancePolicy.enabled) && (offer.insurance_fee_cents || 0) > 0 && !this.data.userOptedOutInsurance;
+      const fallbackInsFee = intendedBuyIns ? (offer.insurance_fee_cents || 0) : 0;
+      const fallbackInsPayout = intendedBuyIns ? (this.data.insurancePolicy?.payout_cents || 0) : 0;
+      let payableCentsVal = offer.price_cents + fallbackInsFee;
+      let payableText = centsText(payableCentsVal);
       let discountNote = '';
       if (!this._checkout && app.globalData.token) {
         try {
-          await this.loadQuote(port.port_id, offer.id, this.data.couponGrantId);
+          await this.loadQuote(port.port_id, offer.id, this.data.couponGrantId, intendedBuyIns);
           if (this.data.quote && Number.isSafeInteger(this.data.quote.payable_cents)) {
             payableCentsVal = this.data.quote.payable_cents;
             payableText = this.data.quote.payableText;
@@ -324,11 +390,17 @@ Page({
         if (!this._requestID) this._requestID = newRequestId();
         balanceRequestedInAttempt = this.data.payMethod === 'balance';
         this._patch({ startAttempted: true });
+        const q = this.data.quote;
         const startBody = {
           client_request_id: this._requestID,
           port_id: port.port_id,
           offer_id: offer.id,
           coupon_grant_id: this.data.couponGrantId || 0,
+          buy_insurance: q ? q.buy_insurance : intendedBuyIns,
+          expected_total_cents: q ? q.total_cents : offer.price_cents,
+          expected_insurance_fee_cents: q ? q.insurance_fee_cents : fallbackInsFee,
+          expected_insurance_payout_cents: q ? q.insurance_payout_cents : fallbackInsPayout,
+          expected_payable_cents: payableCentsVal,
         };
         if (this.data.payMethod === 'balance') startBody.pay_method = 'balance';
         const checkout = await app.request('POST', '/user/scan/start', startBody);
@@ -368,6 +440,22 @@ Page({
       else this.charging();
     } catch (e) {
       if (!this._unloaded) {
+        if (e && e.code === 2012) {
+          this._requestID = null;
+          this._checkout = null;
+          if (e.data && Array.isArray(e.data.items) && Number.isSafeInteger(e.data.payable_cents)) {
+            try { this.applyQuotePayload(e.data, this.data.couponGrantId); } catch {}
+          } else if (port) {
+            this.loadOffers(port.port_id, this._generation).catch(() => {});
+          }
+          this._patch({
+            startAttempted: false,
+            canRetryPayment: false,
+            quoteError: e.message || '保障政策或报价已变更，请核对最新费用后重试',
+            paymentNotice: '',
+          });
+          return;
+        }
         if (balanceRequestedInAttempt && (e.status === 400 || e.status === 409)) {
           this._requestID = null;
           this._patch({ startAttempted: false });

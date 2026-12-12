@@ -80,10 +80,52 @@ type manualRequestRowEntity struct {
 }
 
 type manualOrderRowEntity struct {
-	UserID         uint64        `db:"user_id"`
-	BusinessStatus string        `db:"business_status"`
-	StartedAt      sql.NullTime  `db:"started_at"`
-	PaymentOrderID sql.NullInt64 `db:"payment_order_id"`
+	UserID            uint64        `db:"user_id"`
+	BusinessStatus    string        `db:"business_status"`
+	StartedAt         sql.NullTime  `db:"started_at"`
+	PaymentOrderID    sql.NullInt64 `db:"payment_order_id"`
+	InsuranceFeeCents int64         `db:"insurance_fee_cents"`
+}
+
+type chargeSettlementRowEntity struct {
+	BusinessStatus    string       `db:"business_status"`
+	StartedAt         sql.NullTime `db:"started_at"`
+	InsuranceFeeCents int64        `db:"insurance_fee_cents"`
+}
+
+type bucketRefundRowEntity struct {
+	RefundCents       int64  `db:"refund_cents"`
+	InsuranceFeeCents int64  `db:"insurance_fee_cents"`
+	Status            string `db:"status"`
+}
+
+func chargeBucketRefundableCtx(ctx context.Context, paymentID uint64, paid, refunded, ordInsFee int64, excluding *uint64) (int64, error) {
+	q := db.Table("refund_record").
+		Select("refund_cents", "insurance_fee_cents").
+		SelectRaw("CAST(status AS CHAR) AS status").
+		WhereEq("payment_order_id", paymentID).
+		WhereIn("status", []string{"pending", "processing", "success"}).
+		WhereNull("deleted_at")
+	if excluding != nil {
+		q = q.WhereNe("id", *excluding)
+	}
+	rows, err := q.LockForUpdate().Get[bucketRefundRowEntity](ctx)
+	if err != nil {
+		return 0, err
+	}
+	var reservedCharge, refundedIns int64
+	for _, r := range rows {
+		switch r.Status {
+		case "pending", "processing":
+			reservedCharge += max(r.RefundCents-r.InsuranceFeeCents, 0)
+		case "success":
+			refundedIns += r.InsuranceFeeCents
+		}
+	}
+	// 保费桶固定占用 ordInsFee；人工退充电费只允许消耗充电费桶，不得侵占未退/已冻结保费。
+	chargingCap := max(paid-ordInsFee, 0)
+	refundedCharge := max(refunded-refundedIns, 0)
+	return max(chargingCap-refundedCharge-reservedCharge, 0), nil
 }
 
 type refundReviewRowEntity struct {
@@ -92,10 +134,6 @@ type refundReviewRowEntity struct {
 	FirstComment string        `db:"first_comment"`
 	SecondSigner sql.NullInt64 `db:"second_signer"`
 	ApprovedAt   sql.NullTime  `db:"approved_at"`
-}
-type chargeSettlementRowEntity struct {
-	BusinessStatus string       `db:"business_status"`
-	StartedAt      sql.NullTime `db:"started_at"`
 }
 
 func buildManualPayload(actorID, orderID uint64, input ManualRequest) ([]byte, error) {
@@ -130,14 +168,18 @@ func manualRefundNumber(requestID string) string {
 }
 
 func buildReviewSnapshot(ident refundIdentityEntity) ([]byte, error) {
-	return json.Marshal(map[string]any{
+	payload := map[string]any{
 		"refund_no":        ident.number,
 		"payment_order_id": ident.payment,
 		"user_id":          ident.userID,
 		"biz_type":         ident.bizType,
 		"biz_id":           ident.bizID,
 		"refund_cents":     ident.cents,
-	})
+	}
+	if ident.insuranceFee > 0 {
+		payload["insurance_fee_cents"] = ident.insuranceFee
+	}
+	return json.Marshal(payload)
 }
 
 // CreateManualCtx 在 ctx 事务中加锁订单、支付单与在途预占，按 request_id 幂等生成人工待审退款记录。
@@ -182,7 +224,7 @@ func CreateManualCtx(ctx context.Context, actorID, orderID uint64, input ManualR
 	ord, err := orderQuery.
 		Select("user_id").
 		SelectRaw("CAST(business_status AS CHAR) AS business_status").
-		Select("started_at", "payment_order_id").
+		Select("started_at", "payment_order_id", "insurance_fee_cents").
 		LockForUpdate().
 		First[manualOrderRowEntity](ctx)
 	if err != nil {
@@ -206,19 +248,29 @@ func CreateManualCtx(ctx context.Context, actorID, orderID uint64, input ManualR
 	if reserved > pay.paid-pay.refunded-input.AmountCents {
 		return ManualCreated{}, ErrConflict
 	}
+	if ord.StartedAt.Valid && ord.InsuranceFeeCents > 0 {
+		chargeCap, capErr := chargeBucketRefundableCtx(ctx, payID, pay.paid, pay.refunded, ord.InsuranceFeeCents, nil)
+		if capErr != nil {
+			return ManualCreated{}, capErr
+		}
+		if input.AmountCents > chargeCap {
+			return ManualCreated{}, ErrReviewRefundLimit
+		}
+	}
 
 	number := manualRefundNumber(input.RequestID)
 	recID64, err := db.Table("refund_record").InsertGetID(ctx, db.Values{
-		"refund_no":        number,
-		"payment_order_id": payID,
-		"user_id":          ord.UserID,
-		"biz_type":         "charge",
-		"biz_id":           orderID,
-		"refund_cents":     input.AmountCents,
-		"reason":           input.Reason,
-		"status":           "pending",
-		"execution_policy": "manual_review",
-		"next_attempt_at":  db.Raw("UTC_TIMESTAMP(3)"),
+		"refund_no":           number,
+		"payment_order_id":    payID,
+		"user_id":             ord.UserID,
+		"biz_type":            "charge",
+		"biz_id":              orderID,
+		"refund_cents":        input.AmountCents,
+		"insurance_fee_cents": 0,
+		"reason":              input.Reason,
+		"status":              "pending",
+		"execution_policy":    "manual_review",
+		"next_attempt_at":     db.Raw("UTC_TIMESTAMP(3)"),
 	})
 	if err != nil {
 		return ManualCreated{}, err
@@ -302,7 +354,7 @@ func ReviewManualCtx(ctx context.Context, refundNo string, actorID uint64, appro
 	if ident.bizType == "charge" {
 		ord, err := db.Table("charge_order").
 			SelectRaw("CAST(business_status AS CHAR) AS business_status").
-			Select("started_at").
+			Select("started_at", "insurance_fee_cents").
 			WhereEq("id", ident.bizID).
 			WhereNull("deleted_at").
 			SharedLock().
@@ -310,8 +362,55 @@ func ReviewManualCtx(ctx context.Context, refundNo string, actorID uint64, appro
 		if err != nil {
 			return ManualReviewReply{}, err
 		}
-		if err := lockedOrderSettlementCtx(ctx, ident.bizID, ord.BusinessStatus, ord.StartedAt.Valid); err != nil {
-			return ManualReviewReply{}, err
+		if ident.insuranceFee > 0 {
+			if !ord.StartedAt.Valid || ord.BusinessStatus != "completed" || ord.InsuranceFeeCents <= 0 ||
+				ident.cents != ord.InsuranceFeeCents || ident.insuranceFee != ord.InsuranceFeeCents {
+				return ManualReviewReply{}, ErrInsuranceNotEligible
+			}
+			if err := lockedOrderSettlementCtx(ctx, ident.bizID, ord.BusinessStatus, true); err != nil {
+				return ManualReviewReply{}, err
+			}
+			// 排除本单自身，再校验不存在其他有效含保费退款或非驳回有效发票。
+			otherIns, insErr := db.Table("refund_record").
+				WhereEq("payment_order_id", ident.payment).
+				WhereNe("id", id).
+				WhereGt("insurance_fee_cents", 0).
+				WhereIn("status", []string{"pending", "processing", "success"}).
+				WhereNull("deleted_at").
+				LockForUpdate().
+				Exists(ctx)
+			if insErr != nil {
+				return ManualReviewReply{}, insErr
+			}
+			if otherIns {
+				return ManualReviewReply{}, ErrInsuranceAlreadyRefunded
+			}
+			hasInv, invErr := db.Table("invoice_request").
+				WhereEq("biz_type", "charge").
+				WhereEq("biz_id", ident.bizID).
+				WhereNe("review_status", "rejected").
+				WhereNull("deleted_at").
+				LockForUpdate().
+				Exists(ctx)
+			if invErr != nil {
+				return ManualReviewReply{}, invErr
+			}
+			if hasInv {
+				return ManualReviewReply{}, ErrInvoiceActive
+			}
+		} else {
+			if err := lockedOrderSettlementCtx(ctx, ident.bizID, ord.BusinessStatus, ord.StartedAt.Valid); err != nil {
+				return ManualReviewReply{}, err
+			}
+			if ord.StartedAt.Valid && ord.InsuranceFeeCents > 0 {
+				chargeCap, capErr := chargeBucketRefundableCtx(ctx, ident.payment, pay.paid, pay.refunded, ord.InsuranceFeeCents, &id)
+				if capErr != nil {
+					return ManualReviewReply{}, capErr
+				}
+				if ident.cents > chargeCap {
+					return ManualReviewReply{}, ErrReviewRefundLimit
+				}
+			}
 		}
 	}
 

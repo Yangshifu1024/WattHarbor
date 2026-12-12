@@ -10,27 +10,29 @@ import (
 
 // ChargeRefund 描述充电业务关联的自动退款记录写入字段。
 type ChargeRefund struct {
-	Number  string
-	Payment uint64
-	User    uint64
-	Order   uint64
-	Cents   int64
-	Reason  string
-	Status  string
+	Number       string
+	Payment      uint64
+	User         uint64
+	Order        uint64
+	Cents        int64
+	InsuranceFee int64
+	Reason       string
+	Status       string
 }
 
 // RecordChargeRefundCtx 在 ctx 事务内插入充电自动退款记录。
 func RecordChargeRefundCtx(ctx context.Context, r ChargeRefund) error {
 	return db.Table("refund_record").Insert(ctx, db.Values{
-		"refund_no":        r.Number,
-		"payment_order_id": r.Payment,
-		"user_id":          r.User,
-		"biz_type":         "charge",
-		"biz_id":           r.Order,
-		"refund_cents":     r.Cents,
-		"reason":           r.Reason,
-		"status":           r.Status,
-		"execution_policy": "automatic",
+		"refund_no":           r.Number,
+		"payment_order_id":    r.Payment,
+		"user_id":             r.User,
+		"biz_type":            "charge",
+		"biz_id":              r.Order,
+		"refund_cents":        r.Cents,
+		"insurance_fee_cents": r.InsuranceFee,
+		"reason":              r.Reason,
+		"status":              r.Status,
+		"execution_policy":    "automatic",
 	})
 }
 

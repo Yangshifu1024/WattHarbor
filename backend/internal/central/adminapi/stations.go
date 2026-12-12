@@ -22,13 +22,14 @@ import (
 )
 
 type stationRequest struct {
-	Code         *string  `json:"code"`
-	Name         *string  `json:"name"`
-	Address      *string  `json:"address"`
-	Longitude    *float64 `json:"longitude"`
-	Latitude     *float64 `json:"latitude"`
-	Status       *string  `json:"status"`
-	ContactPhone *string  `json:"contact_phone"`
+	Code             *string  `json:"code"`
+	Name             *string  `json:"name"`
+	Address          *string  `json:"address"`
+	Longitude        *float64 `json:"longitude"`
+	Latitude         *float64 `json:"latitude"`
+	Status           *string  `json:"status"`
+	InsuranceEnabled *bool    `json:"insurance_enabled"`
+	ContactPhone     *string  `json:"contact_phone"`
 }
 
 func (in stationRequest) validate(id uint64) (station.AdminEntity, string) {
@@ -54,14 +55,19 @@ func (in stationRequest) validate(id uint64) (station.AdminEntity, string) {
 	if in.ContactPhone != nil && utf8.RuneCountInString(*in.ContactPhone) > 32 {
 		return station.AdminEntity{}, invalid
 	}
+	insuranceEnabled := true
+	if in.InsuranceEnabled != nil {
+		insuranceEnabled = *in.InsuranceEnabled
+	}
 	return station.AdminEntity{
-		ID:           id,
-		Name:         name,
-		Address:      in.Address,
-		Longitude:    lon,
-		Latitude:     lat,
-		Status:       status,
-		ContactPhone: in.ContactPhone,
+		ID:               id,
+		Name:             name,
+		Address:          in.Address,
+		Longitude:        lon,
+		Latitude:         lat,
+		Status:           status,
+		InsuranceEnabled: insuranceEnabled,
+		ContactPhone:     in.ContactPhone,
 	}, ""
 }
 
@@ -194,6 +200,9 @@ func (s *Service) saveStation(r *web.Request, isUpdate bool) *web.Response {
 				return err
 			}
 			before = prev
+			if input.InsuranceEnabled == nil {
+				item.InsuranceEnabled = prev.InsuranceEnabled
+			}
 		}
 
 		action := "update"

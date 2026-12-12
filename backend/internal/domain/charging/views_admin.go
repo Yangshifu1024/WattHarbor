@@ -63,40 +63,45 @@ type AdminOrderSelectedPackage struct {
 
 // AdminOrder 描述后台订单列表与详情实体。
 type AdminOrder struct {
-	Live                *Live                      `json:"live,omitempty"`
-	LiveUnavailable     string                     `json:"live_unavailable,omitempty"`
-	OrderID             uint64                     `json:"order_id"`
-	OrderNo             string                     `json:"order_no"`
-	UserID              string                     `json:"user_id"`
-	DeviceID            string                     `json:"device_id"`
-	PortNo              uint8                      `json:"port_no"`
-	StationID           *uint64                    `json:"station_id"`
-	StationName         *string                    `json:"station_name"`
-	BusinessStatus      string                     `json:"business_status"`
-	PaymentStatus       string                     `json:"payment_status"`
-	StartSource         *string                    `json:"start_source"`
-	SelectedSchemeName  *string                    `json:"selected_scheme_name"`
-	SelectedPackageName *string                    `json:"selected_package_name"`
-	CreatedAt           time.Time                  `json:"created_at"`
-	StartedAt           *time.Time                 `json:"started_at"`
-	EndedAt             *time.Time                 `json:"ended_at"`
-	DurationSeconds     *uint32                    `json:"duration_seconds"`
-	MeterKWh            *string                    `json:"meter_kwh"`
-	ElectricFeeCents    *int64                     `json:"electric_fee_cents"`
-	ServiceFeeCents     *int64                     `json:"service_fee_cents"`
-	TotalFeeCents       *int64                     `json:"total_fee_cents"`
-	DiscountCents       int64                      `json:"discount_cents"`
-	CouponName          *string                    `json:"coupon_name,omitempty"`
-	RefundStatus        string                     `json:"refund_status"`
-	PaymentOrderID      *uint64                    `json:"payment_order_id"`
-	PaymentOrderNo      *string                    `json:"payment_order_no"`
-	PaymentOrderStatus  *string                    `json:"payment_order_status"`
-	PaidCents           *int64                     `json:"paid_cents"`
-	RefundedCents       *int64                     `json:"refunded_cents"`
-	FailureReason       *string                    `json:"failure_reason"`
-	RefundApplicantID   *string                    `json:"refund_applicant_id"`
-	Billing             *AdminOrderBilling         `json:"billing"`
-	SelectedPackage     *AdminOrderSelectedPackage `json:"selected_package"`
+	Live                       *Live                      `json:"live,omitempty"`
+	LiveUnavailable            string                     `json:"live_unavailable,omitempty"`
+	OrderID                    uint64                     `json:"order_id"`
+	OrderNo                    string                     `json:"order_no"`
+	UserID                     string                     `json:"user_id"`
+	DeviceID                   string                     `json:"device_id"`
+	PortNo                     uint8                      `json:"port_no"`
+	StationID                  *uint64                    `json:"station_id"`
+	StationName                *string                    `json:"station_name"`
+	BusinessStatus             string                     `json:"business_status"`
+	PaymentStatus              string                     `json:"payment_status"`
+	StartSource                *string                    `json:"start_source"`
+	SelectedSchemeName         *string                    `json:"selected_scheme_name"`
+	SelectedPackageName        *string                    `json:"selected_package_name"`
+	CreatedAt                  time.Time                  `json:"created_at"`
+	StartedAt                  *time.Time                 `json:"started_at"`
+	EndedAt                    *time.Time                 `json:"ended_at"`
+	DurationSeconds            *uint32                    `json:"duration_seconds"`
+	MeterKWh                   *string                    `json:"meter_kwh"`
+	ElectricFeeCents           *int64                     `json:"electric_fee_cents"`
+	ServiceFeeCents            *int64                     `json:"service_fee_cents"`
+	TotalFeeCents              *int64                     `json:"total_fee_cents"`
+	DiscountCents              int64                      `json:"discount_cents"`
+	CouponName                 *string                    `json:"coupon_name,omitempty"`
+	RefundStatus               string                     `json:"refund_status"`
+	PaymentOrderID             *uint64                    `json:"payment_order_id"`
+	PaymentOrderNo             *string                    `json:"payment_order_no"`
+	PaymentOrderStatus         *string                    `json:"payment_order_status"`
+	PaidCents                  *int64                     `json:"paid_cents"`
+	RefundedCents              *int64                     `json:"refunded_cents"`
+	FailureReason              *string                    `json:"failure_reason"`
+	RefundApplicantID          *string                    `json:"refund_applicant_id"`
+	InsuranceFeeCents          int64                      `json:"insurance_fee_cents"`
+	InsurancePayoutCents       int64                      `json:"insurance_payout_cents"`
+	InsuranceRefundStatus      string                     `json:"insurance_refund_status"`
+	CanRefundPremium           bool                       `json:"can_refund_premium"`
+	InsuranceRefundBlockReason string                     `json:"insurance_refund_block_reason,omitempty"`
+	Billing                    *AdminOrderBilling         `json:"billing"`
+	SelectedPackage            *AdminOrderSelectedPackage `json:"selected_package"`
 }
 
 // AdminOrderEvent 描述充电订单状态流转时间线事件。
@@ -137,50 +142,60 @@ type DashboardDay struct {
 	SettledCents    int64  `json:"settled_cents"`
 }
 
+// DashboardInsurance 描述运营看板的净生效充电保费汇总（严格以 started_at IS NOT NULL 判定生效）。
+type DashboardInsurance struct {
+	InsuredOrdersCount int64 `json:"insured_orders_count"`
+	PremiumIncomeCents int64 `json:"premium_income_cents"`
+}
+
 // DashboardMetrics 描述管理后台经营看板汇总统计。
 type DashboardMetrics struct {
-	ChargingOrders       int64          `json:"charging_orders"`
-	TodayOrders          int64          `json:"today_orders"`
-	TotalUsers           int64          `json:"total_users"`
-	NewUsers             int64          `json:"new_users"`
-	TodayChargingUsers   int64          `json:"today_charging_users"`
-	StationCount         int64          `json:"station_count"`
-	DeviceCount          int64          `json:"device_count"`
-	TodayOrderUsers      int64          `json:"today_order_users"`
-	TodayCompletedOrders int64          `json:"today_completed_orders"`
-	TodaySettledCents    int64          `json:"today_settled_cents"`
-	ActiveAlerts         int64          `json:"active_alerts"`
-	DailyTrend           []DashboardDay `json:"daily_trend"`
-	UpdatedAt            time.Time      `json:"updated_at"`
+	ChargingOrders       int64              `json:"charging_orders"`
+	TodayOrders          int64              `json:"today_orders"`
+	TotalUsers           int64              `json:"total_users"`
+	NewUsers             int64              `json:"new_users"`
+	TodayChargingUsers   int64              `json:"today_charging_users"`
+	StationCount         int64              `json:"station_count"`
+	DeviceCount          int64              `json:"device_count"`
+	TodayOrderUsers      int64              `json:"today_order_users"`
+	TodayCompletedOrders int64              `json:"today_completed_orders"`
+	TodaySettledCents    int64              `json:"today_settled_cents"`
+	ActiveAlerts         int64              `json:"active_alerts"`
+	Insurance            DashboardInsurance `json:"insurance"`
+	DailyTrend           []DashboardDay     `json:"daily_trend"`
+	UpdatedAt            time.Time          `json:"updated_at"`
 }
 
 type adminOrderRowEntity struct {
-	OrderID            uint64         `db:"order_id"`
-	OrderNo            string         `db:"order_no"`
-	UserID             uint64         `db:"user_id"`
-	DeviceID           string         `db:"device_id"`
-	PortNo             uint8          `db:"port_no"`
-	StationID          sql.NullInt64  `db:"station_id"`
-	StationName        sql.NullString `db:"station_name"`
-	BusinessStatus     string         `db:"business_status"`
-	PaymentStatus      string         `db:"payment_status"`
-	StartSource        sql.NullString `db:"start_source"`
-	CreatedAt          time.Time      `db:"created_at"`
-	StartedAt          sql.NullTime   `db:"started_at"`
-	EndedAt            sql.NullTime   `db:"ended_at"`
-	DurationSeconds    sql.NullInt64  `db:"duration_seconds"`
-	MeterKWh           sql.NullString `db:"meter_kwh"`
-	ElectricFeeCents   sql.NullInt64  `db:"electric_fee_cents"`
-	ServiceFeeCents    sql.NullInt64  `db:"service_fee_cents"`
-	TotalFeeCents      sql.NullInt64  `db:"total_fee_cents"`
-	DiscountCents      int64          `db:"discount_cents"`
-	PaymentOrderID     sql.NullInt64  `db:"payment_order_id"`
-	PaymentOrderNo     sql.NullString `db:"payment_order_no"`
-	PaymentOrderStatus sql.NullString `db:"payment_order_status"`
-	PaidCents          sql.NullInt64  `db:"paid_cents"`
-	RefundedCents      sql.NullInt64  `db:"refunded_cents"`
-	FailureReason      sql.NullString `db:"failure_reason"`
-	RefundStatus       string         `db:"refund_status"`
+	OrderID               uint64         `db:"order_id"`
+	OrderNo               string         `db:"order_no"`
+	UserID                uint64         `db:"user_id"`
+	DeviceID              string         `db:"device_id"`
+	PortNo                uint8          `db:"port_no"`
+	StationID             sql.NullInt64  `db:"station_id"`
+	StationName           sql.NullString `db:"station_name"`
+	BusinessStatus        string         `db:"business_status"`
+	PaymentStatus         string         `db:"payment_status"`
+	StartSource           sql.NullString `db:"start_source"`
+	CreatedAt             time.Time      `db:"created_at"`
+	StartedAt             sql.NullTime   `db:"started_at"`
+	EndedAt               sql.NullTime   `db:"ended_at"`
+	DurationSeconds       sql.NullInt64  `db:"duration_seconds"`
+	MeterKWh              sql.NullString `db:"meter_kwh"`
+	ElectricFeeCents      sql.NullInt64  `db:"electric_fee_cents"`
+	ServiceFeeCents       sql.NullInt64  `db:"service_fee_cents"`
+	TotalFeeCents         sql.NullInt64  `db:"total_fee_cents"`
+	DiscountCents         int64          `db:"discount_cents"`
+	PaymentOrderID        sql.NullInt64  `db:"payment_order_id"`
+	PaymentOrderNo        sql.NullString `db:"payment_order_no"`
+	PaymentOrderStatus    sql.NullString `db:"payment_order_status"`
+	PaidCents             sql.NullInt64  `db:"paid_cents"`
+	RefundedCents         sql.NullInt64  `db:"refunded_cents"`
+	FailureReason         sql.NullString `db:"failure_reason"`
+	RefundStatus          string         `db:"refund_status"`
+	InsuranceFeeCents     int64          `db:"insurance_fee_cents"`
+	InsurancePayoutCents  int64          `db:"insurance_payout_cents"`
+	InsuranceRefundStatus string         `db:"insurance_refund_status"`
 }
 
 type selectedPricingEntity struct {
@@ -212,18 +227,26 @@ type dashboardTrendEntity struct {
 	CentsStr string `db:"cents_str"`
 }
 
+type dashboardInsuranceEntity struct {
+	InsuredOrdersCount int64  `db:"insured_orders_count"`
+	PremiumIncomeStr   string `db:"premium_income_str"`
+}
+
 func (r adminOrderRowEntity) toAdminOrder() AdminOrder {
 	o := AdminOrder{
-		OrderID:        r.OrderID,
-		OrderNo:        r.OrderNo,
-		UserID:         strconv.FormatUint(r.UserID, 10),
-		DeviceID:       r.DeviceID,
-		PortNo:         r.PortNo,
-		BusinessStatus: r.BusinessStatus,
-		PaymentStatus:  r.PaymentStatus,
-		DiscountCents:  r.DiscountCents,
-		CreatedAt:      r.CreatedAt.UTC(),
-		RefundStatus:   r.RefundStatus,
+		OrderID:               r.OrderID,
+		OrderNo:               r.OrderNo,
+		UserID:                strconv.FormatUint(r.UserID, 10),
+		DeviceID:              r.DeviceID,
+		PortNo:                r.PortNo,
+		BusinessStatus:        r.BusinessStatus,
+		PaymentStatus:         r.PaymentStatus,
+		DiscountCents:         r.DiscountCents,
+		CreatedAt:             r.CreatedAt.UTC(),
+		RefundStatus:          r.RefundStatus,
+		InsuranceFeeCents:     r.InsuranceFeeCents,
+		InsurancePayoutCents:  r.InsurancePayoutCents,
+		InsuranceRefundStatus: r.InsuranceRefundStatus,
 	}
 	if r.StationID.Valid {
 		v := uint64(r.StationID.Int64)
@@ -357,7 +380,8 @@ func adminOrderDetailQuery() *db.Query {
 		Select("c.id as order_id", "c.order_no", "c.user_id", "c.device_id", "c.port_no", "i.station_id", "s.name as station_name",
 			"c.created_at", "c.started_at", "c.ended_at", "c.charged_seconds as duration_seconds",
 			"c.electric_cents as electric_fee_cents", "c.service_cents as service_fee_cents", "c.total_cents as total_fee_cents",
-			"c.discount_cents", "c.payment_order_id", "p.order_no as payment_order_no", "p.paid_cents", "p.refunded_cents", "c.failure_reason").
+			"c.discount_cents", "c.insurance_fee_cents", "c.insurance_payout_cents",
+			"c.payment_order_id", "p.order_no as payment_order_no", "p.paid_cents", "p.refunded_cents", "c.failure_reason").
 		SelectRaw("CAST(c.business_status AS CHAR) AS business_status").
 		SelectRaw("CAST(c.payment_status AS CHAR) AS payment_status").
 		SelectRaw(adminStartSource + " AS start_source").
@@ -367,7 +391,14 @@ func adminOrderDetailQuery() *db.Query {
 			AND r.status IN ('pending','processing') AND r.deleted_at IS NULL) THEN 'processing'
 		WHEN c.payment_status='refunded' THEN 'refunded'
 		WHEN p.refunded_cents>0 OR c.payment_status='partial_refunded' THEN 'partial_refunded'
-		ELSE 'none' END AS refund_status`)
+		ELSE 'none' END AS refund_status`).
+		SelectRaw(`CASE WHEN EXISTS (SELECT 1 FROM refund_record r WHERE r.payment_order_id=p.id
+			AND r.insurance_fee_cents > 0 AND r.status='success' AND r.deleted_at IS NULL) THEN 'refunded'
+		WHEN EXISTS (SELECT 1 FROM refund_record r WHERE r.payment_order_id=p.id
+			AND r.insurance_fee_cents > 0 AND r.status='pending' AND r.execution_policy='manual_review' AND r.deleted_at IS NULL) THEN 'pending_review'
+		WHEN EXISTS (SELECT 1 FROM refund_record r WHERE r.payment_order_id=p.id
+			AND r.insurance_fee_cents > 0 AND r.status IN ('pending','processing') AND r.deleted_at IS NULL) THEN 'processing'
+		ELSE 'none' END AS insurance_refund_status`)
 }
 
 func adminOrderPageQuery(filters AdminOrderFilters, ds scope.DataScope) *db.Query {
@@ -477,10 +508,61 @@ func GetAdminOrderDetail(ctx context.Context, sqlDB *sql.DB, gw *serviceclient.C
 		}
 		o.CouponName = couponName
 	}
+	invStatus, invErr := loadOrderActiveInvoiceStatusCtx(ctx, orderID)
+	if invErr != nil {
+		return nil, invErr
+	}
+	o.CanRefundPremium, o.InsuranceRefundBlockReason = evalAdminPremiumRefundEligibility(o, o.Billing != nil, invStatus)
 
 	slice := []AdminOrder{o}
 	fillAdminLive(ctx, sqlDB, gw, slice)
 	return &slice[0], nil
+}
+
+func loadOrderActiveInvoiceStatusCtx(ctx context.Context, orderID uint64) (string, error) {
+	st, err := db.Table("invoice_request").
+		SelectRaw("CAST(review_status AS CHAR) AS review_status").
+		WhereEq("biz_type", "charge").
+		WhereEq("biz_id", orderID).
+		WhereNe("review_status", "rejected").
+		WhereNull("deleted_at").
+		OrderByDesc("id").
+		Value[string](ctx, "review_status")
+	if db.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return st, nil
+}
+
+func evalAdminPremiumRefundEligibility(o AdminOrder, hasReceipt bool, activeInvoiceStatus string) (bool, string) {
+	if o.InsuranceFeeCents <= 0 {
+		return false, "not_insured"
+	}
+	if o.StartedAt == nil {
+		return false, "not_started"
+	}
+	if o.BusinessStatus != "completed" {
+		return false, "order_not_completed"
+	}
+	if !hasReceipt {
+		return false, "order_unsettled"
+	}
+	if o.InsuranceRefundStatus == "refunded" {
+		return false, "already_refunded"
+	}
+	if o.InsuranceRefundStatus == "pending_review" || o.InsuranceRefundStatus == "processing" {
+		return false, "refund_in_progress"
+	}
+	if activeInvoiceStatus == "issued" {
+		return false, "invoice_issued"
+	}
+	if activeInvoiceStatus != "" {
+		return false, "invoice_pending"
+	}
+	return true, ""
 }
 
 func loadOrderCouponNameCtx(ctx context.Context, paymentOrderID uint64) (*string, error) {
@@ -836,6 +918,34 @@ func GetDashboardMetrics(ctx context.Context, sqlDB *sql.DB, nowUTC time.Time, d
 		})
 	}
 	todayItem := trend[len(trend)-1]
+	insRow, err := db.SelectOne[dashboardInsuranceEntity](
+		ctx,
+		`WITH effective_insured AS (
+			SELECT o.id, o.payment_order_id, o.insurance_fee_cents
+			FROM charge_order o
+			WHERE o.deleted_at IS NULL AND o.started_at IS NOT NULL AND o.insurance_fee_cents > 0`+orderSQL+`
+		),
+		ins_refunded AS (
+			SELECT r.payment_order_id, r.biz_id, COALESCE(SUM(r.insurance_fee_cents), 0) AS refunded_cents
+			FROM refund_record r
+			JOIN effective_insured e ON e.payment_order_id = r.payment_order_id AND e.id = r.biz_id
+			WHERE r.biz_type = 'charge' AND r.status = 'success' AND r.insurance_fee_cents > 0 AND r.deleted_at IS NULL
+			GROUP BY r.payment_order_id, r.biz_id
+		)
+		SELECT
+			CAST(COALESCE(SUM(CASE WHEN COALESCE(ir.refunded_cents, 0) > 0 THEN 0 ELSE 1 END), 0) AS SIGNED) AS insured_orders_count,
+			CAST(COALESCE(SUM(GREATEST(CAST(e.insurance_fee_cents AS SIGNED) - COALESCE(ir.refunded_cents, 0), 0)), 0) AS CHAR) AS premium_income_str
+		FROM effective_insured e
+		LEFT JOIN ins_refunded ir ON ir.payment_order_id = e.payment_order_id AND ir.biz_id = e.id`,
+		orderArgs...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	insIncome, pErr := strconv.ParseInt(insRow.PremiumIncomeStr, 10, 64)
+	if pErr != nil {
+		return nil, pErr
+	}
 	return &DashboardMetrics{
 		ChargingOrders:       head.ChargingOrders,
 		TodayOrders:          head.TodayOrders,
@@ -848,7 +958,11 @@ func GetDashboardMetrics(ctx context.Context, sqlDB *sql.DB, nowUTC time.Time, d
 		TodayCompletedOrders: todayItem.CompletedOrders,
 		TodaySettledCents:    todayItem.SettledCents,
 		ActiveAlerts:         head.ActiveAlerts,
-		DailyTrend:           trend,
-		UpdatedAt:            nowUTC.UTC(),
+		Insurance: DashboardInsurance{
+			InsuredOrdersCount: insRow.InsuredOrdersCount,
+			PremiumIncomeCents: insIncome,
+		},
+		DailyTrend: trend,
+		UpdatedAt:  nowUTC.UTC(),
 	}, nil
 }
