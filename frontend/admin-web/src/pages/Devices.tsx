@@ -1,8 +1,10 @@
 import { App, Table, Tag, Space, Button, Input, Select, Popconfirm, Alert, Tooltip } from 'antd';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type Key } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiGet, apiPut, adminSession } from '../api/client';
 import { errorText, isAbortError } from '../api/errorMessage';
+import DeviceBatchConfigModal from './DeviceBatchConfigModal';
+import DeviceConfigDrawer from './DeviceConfigDrawer';
 import DeviceImport from './DeviceImport';
 import DeviceCreate from './DeviceCreate';
 import DeviceEdit from './DeviceEdit';
@@ -69,6 +71,10 @@ export default function DevicesPage({ station, embedded = false, onConfigure }: 
   const loadController=useRef<AbortController|null>(null);
   const [operating,setOperating]=useState<string>();
   const [editing,setEditing]=useState<string>();
+  const [configuring,setConfiguring]=useState<string>();
+  const [selectedRowKeys,setSelectedRowKeys]=useState<Key[]>([]);
+  const [selectedDeviceIDs,setSelectedDeviceIDs]=useState<string[]>([]);
+  const [batchOpen,setBatchOpen]=useState(false);
   const operatingRef=useRef(false);
   const changeStatus=async(device:Device)=>{
     if(operatingRef.current)return;
@@ -121,7 +127,10 @@ export default function DevicesPage({ station, embedded = false, onConfigure }: 
     if (configure) params.set('device_id', device.device_id);
     navigate(`/stations?${params.toString()}`);
   };
+  const canOperate = permissions.includes('device.operate');
+  const canReadConfig = permissions.includes('device.read') || canOperate;
   const createActions = <>
+    {canOperate && <Button onClick={() => setBatchOpen(true)}>批量下发参数{selectedDeviceIDs.length > 0 ? `（${selectedDeviceIDs.length}）` : ''}</Button>}
     {permissions.includes('device.import') && (!station || station.status === 'active') && <DeviceCreate station={station} canReadStations={permissions.includes('station.read')} onComplete={()=>setQuery({...query,page:1})}/>}
     {permissions.includes('device.import') && !station && <DeviceImport onComplete={()=>setQuery({...query,page:1})}/>}
   </>;
@@ -136,6 +145,13 @@ export default function DevicesPage({ station, embedded = false, onConfigure }: 
     {error && <LoadError title="设备列表加载失败" detail={error} onRetry={() => void load()} />}
     {!loading&&data.some(d=>d.runtime_available===false)&&<Alert type="warning" showIcon style={{marginBottom:12}} message="部分设备的厂商及心跳信息暂不可读取，请刷新重试。"/>}
     <Table<Device> size="middle" rowKey="id" loading={loading} dataSource={data} scroll={{x:'max-content'}}
+      rowSelection={canOperate ? {
+        selectedRowKeys,
+        onChange: (keys, rows) => {
+          setSelectedRowKeys(keys);
+          setSelectedDeviceIDs(rows.map((r) => r.device_id));
+        },
+      } : undefined}
       pagination={{...TABLE_PAGINATION,current:query.page,pageSize:query.page_size,total,showTotal:n=>`共 ${n} 台设备`,onChange:(page,page_size)=>setQuery({...query,page:page_size===query.page_size?page:1,page_size})}}
       columns={[
         {title:'设备编号',dataIndex:'device_id'},
@@ -149,15 +165,18 @@ export default function DevicesPage({ station, embedded = false, onConfigure }: 
         {title:'信号强度',key:'signal',render:(_:unknown,d:Device)=>deviceSignal(d)},
         {title:'端口状态',key:'ports',width:348,render:(_:unknown,d:Device)=>devicePorts(d)},
         {title:'最后心跳',key:'heartbeat',render:(_:unknown,d:Device)=>deviceLastOnline(d,now)},
-        ...(permissions.includes('device.operate') || permissions.includes('pricing.read') && (onConfigure || permissions.includes('station.read')) ? [{title:'操作',key:'configuration',render:(_:unknown,d:Device)=><Space>
-          {permissions.includes('device.operate')&&<Button type="link" onClick={() => setEditing(d.device_id)}>编辑</Button>}
+        ...(canReadConfig || permissions.includes('pricing.read') && (onConfigure || permissions.includes('station.read')) ? [{title:'操作',key:'configuration',render:(_:unknown,d:Device)=><Space>
+          {canReadConfig&&<Button type="link" onClick={() => setConfiguring(d.device_id)}>参数设置</Button>}
+          {canOperate&&<Button type="link" onClick={() => setEditing(d.device_id)}>编辑</Button>}
           {permissions.includes('pricing.read')&&(onConfigure||permissions.includes('station.read'))&&<Button type="link" disabled={!d.station_id}
           onClick={() => onConfigure ? onConfigure(d.device_id) : openStation(d, true)}>计费与套餐</Button>}
-          {permissions.includes('device.operate')&&['enabled','disabled'].includes(d.status)&&<Popconfirm title={d.status==='enabled'?'禁用此设备？':'启用此设备？'} description={d.status==='enabled'?'禁用后不接受新充电和刷卡加时，已有订单可继续充电并正常结束。':'启用后，在线且空闲的端口可以发起充电。'} onConfirm={()=>changeStatus(d)}>
+          {canOperate&&['enabled','disabled'].includes(d.status)&&<Popconfirm title={d.status==='enabled'?'禁用此设备？':'启用此设备？'} description={d.status==='enabled'?'禁用后不接受新充电和刷卡加时，已有订单可继续充电并正常结束。':'启用后，在线且空闲的端口可以发起充电。'} onConfirm={()=>changeStatus(d)}>
             <Button type="link" danger={d.status==='enabled'} disabled={!!operating} loading={operating===d.device_id}>{d.status==='enabled'?'禁用':'启用'}</Button>
           </Popconfirm>}
         </Space>}] : []),
       ]}/>
     {editing && <DeviceEdit key={editing} deviceID={editing} onClose={() => setEditing(undefined)} onComplete={() => void load()} />}
+    {configuring && <DeviceConfigDrawer key={configuring} deviceID={configuring} canOperate={canOperate} onClose={() => setConfiguring(undefined)} onComplete={() => void load()} />}
+    <DeviceBatchConfigModal open={batchOpen} selectedDeviceIDs={selectedDeviceIDs} defaultStationID={station?.id} onClose={() => setBatchOpen(false)} onComplete={() => { setSelectedRowKeys([]); setSelectedDeviceIDs([]); void load(); }} />
   </div>;
 }

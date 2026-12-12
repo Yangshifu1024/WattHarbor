@@ -704,15 +704,33 @@ func (inst *Instance) connect(ctx context.Context, b *board, gateway string, inp
 			frame := pkt.frame
 			b.recordRx(frame, pkt.raw, describeRxFrame(frame))
 			switch {
-			case dc589.RebootRequested(frame):
-				b.logEvent("收到平台 A2 复位指令")
+			case frame.Command == dc589.CmdRemoteControl:
+				cmd, err := dc589.ParseRemoteControl(frame)
+				if err != nil {
+					b.logEvent(fmt.Sprintf("忽略无效 A2 远程控制报文: %v", err))
+					continue
+				}
+				switch cmd.Action {
+				case dc589.RemoteControlReset:
+					b.logEvent("收到平台 A2 复位指令")
+				case dc589.RemoteControlUpgradeMode1, dc589.RemoteControlUpgradeMode2:
+					mode := 1
+					if cmd.Action == dc589.RemoteControlUpgradeMode2 {
+						mode = 2
+					}
+					if cmd.UseNewUpgradeID {
+						b.logEvent(fmt.Sprintf("收到平台 A2 版本更新模式 %d（升级 ID=%s）", mode, cmd.UpgradeID))
+					} else {
+						b.logEvent(fmt.Sprintf("收到平台 A2 版本更新模式 %d", mode))
+					}
+				}
 				if err := b.charging.Restart(time.Now()); err != nil {
 					return err
 				}
 				if err := b.sendEndReports(conn); err != nil {
 					return err
 				}
-				return errors.New("收到 A2 复位，关闭当前连接")
+				return fmt.Errorf("收到 A2 远程控制（action=0x%02x），关闭当前连接", cmd.Action)
 
 			case frame.Command == dc589.CmdAllPortsQuery:
 				states, meters := b.charging.Telemetry(time.Now())
