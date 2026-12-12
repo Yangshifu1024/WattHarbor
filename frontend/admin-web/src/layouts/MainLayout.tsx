@@ -1,19 +1,16 @@
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { Layout, Menu, Avatar, Button, Dropdown, Drawer, Typography, type MenuProps } from 'antd';
 import {
-  DashboardOutlined, AlertOutlined, GiftOutlined, AccountBookOutlined,
-  SettingOutlined, UserOutlined, LogoutOutlined, ThunderboltOutlined, SafetyCertificateOutlined,
-  ShoppingCartOutlined, PayCircleOutlined, EnvironmentOutlined, ToolOutlined, LayoutOutlined,
-  TeamOutlined, CreditCardOutlined, TagOutlined, NotificationOutlined,
-  FundOutlined, DownloadOutlined, ShopOutlined, WarningOutlined, CustomerServiceOutlined,
-  UserSwitchOutlined, SafetyOutlined, AuditOutlined, MonitorOutlined,
-  MenuFoldOutlined, MenuUnfoldOutlined,
+  UserOutlined, LogoutOutlined, ThunderboltOutlined, SafetyCertificateOutlined,
+  MenuFoldOutlined, MenuUnfoldOutlined, MobileOutlined, SyncOutlined,
 } from '@ant-design/icons';
-import { useEffect, useState, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react';
 import { apiGet, apiPost, adminSession } from '../api/client';
 import { type SessionProfile } from '../api/session';
 import { useAdminSession } from '../context/AdminSessionContext';
+import { useAdminViewport } from '../context/AdminViewportContext';
 import { DASHBOARD_NAV, NAV_LINKS, NAV_SECTIONS, resolveDefaultPath } from '../routes/navConfig';
+import { linkIcons, sectionIcons } from '../routes/navIcons';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { holdsPermission } from '../utils/adminPermissions';
@@ -23,39 +20,10 @@ const { Text } = Typography;
 
 const MOBILE_MEDIA_QUERY = '(max-width: 900px)';
 
+const MobileLayout = lazy(() => import('../mobile/layout/MobileLayout'));
+
 type NavLink = { key: string; icon?: ReactNode; label: string; permission: string | readonly string[] };
 type NavSection = { key: string; icon: ReactNode; label: string; children: NavLink[] };
-
-const sectionIcons: Record<string, ReactNode> = {
-  charge: <ThunderboltOutlined />,
-  users: <GiftOutlined />,
-  finance: <AccountBookOutlined />,
-  'device-ops': <AlertOutlined />,
-  system: <SettingOutlined />,
-};
-
-const linkIcons: Record<string, ReactNode> = {
-  '/': <DashboardOutlined />,
-  '/orders': <ShoppingCartOutlined />,
-  '/payment-orders': <PayCircleOutlined />,
-  '/stations': <EnvironmentOutlined />,
-  '/devices': <ToolOutlined />,
-  '/templates': <LayoutOutlined />,
-  '/insurance-settings': <SafetyCertificateOutlined />,
-  '/users': <TeamOutlined />,
-  '/online-cards': <CreditCardOutlined />,
-  '/coupons': <TagOutlined />,
-  '/announcements': <NotificationOutlined />,
-  '/billing': <FundOutlined />,
-  '/exports': <DownloadOutlined />,
-  '/vendors': <ShopOutlined />,
-  '/alerts': <WarningOutlined />,
-  '/casework': <CustomerServiceOutlined />,
-  '/admin-users': <UserSwitchOutlined />,
-  '/roles': <SafetyOutlined />,
-  '/audit-logs': <AuditOutlined />,
-  '/diagnostics': <MonitorOutlined />,
-};
 
 const dashboard: NavLink = { ...DASHBOARD_NAV, icon: linkIcons[DASHBOARD_NAV.key] };
 const sections: NavSection[] = NAV_SECTIONS.map((section) => ({
@@ -76,7 +44,8 @@ function readIsMobileViewport(): boolean {
 }
 
 export default function MainLayout() {
-  const { token, profile: adminInfo, permissions } = useAdminSession();
+  const { isMobileView, mode: viewMode, setMode: setViewMode } = useAdminViewport();
+  const { token } = useAdminSession();
   const sessionEpoch = adminSession.epoch();
   useEffect(() => {
     // 进入会话时同步身份；登录和续期响应已经包含最新权限，无需按窗口焦点重复查询。
@@ -84,11 +53,34 @@ export default function MainLayout() {
   }, [sessionEpoch]);
   const navigate = useNavigate();
   const location = useLocation();
-  const { pathname } = location;
   useEffect(() => {
     // 其他标签页或拦截器清掉令牌后，storage/会话事件会更新 token，此处立即离开后台并保留来源路径。
     if (!token) navigate('/login', { state: { from: location }, replace: true });
   }, [token, sessionEpoch, navigate, location]);
+
+  if (isMobileView) {
+    return (
+      <Suspense fallback={<div style={{ padding: 48, textAlign: 'center' }} />}>
+        <MobileLayout />
+      </Suspense>
+    );
+  }
+
+  return <DesktopLayout viewMode={viewMode} setViewMode={setViewMode} />;
+}
+
+function DesktopLayout({
+  viewMode,
+  setViewMode,
+}: {
+  viewMode: 'auto' | 'mobile' | 'desktop';
+  setViewMode: (next: 'auto' | 'mobile' | 'desktop') => void;
+}) {
+  const { profile: adminInfo, permissions } = useAdminSession();
+  const sessionEpoch = adminSession.epoch();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { pathname } = location;
 
   const onLogout = async () => {
     const epoch = adminSession.epoch();
@@ -246,6 +238,20 @@ export default function MainLayout() {
               menu={{
                 items: [
                   { key: 'security', icon: <SafetyCertificateOutlined />, label: '账号安全', onClick: () => navigate('/security') },
+                  {
+                    key: 'view-mobile',
+                    icon: <MobileOutlined />,
+                    label: '切换至移动版',
+                    onClick: () => setViewMode('mobile'),
+                  },
+                  ...(viewMode === 'desktop'
+                    ? [{
+                        key: 'view-auto',
+                        icon: <SyncOutlined />,
+                        label: '恢复跟随屏幕自动切换',
+                        onClick: () => setViewMode('auto'),
+                      }]
+                    : []),
                   { key: 'logout', icon: <LogoutOutlined />, label: '退出', onClick: onLogout },
                 ],
               }}

@@ -165,3 +165,25 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-
   .layout-header.ant-layout-header { padding-inline: 8px 12px; gap: 8px; }
   .page-container { margin: 12px; min-height: calc(100vh - 80px); }
 }
+
+@media (max-width: 768px) {
+  .login-bg {
+    padding: 20px 16px calc(24px + env(safe-area-inset-bottom));
+    align-items: center;
+  }
+  .login-card {
+    width: 100%;
+    max-width: 400px;
+    padding: 24px 20px;
+    border-radius: 16px;
+  }
+  .login-card input,
+  .login-card .ant-input {
+    font-size: 16px;
+  }
+  .login-card .ant-btn-primary {
+    min-height: 48px;
+    border-radius: 10px;
+    font-size: 16px;
+  }
+}

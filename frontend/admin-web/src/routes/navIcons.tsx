@@ -1,0 +1,62 @@
+import type { ReactNode } from 'react';
+import {
+  AccountBookOutlined,
+  AlertOutlined,
+  AuditOutlined,
+  CreditCardOutlined,
+  CustomerServiceOutlined,
+  DashboardOutlined,
+  DownloadOutlined,
+  EnvironmentOutlined,
+  FundOutlined,
+  GiftOutlined,
+  LayoutOutlined,
+  MonitorOutlined,
+  NotificationOutlined,
+  PayCircleOutlined,
+  SafetyCertificateOutlined,
+  SafetyOutlined,
+  SettingOutlined,
+  ShopOutlined,
+  ShoppingCartOutlined,
+  TagOutlined,
+  TeamOutlined,
+  ThunderboltOutlined,
+  ToolOutlined,
+  UserSwitchOutlined,
+  WarningOutlined,
+} from '@ant-design/icons';
+
+/** 一级分组图标，供桌面侧边栏与移动端“全部”分组宫格共享。 */
+export const sectionIcons: Record<string, ReactNode> = {
+  charge: <ThunderboltOutlined />,
+  users: <GiftOutlined />,
+  finance: <AccountBookOutlined />,
+  'device-ops': <AlertOutlined />,
+  system: <SettingOutlined />,
+};
+
+/** 业务菜单图标映射（覆盖全量 20 个模块与账号安全），确保移动端底栏与宫格图标语义一致。 */
+export const linkIcons: Record<string, ReactNode> = {
+  '/': <DashboardOutlined />,
+  '/orders': <ShoppingCartOutlined />,
+  '/payment-orders': <PayCircleOutlined />,
+  '/stations': <EnvironmentOutlined />,
+  '/devices': <ToolOutlined />,
+  '/templates': <LayoutOutlined />,
+  '/insurance-settings': <SafetyCertificateOutlined />,
+  '/users': <TeamOutlined />,
+  '/online-cards': <CreditCardOutlined />,
+  '/coupons': <TagOutlined />,
+  '/announcements': <NotificationOutlined />,
+  '/billing': <FundOutlined />,
+  '/exports': <DownloadOutlined />,
+  '/vendors': <ShopOutlined />,
+  '/alerts': <WarningOutlined />,
+  '/casework': <CustomerServiceOutlined />,
+  '/admin-users': <UserSwitchOutlined />,
+  '/roles': <SafetyOutlined />,
+  '/audit-logs': <AuditOutlined />,
+  '/diagnostics': <MonitorOutlined />,
+  '/security': <SafetyCertificateOutlined />,
+};
