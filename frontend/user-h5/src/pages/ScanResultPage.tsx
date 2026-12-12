@@ -215,8 +215,8 @@ export function ScanResultPage() {
     const applied = result.coupon_grant_id;
     const nextPolicy = {
       enabled:
-        typeof result.insurance_enabled === 'boolean'
-          ? result.insurance_enabled
+        typeof result.insurance_policy_enabled === 'boolean'
+          ? result.insurance_policy_enabled
           : insurancePolicyRef.current.enabled,
       payout_cents:
         Number.isSafeInteger(result.policy_payout_cents) && result.policy_payout_cents > 0
@@ -332,6 +332,7 @@ export function ScanResultPage() {
 
   function selectMode(mode: 'amount' | 'duration' | 'energy') {
     if (loading || payingRef.current || startAttemptedRef.current || mode === offerMode) return;
+    quoteTicketRef.current++;
     requestIdRef.current = null;
     setOfferMode(mode);
     setSelectedOffer(null);
@@ -796,7 +797,7 @@ export function ScanResultPage() {
                     marginBottom: 4,
                   }}
                 >
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, whiteSpace: 'nowrap' }}>
                     <input
                       type="checkbox"
                       aria-label="勾选充电安心保障"

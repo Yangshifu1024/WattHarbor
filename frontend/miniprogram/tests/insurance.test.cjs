@@ -76,6 +76,9 @@ test('utils: 动态保费、冻结保额与仅抵扣充电费的分层结算展�
   assert.equal(refunded.insurancePayoutText, '¥1000');
   assert.equal(refunded.insuranceRefundLabel, '保费已退还');
   assert.equal(refunded.payableText, '¥0.00');
+  assert.equal(formatOrder({
+    business_status: 'failed', started_at: null, insurance_fee_cents: 10, insurance_refund_status: 'refunded',
+  }).insuranceStatusText, '未生效（启动前失败已退）');
 
   const bill = formatBill({
     id: '22',
@@ -91,6 +94,10 @@ test('utils: 动态保费、冻结保额与仅抵扣充电费的分层结算展�
   assert.equal(bill.discountText, '-¥5.00');
   assert.equal(bill.payableText, '¥0.10');
   assert.equal(bill.insuranceFeeText, '¥0.10');
+  const refundedBill = formatBill({ ...bill, insurance_refund_status: 'refunded' });
+  assert.equal(refundedBill.totalText, '¥5.10');
+  assert.equal(refundedBill.payableText, '¥0.00');
+  assert.equal(refundedBill.insuranceRefundLabel, '保费已退还');
 });
 
 test('scan-result: 3步切套餐保留取消勾选偏好，且 2012 刷新最新报价与保额', async () => {
@@ -125,7 +132,8 @@ test('scan-result: 3步切套餐保留取消勾选偏好，且 2012 刷新最新
           discount_cents: 0,
           payable_cents: total + ins,
           coupon_grant_id: 0,
-          insurance_enabled: true,
+          insurance_enabled: fee > 0,
+          insurance_policy_enabled: true,
           buy_insurance: ins > 0,
           insurance_fee_cents: ins,
           insurance_payout_cents: ins > 0 ? payoutNow : 0,
@@ -167,6 +175,12 @@ test('scan-result: 3步切套餐保留取消勾选偏好，且 2012 刷新最新
   assert.equal(p.data.showInsuranceCard, true);
   assert.equal(p.data.buyInsurance, true);
   assert.equal(p.data.insurancePayoutText, '¥2000');
+
+  await p.selectOffer({ currentTarget: { dataset: { id: 2 } } });
+  assert.equal(p.data.payableText, '¥3.00');
+  await p.selectOffer({ currentTarget: { dataset: { id: 1 } } });
+  assert.equal(quoteBodies.at(-1).buy_insurance, true);
+  assert.equal(p.data.payableText, '¥2.10');
 
   // 取消勾选 -> 切至 0 保费套餐 B -> 切回套餐 C，仍保持取消勾选
   await p.toggleInsurance({ detail: { value: [] } });

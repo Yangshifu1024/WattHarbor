@@ -68,6 +68,10 @@ func TestCouponCheckoutConcurrencyMySQL(t *testing.T) {
 				}
 				return uint64(id)
 			}
+			stationID, ruleID := checkoutRuleFixture(t, ctx)
+			defer exec("DELETE FROM station WHERE id=?", stationID)
+			defer exec("DELETE FROM pricing_rule WHERE id=?", ruleID)
+			offerID := ruleID*100 + 1
 			exec("INSERT INTO user (id,openid) VALUES (?,?)", userID, fixtureKey)
 			defer exec("DELETE FROM user WHERE id=?", userID)
 			couponID := insert("coupon", db.Values{
@@ -96,8 +100,8 @@ func TestCouponCheckoutConcurrencyMySQL(t *testing.T) {
 				}
 			}()
 			req := [2]CheckoutRequest{
-				{ClientRequestID: uuid.NewString(), PortID: "38-A-" + fixtureKey, OfferID: 1, CouponGrantID: grantID},
-				{ClientRequestID: uuid.NewString(), PortID: "38-B-" + fixtureKey, OfferID: 1, CouponGrantID: grantID},
+				{ClientRequestID: uuid.NewString(), PortID: "38-A-" + fixtureKey, OfferID: offerID, CouponGrantID: grantID},
+				{ClientRequestID: uuid.NewString(), PortID: "38-B-" + fixtureKey, OfferID: offerID, CouponGrantID: grantID},
 			}
 			if sameRequest {
 				req[1] = req[0]
@@ -106,7 +110,8 @@ func TestCouponCheckoutConcurrencyMySQL(t *testing.T) {
 				return &pricing.CheckoutQuote{
 					Port:     device.DiscoveryPort{PortID: port, DeviceID: "38-" + fixtureKey, PortNo: 1},
 					Estimate: pricing.Estimate{TotalCents: 500, ElectricCents: 500, EstimatedMinutes: 10, ChargeMode: 1, ChargeQuantity: 1},
-					Station:  1, RuleID: 1, Version: 1, Snapshot: []byte(`{"estimate":{"total_cents":500},"offer":{"id":1}}`),
+					Station:  stationID, RuleID: ruleID, Version: 1, Offer: pricing.Offer{ID: offerID},
+					Snapshot: fmt.Appendf(nil, `{"estimate":{"total_cents":500},"offer":{"id":%d}}`, offerID),
 				}
 			}
 			gate, err := pool.BeginTx(ctx, nil)

@@ -48,7 +48,7 @@
         <view wx:if="{{order.discount_cents > 0}}" class="kv-row"><text>优惠券抵扣{{order.coupon_name ? ('（' + order.coupon_name + '）') : ''}}</text><text>{{order.discountText}}</text></view>
         <view wx:if="{{order.hasInsurance}}" class="kv-row">
           <text>充电安心保障</text>
-          <text>{{order.insuranceRefundLabel ? order.insuranceRefundLabel : (order.insuranceEffective ? ('已生效 · 最高保障 ' + order.insurancePayoutText) : '未生效（启动前失败已退）')}}</text>
+          <text>{{order.insuranceStatusText}}</text>
         </view>
         <view class="kv-row"><text>预付金额</text><text>{{order.paidText}}</text></view>
         <view class="kv-row">

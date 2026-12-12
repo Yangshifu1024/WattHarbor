@@ -204,6 +204,7 @@ Page({
   selectMode(event) {
     const mode = event.currentTarget.dataset.mode;
     if (this.data.loading || this._paying || this.data.startAttempted || !['amount', 'duration', 'energy'].includes(mode) || mode === this.data.offerMode) return;
+    this._quoteTicket++;
     this._requestID = null;
     this._patch({ offerMode: mode, selectedOffer: null, error: '', coupons: [], couponGrantId: 0, quote: null, quoteError: '' });
   },
@@ -266,7 +267,7 @@ Page({
     const applied = result.coupon_grant_id;
     const curPolicy = this.data.insurancePolicy || { enabled: false, payout_cents: 0 };
     const nextPolicy = {
-      enabled: typeof result.insurance_enabled === 'boolean' ? result.insurance_enabled : curPolicy.enabled,
+      enabled: typeof result.insurance_policy_enabled === 'boolean' ? result.insurance_policy_enabled : curPolicy.enabled,
       payout_cents: Number.isSafeInteger(result.policy_payout_cents) && result.policy_payout_cents > 0
         ? result.policy_payout_cents
         : (Number.isSafeInteger(result.insurance_payout_cents) && result.insurance_payout_cents > 0 ? result.insurance_payout_cents : curPolicy.payout_cents),

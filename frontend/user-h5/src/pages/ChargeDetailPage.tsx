@@ -271,13 +271,7 @@ export function ChargeDetailPage() {
               {order.hasInsurance && (
                 <div className="kv-row">
                   <span>充电安心保障</span>
-                  <span>
-                    {order.insuranceRefundLabel
-                      ? order.insuranceRefundLabel
-                      : order.insuranceEffective
-                        ? `已生效 · 最高保障 ${order.insurancePayoutText}`
-                        : '未生效（启动前失败已退）'}
-                  </span>
+                  <span>{order.insuranceStatusText}</span>
                 </div>
               )}
               <div className="kv-row"><span>预付金额</span><span>{order.paidText}</span></div>

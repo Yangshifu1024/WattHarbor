@@ -2,7 +2,6 @@ package charging_test
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +22,7 @@ import (
 	"wattharbor/internal/domain/invoice"
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/domain/refund"
+	"wattharbor/internal/integration/paychannel"
 	"wattharbor/internal/platform/mysql"
 )
 
@@ -37,7 +37,7 @@ func TestInsuranceSettlementInvoiceDashboardAndExportMySQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = pool.Close() }()
+	t.Cleanup(func() { _ = pool.Close() })
 	ctx, err = mysql.EnsureContext(ctx, pool)
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestInsuranceSettlementInvoiceDashboardAndExportMySQL(t *testing.T) {
 		sid uint64
 	}{{devA, stationAID}, {devB, stationBID}} {
 		if err := db.Table("device_meta").Insert(ctx, db.Values{
-			"device_id": d.id, "live_device_id": d.id, "station_id": d.sid, "vendor_id": 9196,
+			"device_id": d.id, "station_id": d.sid, "vendor_id": 9196,
 			"status": "enabled", "charge_mode": "server_energy", "protocol_adapter": "dc589",
 		}); err != nil {
 			t.Fatal(err)
@@ -141,8 +141,8 @@ func TestInsuranceSettlementInvoiceDashboardAndExportMySQL(t *testing.T) {
 	})
 
 	scheme := pricing.Scheme{
-		Name:   "5元200Wh",
-		Amount: &pricing.Amount{Algorithm: pricing.ModeServerRealtimePower, Periods: []pricing.Period{{EndMinute: 1440, Tiers: []pricing.Tier{{MaxWatts: 9990, ElectricCents: 100, ServiceCents: 50}}}}},
+		Name:   "计量结算测试方案",
+		Amount: &pricing.Amount{Algorithm: pricing.ModeServerEnergy, Periods: []pricing.Period{{EndMinute: 1440, ElectricCents: 800, ServiceCents: 200}}},
 		Packages: []pricing.Package{
 			{ID: 1, Name: "5元套餐", Mode: "amount", PriceCents: 500, InsuranceFeeCents: 10},
 		},
@@ -151,12 +151,12 @@ func TestInsuranceSettlementInvoiceDashboardAndExportMySQL(t *testing.T) {
 	}
 	ruleSpec := pricing.Rule{
 		RuleID: 1, StationID: stationAID, Version: 1,
-		Spec: pricing.RuleSpec{Mode: pricing.ModeServerRealtimePower, Scheme: &scheme},
+		Spec: pricing.RuleSpec{Mode: pricing.ModeServerEnergy, Scheme: &scheme},
 	}
 	offer := pricing.Offer{ID: 101, StationID: stationAID, PackageID: 1, Name: "5元套餐", Mode: "amount", PriceCents: 500, InsuranceFeeCents: 10}
 
-	// 辅助：创建一笔直立已结算账单的订单夹具（避开设备端异步调度，直接测计费回执+账单恢复+退保+开票+看板）。
-	createSettledOrder := func(dev string, sid uint64, paid, elec, svc, discount, insFee int64, endedAt time.Time) (orderID uint64, payID uint64, orderNo string) {
+	// 以设备结束电量驱动计费任务，测试费率下每 1 Wh 对应 1 分原始充电费。
+	createSettledOrder := func(dev string, sid uint64, paid, discount, insFee int64, measuredWh uint32, endedAt time.Time) (orderID uint64, payID uint64, orderNo string) {
 		t.Helper()
 		suffix := uuid.NewString()[:8]
 		orderNo = "C196" + suffix
@@ -165,7 +165,6 @@ func TestInsuranceSettlementInvoiceDashboardAndExportMySQL(t *testing.T) {
 			"order_no": orderNo, "user_id": userID, "device_id": dev, "port_no": 1,
 			"business_status": "completed", "payment_status": "paid",
 			"started_at": startAt, "ended_at": endedAt,
-			"electric_cents": elec, "service_cents": svc, "total_cents": elec + svc,
 			"discount_cents": discount, "insurance_fee_cents": insFee, "insurance_payout_cents": 200_000,
 		})
 		if err != nil {
@@ -193,7 +192,7 @@ func TestInsuranceSettlementInvoiceDashboardAndExportMySQL(t *testing.T) {
 			"payment_order_id": payID, "user_id": userID, "openid": []byte("oi196"), "device_id": dev, "port_no": 1,
 			"port_code": "PC-" + suffix, "station_id": sid, "pricing_rule_id": 1, "pricing_rule_version": 1,
 			"pricing_snapshot": string(snap), "estimated_kwh": 0, "estimated_minutes": 60,
-			"electric_cents": elec, "service_cents": svc, "total_cents": 500, "discount_cents": discount,
+			"electric_cents": 0, "service_cents": 0, "total_cents": 500, "discount_cents": discount,
 			"charge_mode": 1, "charge_quantity": 500, "status": "paid", "expires_at": endedAt,
 			"charge_order_id": orderID, "buy_insurance": insFee > 0, "insurance_fee_cents": insFee, "insurance_payout_cents": 200_000,
 		}); err != nil {
@@ -210,17 +209,22 @@ func TestInsuranceSettlementInvoiceDashboardAndExportMySQL(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		resJSON, _ := json.Marshal(map[string]any{
-			"electric_cents": elec, "service_cents": svc, "total_cents": elec + svc,
+		meterJSON, err := json.Marshal(charging.EndMeter{
+			ChargedWh: measuredWh, ChargedSeconds: 1200, EndedAt: endedAt,
 		})
-		if err := db.Table("charge_fee_receipt").Insert(ctx, db.Values{
-			"charge_order_id": orderID, "calculation_no": "B196" + suffix, "result_json": string(resJSON), "shortfall_cents": 0,
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Table("charge_end_receipt").Insert(ctx, db.Values{
+			"charge_order_id": orderID, "stop_command_id": uuid.NewString(), "meter_json": string(meterJSON),
 		}); err != nil {
 			t.Fatal(err)
 		}
-		// 触发账单生成（含 0 元充电 + 10 分保费的场景）。
-		if _, err := charging.RunBillingBatch(ctx, pool); err != nil {
-			t.Fatalf("RunBillingBatch 失败: %v", err)
+		if err := db.Table("charge_billing_job").Insert(ctx, db.Values{"charge_order_id": orderID}); err != nil {
+			t.Fatal(err)
+		}
+		if saved, err := charging.RunBillingBatch(ctx, pool); err != nil || saved != 1 {
+			t.Fatalf("结束计量应完成一笔计费入账，实际 %d，错误 %v", saved, err)
 		}
 		return orderID, payID, orderNo
 	}
@@ -228,14 +232,22 @@ func TestInsuranceSettlementInvoiceDashboardAndExportMySQL(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 
 	// 1. 0 元充电 + 10 分保费：必须出账 (total=10, prepaid=310) 且若退完 300 充电费后可按 10 分开票。
-	zeroOrdID, zeroPayID, zeroOrdNo := createSettledOrder(devA, stationAID, 310, 0, 0, 0, 10, now.Add(-5*time.Minute))
+	zeroOrdID, zeroPayID, zeroOrdNo := createSettledOrder(devA, stationAID, 310, 200, 10, 0, now.Add(-5*time.Minute))
 	var zeroBillTotal int64
 	if err := pool.QueryRowContext(ctx, "SELECT total_cents FROM charge_bill WHERE charge_order_id=?", zeroOrdID).Scan(&zeroBillTotal); err != nil || zeroBillTotal != 10 {
 		t.Fatalf("0元充电+10分保费必须签发 total_cents=10 的账单，实际 %d err=%v", zeroBillTotal, err)
 	}
-	// 模拟退回 300 分充电差额后只剩 10 分实付
-	if _, err := pool.ExecContext(ctx, "UPDATE payment_order SET refunded_cents=300, status='partial_refunded' WHERE id=?", zeroPayID); err != nil {
+	provider, err := paychannel.OpenProvider(ctx, paychannel.ModeSimulation, "local-simulation", paychannel.WechatConfig{})
+	if err != nil {
 		t.Fatal(err)
+	}
+	worker := refund.NewWorker(pool, provider)
+	if _, err := worker.Batch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	refunded, err := db.Table("payment_order").WhereEq("id", zeroPayID).Value[int64](ctx, "refunded_cents")
+	if err != nil || refunded != 300 {
+		t.Fatalf("只应退回 300 分充电差额，实际 %d，错误 %v", refunded, err)
 	}
 	invZero, err := invoice.ApplyUser(ctx, pool, userID, invoice.Application{
 		RequestID: uuid.NewString(), OrderNo: zeroOrdNo, InvoiceType: "normal", Title: "零电费保单",
@@ -245,7 +257,7 @@ func TestInsuranceSettlementInvoiceDashboardAndExportMySQL(t *testing.T) {
 	}
 
 	// 2. 505 封顶 500 + 200 券 + 10 保费 (paid=310)：核对账单 510、导出、AdminOrder、在途退保阻塞开票、并发竞争。
-	capOrdID, capPayID, capOrdNo := createSettledOrder(devA, stationAID, 310, 400, 100, 200, 10, now.Add(-3*time.Minute))
+	capOrdID, capPayID, capOrdNo := createSettledOrder(devA, stationAID, 310, 200, 10, 505, now.Add(-3*time.Minute))
 	var capBillElec, capBillSvc, capBillIns, capBillTotal int64
 	if err := pool.QueryRowContext(ctx,
 		"SELECT electric_cents, service_cents, insurance_fee_cents, total_cents FROM charge_bill WHERE charge_order_id=?", capOrdID,
@@ -480,5 +492,36 @@ func TestInsuranceSettlementInvoiceDashboardAndExportMySQL(t *testing.T) {
 	if !foundBill {
 		t.Fatalf("bills 导出未找到 capOrdID 对应的 400/100/10/510 记录")
 	}
-	var _ sql.DB
+	// 抵券后仅退充电差额，保费仍生效。达到预算时不应产生退款。
+	for _, tc := range []struct {
+		measured   uint32
+		autoRefund int64
+	}{
+		{250, 250},
+		{500, 0},
+	} {
+		orderID, paymentID, orderNo := createSettledOrder(devA, stationAID, 310, 200, 10, tc.measured, now)
+		billID, err := db.Table("charge_bill").WhereEq("charge_order_id", orderID).Value[uint64](ctx, "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, bill, err := charging.GetUserBill(ctx, pool, userID, billID)
+		if err != nil || bill.TotalCents != int64(tc.measured)+10 || bill.InsuranceRefundStatus != "none" {
+			t.Fatalf("%d 分结算账单错误: %+v err=%v", tc.measured, bill, err)
+		}
+		cents, err := db.Table("refund_record").WhereEq("payment_order_id", paymentID).
+			WhereEq("insurance_fee_cents", 0).Sum[int64](ctx, "refund_cents")
+		if err != nil || cents != tc.autoRefund {
+			t.Fatalf("%d 分订单应退 %d 分充电差额，实际 %v，错误 %v", tc.measured, tc.autoRefund, cents, err)
+		}
+		if _, err := worker.Batch(ctx); err != nil {
+			t.Fatal(err)
+		}
+		inv, err := invoice.ApplyUser(ctx, pool, userID, invoice.Application{
+			RequestID: uuid.NewString(), OrderNo: orderNo, InvoiceType: "normal", Title: "计费后开票",
+		})
+		if err != nil || inv.TotalCents != int64(tc.measured)-200+10 {
+			t.Fatalf("%d 分订单开票金额错误: %+v err=%v", tc.measured, inv, err)
+		}
+	}
 }

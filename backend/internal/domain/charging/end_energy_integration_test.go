@@ -35,6 +35,79 @@ func TestEndEnergyContradictionRequiresMatchingHeartbeat(t *testing.T) {
 	}
 }
 
+func TestApplyEndResultSameSecondMySQL(t *testing.T) {
+	dsn := os.Getenv("TEST_MYSQL_URL")
+	if dsn == "" {
+		t.Skip("缺少 TEST_MYSQL_URL，跳过同秒停机真库测试")
+	}
+	pool, err := mysql.Connect(t.Context(), dsn, mysql.DefaultPoolLimits(), mysql.IsolationReadCommitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pool.Close() }()
+	ctx, err := mysql.EnsureContext(t.Context(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rollback := errors.New("回滚同秒停机夹具")
+	err = db.Transaction(mysql.ReadCommitted(ctx), func(ctx context.Context) error {
+		key := uuid.NewString()
+		orderNo, deviceID := "C"+key, "end-"+key
+		deviceEnd := time.Now().UTC().Truncate(time.Second)
+		startAt := deviceEnd.Add(275 * time.Millisecond)
+		const portID = 920_000_000_000_000_021
+		id, err := db.Table("charge_order").InsertGetID(ctx, db.Values{
+			"order_no": orderNo, "user_id": 1, "device_id": deviceID, "port_no": 1,
+			"business_status": "charging", "payment_status": "paid", "started_at": startAt,
+		})
+		if err != nil {
+			return err
+		}
+		if err := db.Table("charge_start_receipt").Insert(ctx, db.Values{
+			"charge_order_id": id, "command_id": key, "success": true, "port_id": portID,
+		}); err != nil {
+			return err
+		}
+		if err := db.Table("active_port_charge").Insert(ctx, db.Values{
+			"port_id": portID, "device_id": deviceID, "port_no": 1, "charge_order_id": id, "user_id": 1, "started_at": startAt,
+		}); err != nil {
+			return err
+		}
+		reply := EndReply{
+			OrderNo: orderNo, DeviceID: deviceID, PortNo: 1, PortID: portID, ChargeOrderID: uint64(id),
+			StartCommandID: key, StopCommandID: uuid.NewString(), Meter: EndMeter{EndedAt: deviceEnd},
+		}
+		stale := reply
+		stale.Meter.EndedAt = deviceEnd.Add(-time.Second)
+		if _, err := ApplyEndResult(ctx, pool, &stale); !errors.Is(err, ErrConflict) {
+			t.Fatalf("前一秒的迟到结束回执应被拒绝，实际 %v", err)
+		}
+		wrongCommand := reply
+		wrongCommand.StartCommandID = uuid.NewString()
+		if _, err := ApplyEndResult(ctx, pool, &wrongCommand); !errors.Is(err, ErrConflict) {
+			t.Fatalf("同秒但不匹配启动指令的结束回执应被拒绝，实际 %v", err)
+		}
+		if replayed, err := ApplyEndResult(ctx, pool, &reply); err != nil || replayed {
+			t.Fatalf("首次同秒结束应落库，实际 replayed=%v err=%v", replayed, err)
+		}
+		if replayed, err := ApplyEndResult(ctx, pool, &reply); err != nil || !replayed {
+			t.Fatalf("原始设备时间应可幂等重放，实际 replayed=%v err=%v", replayed, err)
+		}
+		ended, err := db.Table("charge_order").WhereEq("id", id).WhereEq("business_status", "completed").Value[time.Time](ctx, "ended_at")
+		if err != nil || !ended.Equal(startAt) {
+			t.Fatalf("订单应完成且结束点不得早于启动，实际 %s err=%v", ended, err)
+		}
+		busy, err := db.Table("active_port_charge").WhereEq("port_id", portID).Exists(ctx)
+		if err != nil || busy {
+			t.Fatalf("结束后应释放端口，实际占用=%v err=%v", busy, err)
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatal(err)
+	}
+}
+
 func TestEndEnergyBillingIntegration(t *testing.T) {
 	url := os.Getenv("TEST_MYSQL_URL")
 	if url == "" {

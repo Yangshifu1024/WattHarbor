@@ -15,8 +15,13 @@ function formatOrder(order) {
   const insFeeCents = typeof order.insurance_fee_cents === 'number' && Number.isFinite(order.insurance_fee_cents) && order.insurance_fee_cents > 0 ? order.insurance_fee_cents : 0;
   const insPayoutCents = typeof order.insurance_payout_cents === 'number' && Number.isFinite(order.insurance_payout_cents) && order.insurance_payout_cents > 0 ? order.insurance_payout_cents : 0;
   const insuranceRefundStatus = typeof order.insurance_refund_status === 'string' && order.insurance_refund_status ? order.insurance_refund_status : 'none';
-  const preStartVoided = order.business_status === 'failed' || order.business_status === 'cancelled' || order.started_at === null;
-  const insuranceEffective = insFeeCents > 0 && !preStartVoided;
+  const preStartVoided = order.business_status === 'failed' || order.business_status === 'cancelled';
+  const insuranceEffective = insFeeCents > 0 && !preStartVoided && !!order.started_at;
+  const insurancePayoutText = formatPayoutYuan(insPayoutCents);
+  const insuranceRefundLabel = insuranceRefundLabels[insuranceRefundStatus] || '';
+  const insuranceStatusText = preStartVoided
+    ? (insuranceRefundStatus === 'refunded' ? '未生效（启动前失败已退）' : ['未生效', insuranceRefundLabel].filter(Boolean).join(' · '))
+    : insuranceRefundLabel || (insuranceEffective ? `已生效 · 最高保障 ${insurancePayoutText}` : '待启动生效');
   const grossTotal = rawTotal == null ? null : rawTotal + (insuranceEffective ? insFeeCents : 0);
   const chargingAfterDiscount = rawTotal == null ? null : Math.max(rawTotal - discountCents, 0);
   const effectivePayable = chargingAfterDiscount == null ? null : chargingAfterDiscount + (insuranceEffective && insuranceRefundStatus !== 'refunded' ? insFeeCents : 0);
@@ -32,8 +37,9 @@ function formatOrder(order) {
     hasInsurance: insFeeCents > 0,
     insuranceEffective,
     insuranceFeeText: money(insFeeCents),
-    insurancePayoutText: formatPayoutYuan(insPayoutCents),
-    insuranceRefundLabel: insuranceRefundLabels[insuranceRefundStatus] || '',
+    insurancePayoutText,
+    insuranceRefundLabel,
+    insuranceStatusText,
     statusLabel: confirmationLabel(order) || businessStatuses[order.business_status] || order.business_status || '',
     paymentLabel: order.refund_status === 'processing' ? '退款处理中' : (paymentStatuses[order.payment_status] || order.payment_status || ''),
     refundLabel: refunds[order.refund_status || (order.payment && order.payment.status)] || order.refund_status || '无退款',

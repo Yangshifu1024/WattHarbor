@@ -82,6 +82,14 @@ func ApplyEndResult(ctx context.Context, sqlDB *sql.DB, res *EndReply) (bool, er
 		if order.deviceID != res.DeviceID || order.portNo != res.PortNo {
 			return false, ErrConflict
 		}
+		if order.startedAt != nil && res.Meter.EndedAt.Before(*order.startedAt) &&
+			res.Meter.EndedAt.Equal(order.startedAt.Truncate(time.Second)) {
+			// DC589 结束时间仅到秒，同秒的毫秒级启动回执不代表设备结束时间倒退。
+			// 统一回执与订单结束时间，保证重放比较及计费源读取使用同一口径。
+			normalized := *res
+			normalized.Meter.EndedAt = *order.startedAt
+			res = &normalized
+		}
 
 		prev, recErr := db.Table("charge_end_receipt").
 			Select("stop_command_id", "meter_json").

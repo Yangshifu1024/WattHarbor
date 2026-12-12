@@ -98,7 +98,7 @@ export default function BillSearch() {
         { title: '订单号', dataIndex: 'order_no', render: (value: string | null) => value ?? '—' },
         { title: '站点', dataIndex: 'station_id', render: (value: number | null) => value ?? '—' },
         { title: '折扣前计费（元）', dataIndex: 'total_cents', render: displayCents },
-        { title: '含保费（元）', dataIndex: 'insurance_fee_cents', render: (v?: number) => displayCents(v || 0) },
+        { title: '充电保费（元）', dataIndex: 'insurance_fee_cents', render: (v?: number) => displayCents(v || 0) },
         { title: '优惠（元）', dataIndex: 'discount_cents', render: displayCents },
         { title: '预付（元）', dataIndex: 'prepaid_cents', render: displayCents },
         { title: '已退款（元）', dataIndex: 'refund_cents', render: displayCents },

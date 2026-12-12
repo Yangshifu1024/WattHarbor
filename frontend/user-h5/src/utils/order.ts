@@ -57,9 +57,13 @@ export function formatOrder(order: any): any {
       ? order.insurance_refund_status
       : 'none';
   // 未启动失败/已取消或未实际启动的订单不把保费计入生效费用，已启动订单折前总额 = 充电费 + 保费，优惠仅抵扣充电费。
-  const preStartVoided =
-    order.business_status === 'failed' || order.business_status === 'cancelled' || order.started_at === null;
-  const insuranceEffective = insFeeCents > 0 && !preStartVoided;
+  const preStartVoided = order.business_status === 'failed' || order.business_status === 'cancelled';
+  const insuranceEffective = insFeeCents > 0 && !preStartVoided && !!order.started_at;
+  const insurancePayoutText = formatPayoutYuan(insPayoutCents);
+  const insuranceRefundLabel = insuranceRefundLabels[insuranceRefundStatus] || '';
+  const insuranceStatusText = preStartVoided
+    ? (insuranceRefundStatus === 'refunded' ? '未生效（启动前失败已退）' : ['未生效', insuranceRefundLabel].filter(Boolean).join(' · '))
+    : insuranceRefundLabel || (insuranceEffective ? `已生效 · 最高保障 ${insurancePayoutText}` : '待启动生效');
   const grossTotal = rawTotal == null ? null : rawTotal + (insuranceEffective ? insFeeCents : 0);
   const chargingAfterDiscount = rawTotal == null ? null : Math.max(rawTotal - discountCents, 0);
   const effectivePayable =
@@ -79,8 +83,9 @@ export function formatOrder(order: any): any {
     hasInsurance: insFeeCents > 0,
     insuranceEffective,
     insuranceFeeText: money(insFeeCents),
-    insurancePayoutText: formatPayoutYuan(insPayoutCents),
-    insuranceRefundLabel: insuranceRefundLabels[insuranceRefundStatus] || '',
+    insurancePayoutText,
+    insuranceRefundLabel,
+    insuranceStatusText,
     statusLabel: confirmationLabel(order) || businessStatuses[order.business_status] || order.business_status || '',
     paymentLabel:
       order.refund_status === 'processing'

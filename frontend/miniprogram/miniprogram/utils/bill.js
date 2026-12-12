@@ -11,7 +11,10 @@ function timeText(value, empty) {
 function formatBill(bill) {
   const discountCents = typeof bill.discount_cents === 'number' && Number.isFinite(bill.discount_cents) && bill.discount_cents > 0 ? bill.discount_cents : 0;
   const insFeeCents = typeof bill.insurance_fee_cents === 'number' && Number.isFinite(bill.insurance_fee_cents) && bill.insurance_fee_cents > 0 ? bill.insurance_fee_cents : 0;
-  const payableCents = bill.total_cents == null ? null : Math.max(bill.total_cents - discountCents, Math.min(bill.total_cents, insFeeCents));
+  const refunded = bill.insurance_refund_status === 'refunded';
+  const payableCents = bill.total_cents == null
+    ? null
+    : Math.max(bill.total_cents - insFeeCents - discountCents, 0) + (refunded ? 0 : Math.min(bill.total_cents, insFeeCents));
   return {
     ...bill,
     discount_cents: discountCents,
@@ -23,6 +26,7 @@ function formatBill(bill) {
     electricText: money(bill.electric_cents),
     serviceText: money(bill.service_cents),
     insuranceFeeText: money(insFeeCents),
+    insuranceRefundLabel: refunded ? '保费已退还' : bill.insurance_refund_status === 'processing' ? '保费退还处理中' : '',
     issuedText: timeText(bill.issued_at, '出账时间未知'),
     readText: timeText(bill.read_at, ''),
     unread: !(bill.read === true || bill.read_at),

@@ -17,14 +17,15 @@ import (
 var ErrUserBillNotFound = errors.New("用户账单不存在")
 
 func userBillSelect() *db.Query {
-	orderNo := db.Table("charge_order as c").Select("c.order_no").
-		WhereColumn("c.id", "=", "charge_bill.charge_order_id").Limit(1)
-	return db.Table("charge_bill").
+	orderNo := db.Table("charge_order as o").Select("o.order_no").
+		WhereColumn("o.id", "=", "c.charge_order_id").Limit(1)
+	return db.Table("charge_bill as c").
 		Select("id", "bill_no", "charge_order_id", "payment_order_id", "user_id", "device_id", "port_no",
 			"electric_cents", "service_cents", "insurance_fee_cents", "total_cents", "prepaid_cents", "refund_cents", "shortfall_cents",
 			"charged_seconds", "issued_at", "settled_at").
 		SelectSub(orderNo, "order_no").
-		SelectRaw("COALESCE((SELECT c.discount_cents FROM charge_order c WHERE c.id = charge_bill.charge_order_id LIMIT 1), 0) AS discount_cents").
+		SelectRaw("COALESCE((SELECT o.discount_cents FROM charge_order o WHERE o.id = c.charge_order_id LIMIT 1), 0) AS discount_cents").
+		SelectRaw(userOrderInsuranceRefundStatusSQL).
 		SelectRaw("CAST(charged_kwh AS CHAR) AS charged_kwh").
 		SelectRaw("CAST(status AS CHAR) AS status")
 }
@@ -53,6 +54,8 @@ type UserBillReply struct {
 	IssuedAt          time.Time  `json:"issued_at"`
 	SettledAt         *time.Time `json:"settled_at"`
 	Read              bool       `json:"read"`
+
+	InsuranceRefundStatus string `json:"insurance_refund_status"` // 由该账单支付单的保费退款实时派生。
 }
 
 type userBillRowEntity struct {
@@ -77,6 +80,8 @@ type userBillRowEntity struct {
 	Status            string         `db:"status"`
 	IssuedAt          time.Time      `db:"issued_at"`
 	SettledAt         sql.NullTime   `db:"settled_at"`
+
+	InsuranceRefundStatus string `db:"insurance_refund_status"`
 }
 
 func (r userBillRowEntity) toReply() (uint64, UserBillReply) {
@@ -98,6 +103,8 @@ func (r userBillRowEntity) toReply() (uint64, UserBillReply) {
 		ShortfallCents:    r.ShortfallCents,
 		Status:            r.Status,
 		IssuedAt:          r.IssuedAt.UTC(),
+
+		InsuranceRefundStatus: r.InsuranceRefundStatus,
 	}
 	if r.PaymentOrderID.Valid {
 		v := uint64(r.PaymentOrderID.Int64)

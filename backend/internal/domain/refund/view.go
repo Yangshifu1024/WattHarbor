@@ -3,6 +3,7 @@ package refund
 import (
 	"context"
 	"database/sql"
+	"strconv"
 	"time"
 
 	"go.laravel.com/db"
@@ -18,7 +19,7 @@ type AdminQueueReply struct {
 	ID                uint64     `json:"id"`
 	RefundNo          string     `json:"refund_no"`
 	PaymentOrderID    uint64     `json:"payment_order_id"`
-	UserID            uint64     `json:"user_id"`
+	UserID            string     `json:"user_id"` // 十进制用户 ID，浏览器可无损读取。
 	BizType           string     `json:"biz_type"`
 	BizID             uint64     `json:"biz_id"`
 	RefundCents       int64      `json:"refund_cents"`
@@ -158,7 +159,7 @@ func ListAdmin(ctx context.Context, sqlDB *sql.DB, page paging.Page, status, num
 			ID:                r.ID,
 			RefundNo:          r.RefundNo,
 			PaymentOrderID:    r.PaymentOrderID,
-			UserID:            r.UserID,
+			UserID:            strconv.FormatUint(r.UserID, 10),
 			BizType:           r.BizType,
 			BizID:             r.BizID,
 			RefundCents:       r.RefundCents,

@@ -165,6 +165,9 @@ export function BillDetailPage() {
               {bill.hasInsurance && (
                 <div className="kv-row"><span>充电保费</span><span>{bill.insuranceFeeText}</span></div>
               )}
+              {bill.hasInsurance && bill.insuranceRefundLabel && (
+                <div className="kv-row"><span>保费状态</span><span>{bill.insuranceRefundLabel}</span></div>
+              )}
               {(bill.discount_cents > 0 || bill.hasInsurance) && (
                 <>
                   {bill.discount_cents > 0 && (

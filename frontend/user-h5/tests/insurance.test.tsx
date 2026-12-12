@@ -65,6 +65,9 @@ describe('充电安心保障全链路工具与页面', () => {
     expect(refundedInsOrder.insurancePayoutText).toBe('¥1000');
     expect(refundedInsOrder.insuranceRefundLabel).toBe('保费已退还');
     expect(refundedInsOrder.payableText).toBe('¥0.00');
+    expect(formatOrder({
+      business_status: 'failed', started_at: null, insurance_fee_cents: 10, insurance_refund_status: 'refunded',
+    }).insuranceStatusText).toBe('未生效（启动前失败已退）');
 
     const bill = formatBill({
       id: '11',
@@ -85,7 +88,7 @@ describe('充电安心保障全链路工具与页面', () => {
     expect(bill.insuranceFeeText).toBe('¥0.10');
   });
 
-  it('ScanResultPage: 3步切换套餐保留未勾选偏好，且无用户退保/理赔入口', async () => {
+  it('ScanResultPage: 切换套餐后保留投保偏好并按当前选择报价', async () => {
     const user = userEvent.setup();
     session.saveSession({ token: 'tok', refresh_token: 'ref' });
     const quoteCalls: any[] = [];
@@ -142,7 +145,8 @@ describe('充电安心保障全链路工具与页面', () => {
               discount_cents: 0,
               payable_cents: total + ins,
               coupon_grant_id: 0,
-              insurance_enabled: true,
+              insurance_enabled: fee > 0,
+              insurance_policy_enabled: true,
               buy_insurance: ins > 0,
               insurance_fee_cents: ins,
               insurance_payout_cents: ins > 0 ? 200000 : 0,
@@ -164,9 +168,15 @@ describe('充电安心保障全链路工具与页面', () => {
     expect(screen.getByText(/\+¥0\.10/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /申请退保|申请理赔/ })).not.toBeInTheDocument();
 
-    // 第 1 步：取消勾选
-    await user.click(checkbox);
-    expect(checkbox).not.toBeChecked();
+    // 默认勾选切过零保费套餐后，报价仍应包含所选套餐的保费。
+    await user.click(screen.getByRole('button', { name: /套餐B无险/ }));
+    await screen.findByRole('button', { name: '预付 ¥3.00 并充电' });
+    await user.click(screen.getByRole('button', { name: /套餐A/ }));
+    await waitFor(() => expect(quoteCalls[quoteCalls.length - 1]).toMatchObject({ offer_id: 1, buy_insurance: true }));
+    await screen.findByRole('button', { name: '预付 ¥2.10 并充电' });
+
+    await user.click(screen.getByRole('checkbox', { name: '勾选充电安心保障' }));
+    expect(screen.getByRole('checkbox', { name: '勾选充电安心保障' })).not.toBeChecked();
     await waitFor(() => expect(quoteCalls[quoteCalls.length - 1]?.buy_insurance).toBe(false));
 
     // 第 2 步：切换到无保费套餐B（卡片隐藏）
@@ -179,6 +189,23 @@ describe('充电安心保障全链路工具与页面', () => {
     expect(restored).not.toBeChecked();
     expect(screen.getByText(/\+¥0\.20/)).toBeInTheDocument();
     await waitFor(() => expect(quoteCalls[quoteCalls.length - 1]).toMatchObject({ offer_id: 3, buy_insurance: false }));
+  });
+
+  it('InvoiceApplyPage: 从待退保订单进入时提示互斥原因且禁止提交', async () => {
+    session.saveSession({ token: 'tok', refresh_token: 'ref' });
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.includes('/user/charge/ORD-REFUND-PENDING')) {
+        return jsonResponse(200, { code: 0, data: {
+          order_no: 'ORD-REFUND-PENDING', business_status: 'completed', payment_status: 'paid',
+          total_cents: 500, insurance_fee_cents: 10, insurance_refund_status: 'processing',
+        } });
+      }
+      return jsonResponse(200, { code: 0, data: { items: [], total: 0 } });
+    }));
+
+    renderAt('/invoice/apply?order_no=ORD-REFUND-PENDING');
+    expect(await screen.findByText('该订单保费退还处理中，暂不能申请发票')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '提交申请' })).toBeDisabled();
   });
 
   it('ScanResultPage: 下单返回 2012 时刷新最新报价并保留重新下单能力', async () => {
@@ -326,6 +353,7 @@ describe('充电安心保障全链路工具与页面', () => {
               service_cents: 150,
               insurance_fee_cents: 10,
               discount_cents: 500,
+              insurance_refund_status: 'refunded',
               issued_at: '2026-10-01T09:00:00Z',
               read: true,
             },
@@ -381,7 +409,8 @@ describe('充电安心保障全链路工具与页面', () => {
     expect(await screen.findByText('¥5.10')).toBeInTheDocument();
     expect(screen.getByText(/充电保费 ¥0\.10/)).toBeInTheDocument();
     expect(screen.getByText('-¥5.00')).toBeInTheDocument();
-    expect(screen.getAllByText('¥0.10')).toHaveLength(2);
+    expect(screen.getByText('保费已退还')).toBeInTheDocument();
+    expect(screen.getByText('¥0.00')).toBeInTheDocument();
     view2.unmount();
 
     const view3 = renderAt('/charge/charging?order_id=ORD-INS-1');

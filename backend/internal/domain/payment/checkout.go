@@ -109,13 +109,15 @@ type QuoteReply struct {
 	PayableCents         int64          `json:"payable_cents"`
 	CouponGrantID        uint64         `json:"coupon_grant_id"`
 	SelectionReason      string         `json:"selection_reason"`
-	InsuranceEnabled     bool           `json:"insurance_enabled"`
+	InsuranceEnabled     bool           `json:"insurance_enabled"` // 当前套餐是否可投保。
 	BuyInsurance         bool           `json:"buy_insurance"`
 	InsuranceFeeCents    int64          `json:"insurance_fee_cents"`
 	InsurancePayoutCents int64          `json:"insurance_payout_cents"`
 	OfferInsuranceCents  int64          `json:"offer_insurance_fee_cents"`
 	PolicyPayoutCents    int64          `json:"policy_payout_cents"`
 	Items                []QuotedCoupon `json:"items"`
+
+	InsurancePolicyEnabled bool `json:"insurance_policy_enabled"` // 全局和站点是否均启用保障。
 }
 
 type checkoutIntentEntity struct {
@@ -242,10 +244,12 @@ func StartCheckout(
 }
 
 func resolveInsuranceSelection(pol insurance.PolicyEntity, offer pricing.Offer, wantBuy bool) (insEnabled bool, buyApplied bool, fee, payout, offerFee, policyPayout int64) {
+	if pol.Enabled {
+		policyPayout = pol.PayoutCents
+	}
 	insEnabled = pol.Enabled && offer.InsuranceFeeCents > 0
 	if insEnabled {
 		offerFee = offer.InsuranceFeeCents
-		policyPayout = pol.PayoutCents
 		if wantBuy {
 			buyApplied = true
 			fee = offer.InsuranceFeeCents
@@ -308,6 +312,8 @@ func buildQuoteReplyCtx(ctx context.Context, userID uint64, in CheckoutRequest, 
 		OfferInsuranceCents:  offerFee,
 		PolicyPayoutCents:    policyPayout,
 		Items:                items,
+
+		InsurancePolicyEnabled: pol.Enabled,
 	}, nil
 }
 

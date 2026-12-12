@@ -2,6 +2,7 @@ package payment
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"go.laravel.com/db"
 
-	"wattharbor/internal/domain/insurance"
 	"wattharbor/internal/domain/pricing"
 	"wattharbor/internal/integration/paychannel"
 	"wattharbor/internal/platform/mysql"
@@ -31,32 +31,24 @@ func TestInsuranceCheckoutPriceChangeReplayAndCouponMySQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = pool.Close() }()
+	t.Cleanup(func() { _ = pool.Close() })
 	ctx, err = mysql.EnsureContext(ctx, pool)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// 保存并在结束时恢复全局保险设置。
-	origGlobal, err := insurance.ReadGlobal(ctx, pool)
-	if err != nil {
+	rollback := errors.New("回滚保险下单夹具")
+	err = db.Transaction(mysql.ReadCommitted(ctx), func(ctx context.Context) error {
+		exerciseInsuranceCheckoutMySQL(t, ctx, pool)
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		c, cancelCleanup := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancelCleanup()
-		c, err := mysql.EnsureContext(c, pool)
-		if err == nil {
-			_ = db.Transaction(c, func(tx context.Context) error {
-				_, _, err := insurance.UpdateGlobalCtx(tx, 1, insurance.UpdateInsuranceSettingRequest{
-					Enabled:     &origGlobal.Enabled,
-					PayoutCents: &origGlobal.PayoutCents,
-				})
-				return err
-			})
-		}
-	})
+}
 
+func exerciseInsuranceCheckoutMySQL(t *testing.T, ctx context.Context, pool *sql.DB) {
+	t.Helper()
 	key := uuid.NewString()[:10]
 	const (
 		userID uint64 = 904_000_000_000_019_401
@@ -64,7 +56,6 @@ func TestInsuranceCheckoutPriceChangeReplayAndCouponMySQL(t *testing.T) {
 	)
 	portA := "194-A-" + key
 	portB := "194-B-" + key
-	portC := "194-C-" + key
 
 	// 虚拟 Gateway 仅响应 /api/v1/internal/scan/resolve
 	var stationID uint64
@@ -78,20 +69,18 @@ func TestInsuranceCheckoutPriceChangeReplayAndCouponMySQL(t *testing.T) {
 		switch code {
 		case portB:
 			portNo = 2
-		case portC:
-			portNo = 3
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"code": 0, "message": "ok",
 			"data": map[string]any{
 				"kind": "port", "device_id": devID, "device_status": "enabled", "station_id": stationID,
-				"port": map[string]any{"port_id": code, "device_id": devID, "port_no": portNo, "port_status": "idle", "online": true},
+				"port": map[string]any{"port_id": code, "device_id": devID, "port_no": portNo, "port_status": "idle", "online": true, "available": true},
 			},
 		})
 	}))
 	defer gwSrv.Close()
-	gw, err := serviceclient.New(gwSrv.URL, "")
+	gw, err := serviceclient.New(gwSrv.URL, "insurance-checkout-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +98,7 @@ func TestInsuranceCheckoutPriceChangeReplayAndCouponMySQL(t *testing.T) {
 	}
 	stationID = uint64(sid64)
 	if err := db.Table("device_meta").Insert(ctx, db.Values{
-		"device_id": devID, "live_device_id": devID, "station_id": stationID, "status": "enabled",
+		"device_id": devID, "station_id": stationID, "status": "enabled",
 		"charge_mode": "server_energy", "protocol_adapter": "dc589",
 	}); err != nil {
 		t.Fatal(err)
@@ -122,10 +111,13 @@ func TestInsuranceCheckoutPriceChangeReplayAndCouponMySQL(t *testing.T) {
 		},
 		Policy: pricing.AmountPolicy{MaxMinutes: 600, ChannelBP: 10_000},
 	}
-	schemeRaw, _ := json.Marshal(scheme)
+	schemeRaw, err := pricing.FirstPackageSpec(&scheme)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ruleID64, err := db.Table("pricing_rule").InsertGetID(ctx, db.Values{
 		"name": "INS194Rule", "station_id": stationID, "device_id": devID, "version": 1, "status": "active",
-		"spec_json": string(schemeRaw), "channel": "default",
+		"spec_json": schemeRaw, "channel": "default",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -133,17 +125,14 @@ func TestInsuranceCheckoutPriceChangeReplayAndCouponMySQL(t *testing.T) {
 	ruleID := uint64(ruleID64)
 	offerID := ruleID*100 + 1
 
-	_, err = pool.ExecContext(ctx, "INSERT INTO `user` (id, openid, status) VALUES (?, ?, 'active') ON DUPLICATE KEY UPDATE status='active'", userID, "oi194-"+key)
-	if err != nil {
+	if err := db.Table("user").Insert(ctx, db.Values{"id": userID, "openid": "oi194-" + key, "status": "active"}); err != nil {
 		t.Fatal(err)
 	}
-	walletID64, err := db.Table("wallet_account").InsertGetID(ctx, db.Values{
+	if err := db.Table("wallet_account").Insert(ctx, db.Values{
 		"user_id": userID, "balance_cents": 10_000, "status": "active",
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
-	walletID := uint64(walletID64)
 
 	fullCpnID64, _ := db.Table("coupon").InsertGetID(ctx, db.Values{
 		"name": "500全额券-" + key, "discount_type": "amount", "discount_value_cents": 500,
@@ -159,29 +148,6 @@ func TestInsuranceCheckoutPriceChangeReplayAndCouponMySQL(t *testing.T) {
 	})
 	partGrantID64, _ := db.Table("coupon_grant").InsertGetID(ctx, db.Values{
 		"coupon_id": partCpnID64, "user_id": userID, "grant_source": "manual", "expired_at": expTime,
-	})
-
-	t.Cleanup(func() {
-		c, cancelCleanup := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancelCleanup()
-		_, _ = pool.ExecContext(c, "DELETE r FROM refund_record r JOIN payment_order p ON p.id=r.payment_order_id WHERE p.user_id=?", userID)
-		_, _ = pool.ExecContext(c, "DELETE cr FROM coupon_redemption cr JOIN payment_order p ON p.id=cr.biz_id WHERE cr.user_id=?", userID)
-		_, _ = pool.ExecContext(c, "DELETE l FROM charge_event_log l JOIN charge_order o ON o.id=l.charge_order_id WHERE o.user_id=?", userID)
-		_, _ = pool.ExecContext(c, "DELETE op FROM charge_order_pricing op JOIN charge_order o ON o.id=op.charge_order_id WHERE o.user_id=?", userID)
-		_, _ = pool.ExecContext(c, "DELETE ob FROM outbox_event ob WHERE JSON_EXTRACT(payload, '$.user_id') = ?", userID)
-		_, _ = pool.ExecContext(c, "DELETE FROM charge_payment_intent WHERE user_id=?", userID)
-		_, _ = pool.ExecContext(c, "DELETE FROM charge_order WHERE user_id=?", userID)
-		_, _ = pool.ExecContext(c, "DELETE FROM charge_prepay WHERE payment_order_id IN (SELECT id FROM payment_order WHERE user_id=?)", userID)
-		_, _ = pool.ExecContext(c, "DELETE FROM payment_callback_idempotent WHERE wechat_transaction_id LIKE ?", "WX194-"+key+"%")
-		_, _ = pool.ExecContext(c, "DELETE FROM payment_order WHERE user_id=?", userID)
-		_, _ = pool.ExecContext(c, "DELETE FROM coupon_grant WHERE id IN (?, ?)", fullGrantID64, partGrantID64)
-		_, _ = pool.ExecContext(c, "DELETE FROM coupon WHERE id IN (?, ?)", fullCpnID64, partCpnID64)
-		_, _ = pool.ExecContext(c, "DELETE FROM wallet_ledger WHERE wallet_account_id=?", walletID)
-		_, _ = pool.ExecContext(c, "DELETE FROM wallet_account WHERE id=?", walletID)
-		_, _ = pool.ExecContext(c, "DELETE FROM `user` WHERE id=?", userID)
-		_, _ = pool.ExecContext(c, "DELETE FROM pricing_rule WHERE id=?", ruleID)
-		_, _ = pool.ExecContext(c, "DELETE FROM device_meta WHERE device_id=?", devID)
-		_, _ = pool.ExecContext(c, "DELETE FROM station WHERE id=?", stationID)
 	})
 
 	// 1. 核对全额券放宽规则 vs 不投保保留 1 分充电实付。
@@ -204,8 +170,11 @@ func TestInsuranceCheckoutPriceChangeReplayAndCouponMySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	scheme.Packages[0].InsuranceFeeCents = 20
-	newSpecRaw, _ := json.Marshal(scheme)
-	if _, err := db.Exec(ctx, "UPDATE pricing_rule SET spec_json = ? WHERE id = ?", string(newSpecRaw), ruleID); err != nil {
+	newSpecRaw, err := pricing.FirstPackageSpec(&scheme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE pricing_rule SET spec_json = ? WHERE id = ?", newSpecRaw, ruleID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -308,15 +277,19 @@ func TestInsuranceCheckoutPriceChangeReplayAndCouponMySQL(t *testing.T) {
 	if err != nil || !cbReply.RefundRequired {
 		t.Fatalf("迟到回调应进入退全款流程: %+v err=%v", cbReply, err)
 	}
-	var gotRefundCents, gotInsFee int64
-	if err := pool.QueryRowContext(ctx,
-		`SELECT r.refund_cents, r.insurance_fee_cents
-		 FROM refund_record r JOIN payment_order p ON p.id=r.payment_order_id
-		 WHERE p.order_no=? LIMIT 1`, wxStart.MerchantOrderNo).Scan(&gotRefundCents, &gotInsFee); err != nil {
+	type refundAmountsEntity struct {
+		RefundCents       int64 `db:"refund_cents"`
+		InsuranceFeeCents int64 `db:"insurance_fee_cents"`
+	}
+	amounts, err := db.Table("refund_record as r").
+		Join("payment_order as p", "p.id", "=", "r.payment_order_id").
+		WhereEq("p.order_no", wxStart.MerchantOrderNo).
+		Select("r.refund_cents", "r.insurance_fee_cents").
+		First[refundAmountsEntity](ctx)
+	if err != nil {
 		t.Fatalf("读取迟到退款记录失败: %v", err)
 	}
-	if gotRefundCents != 320 || gotInsFee != 20 {
-		t.Fatalf("迟到退款金额/保费不符: gotRefund=%d gotInsFee=%d", gotRefundCents, gotInsFee)
+	if amounts.RefundCents != 320 || amounts.InsuranceFeeCents != 20 {
+		t.Fatalf("迟到退款金额/保费不符: %+v", amounts)
 	}
-	_ = portC
 }

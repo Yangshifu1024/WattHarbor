@@ -18,6 +18,11 @@ function invoiceOrder(order) {
     && order.business_status === INVOICEABLE_BUSINESS_STATUS && order.payment_status !== 'refunded'
     && order.insurance_refund_status !== 'processing' && payableCents(order) != null;
 }
+function invoiceUnavailableText(order) {
+  return order?.insurance_refund_status === 'processing'
+    ? '该订单保费退还处理中，暂不能申请发票'
+    : '该订单尚未完成计费、费用为零或已全额退款，暂不能申请发票';
+}
 function orderAmountText(order) {
   const paid = payableCents(order);
   return paid != null ? (paid / 100).toFixed(2) : '—';
@@ -137,7 +142,7 @@ Page({
       return;
     }
     if (!invoiceOrder(detail)) {
-      this.setData({ loadingDetail: false, error: '该订单尚未完成计费、费用为零或已全额退款，暂不能申请发票' });
+      this.setData({ loadingDetail: false, error: invoiceUnavailableText(detail) });
       return;
     }
     const pinned = { order_id: detail.order_id, order_no: detail.order_no, station_name: detail.station_name, device_id: detail.device_id, port_no: detail.port_no, business_status: detail.business_status, total_cents: paid };
@@ -167,9 +172,7 @@ Page({
       if (this._gone || generation !== this._generation) return;
       const paid = payableCents(detail);
       if (!detail || detail.order_no !== order.order_no || !invoiceOrder(detail) || paid == null) {
-        throw new Error(detail?.insurance_refund_status === 'processing'
-          ? '该订单保费退还处理中，暂不能申请发票'
-          : '该订单尚未完成计费、费用为零或已全额退款，暂不能申请发票');
+        throw new Error(invoiceUnavailableText(detail));
       }
       this._invoiceRequestId = newRequestId();
       this._invoiceRequest = null;

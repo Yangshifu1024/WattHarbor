@@ -197,6 +197,8 @@ func addExportColumn(q *db.Query, field string) (*db.Query, error) {
 		return q.SelectRaw("CAST(`r`.`electric_cents` AS CHAR) AS `electric_cents`"), nil
 	case "service_cents":
 		return q.SelectRaw("CAST(`r`.`service_cents` AS CHAR) AS `service_cents`"), nil
+	case "insurance_fee_cents":
+		return q.SelectRaw("CAST(`r`.`insurance_fee_cents` AS CHAR) AS `insurance_fee_cents`"), nil
 	case "total_cents":
 		return q.SelectRaw("CAST(`r`.`total_cents` AS CHAR) AS `total_cents`"), nil
 	case "refund_cents":
