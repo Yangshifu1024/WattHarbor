@@ -1,9 +1,9 @@
-.brand-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 18px; font-weight: 700; height: 52px; margin: 0 -14px 14px; padding: 0 16px; background: #fff; border-bottom: 1px solid #E6ECEF; color: #11181C; }
+.brand-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 18px; font-weight: 700; height: 52px; margin: 0 -14px 14px; padding: 0 16px; background: var(--card, #ffffff); border-bottom: 1px solid var(--border, #e6ecef); color: var(--text, #11181c); }
 .brand-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .brand-right { flex: none; }
-.brand-en { font: 600 12px/1.2 Arial, sans-serif; color: #8C9AA3; }
+.brand-en { font: 600 12px/1.2 Arial, sans-serif; color: var(--text-muted, #8c9aa3); }
 .brand-mark { display: flex; align-items: center; gap: 2px; height: 20px; margin: 0 2px; transform: skewX(-18deg); }
-.brand-mark > view { width: 4px; height: 14px; background: #11181C; border-radius: 1px; }
+.brand-mark > view { width: 4px; height: 14px; background: var(--text, #11181c); border-radius: 1px; }
 .brand-mark > view:first-child { height: 9px; align-self: flex-start; }
-.brand-mark > view:last-child { height: 17px; align-self: flex-end; background: #00B884; }
+.brand-mark > view:last-child { height: 17px; align-self: flex-end; background: var(--accent, #00b884); }
 .native-head-gap { height: 14px; }

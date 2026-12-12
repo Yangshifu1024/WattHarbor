@@ -1,20 +1,107 @@
 /* Urban Volt（城市电能）原生微信小程序全局样式 */
 page {
   --primary: #11181c;
+  --primary-fg: #ffffff;
   --accent: #00b884;
   --accent-dark: #008761;
   --accent-soft: #e8f8f3;
+  --accent-border: rgba(0, 184, 132, 0.3);
   --success: #008761;
   --warning: #d97706;
+  --warning-soft: #fef3c7;
+  --warning-border: #f59e0b;
+  --warning-text: #b45309;
   --danger: #dc2626;
+  --danger-soft: #fee2e2;
+  --danger-fill: #ef4444;
   --text: #11181c;
+  --text-strong: #37434a;
   --text-secondary: #64737c;
+  --text-muted: #8c9aa3;
+  --text-disabled: #9ba7af;
+  --tag-bg: #f1f4f7;
+  --tag-text: #526068;
   --bg: #f4f6f8;
+  --card: #ffffff;
+  --surface-subtle: #f1f4f7;
+  --surface-muted: #eef2f5;
+  --surface-track: #e9eef2;
+  --surface-disabled: #f8fafb;
+  --border: #e6ecef;
+  --border-subtle: #edf1f4;
+  --border-divider: #f0f4f6;
+  --border-control: #dce4e8;
+  --border-strong: #cbd5e1;
+  --border-input: #cbd3d6;
+  --border-dashed: #d3dde2;
+  --border-metal: #dde5ea;
+  --hero-border: transparent;
+  --hero-accent-text: #34d399;
+  --device-symbol-bg: linear-gradient(135deg, #f8fafb, #d5dfe4);
+  --device-symbol-border: #c6d1d6;
+  --device-symbol-inner: #334155;
+  --badge-offline-bg: #f1f5f9;
+  --badge-offline-text: #64748b;
+  --dot-muted: #94a3b8;
+  --card-shadow: 0 2rpx 6rpx rgba(17, 24, 28, 0.03);
+  --tab-shadow: 0 2rpx 6rpx rgba(17, 24, 28, 0.08);
+  --hero-shadow: 0 6px 18px rgba(17, 24, 28, 0.14);
   background: var(--bg);
   color: var(--text);
   font-size: 30rpx;
   font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif;
   line-height: 1.55;
+}
+
+@media (prefers-color-scheme: dark) {
+  page {
+    --primary: #00b884;
+    --primary-fg: #04130e;
+    --accent: #00b884;
+    --accent-dark: #34d399;
+    --accent-soft: rgba(0, 184, 132, 0.16);
+    --accent-border: rgba(52, 211, 153, 0.35);
+    --success: #34d399;
+    --warning: #fbbf24;
+    --warning-soft: rgba(217, 119, 6, 0.22);
+    --warning-border: #f59e0b;
+    --warning-text: #fbbf24;
+    --danger: #f87171;
+    --danger-soft: rgba(220, 38, 38, 0.22);
+    --danger-fill: #f87171;
+    --text: #eef3f6;
+    --text-strong: #d3dce2;
+    --text-secondary: #94a3b0;
+    --text-muted: #647482;
+    --text-disabled: #556470;
+    --tag-bg: #1c252d;
+    --tag-text: #94a3b0;
+    --bg: #0b1014;
+    --card: #141b21;
+    --surface-subtle: #1c252d;
+    --surface-muted: #1f2a33;
+    --surface-track: #182129;
+    --surface-disabled: #161e25;
+    --border: #26323d;
+    --border-subtle: #202b35;
+    --border-divider: #1f2933;
+    --border-control: #2f3d4a;
+    --border-strong: #3b4b59;
+    --border-input: #32414e;
+    --border-dashed: #32414e;
+    --border-metal: #2f3d4a;
+    --hero-border: rgba(0, 184, 132, 0.28);
+    --hero-accent-text: #34d399;
+    --device-symbol-bg: linear-gradient(135deg, #1c252d, #26323d);
+    --device-symbol-border: #32414e;
+    --device-symbol-inner: #94a3b0;
+    --badge-offline-bg: #1c252d;
+    --badge-offline-text: #94a3b0;
+    --dot-muted: #647482;
+    --card-shadow: 0 2rpx 8rpx rgba(0, 0, 0, 0.32);
+    --tab-shadow: 0 2rpx 8rpx rgba(0, 0, 0, 0.4);
+    --hero-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  }
 }
 
 .container,
@@ -25,12 +112,12 @@ page {
 }
 
 .card {
-  background: #fff;
-  border: 2rpx solid #e6ecef;
+  background: var(--card);
+  border: 2rpx solid var(--border);
   border-radius: 32rpx;
   padding: 32rpx;
   margin-bottom: 24rpx;
-  box-shadow: 0 2rpx 6rpx rgba(17, 24, 28, 0.03);
+  box-shadow: var(--card-shadow);
   overflow-wrap: anywhere;
 }
 
@@ -86,34 +173,34 @@ page {
   white-space: nowrap;
   flex: none;
   margin-right: 12rpx;
-  background: #f1f4f7;
-  color: #526068;
+  background: var(--surface-subtle);
+  color: var(--tag-text);
 }
 
 .tag-blue,
 .tag-green {
-  background: #e8f8f3;
-  color: #008761;
+  background: var(--accent-soft);
+  color: var(--accent-dark);
 }
 
 .tag-orange {
-  background: #fef3c7;
-  color: #d97706;
+  background: var(--warning-soft);
+  color: var(--warning);
 }
 
 .tag-red {
-  background: #fee2e2;
-  color: #dc2626;
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .tag-grey {
-  background: #eef2f5;
-  color: #64737c;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
 }
 
 .field {
   padding: 24rpx 0;
-  border-bottom: 2rpx solid #edf1f4;
+  border-bottom: 2rpx solid var(--border-subtle);
 }
 
 .error {
@@ -132,12 +219,12 @@ button {
   box-sizing: border-box;
   margin-top: 20rpx;
   border-radius: 24rpx;
-  background: #fff;
+  background: var(--card);
   color: var(--text);
   font-size: 30rpx;
   font-weight: 600;
   min-height: 92rpx;
-  border: 2rpx solid #dce4e8;
+  border: 2rpx solid var(--border-control);
 }
 
 button::after {
@@ -147,7 +234,7 @@ button::after {
 button[type='primary'],
 .btn-primary {
   background: var(--primary);
-  color: #fff;
+  color: var(--primary-fg);
   border-color: var(--primary);
 }
 
@@ -157,16 +244,16 @@ button[size='mini'] {
 }
 
 button[disabled] {
-  background: #eef2f5;
-  color: #9ba7af;
-  border-color: #e6ecef;
+  background: var(--surface-muted);
+  color: var(--text-disabled);
+  border-color: var(--border);
 }
 
 input,
 textarea {
   box-sizing: border-box;
-  background: #f4f6f8;
-  border: 2rpx solid #e6ecef;
+  background: var(--bg);
+  border: 2rpx solid var(--border);
   border-radius: 24rpx;
   padding: 22rpx 24rpx;
   margin: 16rpx 0;
@@ -214,7 +301,7 @@ textarea {
 }
 
 .metric-grid > view {
-  background: #f4f6f8;
+  background: var(--bg);
   border-radius: 24rpx;
   padding: 20rpx 14rpx;
   text-align: center;
@@ -231,6 +318,7 @@ textarea {
 
 /* 实时充电能量舱 */
 .charging-hero {
+  border: 1px solid var(--hero-border);
   text-align: center;
   padding: 44rpx 32rpx 40rpx;
   margin-bottom: 24rpx;
@@ -258,18 +346,18 @@ textarea {
   height: 192rpx;
   margin: 28rpx auto;
   border: 8rpx solid rgba(0, 184, 132, 0.24);
-  border-top-color: #00b884;
+  border-top-color: var(--accent);
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #00b884;
+  color: var(--accent);
 }
 
 .danger-button {
-  border-color: #dc2626;
-  color: #dc2626;
-  background: #fff;
+  border-color: var(--danger);
+  color: var(--danger);
+  background: var(--card);
 }
 
 .curve-row {
@@ -278,9 +366,9 @@ textarea {
   justify-content: space-between;
   gap: 16rpx;
   padding: 16rpx 0;
-  border-bottom: 2rpx solid #f0f4f6;
+  border-bottom: 2rpx solid var(--border-divider);
   font-size: 24rpx;
-  color: #64737c;
+  color: var(--text-secondary);
 }
 
 .curve-row:last-child {
@@ -303,7 +391,7 @@ textarea {
   gap: 4px;
   padding: 4px;
   border-radius: 12px;
-  background: #e9eef2;
+  background: var(--surface-track);
   margin: 6px 0 14px;
 }
 
@@ -319,7 +407,7 @@ textarea {
   border: 0;
   border-radius: 9px;
   background: transparent;
-  color: #64737c;
+  color: var(--text-secondary);
   font-size: 13px;
   font-weight: 500;
   text-align: center;
@@ -327,20 +415,17 @@ textarea {
 }
 
 .filter-tabs .filter-tab.current {
-  background: #fff;
-  color: #11181c;
+  background: var(--card);
+  color: var(--text);
   font-weight: 700;
-  box-shadow: 0 1px 3px rgba(17, 24, 28, 0.08);
+  box-shadow: var(--tab-shadow);
 }
 
 /* 首页与主流程页面布局 */
 .mobile-shell {
-  background: #f4f6f8;
+  background: var(--bg);
   min-height: 100vh;
-  color: #11181c;
-  --primary: #11181c;
-  --text: #11181c;
-  --text-secondary: #64737c;
+  color: var(--text);
 }
 
 .mobile-page {
@@ -394,7 +479,7 @@ textarea {
 .muted,
 .entry-tail {
   font-size: 13px;
-  color: #64737c;
+  color: var(--text-secondary);
   line-height: 1.5;
 }
 
@@ -418,20 +503,20 @@ textarea {
   padding: 14px;
   margin-bottom: 10px;
   gap: 12px;
-  background: #fff;
-  border: 1px solid #e6ecef;
+  background: var(--card);
+  border: 1px solid var(--border);
   border-radius: 16px;
   text-align: left;
   justify-content: space-between;
-  box-shadow: 0 1px 2px rgba(17, 24, 28, 0.03);
+  box-shadow: var(--card-shadow);
 }
 
 /* 首页置顶实时充电卡 */
 .mobile-page .ongoing-card {
+  border: 1px solid var(--hero-border);
   width: 100%;
   margin: 0 0 12px;
   padding: 16px;
-  border: 0;
   border-radius: 16px;
   background: linear-gradient(135deg, #0d1f1b 0%, #11181c 68%, #0b2d24 100%);
   color: #fff;
@@ -459,7 +544,7 @@ textarea {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #00b884;
+  background: var(--accent);
 }
 
 .ongoing-tail {
@@ -498,7 +583,7 @@ textarea {
   height: 100%;
   width: 42%;
   border-radius: 999px;
-  background: #00b884;
+  background: var(--accent);
 }
 
 /* 首页四宫格高频服务 */
@@ -508,8 +593,8 @@ textarea {
   gap: 6px;
   padding: 12px 8px;
   margin-bottom: 12px;
-  background: #fff;
-  border: 1px solid #e6ecef;
+  background: var(--card);
+  border: 1px solid var(--border);
   border-radius: 16px;
 }
 
@@ -538,26 +623,26 @@ textarea {
 }
 
 .quick-icon-wrap.tone-green {
-  background: #e8f8f3;
+  background: var(--accent-soft);
 }
 
 .quick-icon-wrap.tone-slate {
-  background: #f1f4f7;
+  background: var(--surface-subtle);
 }
 
 .quick-icon-wrap.tone-amber {
-  background: #fef3c7;
+  background: var(--warning-soft);
 }
 
 .quick-title {
   font-size: 13px;
   font-weight: 600;
-  color: #11181c;
+  color: var(--text);
 }
 
 .quick-sub {
   font-size: 11px;
-  color: #8c9aa3;
+  color: var(--text-muted);
 }
 
 /* 首页公告胶囊条 */
@@ -567,14 +652,14 @@ textarea {
   margin: 0 0 14px;
   padding: 9px 12px;
   border-radius: 12px;
-  border: 1px solid #e6ecef;
-  background: #fff;
+  border: 1px solid var(--border);
+  background: var(--card);
   display: flex;
   align-items: center;
   justify-content: space-between;
   font-size: 13px;
   font-weight: 500;
-  color: #37434a;
+  color: var(--text-strong);
 }
 
 .notice-left {
@@ -589,8 +674,8 @@ textarea {
   flex: none;
   padding: 2px 7px;
   border-radius: 6px;
-  background: #e8f8f3;
-  color: #008761;
+  background: var(--accent-soft);
+  color: var(--accent-dark);
   font-size: 11px;
   font-weight: 700;
 }
@@ -649,7 +734,7 @@ textarea {
 .entry-title {
   font-size: 16px;
   font-weight: 700;
-  color: #11181c;
+  color: var(--text);
 }
 
 .station-title-row {
@@ -665,8 +750,8 @@ textarea {
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 999px;
-  background: #f4f6f8;
-  color: #64737c;
+  background: var(--bg);
+  color: var(--text-secondary);
 }
 
 .entry-tail {
@@ -678,7 +763,7 @@ textarea {
 .station-meter {
   margin-top: 10px;
   padding-top: 10px;
-  border-top: 1px solid #f0f4f6;
+  border-top: 1px solid var(--border-divider);
 }
 
 .meter-head {
@@ -690,7 +775,7 @@ textarea {
 }
 
 .meter-label {
-  color: #64737c;
+  color: var(--text-secondary);
 }
 
 .meter-status {
@@ -699,22 +784,22 @@ textarea {
 }
 
 .meter-status.tone-good {
-  color: #008761;
+  color: var(--accent-dark);
 }
 
 .meter-status.tone-warn {
-  color: #d97706;
+  color: var(--warning);
 }
 
 .meter-status.tone-full {
-  color: #dc2626;
+  color: var(--danger);
 }
 
 .meter-track {
   height: 6px;
   width: 100%;
   border-radius: 999px;
-  background: #eef2f5;
+  background: var(--surface-muted);
   overflow: hidden;
 }
 
@@ -724,15 +809,15 @@ textarea {
 }
 
 .meter-fill.tone-good {
-  background: #00b884;
+  background: var(--accent);
 }
 
 .meter-fill.tone-warn {
-  background: #f59e0b;
+  background: var(--warning-border);
 }
 
 .meter-fill.tone-full {
-  background: #ef4444;
+  background: var(--danger-fill);
 }
 
 /* 单站点安全护航卡 */
@@ -740,7 +825,7 @@ textarea {
   margin-top: 14px;
   padding: 14px;
   border-radius: 16px;
-  border: 1px dashed #d3dde2;
+  border: 1px dashed var(--border-dashed);
   background: rgba(255, 255, 255, 0.85);
 }
 
@@ -751,13 +836,13 @@ textarea {
   margin-bottom: 10px;
   font-size: 13px;
   font-weight: 700;
-  color: #11181c;
+  color: var(--text);
 }
 
 .safety-tag {
   font-size: 11px;
   font-weight: 500;
-  color: #64737c;
+  color: var(--text-secondary);
 }
 
 .safety-grid {
@@ -768,7 +853,7 @@ textarea {
 
 .safety-item {
   border-radius: 10px;
-  background: #f4f6f8;
+  background: var(--bg);
   padding: 9px 6px;
   text-align: center;
 }
@@ -777,13 +862,13 @@ textarea {
   display: block;
   font-size: 12px;
   font-weight: 700;
-  color: #11181c;
+  color: var(--text);
 }
 
 .safety-desc {
   display: block;
   font-size: 11px;
-  color: #8c9aa3;
+  color: var(--text-muted);
   margin-top: 2px;
 }
 
@@ -793,15 +878,15 @@ textarea {
   padding: 0;
   font-size: 13px;
   font-weight: 600;
-  color: #008761;
+  color: var(--accent-dark);
   line-height: 1.4;
   min-height: 44px;
 }
 
 /* 电站详情与设备 */
 .station-info-card {
-  background: #fff;
-  border: 1px solid #e6ecef;
+  background: var(--card);
+  border: 1px solid var(--border);
   border-radius: 16px;
   padding: 14px 16px;
   margin-bottom: 12px;
@@ -815,15 +900,15 @@ textarea {
   height: 50px;
   box-sizing: border-box;
   flex: none;
-  background: linear-gradient(135deg, #f8fafb, #d5dfe4);
-  border: 1px solid #c6d1d6;
+  background: var(--device-symbol-bg);
+  border: 1px solid var(--device-symbol-border);
   border-radius: 10px;
 }
 
 .device-symbol > view {
   width: 18px;
   height: 8px;
-  background: #334155;
+  background: var(--device-symbol-inner);
   border-bottom: 2px solid #00b884;
 }
 
@@ -837,13 +922,13 @@ textarea {
 }
 
 .device-badge.online {
-  background: #e8f8f3;
-  color: #008761;
+  background: var(--accent-soft);
+  color: var(--accent-dark);
 }
 
 .device-badge.offline {
-  background: #f1f5f9;
-  color: #64748b;
+  background: var(--badge-offline-bg);
+  color: var(--badge-offline-text);
 }
 
 .serial {
@@ -882,8 +967,8 @@ textarea {
   position: relative;
   margin: 0;
   padding: 8px 6px;
-  background: #fff;
-  border: 1px solid #dde5ea;
+  background: var(--card);
+  border: 1px solid var(--border-metal);
   border-radius: 12px;
   font-size: 14px;
   font-weight: 500;
@@ -896,15 +981,15 @@ textarea {
 }
 
 .mobile-page .metal-option[disabled] {
-  background: #eef2f5;
-  color: #8c9aa3;
+  background: var(--surface-muted);
+  color: var(--text-muted);
   border-color: transparent;
 }
 
 .mobile-page .metal-option.chosen {
-  border-color: #00b884;
-  background: #e8f8f3;
-  color: #11181c;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
   box-shadow: inset 0 0 0 1px #00b884;
 }
 
@@ -916,8 +1001,8 @@ textarea {
   width: 16px;
   height: 16px;
   border-radius: 999px;
-  background: #00b884;
-  color: #fff;
+  background: var(--accent);
+  color: var(--primary-fg);
   font-size: 10px;
   font-weight: 700;
   line-height: 16px;
@@ -938,7 +1023,7 @@ textarea {
   padding: 4px;
   margin: 6px 0 10px;
   border-radius: 12px;
-  background: #e9eef2;
+  background: var(--surface-track);
 }
 
 .mobile-page .metal-modes button {
@@ -949,20 +1034,20 @@ textarea {
   line-height: 36px;
   border-radius: 9px;
   font-size: 13px;
-  color: #64737c;
+  color: var(--text-secondary);
 }
 
 .mobile-page .metal-modes .mode-current {
-  background: #fff;
-  color: #11181c;
+  background: var(--card);
+  color: var(--text);
   font-weight: 700;
-  box-shadow: 0 1px 3px rgba(17, 24, 28, 0.08);
+  box-shadow: var(--tab-shadow);
 }
 
 /* 个人中心 */
 .account-head-card {
-  background: #fff;
-  border: 1px solid #e6ecef;
+  background: var(--card);
+  border: 1px solid var(--border);
   border-radius: 16px;
   padding: 14px;
   margin-bottom: 12px;
@@ -982,11 +1067,12 @@ textarea {
   width: 48px;
   height: 48px;
   border-radius: 14px;
-  background: #11181c;
-  color: #00b884;
+  background: var(--primary);
+  color: var(--accent);
 }
 
 .mobile-page .wallet-panel {
+  border: 1px solid var(--hero-border);
   display: block;
   width: 100%;
   margin: 0 0 16px;
@@ -1022,8 +1108,8 @@ textarea {
 }
 
 .service-group-card {
-  background: #fff;
-  border: 1px solid #e6ecef;
+  background: var(--card);
+  border: 1px solid var(--border);
   border-radius: 16px;
   overflow: hidden;
   margin-bottom: 12px;
@@ -1031,9 +1117,8 @@ textarea {
 
 .mobile-page .service-group-card .service-entry {
   margin: 0;
-  border: 0;
   border-radius: 0;
-  border-bottom: 1px solid #f0f4f6;
+  border-bottom: 1px solid var(--border-divider);
   min-height: 52px;
   font-size: 15px;
   font-weight: 500;
@@ -1045,8 +1130,8 @@ textarea {
 }
 
 .mobile-page .list-entry[disabled] {
-  background: #f8fafb;
-  color: #64737c;
+  background: var(--surface-disabled);
+  color: var(--text-secondary);
 }
 
 .entry-numbers {
@@ -1055,7 +1140,7 @@ textarea {
   font-size: 18px;
   font-weight: 700;
   line-height: 1.2;
-  color: #008761;
+  color: var(--accent-dark);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1065,7 +1150,7 @@ textarea {
 }
 
 .chevron {
-  color: #8c9aa3;
+  color: var(--text-muted);
   font-size: 18px;
 }
 
@@ -1102,9 +1187,9 @@ textarea {
 
 .mobile-page .account-logout {
   margin-top: 14px;
-  border: 1px solid #e6ecef;
-  background: #fff;
-  color: #64737c;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text-secondary);
   font-size: 14px;
 }
 
@@ -1116,8 +1201,8 @@ textarea {
   min-height: 100vh;
   margin: 0 auto;
   padding: 0 14px calc(32px + env(safe-area-inset-bottom));
-  background: #f4f6f8;
-  color: #11181c;
+  background: var(--bg);
+  color: var(--text);
   font-size: 15px;
   line-height: 1.55;
   overflow-wrap: anywhere;
@@ -1127,9 +1212,9 @@ textarea {
   box-sizing: border-box;
   margin: 0 0 12px;
   padding: 16px;
-  border: 1px solid #e6ecef;
+  border: 1px solid var(--border);
   border-radius: 16px;
-  background: #fff;
+  background: var(--card);
 }
 
 .account-page .heading,
@@ -1137,7 +1222,7 @@ textarea {
 .account-page .title {
   font-size: 16px;
   font-weight: 700;
-  color: #11181c;
+  color: var(--text);
   margin: 0 0 10px;
 }
 
@@ -1149,7 +1234,7 @@ textarea {
 .account-page .page-footnote {
   font-size: 13px;
   line-height: 1.55;
-  color: #64737c;
+  color: var(--text-secondary);
 }
 
 .account-page .page-footnote {
@@ -1163,10 +1248,10 @@ textarea {
   min-height: 46px;
   margin: 10px 0 0;
   padding: 10px 14px;
-  border: 1px solid #dce4e8;
+  border: 1px solid var(--border-control);
   border-radius: 12px;
-  background: #fff;
-  color: #11181c;
+  background: var(--card);
+  color: var(--text);
   font-size: 15px;
   line-height: 22px;
   font-weight: 600;
@@ -1174,15 +1259,15 @@ textarea {
 }
 
 .account-page .account-action[type='primary'] {
-  color: #fff;
-  background: #11181c;
-  border-color: #11181c;
+  color: var(--primary-fg);
+  background: var(--primary);
+  border-color: var(--primary);
 }
 
 .account-page .account-action[disabled] {
-  background: #eef2f5;
-  border-color: #e6ecef;
-  color: #9ba7af;
+  background: var(--surface-muted);
+  border-color: var(--border);
+  color: var(--text-disabled);
 }
 
 .account-page .account-action[size='mini'] {
@@ -1212,41 +1297,41 @@ textarea {
   min-height: 46px;
   margin: 8px 0;
   padding: 10px 12px;
-  border: 1px solid #e6ecef;
+  border: 1px solid var(--border);
   border-radius: 12px;
-  background: #f4f6f8;
-  color: #11181c;
+  background: var(--bg);
+  color: var(--text);
   font-size: 15px;
   line-height: 24px;
 }
 
 .account-page .tag {
-  background: #f1f4f7;
-  color: #526068;
+  background: var(--surface-subtle);
+  color: var(--tag-text);
   font-size: 12px;
 }
 
 .account-page .tag-blue,
 .account-page .tag-green,
 .account-page .bill-unread-tag {
-  background: #e8f8f3;
-  color: #008761;
+  background: var(--accent-soft);
+  color: var(--accent-dark);
   font-size: 12px;
 }
 
 .account-page .tag-orange {
-  background: #fef3c7;
-  color: #d97706;
+  background: var(--warning-soft);
+  color: var(--warning);
 }
 
 .account-page .tag-red {
-  background: #fee2e2;
-  color: #dc2626;
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .account-page .tag-grey {
-  background: #eef2f5;
-  color: #64737c;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
 }
 
 .account-page .coupon {
@@ -1256,12 +1341,12 @@ textarea {
 .account-page .coupon .discount,
 .account-page .invoice-amount,
 .account-page .report-head .status {
-  color: #008761;
+  color: var(--accent-dark);
   font-weight: 700;
 }
 
 .account-page .bill-card-unread {
-  border-color: #00b884;
+  border-color: var(--accent);
 }
 
 .account-page .money-large,
@@ -1270,9 +1355,9 @@ textarea {
 }
 
 .account-page .balance-summary {
+  border: 1px solid var(--hero-border);
   padding: 20px;
   background: linear-gradient(135deg, #11181c 0%, #1e2a31 100%);
-  border: 0;
   color: #fff;
 }
 
@@ -1322,9 +1407,9 @@ textarea {
 }
 
 .account-page .quick-amounts .amount-selected {
-  background: #e8f8f3;
-  border-color: #00b884;
-  color: #008761;
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-dark);
 }
 
 .account-page .filter-caret {
@@ -1345,17 +1430,17 @@ textarea {
   margin: 0;
   min-height: 40px;
   padding: 0 6px;
-  border: 1px solid #e6ecef;
+  border: 1px solid var(--border);
   border-radius: 10px;
   line-height: 38px;
-  background: #fff;
+  background: var(--card);
   font-size: 13px;
 }
 
 .account-page .filter-choice.current {
-  background: #e8f8f3;
-  border-color: #00b884;
-  color: #008761;
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-dark);
 }
 
 .account-page .coupon .name {
@@ -1397,7 +1482,7 @@ textarea {
 .account-page .feedback-reply-box {
   margin-top: 10px;
   padding: 10px 12px;
-  background: #f4f6f8;
+  background: var(--bg);
   border-radius: 10px;
   border-left: 3px solid #00b884;
 }
@@ -1409,7 +1494,7 @@ textarea {
   gap: 8px;
   font-size: 13px;
   font-weight: 600;
-  color: #008761;
+  color: var(--accent-dark);
 }
 
 .account-page .feedback-reply-content {
@@ -1420,6 +1505,7 @@ textarea {
 
 /* 扫码取景框 & 拟物电卡 */
 .scan-hero-card {
+  border: 1px solid var(--hero-border);
   background: linear-gradient(145deg, #11181c 0%, #1d2930 100%);
   color: #fff;
   border-radius: 18px;
@@ -1438,7 +1524,7 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #00b884;
+  color: var(--accent);
 }
 
 .scan-hero-card .text-secondary {
@@ -1447,9 +1533,9 @@ textarea {
 }
 
 .account-page .ecard-item {
+  border: 1px solid var(--hero-border);
   background: linear-gradient(135deg, #11181c 0%, #223038 100%);
   color: #fff;
-  border: 0;
 }
 
 .account-page .ecard-item.inactive {
@@ -1508,8 +1594,8 @@ textarea {
   padding: 0 12px;
   border: 0;
   border-radius: 999px;
-  background: #e8f8f3;
-  color: #008761;
+  background: var(--accent-soft);
+  color: var(--accent-dark);
   font-size: 12px;
   font-weight: 700;
 }
@@ -1532,7 +1618,7 @@ textarea {
   min-width: 0;
   font-size: 13px;
   font-weight: 600;
-  color: #11181c;
+  color: var(--text);
 }
 
 .loc-dot {
@@ -1540,11 +1626,11 @@ textarea {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #00b884;
+  background: var(--accent);
 }
 
 .loc-dot.muted-dot {
-  background: #94a3b8;
+  background: var(--dot-muted);
 }
 
 .nearby-radius-label {
@@ -1552,7 +1638,7 @@ textarea {
   margin-bottom: 6px;
   font-size: 12px;
   font-weight: 600;
-  color: #64737c;
+  color: var(--text-secondary);
 }
 
 .nearby-control-card .filter-tabs {
@@ -1565,7 +1651,7 @@ textarea {
   justify-content: space-between;
   padding: 2px 2px 10px;
   font-size: 12px;
-  color: #64737c;
+  color: var(--text-secondary);
 }
 
 .account-page .station-card-btn {
@@ -1574,9 +1660,9 @@ textarea {
   min-height: 0;
   margin: 0 0 10px;
   padding: 14px;
-  border: 1px solid #e6ecef;
+  border: 1px solid var(--border);
   border-radius: 16px;
-  background: #fff;
+  background: var(--card);
   text-align: left;
   line-height: 1.4;
 }
@@ -1589,9 +1675,9 @@ textarea {
   margin-top: 10px;
   padding: 9px 12px;
   border-radius: 10px;
-  background: #f4f6f8;
+  background: var(--bg);
   font-size: 12px;
-  color: #64737c;
+  color: var(--text-secondary);
 }
 
 .checkout-bar-card {
@@ -1602,8 +1688,8 @@ textarea {
   margin-top: 12px;
   padding: 14px 16px;
   border-radius: 16px;
-  background: #fff;
-  border: 1px solid #e6ecef;
+  background: var(--card);
+  border: 1px solid var(--border);
 }
 
 .checkout-price-col {
@@ -1613,14 +1699,14 @@ textarea {
 .checkout-price-label {
   display: block;
   font-size: 12px;
-  color: #64737c;
+  color: var(--text-secondary);
 }
 
 .checkout-price-value {
   display: block;
   font-size: 20px;
   font-weight: 800;
-  color: #11181c;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1648,8 +1734,8 @@ textarea {
   margin: 0;
   padding: 12px 14px;
   border-radius: 12px;
-  border: 1px solid #e6ecef;
-  background: #f4f6f8;
+  border: 1px solid var(--border);
+  background: var(--bg);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1659,8 +1745,8 @@ textarea {
 }
 
 .mobile-page .pay-method-option.chosen {
-  background: #e8f8f3;
-  border-color: #00b884;
+  background: var(--accent-soft);
+  border-color: var(--accent);
 }
 
 .pay-method-copy {
@@ -1672,18 +1758,18 @@ textarea {
   display: block;
   font-size: 14px;
   font-weight: 700;
-  color: #11181c;
+  color: var(--text);
 }
 
 .pay-method-sub {
   display: block;
   margin-top: 2px;
   font-size: 12px;
-  color: #64737c;
+  color: var(--text-secondary);
 }
 
 .pay-method-sub.warn {
-  color: #d97706;
+  color: var(--warning);
 }
 
 .pay-method-right {
@@ -1697,15 +1783,15 @@ textarea {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  border: 2px solid #cbd5e1;
-  background: #fff;
+  border: 2px solid var(--border-strong);
+  background: var(--card);
   box-sizing: border-box;
 }
 
 .pay-method-option.chosen .pay-method-radio {
-  border-color: #00b884;
-  background: #00b884;
-  box-shadow: inset 0 0 0 3px #fff;
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: inset 0 0 0 3px var(--card);
 }
 
 .mobile-page .pay-method-recharge {
@@ -1718,8 +1804,8 @@ textarea {
   padding: 0 10px;
   border-radius: 999px;
   border: 0;
-  background: #fff;
-  color: #008761;
+  background: var(--card);
+  color: var(--accent-dark);
   font-size: 12px;
   font-weight: 700;
 }
@@ -1730,9 +1816,9 @@ textarea {
   margin: 0 0 12px;
   padding: 14px;
   border-radius: 16px;
-  border: 1.5px solid #e6ecef;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(17, 24, 28, 0.03);
+  border: 1.5px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
   display: flex;
   align-items: flex-start;
   justify-content: flex-start;
@@ -1748,19 +1834,19 @@ textarea {
 }
 
 .mobile-page .insurance-card.chosen {
-  background: #e8f8f3;
-  border-color: #00b884;
+  background: var(--accent-soft);
+  border-color: var(--accent);
 }
 
 .mobile-page .insurance-card[disabled] {
-  background: #ffffff;
-  border-color: #e6ecef;
+  background: var(--card);
+  border-color: var(--border);
   opacity: 0.65;
 }
 
 .mobile-page .insurance-card.chosen[disabled] {
-  background: #e8f8f3;
-  border-color: #00b884;
+  background: var(--accent-soft);
+  border-color: var(--accent);
 }
 
 .insurance-card-icon {
@@ -1771,7 +1857,7 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #f1f4f7;
+  background: var(--surface-subtle);
 }
 
 .insurance-card.chosen .insurance-card-icon {
@@ -1801,7 +1887,7 @@ textarea {
 .insurance-card-title {
   font-size: 15px;
   font-weight: 700;
-  color: #11181c;
+  color: var(--text);
 }
 
 .insurance-card-pill {
@@ -1812,15 +1898,15 @@ textarea {
   font-weight: 600;
   line-height: 1.3;
   white-space: nowrap;
-  background: #f1f4f7;
-  color: #64737c;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
   border: 1px solid transparent;
 }
 
 .insurance-card.chosen .insurance-card-pill {
-  background: #ffffff;
-  color: #008761;
-  border-color: rgba(0, 184, 132, 0.3);
+  background: var(--card);
+  color: var(--accent-dark);
+  border-color: var(--accent-border);
 }
 
 .insurance-card-right {
@@ -1834,11 +1920,11 @@ textarea {
   font-size: 15px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  color: #64737c;
+  color: var(--text-secondary);
 }
 
 .insurance-card.chosen .insurance-card-price {
-  color: #008761;
+  color: var(--accent-dark);
 }
 
 .insurance-card-check {
@@ -1849,13 +1935,13 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #ffffff;
-  border: 2px solid #cbd5e1;
+  background: var(--card);
+  border: 2px solid var(--border-strong);
 }
 
 .insurance-card.chosen .insurance-card-check {
-  background: #00b884;
-  border-color: #00b884;
+  background: var(--accent);
+  border-color: var(--accent);
 }
 
 .insurance-card-check-mark {
@@ -1873,7 +1959,7 @@ textarea {
   font-size: 12px;
   font-weight: 400;
   line-height: 1.5;
-  color: #64737c;
+  color: var(--text-secondary);
 }
 
 .telemetry-pills {
@@ -1889,7 +1975,7 @@ textarea {
   justify-content: space-between;
   padding: 10px 12px;
   border-radius: 10px;
-  background: #f4f6f8;
+  background: var(--bg);
   font-size: 13px;
 }
 
@@ -1909,7 +1995,7 @@ textarea {
   white-space: nowrap;
   font-size: 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: #8c9aa3;
+  color: var(--text-muted);
 }
 
 .order-tags {
@@ -1938,7 +2024,7 @@ textarea {
 .order-station {
   font-weight: 700;
   font-size: 15px;
-  color: #11181c;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1949,7 +2035,7 @@ textarea {
   white-space: nowrap;
   font-size: 17px;
   font-weight: 800;
-  color: #11181c;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
@@ -1957,7 +2043,7 @@ textarea {
 .order-detail-link {
   font-size: 12px;
   font-weight: 600;
-  color: #008761;
+  color: var(--accent-dark);
   margin-top: 2px;
 }
 
@@ -1967,9 +2053,9 @@ textarea {
   gap: 8px;
   margin-top: 10px;
   padding-top: 10px;
-  border-top: 1px solid #f0f4f6;
+  border-top: 1px solid var(--border-divider);
   font-size: 12px;
-  color: #64737c;
+  color: var(--text-secondary);
 }
 
 .kv-row {
@@ -1982,14 +2068,14 @@ textarea {
 }
 
 .kv-row > :first-child {
-  color: #64737c;
+  color: var(--text-secondary);
 }
 
 .recent-order-box {
   margin-top: 6px;
   padding: 12px 14px;
   border-radius: 12px;
-  background: #f4f6f8;
+  background: var(--bg);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2028,11 +2114,11 @@ textarea {
 }
 
 .phone-icon-badge.bound {
-  background: #e8f8f3;
+  background: var(--accent-soft);
 }
 
 .phone-icon-badge.unbound {
-  background: #fef3c7;
+  background: var(--warning-soft);
 }
 
 .currency-input-box {
@@ -2042,14 +2128,14 @@ textarea {
   padding: 0 12px;
   margin: 8px 0;
   border-radius: 12px;
-  background: #f4f6f8;
-  border: 1px solid #e6ecef;
+  background: var(--bg);
+  border: 1px solid var(--border);
 }
 
 .currency-prefix {
   font-size: 18px;
   font-weight: 700;
-  color: #11181c;
+  color: var(--text);
 }
 
 .account-page .currency-input-box input {
@@ -2063,13 +2149,13 @@ textarea {
 
 .amount-in {
   font-weight: 800;
-  color: #008761;
+  color: var(--accent-dark);
   font-variant-numeric: tabular-nums;
 }
 
 .amount-out {
   font-weight: 800;
-  color: #11181c;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2077,15 +2163,15 @@ textarea {
   margin-top: 8px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: #f4f6f8;
+  background: var(--bg);
   font-size: 13px;
 }
 
 .info-banner {
   padding: 12px 14px;
   border-radius: 12px;
-  background: #e8f8f3;
-  color: #008761;
+  background: var(--accent-soft);
+  color: var(--accent-dark);
   font-size: 13px;
   line-height: 1.5;
   margin-bottom: 12px;
@@ -2095,8 +2181,8 @@ textarea {
   margin: 10px 0;
   padding: 10px 12px;
   border-radius: 10px;
-  background: #e8f8f3;
-  color: #008761;
+  background: var(--accent-soft);
+  color: var(--accent-dark);
   font-size: 14px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -2106,7 +2192,7 @@ textarea {
   height: 8px;
   width: 100%;
   border-radius: 999px;
-  background: #e6ecef;
+  background: var(--border);
   overflow: hidden;
   display: flex;
   margin: 10px 0 8px;
@@ -2114,12 +2200,12 @@ textarea {
 
 .fee-split-elec {
   height: 100%;
-  background: #00b884;
+  background: var(--accent);
 }
 
 .fee-split-svc {
   height: 100%;
-  background: #11181c;
+  background: var(--primary);
 }
 
 .fee-legend {
@@ -2127,14 +2213,14 @@ textarea {
   align-items: center;
   justify-content: space-between;
   font-size: 12px;
-  color: #64737c;
+  color: var(--text-secondary);
 }
 
 .coupon-ticket {
   display: flex;
   overflow: hidden;
-  background: #fff;
-  border: 1px solid #e6ecef;
+  background: var(--card);
+  border: 1px solid var(--border);
   border-radius: 16px;
   margin-bottom: 12px;
 }
@@ -2148,6 +2234,7 @@ textarea {
   flex: none;
   padding: 14px 8px;
   background: #11181c;
+  border-right: 1px solid var(--border);
   color: #fff;
   display: flex;
   flex-direction: column;
@@ -2157,7 +2244,7 @@ textarea {
 }
 
 .coupon-ticket-muted .coupon-ticket-left {
-  background: #94a3b8;
+  background: var(--dot-muted);
 }
 
 .coupon-ticket-value {
@@ -2204,19 +2291,19 @@ textarea {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #cbd5e1;
+  background: var(--border-strong);
   margin-top: 5px;
   flex: none;
 }
 
 .timeline-dot.active {
-  background: #00b884;
+  background: var(--accent);
 }
 
 .timeline-line {
   width: 1px;
   flex: 1;
-  background: #e6ecef;
+  background: var(--border);
   margin: 3px 0;
 }
 
@@ -2235,8 +2322,8 @@ textarea {
   padding: 0 10px;
   border: 0;
   border-radius: 999px;
-  background: #f4f6f8;
-  color: #11181c;
+  background: var(--bg);
+  color: var(--text);
   font-size: 12px;
   font-weight: 600;
   display: inline-flex;
@@ -2259,16 +2346,16 @@ textarea {
   padding: 0 12px;
   border-radius: 10px;
   border: 1px solid transparent;
-  background: #f4f6f8;
-  color: #64737c;
+  background: var(--bg);
+  color: var(--text-secondary);
   font-size: 13px;
   font-weight: 600;
 }
 
 .account-page .chip-option.active {
-  background: #e8f8f3;
-  border-color: #00b884;
-  color: #008761;
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-dark);
 }
 
 .login-gate-card {
@@ -2281,7 +2368,7 @@ textarea {
   height: 48px;
   margin: 0 auto 10px;
   border-radius: 14px;
-  background: #f4f6f8;
+  background: var(--bg);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2290,12 +2377,12 @@ textarea {
 .login-gate-title {
   font-size: 15px;
   font-weight: 700;
-  color: #11181c;
+  color: var(--text);
 }
 
 .login-gate-desc {
   font-size: 13px;
-  color: #64737c;
+  color: var(--text-secondary);
   margin-top: 4px;
   margin-bottom: 6px;
 }
@@ -2310,7 +2397,7 @@ textarea {
 .detail-money-value {
   font-size: 26px;
   font-weight: 800;
-  color: #11181c;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -2318,15 +2405,15 @@ textarea {
 .detail-divider {
   margin-top: 10px;
   padding-top: 8px;
-  border-top: 1px solid #f0f4f6;
+  border-top: 1px solid var(--border-divider);
 }
 
 .detail-alert-error {
   margin-top: 10px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: #fee2e2;
-  color: #dc2626;
+  background: var(--danger-soft);
+  color: var(--danger);
   font-size: 12px;
 }
 
@@ -2337,7 +2424,7 @@ textarea {
 }
 
 .refund-highlight {
-  color: #008761;
+  color: var(--accent-dark);
   font-weight: 700;
 }
 
@@ -2357,7 +2444,7 @@ textarea {
   padding: 0 4px;
   border: 0;
   background: transparent;
-  color: #008761;
+  color: var(--accent-dark);
   font-size: 13px;
   font-weight: 600;
   flex: none;
@@ -2371,7 +2458,7 @@ textarea {
 }
 
 .curve-summary-item {
-  background: #f4f6f8;
+  background: var(--bg);
   border-radius: 10px;
   padding: 8px 10px;
   text-align: center;
@@ -2379,14 +2466,14 @@ textarea {
 
 .curve-summary-label {
   font-size: 11px;
-  color: #8c9aa3;
+  color: var(--text-muted);
 }
 
 .curve-summary-val {
   margin-top: 2px;
   font-size: 13px;
   font-weight: 700;
-  color: #11181c;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2396,8 +2483,8 @@ textarea {
   line-height: 36px;
   border-radius: 10px;
   border: 0;
-  background: #f4f6f8;
-  color: #64737c;
+  background: var(--bg);
+  color: var(--text-secondary);
   font-size: 12px;
   font-weight: 600;
 }
@@ -2406,19 +2493,19 @@ textarea {
   max-height: 240px;
   overflow-y: auto;
   margin-top: 8px;
-  border-top: 1px solid #f0f4f6;
+  border-top: 1px solid var(--border-divider);
 }
 
 .curve-row-time {
   flex: none;
-  color: #8c9aa3;
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .curve-row-metrics {
   min-width: 0;
   text-align: right;
-  color: #11181c;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2437,22 +2524,22 @@ textarea {
   padding: 0 12px;
   border-radius: 10px;
   border: 1px solid transparent;
-  background: #f4f6f8;
-  color: #8c9aa3;
+  background: var(--bg);
+  color: var(--text-muted);
   font-size: 13px;
   font-weight: 600;
 }
 
 .account-page .star-pill.active {
-  background: #fef3c7;
-  border-color: #f59e0b;
-  color: #b45309;
+  background: var(--warning-soft);
+  border-color: var(--warning-border);
+  color: var(--warning-text);
 }
 
 .invoice-step-title {
   font-size: 14px;
   font-weight: 700;
-  color: #11181c;
+  color: var(--text);
   margin: 10px 0 8px;
 }
 
@@ -2472,7 +2559,7 @@ textarea {
   padding: 11px 12px;
   border-radius: 12px;
   border: 1px solid transparent;
-  background: #f4f6f8;
+  background: var(--bg);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2481,8 +2568,8 @@ textarea {
 }
 
 .account-page .invoice-order-option.active {
-  background: #e8f8f3;
-  border-color: #00b884;
+  background: var(--accent-soft);
+  border-color: var(--accent);
 }
 
 .invoice-order-copy {
@@ -2493,7 +2580,7 @@ textarea {
 .invoice-order-title {
   font-size: 13px;
   font-weight: 700;
-  color: #11181c;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2503,7 +2590,7 @@ textarea {
   margin-top: 2px;
   font-size: 11px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: #64737c;
+  color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2514,6 +2601,6 @@ textarea {
   white-space: nowrap;
   font-size: 14px;
   font-weight: 800;
-  color: #008761;
+  color: var(--accent-dark);
   font-variant-numeric: tabular-nums;
 }

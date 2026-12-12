@@ -1,3 +1,5 @@
+const { readCurrentTheme, subscribeThemeChange, resolveIconColor } = require('../../utils/theme');
+
 const SVGS = {
   'chevron-left': '<polyline points="15 18 9 12 15 6"/>',
   home: '<path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h5v-6h4v6h5V9.5"/>',
@@ -31,16 +33,42 @@ Component({
     name: { type: String, value: 'list' },
     size: { type: Number, value: 20 },
     color: { type: String, value: '#13191c' },
+    darkColor: { type: String, value: '' },
   },
   data: { src: '' },
   observers: {
-    'name,color'(name, color) {
-      this.setData({ src: buildDataUri(name, color || '#13191c') });
+    'name,color,darkColor'() {
+      this.syncSrc();
     },
   },
   lifetimes: {
     attached() {
-      this.setData({ src: buildDataUri(this.data.name, this.data.color || '#13191c') });
+      const wxApi = typeof wx !== 'undefined' ? wx : null;
+      this._wxApi = wxApi;
+      this._theme = readCurrentTheme(wxApi);
+      this._unsubTheme = subscribeThemeChange((nextTheme) => {
+        if (this._theme === nextTheme) return;
+        this._theme = nextTheme;
+        this.syncSrc();
+      }, wxApi);
+      this.syncSrc();
+    },
+    detached() {
+      if (typeof this._unsubTheme === 'function') {
+        this._unsubTheme();
+        this._unsubTheme = null;
+      }
+    },
+  },
+  methods: {
+    syncSrc() {
+      const theme = this._theme || readCurrentTheme(this._wxApi);
+      const baseColor = this.data.color || '#13191c';
+      const effectiveColor =
+        theme === 'dark' && this.data.darkColor
+          ? this.data.darkColor
+          : resolveIconColor(baseColor, theme);
+      this.setData({ src: buildDataUri(this.data.name, effectiveColor) });
     },
   },
 });

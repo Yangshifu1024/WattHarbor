@@ -1,4 +1,5 @@
 const { curveMaxGapMs, powerSegments } = require('../../utils/curve');
+const { readCurrentTheme, subscribeThemeChange, powerCurvePalette } = require('../../utils/theme');
 
 Component({
   properties: {
@@ -26,11 +27,23 @@ Component({
       } catch (_) {
         // 使用默认宽度。
       }
+      const wxApi = typeof wx !== 'undefined' ? wx : null;
+      this._wxApi = wxApi;
+      this._theme = readCurrentTheme(wxApi);
+      this._unsubTheme = subscribeThemeChange((nextTheme) => {
+        if (this._theme === nextTheme) return;
+        this._theme = nextTheme;
+        this.scheduleDraw();
+      }, wxApi);
       this.setData({ width: Math.max(160, Math.min(640, winWidth - 64)) });
       this.scheduleDraw();
     },
     detached() {
       this._detached = true;
+      if (typeof this._unsubTheme === 'function') {
+        this._unsubTheme();
+        this._unsubTheme = null;
+      }
     },
   },
   methods: {
@@ -83,26 +96,28 @@ Component({
             const x = (at) => left + (last === first ? 0.5 : (at - first) / (last - first)) * (right - left);
             const y = (value) => bottom - (value / max) * (bottom - top);
 
+            const palette = powerCurvePalette(this._theme || readCurrentTheme(this._wxApi));
+
             ctx.clearRect(0, 0, width, height);
             ctx.font = '10px sans-serif';
             for (let i = 0; i < 3; i++) {
               const v = (max * i) / 2;
-              ctx.strokeStyle = '#E6ECEF';
+              ctx.strokeStyle = palette.gridStroke;
               ctx.lineWidth = 1;
               ctx.beginPath();
               ctx.moveTo(left, y(v));
               ctx.lineTo(right, y(v));
               ctx.stroke();
-              ctx.fillStyle = '#8C9AA3';
+              ctx.fillStyle = palette.labelFill;
               ctx.fillText(String(Math.round(v)), 0, y(v) + 3);
             }
-            ctx.strokeStyle = '#00B884';
+            ctx.strokeStyle = palette.lineStroke;
             ctx.lineWidth = 2.5;
             for (const group of groups) {
               if (group.length > 1) {
                 const grad = ctx.createLinearGradient(0, top, 0, bottom);
-                grad.addColorStop(0, 'rgba(0, 184, 132, 0.24)');
-                grad.addColorStop(1, 'rgba(0, 184, 132, 0.02)');
+                grad.addColorStop(0, palette.areaStart);
+                grad.addColorStop(1, palette.areaEnd);
                 ctx.beginPath();
                 group.forEach((p, i) => (i ? ctx.lineTo(x(p.at), y(p.value)) : ctx.moveTo(x(p.at), y(p.value))));
                 ctx.lineTo(x(group[group.length - 1].at), bottom);
@@ -116,12 +131,12 @@ Component({
               ctx.stroke();
               for (const p of group) {
                 ctx.beginPath();
-                ctx.fillStyle = '#00B884';
+                ctx.fillStyle = palette.lineStroke;
                 ctx.arc(x(p.at), y(p.value), 2.5, 0, Math.PI * 2);
                 ctx.fill();
               }
             }
-            ctx.fillStyle = '#8C9AA3';
+            ctx.fillStyle = palette.labelFill;
             const crossDay = last - first >= 86400000;
             const time = (at) =>
               crossDay
