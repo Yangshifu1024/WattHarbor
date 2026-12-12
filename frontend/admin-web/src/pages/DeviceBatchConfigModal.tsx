@@ -20,7 +20,7 @@ import {
   formValuesToSpec,
   specToFormValues,
   SYNC_STATUS_META,
-  validateDeviceConfigSpec,
+  validateDeviceConfigSpecDetail,
   type DeviceConfigFormValues,
 } from '../utils/deviceConfig';
 
@@ -109,9 +109,10 @@ export default function DeviceBatchConfigModal({
       if (sourceType === 'custom') {
         const vals = await form.validateFields();
         customSpec = formValuesToSpec(vals);
-        const bad = validateDeviceConfigSpec(customSpec);
+        const bad = validateDeviceConfigSpecDetail(customSpec);
         if (bad) {
-          setSubmitError(bad);
+          setExpandedSections((prev) => (prev.includes(bad.section) ? prev : [...prev, bad.section]));
+          setSubmitError(bad.message);
           return;
         }
       }
@@ -123,7 +124,13 @@ export default function DeviceBatchConfigModal({
         config: sourceType === 'custom' ? customSpec : undefined,
       });
       setOutcome(reply);
-      message.success(`批量任务完成：成功 ${reply.synced_count} 台，待同步 ${reply.pending_count} 台，失败 ${reply.failed_count} 台`);
+      const hasPendingError = reply.items.some((item) => item.sync_status === 'pending' && Boolean(item.error_msg));
+      const summaryMsg = `批量任务完成：成功 ${reply.synced_count} 台，待同步 ${reply.pending_count} 台，失败 ${reply.failed_count} 台`;
+      if (reply.failed_count > 0 || hasPendingError) {
+        message.warning(summaryMsg);
+      } else {
+        message.success(summaryMsg);
+      }
       onComplete?.();
     } catch (cause: unknown) {
       const formErr = extractFirstFormError(cause);
@@ -139,6 +146,9 @@ export default function DeviceBatchConfigModal({
   };
 
   const stationSelectionAllowed = effectiveCanReadStations || Boolean(defaultStationID);
+  const outcomeHasPendingError = Boolean(
+    outcome?.items.some((item) => item.sync_status === 'pending' && Boolean(item.error_msg)),
+  );
 
   return (
     <Modal
@@ -248,7 +258,7 @@ export default function DeviceBatchConfigModal({
       ) : (
         <Space direction="vertical" size={12} style={{ width: '100%' }}>
           <Alert
-            type={outcome.failed_count > 0 ? 'warning' : 'success'}
+            type={outcome.failed_count > 0 || outcomeHasPendingError ? 'warning' : 'success'}
             showIcon
             message={`共处理 ${outcome.total} 台：已同步 ${outcome.synced_count} 台，待同步 ${outcome.pending_count} 台，失败 ${outcome.failed_count} 台`}
           />
@@ -264,9 +274,12 @@ export default function DeviceBatchConfigModal({
               {
                 title: '同步状态',
                 dataIndex: 'sync_status',
-                render: (s: keyof typeof SYNC_STATUS_META) => (
-                  <Tag color={SYNC_STATUS_META[s]?.color || 'default'}>{SYNC_STATUS_META[s]?.label || s}</Tag>
-                ),
+                render: (s: keyof typeof SYNC_STATUS_META, record) =>
+                  s === 'pending' && record.error_msg ? (
+                    <Tag color="warning">待同步（异常）</Tag>
+                  ) : (
+                    <Tag color={SYNC_STATUS_META[s]?.color || 'default'}>{SYNC_STATUS_META[s]?.label || s}</Tag>
+                  ),
               },
               { title: '结果说明', dataIndex: 'error_msg', render: (v?: string | null) => v || '—' },
             ]}

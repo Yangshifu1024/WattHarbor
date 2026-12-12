@@ -277,7 +277,12 @@ func TestDeviceConfigHandlersEndToEnd(t *testing.T) {
 
 	var (
 		gwMu          sync.Mutex
-		syncStatus    = http.StatusOK
+		syncStatus          = http.StatusOK
+		syncCode      int64 = 5003
+		syncErrMsg          = "网关同步暂时不可用"
+		remoteStatus        = http.StatusOK
+		remoteCode    int64
+		remoteErrMsg  = ""
 		remoteCalls   int
 		syncCalls     int
 		onlineDevices = map[string]bool{"DEV-S1-1": true, "DEV-S2-1": true}
@@ -285,6 +290,11 @@ func TestDeviceConfigHandlersEndToEnd(t *testing.T) {
 	fakeGateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gwMu.Lock()
 		curSyncStatus := syncStatus
+		curSyncCode := syncCode
+		curSyncErrMsg := syncErrMsg
+		curRemoteStatus := remoteStatus
+		curRemoteCode := remoteCode
+		curRemoteErrMsg := remoteErrMsg
 		gwMu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
@@ -316,8 +326,8 @@ func TestDeviceConfigHandlersEndToEnd(t *testing.T) {
 			if curSyncStatus != http.StatusOK {
 				w.WriteHeader(curSyncStatus)
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"code":    5003,
-					"message": "网关同步暂时不可用",
+					"code":    curSyncCode,
+					"message": curSyncErrMsg,
 				})
 				return
 			}
@@ -353,6 +363,14 @@ func TestDeviceConfigHandlersEndToEnd(t *testing.T) {
 			gwMu.Lock()
 			remoteCalls++
 			gwMu.Unlock()
+			if curRemoteStatus != http.StatusOK {
+				w.WriteHeader(curRemoteStatus)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code":    curRemoteCode,
+					"message": curRemoteErrMsg,
+				})
+				return
+			}
 			parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 			devID := parts[4]
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -603,20 +621,105 @@ func TestDeviceConfigHandlersEndToEnd(t *testing.T) {
 	if callsAfterBlock != callsBeforeBlock {
 		t.Fatalf("Central 在充拦截后不应再请求 Gateway，calls before=%d after=%d", callsBeforeBlock, callsAfterBlock)
 	}
+	var blockedAuditAfter string
+	if err := sqlDB.QueryRow(`SELECT after_json FROM audit_log WHERE action = 'device.remote_control' ORDER BY id DESC LIMIT 1`).Scan(&blockedAuditAfter); err != nil {
+		t.Fatalf("查询在充拦截审计记录失败: %v", err)
+	}
+	if !strings.Contains(blockedAuditAfter, `"accepted":false`) || !strings.Contains(blockedAuditAfter, `"reason"`) {
+		t.Fatalf("在充拦截远程控制必须记录 accepted=false 及原因: %s", blockedAuditAfter)
+	}
 
-	// 4. 手动重试下发：Gateway 503 错误必须透传给前端，不可吞错返回 200。
+	// 清空在充端口后，模拟 Gateway 返回 409 拒绝远程控制，也应记录 accepted=false 审计日志。
+	if _, err := sqlDB.Exec(`DELETE FROM device_port WHERE device_id = 'DEV-S1-1'`); err != nil {
+		t.Fatal(err)
+	}
+	gwMu.Lock()
+	remoteStatus = http.StatusConflict
+	remoteCode = 2002
+	remoteErrMsg = "设备存在正在充电的端口，禁止执行远程复位或升级"
+	gwMu.Unlock()
+	recRCGwRejected := doReq(9, http.MethodPost, "/devices/DEV-S1-1/remote-control", map[string]any{
+		"action": "reset",
+	})
+	if recRCGwRejected.Code != http.StatusConflict {
+		t.Fatalf("Gateway 拒绝远程控制期望透传 409，实际 %d body=%s", recRCGwRejected.Code, recRCGwRejected.Body.String())
+	}
+	var gwRejectedAuditAfter string
+	if err := sqlDB.QueryRow(`SELECT after_json FROM audit_log WHERE action = 'device.remote_control' ORDER BY id DESC LIMIT 1`).Scan(&gwRejectedAuditAfter); err != nil {
+		t.Fatalf("查询 Gateway 拒绝远程控制审计失败: %v", err)
+	}
+	if !strings.Contains(gwRejectedAuditAfter, `"accepted":false`) || !strings.Contains(gwRejectedAuditAfter, "设备存在正在充电的端口") {
+		t.Fatalf("Gateway 拒绝远程控制必须记录 accepted=false 及原因: %s", gwRejectedAuditAfter)
+	}
+	gwMu.Lock()
+	remoteStatus = http.StatusOK
+	remoteCode = 0
+	remoteErrMsg = ""
+	gwMu.Unlock()
+
+	// 4. 手动重试下发：Gateway 404/500/503 错误需精确映射并透传，不可全收成 503。
+	gwMu.Lock()
+	syncStatus = http.StatusNotFound
+	syncCode = 1004
+	syncErrMsg = "设备尚未保存期望参数配置"
+	gwMu.Unlock()
+	recRetryNotFound := doReq(9, http.MethodPost, "/devices/DEV-S1-1/config/retry", nil)
+	if recRetryNotFound.Code != http.StatusNotFound {
+		t.Fatalf("Gateway 404 时重试接口应透传 404，实际 %d body=%s", recRetryNotFound.Code, recRetryNotFound.Body.String())
+	}
+	if env404 := decodeEnvelope(t, recRetryNotFound); env404.Code != 1004 {
+		t.Fatalf("Gateway 404 业务码期望 1004，实际 %+v", env404)
+	}
+
+	gwMu.Lock()
+	syncStatus = http.StatusInternalServerError
+	syncCode = 5001
+	syncErrMsg = ""
+	gwMu.Unlock()
+	recRetryInternal := doReq(9, http.MethodPost, "/devices/DEV-S1-1/config/retry", nil)
+	if recRetryInternal.Code != http.StatusBadGateway {
+		t.Fatalf("Gateway 500 时重试接口应映射 502，实际 %d body=%s", recRetryInternal.Code, recRetryInternal.Body.String())
+	}
+
 	gwMu.Lock()
 	syncStatus = http.StatusServiceUnavailable
+	syncCode = 5003
+	syncErrMsg = "网关同步暂时不可用"
 	gwMu.Unlock()
 	recRetryErr := doReq(9, http.MethodPost, "/devices/DEV-S1-1/config/retry", nil)
 	if recRetryErr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("Gateway 503 时重试接口应透传 503，实际 %d body=%s", recRetryErr.Code, recRetryErr.Body.String())
 	}
 
+	// 4b. Gateway 返回 500 无可读文案时，批量下发应给出友好中文异常提示而非内部 HTTP 状态拼接。
+	gwMu.Lock()
+	syncStatus = http.StatusInternalServerError
+	syncCode = 5001
+	syncErrMsg = ""
+	gwMu.Unlock()
+	recBatchErr := doReq(9, http.MethodPost, "/devices/batch-config", map[string]any{
+		"station_id":  1,
+		"template_id": tplID,
+	})
+	if recBatchErr.Code != http.StatusOK {
+		t.Fatalf("批量单机同步异常仍应返回 200 逐台结果，实际 %d body=%s", recBatchErr.Code, recBatchErr.Body.String())
+	}
+	var batchErrEnv struct {
+		Code int64                        `json:"code"`
+		Data device.BatchApplyConfigReply `json:"data"`
+	}
+	if err := json.Unmarshal(recBatchErr.Body.Bytes(), &batchErrEnv); err != nil {
+		t.Fatalf("解析批量异常响应失败: %v", err)
+	}
+	if len(batchErrEnv.Data.Items) != 1 || batchErrEnv.Data.Items[0].SyncStatus != "pending" ||
+		batchErrEnv.Data.Items[0].ErrorMsg == nil || strings.Contains(*batchErrEnv.Data.Items[0].ErrorMsg, "HTTP 500") {
+		t.Fatalf("批量同步无文案错误应归一化为友好中文: %+v", batchErrEnv.Data.Items)
+	}
+
 	// 5. 恢复 Gateway 200 后按站点批量下发模板快照，验证汇总与审计落库。
 	gwMu.Lock()
 	syncStatus = http.StatusOK
-	syncBeforeBatch := syncCalls
+	syncCallsBeforeBatch := syncCalls
 	gwMu.Unlock()
 	recBatch := doReq(9, http.MethodPost, "/devices/batch-config", map[string]any{
 		"station_id":  1,
@@ -638,7 +741,7 @@ func TestDeviceConfigHandlersEndToEnd(t *testing.T) {
 	gwMu.Lock()
 	syncAfterBatch := syncCalls
 	gwMu.Unlock()
-	if syncAfterBatch <= syncBeforeBatch {
+	if syncAfterBatch <= syncCallsBeforeBatch {
 		t.Fatalf("批量下发应对在线设备调用 Gateway /config/sync")
 	}
 	var batchAuditAfter string

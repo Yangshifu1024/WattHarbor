@@ -15,6 +15,7 @@ import {
   sendDeviceRemoteControl,
   type ConfigTemplateEntity,
   type DeviceConfigReply,
+  type DeviceConfigSpec,
   type RemoteControlAction,
 } from '../../api/deviceConfig';
 import { errorText } from '../../api/errorMessage';
@@ -29,9 +30,10 @@ import {
   createDefaultDeviceConfigSpec,
   formValuesToSpec,
   REMOTE_CONTROL_OPTIONS,
+  resolveInitialDeviceConfigSpec,
   specToFormValues,
   SYNC_STATUS_META,
-  validateDeviceConfigSpec,
+  validateDeviceConfigSpecDetail,
   validateUpgradeID,
   type DeviceConfigFormValues,
 } from '../../utils/deviceConfig';
@@ -66,6 +68,7 @@ export default function MobileDeviceConfig({
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [blindSaveSpec, setBlindSaveSpec] = useState<DeviceConfigSpec | null>(null);
   const [readingLive, setReadingLive] = useState(false);
   const [retrying, setRetrying] = useState(false);
 
@@ -80,8 +83,8 @@ export default function MobileDeviceConfig({
   const watchedValues = Form.useWatch([], form);
 
   const applyFormFromReply = useCallback((reply: DeviceConfigReply) => {
-    const base = reply.desired ?? reply.defaults ?? createDefaultDeviceConfigSpec();
-    form.setFieldsValue(specToFormValues(base));
+    const { spec } = resolveInitialDeviceConfigSpec(reply);
+    form.setFieldsValue(specToFormValues(spec));
     setImportedTemplateID(undefined);
   }, [form]);
 
@@ -123,23 +126,17 @@ export default function MobileDeviceConfig({
     }
   }, [detail, watchedValues]);
 
-  const handleSave = async () => {
+  const performSave = async (spec: DeviceConfigSpec) => {
     if (!detail || saving) return;
+    setSaving(true);
     setActionError('');
     try {
-      const vals = await form.validateFields();
-      const spec = formValuesToSpec(vals);
-      const errMsg = validateDeviceConfigSpec(spec);
-      if (errMsg) {
-        setActionError(errMsg);
-        return;
-      }
-      setSaving(true);
       const updated = await saveDeviceConfig(deviceID, {
         config: spec,
         expected_version: detail.desired_version,
         source_template_id: importedTemplateID,
       });
+      setBlindSaveSpec(null);
       setDetail(updated);
       applyFormFromReply(updated);
       if (updated.sync_status === 'synced') {
@@ -151,6 +148,31 @@ export default function MobileDeviceConfig({
       }
       onComplete?.();
     } catch (cause: unknown) {
+      setBlindSaveSpec(null);
+      setActionError(errorText(cause, '保存设备参数失败'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSave = async () => {
+    if (!detail || saving) return;
+    setActionError('');
+    try {
+      const vals = await form.validateFields();
+      const spec = formValuesToSpec(vals);
+      const specErr = validateDeviceConfigSpecDetail(spec);
+      if (specErr) {
+        setSection(specErr.section);
+        setActionError(specErr.message);
+        return;
+      }
+      if (!detail.desired && !detail.reported_local) {
+        setBlindSaveSpec(spec);
+        return;
+      }
+      await performSave(spec);
+    } catch (cause: unknown) {
       const formErr = extractFirstFormError(cause);
       if (formErr) {
         setSection(formErr.section);
@@ -158,8 +180,6 @@ export default function MobileDeviceConfig({
         return;
       }
       setActionError(errorText(cause, '保存设备参数失败'));
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -170,7 +190,12 @@ export default function MobileDeviceConfig({
     try {
       const updated = await readLiveDeviceConfig(deviceID);
       setDetail(updated);
-      message.success('已读取实机当前参数');
+      if (!updated.desired && !form.isFieldsTouched()) {
+        applyFormFromReply(updated);
+        message.success('已读取实机参数并预填表单');
+      } else {
+        message.success('已读取实机当前参数');
+      }
     } catch (cause: unknown) {
       setActionError(errorText(cause, '读取实机参数失败'));
     } finally {
@@ -289,6 +314,18 @@ export default function MobileDeviceConfig({
                 showIcon
                 style={{ marginBottom: 8 }}
                 message={detail.last_error_msg || '设备拒绝了部分参数，请检查后重试'}
+              />
+            )}
+            {!detail.desired && (
+              <Alert
+                type={detail.reported_local ? 'info' : 'warning'}
+                showIcon
+                style={{ marginBottom: 8 }}
+                message={
+                  detail.reported_local
+                    ? '尚无期望配置，已按实机快照预填，保存后生效。'
+                    : '尚无期望配置与实机快照，表单为平台默认值，建议先读取实机。'
+                }
               />
             )}
             {detail.reported_local && diffs.length > 0 && (
@@ -470,6 +507,18 @@ export default function MobileDeviceConfig({
           </div>
         }
         warning="按 DC589 协议，主板复位或升级成功时不回复应答帧，将直接断开并重新上线。"
+      />
+
+      <MobileConfirmSheet
+        open={Boolean(blindSaveSpec)}
+        onClose={() => { if (!saving) setBlindSaveSpec(null); }}
+        onConfirm={() => { if (blindSaveSpec) void performSave(blindSaveSpec); }}
+        title="确认首次写入整表参数"
+        loading={saving}
+        error=""
+        confirmText="确认下发"
+        summary={<div>设备编号：{deviceID}</div>}
+        warning="当前设备尚无期望配置与实机快照，直接提交将把页面默认值（含分体板密码与功率档位）完整写入主板，建议先读取实机参数后再修改。"
       />
     </MobileDetailView>
   );

@@ -146,61 +146,92 @@ export function formValuesToSpec(values: DeviceConfigFormValues): DeviceConfigSp
   };
 }
 
-export function validateDeviceConfigSpec(spec: DeviceConfigSpec): string | null {
+export type DeviceConfigSectionKey = 'basic' | 'local_consume' | 'tiers' | 'heartbeat';
+
+export interface DeviceConfigValidationError {
+  section: DeviceConfigSectionKey;
+  message: string;
+}
+
+/** 根据是否存在期望配置与实机快照决定表单初始值，避免无期望配置但已有实机快照时用出厂默认值覆盖主板参数。 */
+export function resolveInitialDeviceConfigSpec(reply: {
+  desired?: DeviceConfigSpec | null;
+  defaults?: DeviceConfigSpec | null;
+  reported_local?: LocalConfigSpec | null;
+  reported_remove_power_deciwatts?: number | null;
+}): { spec: DeviceConfigSpec; source: 'desired' | 'reported' | 'defaults' } {
+  if (reply.desired) {
+    return { spec: reply.desired, source: 'desired' };
+  }
+  const fallback = reply.defaults ?? createDefaultDeviceConfigSpec();
+  if (reply.reported_local) {
+    return {
+      spec: {
+        ...fallback,
+        local: reply.reported_local,
+        remove_power_deciwatts: reply.reported_remove_power_deciwatts ?? fallback.remove_power_deciwatts,
+      },
+      source: 'reported',
+    };
+  }
+  return { spec: fallback, source: 'defaults' };
+}
+
+export function validateDeviceConfigSpecDetail(spec: DeviceConfigSpec): DeviceConfigValidationError | null {
   const l = spec.local;
   if (!Number.isInteger(l.run_mode) || l.run_mode < 0 || l.run_mode > 4) {
-    return '设备运行模式必须为 0 至 4';
+    return { section: 'basic', message: '设备运行模式必须为 0 至 4' };
   }
   if (!Number.isInteger(l.volume) || l.volume < 0 || l.volume > 8) {
-    return '音量必须为 0 至 8 级';
+    return { section: 'basic', message: '音量必须为 0 至 8 级' };
   }
   if (!Number.isInteger(l.local_coin_quantity) || l.local_coin_quantity < 0 || l.local_coin_quantity > 999) {
-    return '投币时间/电量必须为 0 至 999';
+    return { section: 'local_consume', message: '投币时间/电量必须为 0 至 999' };
   }
   if (!Number.isInteger(l.local_card_quantity) || l.local_card_quantity < 0 || l.local_card_quantity > 999) {
-    return '刷卡时间/电量必须为 0 至 999';
+    return { section: 'local_consume', message: '刷卡时间/电量必须为 0 至 999' };
   }
   if (!Number.isInteger(l.card_deduct_deci_yuan) || l.card_deduct_deci_yuan < 0 || l.card_deduct_deci_yuan > 250) {
-    return '刷卡扣费金额必须为 0.0 至 25.0 元（精度 0.1 元）';
+    return { section: 'local_consume', message: '刷卡扣费金额必须为 0.0 至 25.0 元（精度 0.1 元）' };
   }
   if (l.card_refund !== 0 && l.card_refund !== 1) {
-    return '刷卡退费开关无效';
+    return { section: 'local_consume', message: '刷卡退费开关无效' };
   }
   let prev = 0;
   for (let i = 0; i < 5; i += 1) {
     const p = l.tier_deci_watts[i];
     const r = l.tier_ratio_percent[i];
     if (!Number.isInteger(p) || p < 0 || p > 9990) {
-      return `第 ${i + 1} 档功率必须为 0 至 999.0 W（精度 0.1 W）`;
+      return { section: 'tiers', message: `第 ${i + 1} 档功率必须为 0 至 999.0 W（精度 0.1 W）` };
     }
     if (p !== 0 && p <= prev) {
-      return `第 ${i + 1} 档非零功率必须严格大于前档功率`;
+      return { section: 'tiers', message: `第 ${i + 1} 档非零功率必须严格大于前档功率` };
     }
     if (p !== 0) prev = p;
     if (i === 0 && r !== 100) {
-      return '第 1 档分档比例固定为 100%';
+      return { section: 'tiers', message: '第 1 档分档比例固定为 100%' };
     }
     if (p !== 0 && (!Number.isInteger(r) || r < 1 || r > 100)) {
-      return `第 ${i + 1} 档分档比例必须为 1% 至 100%`;
+      return { section: 'tiers', message: `第 ${i + 1} 档分档比例必须为 1% 至 100%` };
     }
   }
   if (l.stop_when_full !== 0 && l.stop_when_full !== 1) {
-    return '充满自停开关无效';
+    return { section: 'basic', message: '充满自停开关无效' };
   }
   if (!Number.isInteger(l.float_deci_watts) || l.float_deci_watts < 10 || l.float_deci_watts > 500) {
-    return '浮充功率必须为 1.0 至 50.0 W（精度 0.1 W）';
+    return { section: 'basic', message: '浮充功率必须为 1.0 至 50.0 W（精度 0.1 W）' };
   }
   if (!Number.isInteger(l.float_seconds) || l.float_seconds < 120 || l.float_seconds > 10800) {
-    return '浮充时间必须为 120 至 10800 秒';
+    return { section: 'basic', message: '浮充时间必须为 120 至 10800 秒' };
   }
   if (!Number.isInteger(l.remove_seconds) || l.remove_seconds < 5 || l.remove_seconds > 3600) {
-    return '拔除检测时间必须为 5 至 3600 秒';
+    return { section: 'basic', message: '拔除检测时间必须为 5 至 3600 秒' };
   }
   if (!Number.isInteger(l.password) || l.password < 0 || l.password > 65535) {
-    return '分体板密码必须为 0 至 65535 整数';
+    return { section: 'basic', message: '分体板密码必须为 0 至 65535 整数' };
   }
   if (l.temperature_guard !== TEMP_GUARD_DISABLED && (!Number.isInteger(l.temperature_guard) || l.temperature_guard < 50 || l.temperature_guard > 100)) {
-    return '温度保护值须为关闭或 50 至 100 °C';
+    return { section: 'basic', message: '温度保护值须为关闭或 50 至 100 °C' };
   }
   if (
     !Number.isInteger(spec.remove_power_deciwatts)
@@ -208,18 +239,22 @@ export function validateDeviceConfigSpec(spec: DeviceConfigSpec): string | null 
     || spec.remove_power_deciwatts > 9999
     || spec.remove_power_deciwatts === POWER_CONTROL_FAILURE
   ) {
-    return '移除检测功率必须为 0 至 999.9 W（且不可为保留失败值）';
+    return { section: 'basic', message: '移除检测功率必须为 0 至 999.9 W（且不可为保留失败值）' };
   }
   if (!Number.isInteger(spec.idle_heartbeat_seconds) || spec.idle_heartbeat_seconds < 10 || spec.idle_heartbeat_seconds > 300) {
-    return '空闲心跳间隔必须为 10 至 300 秒';
+    return { section: 'heartbeat', message: '空闲心跳间隔必须为 10 至 300 秒' };
   }
   if (!Number.isInteger(spec.charging_heartbeat_seconds) || spec.charging_heartbeat_seconds < 5 || spec.charging_heartbeat_seconds > 60) {
-    return '充电中心跳间隔必须为 5 至 60 秒';
+    return { section: 'heartbeat', message: '充电中心跳间隔必须为 5 至 60 秒' };
   }
   if (spec.charging_heartbeat_seconds > spec.idle_heartbeat_seconds) {
-    return '充电中心跳间隔不应大于空闲心跳间隔';
+    return { section: 'heartbeat', message: '充电中心跳间隔不应大于空闲心跳间隔' };
   }
   return null;
+}
+
+export function validateDeviceConfigSpec(spec: DeviceConfigSpec): string | null {
+  return validateDeviceConfigSpecDetail(spec)?.message ?? null;
 }
 
 export function validateUpgradeID(upgradeID: string, useNew: boolean, action: RemoteControlAction): string | null {

@@ -249,6 +249,15 @@ func nextInboundOrDispatchWrite(
 		case <-deadline:
 			return dc589.Frame{}, "read_timeout", false
 		case out := <-writes:
+			if out.BeforeSend != nil {
+				if preErr := out.BeforeSend(); preErr != nil {
+					select {
+					case out.Done <- preErr:
+					default:
+					}
+					continue
+				}
+			}
 			err := sendSessionFrame(sessCtx, conn, audit, out.Frame)
 			if err == nil && out.Frame.Command == dc589.CmdHeartbeatSetting && heartbeat != nil {
 				if hbSetting, herr := dc589.ParseHeartbeatSetting(out.Frame); herr == nil && hbSetting.Seconds > 0 {
@@ -311,13 +320,15 @@ func handleInboundFrame(
 		if hb.Telemetry != nil {
 			isCh := len(hb.Telemetry.Meters) > 0 || slices.Contains(hb.Telemetry.PortStates, 1)
 			rt.Registry.SetCharging(board, isCh)
-			idlePeriod, chargingPeriod := rt.Registry.HeartbeatPeriods(board)
-			target := idlePeriod
-			if isCh {
-				target = chargingPeriod
-			}
-			if err := heartbeat.request(ctx, conn, audit, target, now); err != nil {
-				return err
+			if !rt.Registry.IsConfigSyncActive(board) {
+				idlePeriod, chargingPeriod := rt.Registry.HeartbeatPeriods(board)
+				target := idlePeriod
+				if isCh {
+					target = chargingPeriod
+				}
+				if err := heartbeat.request(ctx, conn, audit, target, now); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -447,7 +458,10 @@ func handleInboundFrame(
 				return err
 			}
 			if rt.DB != nil {
-				if _, spawned := rt.Registry.SpawnTask(func() any {
+				if releaseC7, acquired := rt.Registry.TryAcquireC7Sync(board); !acquired {
+					slog.Debug("设备已有进行中或防抖期内的配置同步，合并 0xC7 请求", "device", board)
+				} else if _, spawned := rt.Registry.SpawnTask(func() any {
+					defer releaseC7()
 					taskCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 					defer cancel()
 					if err := waitFrameGap(taskCtx); err != nil {
@@ -456,6 +470,7 @@ func handleInboundFrame(
 					_, _ = SyncDeviceConfig(taskCtx, rt.DB, rt.Registry, board, true)
 					return nil
 				}); !spawned {
+					releaseC7()
 					slog.Debug("网关正在停机，忽略 0xC7 参数请求", "device", board)
 				}
 			}

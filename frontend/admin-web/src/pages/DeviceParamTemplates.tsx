@@ -21,7 +21,7 @@ import {
   createDefaultDeviceConfigSpec,
   formValuesToSpec,
   specToFormValues,
-  validateDeviceConfigSpec,
+  validateDeviceConfigSpecDetail,
   type DeviceConfigFormValues,
 } from '../utils/deviceConfig';
 import { DEFAULT_PAGE_SIZE, TABLE_PAGINATION } from '../utils/tablePagination';
@@ -118,9 +118,10 @@ export default function DeviceParamTemplatesPage() {
     try {
       const vals = await form.validateFields();
       const spec = formValuesToSpec(vals);
-      const bad = validateDeviceConfigSpec(spec);
+      const bad = validateDeviceConfigSpecDetail(spec);
       if (bad) {
-        setSaveError(bad);
+        setExpandedSections((prev) => (prev.includes(bad.section) ? prev : [...prev, bad.section]));
+        setSaveError(bad.message);
         return;
       }
       setSaving(true);

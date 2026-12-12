@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -331,6 +332,59 @@ func (s *Service) handleDeviceConfigRetry(r *web.Request) *web.Response {
 	return httpx.OK(r, reply)
 }
 
+func (s *Service) appendRemoteControlAudit(
+	r *web.Request,
+	actor *identity.AdminProfile,
+	dev device.AdminEntity,
+	actionName string,
+	useNewUpgradeID bool,
+	upgradeID string,
+	accepted bool,
+	reason string,
+) {
+	if actor == nil || dev.ID == 0 {
+		return
+	}
+	after := map[string]any{
+		"device_id":          dev.DeviceID,
+		"action":             actionName,
+		"use_new_upgrade_id": useNewUpgradeID,
+		"upgrade_id":         upgradeID,
+		"accepted":           accepted,
+	}
+	if reason != "" {
+		after["reason"] = reason
+	}
+	auditBaseCtx, auditCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer auditCancel()
+	auditTxCtx, aerr := mysql.EnsureContext(auditBaseCtx, s.db)
+	if aerr == nil {
+		aerr = db.Transaction(mysql.ReadCommitted(auditTxCtx), func(txCtx context.Context) error {
+			return audit.AppendCtx(txCtx, audit.Actor{
+				ID:       actor.ID,
+				Username: actor.Username,
+				ClientIP: s.clientIP(r),
+			}, audit.Change{
+				Module:    "device",
+				Action:    "device.remote_control",
+				TargetID:  dev.ID,
+				RequestID: httpx.RequestID(r),
+				After:     after,
+			})
+		})
+	}
+	if aerr != nil {
+		slog.Error("记录设备远程控制审计日志失败",
+			"request_id", httpx.RequestID(r),
+			"actor_id", actor.ID,
+			"device_id", dev.DeviceID,
+			"action", actionName,
+			"accepted", accepted,
+			"error", aerr,
+		)
+	}
+}
+
 func (s *Service) handleDeviceRemoteControl(r *web.Request) *web.Response {
 	profile, _, err := s.currentAuth(r)
 	if err != nil {
@@ -375,6 +429,8 @@ func (s *Service) handleDeviceRemoteControl(r *web.Request) *web.Response {
 		if !dsLocked.AllowsDevice(row.StationID, row.VendorID) {
 			return notFoundError()
 		}
+		dev = row
+		actor = current
 		if row.ProtocolAdapter != "" && row.ProtocolAdapter != "dc589" {
 			return httpx.NewError(http.StatusBadRequest, 1005, device.ErrUnsupportedProtocol.Error())
 		}
@@ -388,53 +444,40 @@ func (s *Service) handleDeviceRemoteControl(r *web.Request) *web.Response {
 		if charging {
 			return device.ErrDeviceCharging
 		}
-		dev = row
-		actor = current
 		return nil
 	})
 	if err != nil {
+		if actor != nil && dev.ID > 0 {
+			s.appendRemoteControlAudit(r, actor, dev, actionName, cmd.UseNewUpgradeID, cmd.UpgradeID, false, err.Error())
+		}
 		return respondDeviceConfigError(r, err)
 	}
 
 	reply, err := device.TriggerRemoteControl(r.Context(), s.gateway, dev.DeviceID, cmd)
 	if err != nil {
+		s.appendRemoteControlAudit(r, actor, dev, actionName, cmd.UseNewUpgradeID, cmd.UpgradeID, false, err.Error())
 		return respondDeviceConfigError(r, err)
 	}
 
-	auditBaseCtx, auditCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
-	defer auditCancel()
-	auditTxCtx, aerr := mysql.EnsureContext(auditBaseCtx, s.db)
-	if aerr == nil {
-		aerr = db.Transaction(mysql.ReadCommitted(auditTxCtx), func(txCtx context.Context) error {
-			return audit.AppendCtx(txCtx, audit.Actor{
-				ID:       actor.ID,
-				Username: actor.Username,
-				ClientIP: s.clientIP(r),
-			}, audit.Change{
-				Module:    "device",
-				Action:    "device.remote_control",
-				TargetID:  dev.ID,
-				RequestID: httpx.RequestID(r),
-				After: map[string]any{
-					"device_id":          dev.DeviceID,
-					"action":             actionName,
-					"use_new_upgrade_id": cmd.UseNewUpgradeID,
-					"upgrade_id":         cmd.UpgradeID,
-					"accepted":           reply.Accepted,
-				},
-			})
-		})
-	}
-	if aerr != nil {
-		slog.Error("记录设备远程控制审计日志失败",
-			"request_id", httpx.RequestID(r),
-			"actor_id", actor.ID,
-			"device_id", dev.DeviceID,
-			"action", actionName,
-			"error", aerr,
-		)
-	}
+	s.appendRemoteControlAudit(r, actor, dev, actionName, cmd.UseNewUpgradeID, cmd.UpgradeID, reply.Accepted, "")
 	return httpx.OK(r, reply)
+}
+
+func formatBatchSyncError(err error) (online bool, msg string) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true, "批量同步已超时，已保留待同步状态，请稍后重试或等待设备重连自动补发"
+	}
+	var gwErr *device.GatewayServiceError
+	if errors.As(err, &gwErr) {
+		if gwErr.HTTPStatus == http.StatusConflict && gwErr.Code == 2001 {
+			return false, "设备当前离线，已保存期望参数并记为待同步"
+		}
+		if gwErr.Message != "" {
+			return true, gwErr.Message
+		}
+		return true, "设备网关同步异常，已保留待同步状态，请稍后重试"
+	}
+	return true, "同步请求异常，已保留待同步状态，请稍后重试"
 }
 
 func (s *Service) handleDeviceBatchConfig(r *web.Request) *web.Response {
@@ -581,10 +624,10 @@ func (s *Service) handleDeviceBatchConfig(r *web.Request) *web.Response {
 				}
 				syncRes, serr := device.TriggerConfigSync(syncBudgetCtx, s.gateway, devID, false)
 				if serr != nil {
-					msg := serr.Error()
+					online, msg := formatBatchSyncError(serr)
 					outcomes[idx] = device.BatchApplyDeviceOutcome{
 						DeviceID:   devID,
-						Online:     true,
+						Online:     online,
 						SyncStatus: "pending",
 						ErrorMsg:   &msg,
 					}
@@ -811,20 +854,29 @@ func respondDeviceConfigError(_ *web.Request, err error) *web.Response {
 	}
 	var gwErr *device.GatewayServiceError
 	if errors.As(err, &gwErr) {
-		if gwErr.HTTPStatus == http.StatusConflict {
-			code := uint16(2009)
-			if gwErr.Code > 0 {
-				code = uint16(gwErr.Code)
+		gwCodeOrDefault := func(fallback uint16) uint16 {
+			if gwErr.Code > 0 && gwErr.Code <= math.MaxUint16 {
+				return uint16(gwErr.Code)
 			}
-			return failAPI(http.StatusConflict, code, gwErr.Error())
+			return fallback
 		}
-		if gwErr.HTTPStatus == http.StatusServiceUnavailable {
-			return failAPI(http.StatusServiceUnavailable, 5003, gwErr.Error())
+		switch gwErr.HTTPStatus {
+		case http.StatusConflict:
+			return failAPI(http.StatusConflict, gwCodeOrDefault(2009), gwErr.Error())
+		case http.StatusBadRequest:
+			return failAPI(http.StatusBadRequest, gwCodeOrDefault(1005), gwErr.Error())
+		case http.StatusNotFound:
+			return failAPI(http.StatusNotFound, gwCodeOrDefault(1004), gwErr.Error())
+		case http.StatusServiceUnavailable:
+			return failAPI(http.StatusServiceUnavailable, gwCodeOrDefault(5003), gwErr.Error())
+		case http.StatusGatewayTimeout:
+			return failAPI(http.StatusGatewayTimeout, gwCodeOrDefault(5002), gwErr.Error())
+		default:
+			if gwErr.HTTPStatus >= 400 && gwErr.HTTPStatus < 500 {
+				return failAPI(gwErr.HTTPStatus, gwCodeOrDefault(1005), gwErr.Error())
+			}
+			return failAPI(http.StatusBadGateway, gwCodeOrDefault(5001), gwErr.Error())
 		}
-		if gwErr.HTTPStatus == http.StatusBadRequest {
-			return failInvalid(gwErr.Error())
-		}
-		return failAPI(http.StatusServiceUnavailable, 5003, gwErr.Error())
 	}
 	switch {
 	case errors.Is(err, sql.ErrNoRows):

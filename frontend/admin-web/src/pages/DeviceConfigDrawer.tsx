@@ -5,7 +5,7 @@ import {
   SaveOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import { Alert, App, Button, Card, Drawer, Form, Input, Modal, Radio, Select, Space, Spin, Switch, Tag, Typography } from 'antd';
+import { Alert, App, Button, Card, Drawer, Form, Input, Radio, Select, Space, Spin, Switch, Tag, Typography } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getDeviceConfig,
@@ -16,6 +16,7 @@ import {
   sendDeviceRemoteControl,
   type ConfigTemplateEntity,
   type DeviceConfigReply,
+  type DeviceConfigSpec,
   type RemoteControlAction,
 } from '../api/deviceConfig';
 import { errorText } from '../api/errorMessage';
@@ -31,9 +32,10 @@ import {
   createDefaultDeviceConfigSpec,
   formValuesToSpec,
   REMOTE_CONTROL_OPTIONS,
+  resolveInitialDeviceConfigSpec,
   specToFormValues,
   SYNC_STATUS_META,
-  validateDeviceConfigSpec,
+  validateDeviceConfigSpecDetail,
   validateUpgradeID,
   type DeviceConfigFormValues,
 } from '../utils/deviceConfig';
@@ -49,7 +51,7 @@ export default function DeviceConfigDrawer({
   onClose: () => void;
   onComplete?: () => void;
 }) {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const [form] = Form.useForm<DeviceConfigFormValues>();
   const [detail, setDetail] = useState<DeviceConfigReply>();
   const [templates, setTemplates] = useState<ConfigTemplateEntity[]>([]);
@@ -71,8 +73,8 @@ export default function DeviceConfigDrawer({
   const watchedValues = Form.useWatch([], form);
 
   const applyFormFromReply = useCallback((reply: DeviceConfigReply) => {
-    const baseSpec = reply.desired ?? reply.defaults ?? createDefaultDeviceConfigSpec();
-    form.setFieldsValue(specToFormValues(baseSpec));
+    const { spec } = resolveInitialDeviceConfigSpec(reply);
+    form.setFieldsValue(specToFormValues(spec));
     setImportedTemplateID(undefined);
   }, [form]);
 
@@ -114,18 +116,11 @@ export default function DeviceConfigDrawer({
     }
   }, [detail, watchedValues]);
 
-  const handleSaveAndSync = async () => {
+  const performSave = async (spec: DeviceConfigSpec) => {
     if (!detail || saving) return;
+    setSaving(true);
     setActionError('');
     try {
-      const vals = await form.validateFields();
-      const spec = formValuesToSpec(vals);
-      const errMsg = validateDeviceConfigSpec(spec);
-      if (errMsg) {
-        setActionError(errMsg);
-        return;
-      }
-      setSaving(true);
       const updated = await saveDeviceConfig(deviceID, {
         config: spec,
         expected_version: detail.desired_version,
@@ -142,6 +137,37 @@ export default function DeviceConfigDrawer({
       }
       onComplete?.();
     } catch (cause: unknown) {
+      setActionError(errorText(cause, '保存或下发参数失败'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveAndSync = async () => {
+    if (!detail || saving) return;
+    setActionError('');
+    try {
+      const vals = await form.validateFields();
+      const spec = formValuesToSpec(vals);
+      const specErr = validateDeviceConfigSpecDetail(spec);
+      if (specErr) {
+        setExpandedSections((prev) => (prev.includes(specErr.section) ? prev : [...prev, specErr.section]));
+        setActionError(specErr.message);
+        return;
+      }
+      if (!detail.desired && !detail.reported_local) {
+        modal.confirm({
+          title: '确认首次写入整表参数',
+          icon: <ExclamationCircleOutlined />,
+          content: '当前设备尚无期望配置与实机快照，直接提交将把当前默认值（含分体板密码与功率档位）完整写入主板。建议先点击「从实机读取」获取现有参数后再修改；确定继续覆盖下发吗？',
+          okText: '确认下发',
+          cancelText: '取消',
+          onOk: () => performSave(spec),
+        });
+        return;
+      }
+      await performSave(spec);
+    } catch (cause: unknown) {
       const formErr = extractFirstFormError(cause);
       if (formErr) {
         setExpandedSections((prev) => (prev.includes(formErr.section) ? prev : [...prev, formErr.section]));
@@ -149,8 +175,6 @@ export default function DeviceConfigDrawer({
         return;
       }
       setActionError(errorText(cause, '保存或下发参数失败'));
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -161,7 +185,12 @@ export default function DeviceConfigDrawer({
     try {
       const updated = await readLiveDeviceConfig(deviceID);
       setDetail(updated);
-      message.success('已读取实机当前参数快照');
+      if (!updated.desired && !form.isFieldsTouched()) {
+        applyFormFromReply(updated);
+        message.success('已读取实机当前参数并预填至表单');
+      } else {
+        message.success('已读取实机当前参数快照');
+      }
     } catch (cause: unknown) {
       setActionError(errorText(cause, '从实机读取参数失败'));
     } finally {
@@ -213,7 +242,7 @@ export default function DeviceConfigDrawer({
       return;
     }
     const opt = REMOTE_CONTROL_OPTIONS.find((item) => item.value === rcAction);
-    Modal.confirm({
+    modal.confirm({
       title: `确认执行：${opt?.label || rcAction}`,
       icon: <ExclamationCircleOutlined />,
       content: (
@@ -319,6 +348,18 @@ export default function DeviceConfigDrawer({
                 showIcon
                 style={{ marginTop: 8 }}
                 message={`设备拒绝部分参数${detail.last_error_code != null ? `（错误码 ${detail.last_error_code}）` : ''}：${detail.last_error_msg}`}
+              />
+            )}
+            {!detail.desired && (
+              <Alert
+                type={detail.reported_local ? 'info' : 'warning'}
+                showIcon
+                style={{ marginTop: 8 }}
+                message={
+                  detail.reported_local
+                    ? '当前尚无期望配置，表单已优先按实机快照预填，保存并下发后生效。'
+                    : '当前设备尚无期望配置与实机快照，表单为平台默认值，建议先从实机读取参数。'
+                }
               />
             )}
             {detail.reported_local && diffs.length > 0 && (

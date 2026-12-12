@@ -79,7 +79,7 @@ func waitFrameGap(ctx context.Context) error {
 }
 
 // ReadDeviceConfig 向在线设备依次发送 C5（读取本地参数表）与 E0（查询移除检测功率），并持久化实机快照。
-// 若 C6 读取成功但旧固件未响应或拒绝 E0，仍保存并返回 C6 本地参数快照（移除检测功率置 nil）。
+// 若 C6 读取成功但后续等待、取消或旧固件未响应/拒绝 E0，仍保存 C6 本地参数快照（移除检测功率置 nil）。
 func ReadDeviceConfig(
 	ctx context.Context,
 	db *sql.DB,
@@ -108,13 +108,20 @@ func ReadDeviceConfig(
 		return DeviceConfigReadReply{}, err
 	}
 	localSpec := params.LocalSpec()
+	savePartial := func() {
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = store.SaveReportedConfig(saveCtx, db, board, &localSpec, nil, time.Now().UTC().Truncate(time.Millisecond))
+	}
 
 	if err := waitFrameGap(ctx); err != nil {
+		savePartial()
 		return DeviceConfigReadReply{}, err
 	}
 
 	s2, err := randomSessionID()
 	if err != nil {
+		savePartial()
 		return DeviceConfigReadReply{}, err
 	}
 	var removePower *uint16
@@ -123,9 +130,7 @@ func ReadDeviceConfig(
 	case e1Err == nil:
 		rpReply, rerr := dc589.ParseRemovePowerReply(e1Frame)
 		if rerr != nil {
-			if ctx.Err() == nil {
-				_ = store.SaveReportedConfig(ctx, db, board, &localSpec, nil, time.Now().UTC().Truncate(time.Millisecond))
-			}
+			savePartial()
 			return DeviceConfigReadReply{}, rerr
 		}
 		if !rpReply.Failed {
@@ -135,9 +140,7 @@ func ReadDeviceConfig(
 	case errors.Is(e1Err, ErrWaitReplyTimeout):
 		// 旧固件可能不支持 0xE0/0xE1；保留已读到的 C6 本地参数快照，移除检测功率置空返回。
 	default:
-		if ctx.Err() == nil {
-			_ = store.SaveReportedConfig(ctx, db, board, &localSpec, nil, time.Now().UTC().Truncate(time.Millisecond))
-		}
+		savePartial()
 		return DeviceConfigReadReply{}, e1Err
 	}
 
@@ -158,6 +161,7 @@ func ReadDeviceConfig(
 
 // SyncDeviceConfig 读取设备期望配置并向在线设备按子项下发（forceLocal 为 true 时响应 0xC7 强制重发本地参数）。
 // 设备离线时不报错，保留 pending 以便后续上线或 C7 自动补发；明确协议拒绝标记 failed 且后续上线不死循环重发。
+// 中途因超时或取消退出时，若已有子项完成设备交互则使用独立上下文落库中间进度，避免重复下发或丢失拒绝状态。
 func SyncDeviceConfig(
 	ctx context.Context,
 	db *sql.DB,
@@ -167,6 +171,8 @@ func SyncDeviceConfig(
 ) (DeviceConfigSyncReply, error) {
 	release := reg.Operation(board)
 	defer release()
+	endSync := reg.BeginConfigSync(board)
+	defer endSync()
 
 	state, ok, err := store.ReadDeviceConfigState(ctx, db, board)
 	if err != nil {
@@ -210,9 +216,60 @@ func SyncDeviceConfig(
 		}
 	}
 	sentAny := false
+	progressed := false
+
+	persistOutcome := func() error {
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		out.SyncStatus = combineSyncStatus(out.LocalSyncStatus, out.RemovePowerSyncStatus, out.HeartbeatSyncStatus)
+		var syncedAt *time.Time
+		if out.SyncStatus == store.ConfigSyncSynced {
+			out.SyncedVersion = state.DesiredVersion
+			out.LastErrorCode = nil
+			out.LastErrorMsg = nil
+			out.LastSyncedAt = &now
+			syncedAt = &now
+		} else if firstErrMsg != nil {
+			out.LastErrorCode = firstErrCode
+			out.LastErrorMsg = firstErrMsg
+		} else {
+			// 本轮补发 pending 子项成功但仍有历史 failed 子项，保留原有错误码与诊断说明。
+			out.LastErrorCode = state.LastErrorCode
+			out.LastErrorMsg = state.LastErrorMsg
+		}
+
+		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer persistCancel()
+		updated, uerr := store.UpdateConfigSyncOutcome(persistCtx, db, board, state.DesiredVersion, store.ConfigSyncUpdateRequest{
+			LocalSyncStatus:       out.LocalSyncStatus,
+			RemovePowerSyncStatus: out.RemovePowerSyncStatus,
+			HeartbeatSyncStatus:   out.HeartbeatSyncStatus,
+			SyncStatus:            out.SyncStatus,
+			SyncedVersion:         out.SyncedVersion,
+			LastErrorCode:         out.LastErrorCode,
+			LastErrorMsg:          out.LastErrorMsg,
+			LastSyncedAt:          syncedAt,
+		})
+		if uerr != nil {
+			return uerr
+		}
+		if !updated {
+			if latest, found, lerr := store.ReadDeviceConfigState(persistCtx, db, board); lerr == nil && found {
+				out.DesiredVersion = latest.DesiredVersion
+				out.SyncStatus = latest.SyncStatus
+				out.LocalSyncStatus = latest.LocalSyncStatus
+				out.RemovePowerSyncStatus = latest.RemovePowerSyncStatus
+				out.HeartbeatSyncStatus = latest.HeartbeatSyncStatus
+				out.SyncedVersion = latest.SyncedVersion
+				out.LastErrorCode = latest.LastErrorCode
+				out.LastErrorMsg = latest.LastErrorMsg
+				out.LastSyncedAt = latest.LastSyncedAt
+			}
+		}
+		return nil
+	}
 
 	// 1. 0xC3 本地参数表
-	if needLocal {
+	if needLocal && ctx.Err() == nil {
 		params, perr := dc589.NewParameters(state.Desired.Local)
 		if perr != nil {
 			code := uint8(1)
@@ -222,6 +279,7 @@ func SyncDeviceConfig(
 			}
 			out.LocalSyncStatus = store.ConfigSyncFailed
 			setErr(&code, dc589.ConfigRejectionMessage(code))
+			progressed = true
 		} else {
 			sid, err := randomSessionID()
 			if err != nil {
@@ -241,24 +299,32 @@ func SyncDeviceConfig(
 			} else {
 				out.LocalSyncStatus = store.ConfigSyncSynced
 			}
+			progressed = true
 		}
 	}
 
 	// 2. 0xE0 移除检测功率
-	if needRemovePower && reg.Connected(board) {
+	if needRemovePower && ctx.Err() == nil && reg.Connected(board) {
 		if sentAny {
 			if err := waitFrameGap(ctx); err != nil {
+				if progressed {
+					_ = persistOutcome()
+				}
 				return out, err
 			}
 		}
 		sid, err := randomSessionID()
 		if err != nil {
+			if progressed {
+				_ = persistOutcome()
+			}
 			return out, err
 		}
 		e0Frame, e0Err := dc589.SetRemovePowerFrame(sid, state.Desired.RemovePowerDeciWatts)
 		if e0Err != nil {
 			out.RemovePowerSyncStatus = store.ConfigSyncFailed
 			setErr(nil, e0Err.Error())
+			progressed = true
 		} else {
 			sentAny = true
 			e1Frame, serr := reg.SendAndWait(ctx, board, e0Frame, dc589.CmdPowerControlReply, configCommandTimeout)
@@ -275,30 +341,37 @@ func SyncDeviceConfig(
 			} else {
 				out.RemovePowerSyncStatus = store.ConfigSyncSynced
 			}
+			progressed = true
 		}
 	}
 
-	// 3. 0xA6 心跳周期融合：立即更新运行期周期并在当前状态下发 A6（端口状态开关强制开启）
-	if needHeartbeat && reg.Connected(board) {
+	// 3. 0xA6 心跳周期融合：先在配置同步期内下发 A6，确认回执接受后再更新会话运行期心跳配置（避免并发心跳直发 A6）。
+	if needHeartbeat && ctx.Err() == nil && reg.Connected(board) {
 		idle, charging := clampHeartbeatPeriods(state.Desired.IdleHeartbeatSeconds, state.Desired.ChargingHeartbeatSeconds)
-		reg.UpdateHeartbeatConfig(board, idle, charging)
 		target := idle
 		if reg.IsCharging(board) {
 			target = charging
 		}
 		if sentAny {
 			if err := waitFrameGap(ctx); err != nil {
+				if progressed {
+					_ = persistOutcome()
+				}
 				return out, err
 			}
 		}
 		sid, err := randomSessionID()
 		if err != nil {
+			if progressed {
+				_ = persistOutcome()
+			}
 			return out, err
 		}
 		a6Frame, a6Err := dc589.SetHeartbeat(sid, target, true)
 		if a6Err != nil {
 			out.HeartbeatSyncStatus = store.ConfigSyncFailed
 			setErr(nil, a6Err.Error())
+			progressed = true
 		} else {
 			a7Frame, serr := reg.SendAndWait(ctx, board, a6Frame, dc589.CmdHeartbeatSettingReply, configCommandTimeout)
 			if serr != nil {
@@ -313,53 +386,17 @@ func SyncDeviceConfig(
 				setErr(&code, "A6 心跳周期设置被设备拒绝")
 			} else {
 				out.HeartbeatSyncStatus = store.ConfigSyncSynced
+				reg.UpdateHeartbeatConfig(board, idle, charging)
 			}
+			progressed = true
 		}
 	}
 
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	out.SyncStatus = combineSyncStatus(out.LocalSyncStatus, out.RemovePowerSyncStatus, out.HeartbeatSyncStatus)
-	var syncedAt *time.Time
-	if out.SyncStatus == store.ConfigSyncSynced {
-		out.SyncedVersion = state.DesiredVersion
-		out.LastErrorCode = nil
-		out.LastErrorMsg = nil
-		out.LastSyncedAt = &now
-		syncedAt = &now
-	} else if firstErrMsg != nil {
-		out.LastErrorCode = firstErrCode
-		out.LastErrorMsg = firstErrMsg
-	} else {
-		// 本轮补发 pending 子项成功但仍有历史 failed 子项，保留原有错误码与诊断说明。
-		out.LastErrorCode = state.LastErrorCode
-		out.LastErrorMsg = state.LastErrorMsg
-	}
-
-	updated, err := store.UpdateConfigSyncOutcome(ctx, db, board, state.DesiredVersion, store.ConfigSyncUpdateRequest{
-		LocalSyncStatus:       out.LocalSyncStatus,
-		RemovePowerSyncStatus: out.RemovePowerSyncStatus,
-		HeartbeatSyncStatus:   out.HeartbeatSyncStatus,
-		SyncStatus:            out.SyncStatus,
-		SyncedVersion:         out.SyncedVersion,
-		LastErrorCode:         out.LastErrorCode,
-		LastErrorMsg:          out.LastErrorMsg,
-		LastSyncedAt:          syncedAt,
-	})
-	if err != nil {
+	if err := persistOutcome(); err != nil {
 		return out, err
 	}
-	if !updated {
-		if latest, found, lerr := store.ReadDeviceConfigState(ctx, db, board); lerr == nil && found {
-			out.DesiredVersion = latest.DesiredVersion
-			out.SyncStatus = latest.SyncStatus
-			out.LocalSyncStatus = latest.LocalSyncStatus
-			out.RemovePowerSyncStatus = latest.RemovePowerSyncStatus
-			out.HeartbeatSyncStatus = latest.HeartbeatSyncStatus
-			out.SyncedVersion = latest.SyncedVersion
-			out.LastErrorCode = latest.LastErrorCode
-			out.LastErrorMsg = latest.LastErrorMsg
-			out.LastSyncedAt = latest.LastSyncedAt
-		}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return out, ctxErr
 	}
 	return out, nil
 }
@@ -402,7 +439,29 @@ func SendRemoteControl(
 	}
 
 	// 按 DC589 协议：复位或升级成功时主板直接执行并断连重连，不向平台上报 A3；因此仅需帧写入成功，并在短窗内观察是否返回拒绝型 A3。
-	replyFrame, werr := reg.SendAndWait(ctx, board, frame, dc589.CmdRemoteControlResult, remoteControlWaitWindow)
+	// 入队前与会话写路径上各校验一次在充状态，防止排队窗口内收到在充 0xA4 帧后仍将已入队的 A2 写出到连接。
+	replyFrame, werr := reg.SendAndWaitWithGuard(
+		ctx,
+		board,
+		frame,
+		dc589.CmdRemoteControlResult,
+		remoteControlWaitWindow,
+		func() error {
+			if reg.IsCharging(board) {
+				return ErrDeviceCharging
+			}
+			checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			nowCharging, cerr := store.HasChargingPort(checkCtx, db, board)
+			if cerr != nil {
+				return cerr
+			}
+			if nowCharging {
+				return ErrDeviceCharging
+			}
+			return nil
+		},
+	)
 	if werr == nil {
 		code, perr := dc589.ParseRemoteResult(replyFrame)
 		if perr != nil {

@@ -169,7 +169,7 @@ func ReadDeviceHeartbeatConfig(ctx context.Context, db *sql.DB, deviceID string)
 	return idle, charging, nil
 }
 
-// HasChargingPort 核验指定设备当前是否存在在充端口、订单占用或进行中启停命令。
+// HasChargingPort 核验指定设备当前是否存在在充端口、实时占用记录、订单占用或进行中启停命令。
 func HasChargingPort(ctx context.Context, db *sql.DB, deviceID string) (bool, error) {
 	if db == nil {
 		return false, nil
@@ -179,9 +179,10 @@ func HasChargingPort(ctx context.Context, db *sql.DB, deviceID string) (bool, er
 		ctx,
 		`SELECT (
 			EXISTS(SELECT 1 FROM device_port WHERE device_id = ? AND deleted_at IS NULL AND (status = 'charging' OR current_order_id IS NOT NULL))
+			OR EXISTS(SELECT 1 FROM active_port_charge WHERE device_id = ?)
 			OR EXISTS(SELECT 1 FROM charge_command WHERE device_id = ? AND status IN ('pending', 'sent', 'stopping'))
 		)`,
-		deviceID, deviceID,
+		deviceID, deviceID, deviceID,
 	).Scan(&active)
 	if err != nil {
 		return false, fmt.Errorf("检查设备在充状态: %w", err)

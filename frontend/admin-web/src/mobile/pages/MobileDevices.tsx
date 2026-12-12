@@ -908,7 +908,7 @@ export default function MobileDevices({
         ) : (
           <div>
             <Alert
-              type={batchOutcome.failed_count > 0 ? 'warning' : 'success'}
+              type={batchOutcome.failed_count > 0 || batchOutcome.items.some((item) => item.sync_status === 'pending' && Boolean(item.error_msg)) ? 'warning' : 'success'}
               showIcon
               style={{ marginBottom: 10 }}
               message={`共 ${batchOutcome.total} 台：成功 ${batchOutcome.synced_count}，待同步 ${batchOutcome.pending_count}，失败 ${batchOutcome.failed_count}`}
@@ -917,7 +917,11 @@ export default function MobileDevices({
               <div key={item.device_id} style={{ padding: '6px 0', borderBottom: '1px solid var(--admin-border)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span>{item.device_id}</span>
-                  <Tag color={SYNC_STATUS_META[item.sync_status]?.color || 'default'}>{SYNC_STATUS_META[item.sync_status]?.label || item.sync_status}</Tag>
+                  {item.sync_status === 'pending' && item.error_msg ? (
+                    <Tag color="warning">待同步（异常）</Tag>
+                  ) : (
+                    <Tag color={SYNC_STATUS_META[item.sync_status]?.color || 'default'}>{SYNC_STATUS_META[item.sync_status]?.label || item.sync_status}</Tag>
+                  )}
                 </div>
                 {item.error_msg && (
                   <Typography.Text type="danger" style={{ fontSize: 12, display: 'block', marginTop: 2 }}>

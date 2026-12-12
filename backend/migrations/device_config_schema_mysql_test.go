@@ -135,6 +135,21 @@ func TestDeviceConfigSchemaAndConstraintsMySQL(t *testing.T) {
 		t.Fatalf("真实 MySQL 上历史 acked 不应被 Central 判为在充: charging=%v err=%v", centralCharging, err)
 	}
 
+	// Gateway HasChargingPort 需与 Central 一致检测 active_port_charge。
+	activePortID := uint64(990001)
+	if _, err := pool.ExecContext(ctx,
+		`INSERT INTO active_port_charge (port_id, device_id, port_no, charge_order_id, user_id, started_at)
+		 VALUES (?, ?, 1, 990001, 1, UTC_TIMESTAMP(3))`,
+		activePortID, liveDev); err != nil {
+		t.Fatal(err)
+	}
+	if ch, cerr := store.HasChargingPort(ctx, pool, liveDev); cerr != nil || !ch {
+		t.Fatalf("真实 MySQL 上 active_port_charge 存在记录时 Gateway HasChargingPort 必须返回 true: ch=%v err=%v", ch, cerr)
+	}
+	if _, err := pool.ExecContext(ctx, `DELETE FROM active_port_charge WHERE port_id = ?`, activePortID); err != nil {
+		t.Fatal(err)
+	}
+
 	ldb, err := mysql.WrapLaravelDB(pool, db.MySQL)
 	if err != nil {
 		t.Fatal(err)
@@ -150,6 +165,46 @@ func TestDeviceConfigSchemaAndConstraintsMySQL(t *testing.T) {
 		}
 		return rollbackErr
 	})
+
+	// 真实 MySQL DATETIME(3) 下验证 UpdateConfigTemplateCtx 的 updated_at 条件更新与并发冲突。
+	var createdTplID uint64
+	t.Cleanup(func() {
+		if createdTplID == 0 {
+			return
+		}
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cleanCancel()
+		_, _ = pool.ExecContext(cleanCtx, "DELETE FROM device_config_template WHERE id = ?", createdTplID)
+	})
+	tplSpec := device.DefaultDeviceConfigSpec()
+	var createdTpl device.ConfigTemplateEntity
+	if err := db.Transaction(lctx, func(txCtx context.Context) error {
+		var cerr error
+		createdTpl, cerr = device.CreateConfigTemplateCtx(txCtx, 1, "MYSQL-TPL-"+uuid.NewString()[:8], nil, tplSpec)
+		return cerr
+	}); err != nil {
+		t.Fatalf("真实 MySQL 创建参数模板失败: %v", err)
+	}
+	createdTplID = createdTpl.ID
+	tplSpec.Local.Volume = 7
+	var updatedTpl device.ConfigTemplateEntity
+	if err := db.Transaction(lctx, func(txCtx context.Context) error {
+		var uerr error
+		_, updatedTpl, uerr = device.UpdateConfigTemplateCtx(txCtx, 1, createdTpl.ID, createdTpl.Name, nil, tplSpec, createdTpl.UpdatedAt)
+		return uerr
+	}); err != nil {
+		t.Fatalf("真实 MySQL 按 updated_at 更新模板失败: %v", err)
+	}
+	tplSpec.Local.Volume = 8
+	if err := db.Transaction(lctx, func(txCtx context.Context) error {
+		_, _, uerr := device.UpdateConfigTemplateCtx(txCtx, 1, createdTpl.ID, createdTpl.Name, nil, tplSpec, createdTpl.UpdatedAt)
+		return uerr
+	}); !errors.Is(err, device.ErrConfigVersionConflict) {
+		t.Fatalf("真实 MySQL 使用过期 updated_at 更新模板应返回 ErrConfigVersionConflict，实际 %v", err)
+	}
+	if updatedTpl.ID == 0 {
+		t.Fatal("更新后模板实体为空")
+	}
 }
 
 func TestDeviceConfigUpgradeFrom0023MySQL(t *testing.T) {

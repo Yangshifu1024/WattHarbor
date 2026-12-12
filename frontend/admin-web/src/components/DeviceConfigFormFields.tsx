@@ -1,9 +1,14 @@
 import { Alert, Collapse, Form, Input, InputNumber, Select, Switch, Tag, Typography, type FormInstance } from 'antd';
 import { LockOutlined } from '@ant-design/icons';
 import { useMemo } from 'react';
-import { RUN_MODE_OPTIONS, type DeviceConfigDiffItem, type DeviceConfigFormValues } from '../utils/deviceConfig';
+import {
+  RUN_MODE_OPTIONS,
+  type DeviceConfigDiffItem,
+  type DeviceConfigFormValues,
+  type DeviceConfigSectionKey,
+} from '../utils/deviceConfig';
 
-export type DeviceConfigSectionKey = 'basic' | 'local_consume' | 'tiers' | 'heartbeat';
+export type { DeviceConfigSectionKey };
 
 export const ALL_DEVICE_CONFIG_SECTIONS: DeviceConfigSectionKey[] = ['basic', 'local_consume', 'tiers', 'heartbeat'];
 

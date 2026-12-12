@@ -434,7 +434,8 @@ func UpdateConfigTemplateCtx(
 	if err != nil {
 		return ConfigTemplateEntity{}, ConfigTemplateEntity{}, err
 	}
-	if !before.UpdatedAt.Equal(dbtime.UTCMillis(expectedUpdatedAt)) {
+	expectedTS := dbtime.UTCMillis(expectedUpdatedAt)
+	if !before.UpdatedAt.Equal(expectedTS) {
 		return ConfigTemplateEntity{}, ConfigTemplateEntity{}, ErrConfigVersionConflict
 	}
 	raw, err := json.Marshal(spec)
@@ -445,17 +446,21 @@ func UpdateConfigTemplateCtx(
 	if !now.After(before.UpdatedAt) {
 		now = before.UpdatedAt.Add(time.Millisecond)
 	}
-	if _, err := db.Exec(
+	res, err := db.Exec(
 		ctx,
 		`UPDATE device_config_template
 		 SET name = ?, description = ?, config_json = ?, updated_by = ?, updated_at = ?
-		 WHERE id = ? AND deleted_at IS NULL`,
-		name, description, string(raw), actorID, now, id,
-	); err != nil {
+		 WHERE id = ? AND deleted_at IS NULL AND updated_at = ?`,
+		name, description, string(raw), actorID, now, id, expectedTS,
+	)
+	if err != nil {
 		if isTemplateDupErr(err) {
 			return ConfigTemplateEntity{}, ConfigTemplateEntity{}, ErrTemplateNameConflict
 		}
 		return ConfigTemplateEntity{}, ConfigTemplateEntity{}, err
+	}
+	if aff, _ := res.RowsAffected(); aff == 0 {
+		return ConfigTemplateEntity{}, ConfigTemplateEntity{}, ErrConfigVersionConflict
 	}
 	after, err = FindConfigTemplateCtx(ctx, id, false)
 	if err != nil {

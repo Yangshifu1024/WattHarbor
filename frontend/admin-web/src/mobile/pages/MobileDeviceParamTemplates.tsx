@@ -24,7 +24,7 @@ import {
   formValuesToSpec,
   specToFormValues,
   SYNC_STATUS_META,
-  validateDeviceConfigSpec,
+  validateDeviceConfigSpecDetail,
   type DeviceConfigFormValues,
 } from '../../utils/deviceConfig';
 import { BottomSheet } from '../components/BottomSheet';
@@ -134,9 +134,10 @@ export default function MobileDeviceParamTemplates() {
     try {
       const vals = await form.validateFields();
       const spec = formValuesToSpec(vals);
-      const bad = validateDeviceConfigSpec(spec);
+      const bad = validateDeviceConfigSpecDetail(spec);
       if (bad) {
-        setSaveError(bad);
+        setSection(bad.section);
+        setSaveError(bad.message);
         return;
       }
       setSaving(true);
@@ -367,7 +368,7 @@ export default function MobileDeviceParamTemplates() {
         ) : (
           <div>
             <Alert
-              type={applyOutcome.failed_count > 0 ? 'warning' : 'success'}
+              type={applyOutcome.failed_count > 0 || applyOutcome.items.some((item) => item.sync_status === 'pending' && Boolean(item.error_msg)) ? 'warning' : 'success'}
               showIcon
               style={{ marginBottom: 10 }}
               message={`共 ${applyOutcome.total} 台：成功 ${applyOutcome.synced_count}，待同步 ${applyOutcome.pending_count}，失败 ${applyOutcome.failed_count}`}
@@ -376,7 +377,11 @@ export default function MobileDeviceParamTemplates() {
               <div key={item.device_id} style={{ padding: '6px 0', borderBottom: '1px solid var(--admin-border)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span>{item.device_id}</span>
-                  <Tag color={SYNC_STATUS_META[item.sync_status]?.color || 'default'}>{SYNC_STATUS_META[item.sync_status]?.label || item.sync_status}</Tag>
+                  {item.sync_status === 'pending' && item.error_msg ? (
+                    <Tag color="warning">待同步（异常）</Tag>
+                  ) : (
+                    <Tag color={SYNC_STATUS_META[item.sync_status]?.color || 'default'}>{SYNC_STATUS_META[item.sync_status]?.label || item.sync_status}</Tag>
+                  )}
                 </div>
                 {item.error_msg && (
                   <Typography.Text type="danger" style={{ fontSize: 12, display: 'block', marginTop: 2 }}>

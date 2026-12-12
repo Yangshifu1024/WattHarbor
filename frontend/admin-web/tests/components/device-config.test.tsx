@@ -392,4 +392,192 @@ describe('设备参数设置与模板管理桌面及移动端组件', () => {
     expect(await screen.findAllByText('设备应答错误')).not.toHaveLength(0);
     expect(screen.queryByText(/待设备上线自动补发|已记为待同步/)).not.toBeInTheDocument();
   });
+
+  it('DeviceConfigDrawer 与 MobileDeviceConfig：无期望配置时优先以实机快照预填，并定位跨字段校验失败分组', async () => {
+    const user = userEvent.setup();
+    const defaults = createDefaultDeviceConfigSpec();
+    const reportedLocal = structuredClone(defaults.local);
+    reportedLocal.password = 65432;
+    reportedLocal.volume = 2;
+
+    vi.spyOn(clientModule, 'apiGet').mockImplementation(async (url: string) => {
+      if (url.endsWith('/config')) {
+        return makeConfigReply({
+          desired_version: 0,
+          desired: null,
+          reported_local: reportedLocal,
+          reported_remove_power_deciwatts: 220,
+          sync_status: 'unconfigured',
+          local_sync_status: 'unconfigured',
+          remove_power_sync_status: 'unconfigured',
+          heartbeat_sync_status: 'unconfigured',
+        });
+      }
+      return { items: [], total: 0, page: 1, page_size: 100 };
+    });
+
+    const { unmount } = render(
+      <ConfigProvider>
+        <AntApp>
+          <DeviceConfigDrawer deviceID="DEV-9001" canOperate onClose={() => undefined} />
+        </AntApp>
+      </ConfigProvider>,
+    );
+
+    expect(await screen.findByText(/已优先按实机快照预填/)).toBeInTheDocument();
+    expect(screen.getByLabelText('分体板密码')).toHaveValue('65432');
+
+    // 设置充电中心跳 > 空闲心跳，收起心跳面板后点保存，应自动重新展开心跳面板并提示错误。
+    const chargeHbInput = screen.getByLabelText('充电中心跳间隔（秒，0xA6）');
+    await user.clear(chargeHbInput);
+    await user.type(chargeHbInput, '60');
+    const idleHbInput = screen.getByLabelText('空闲心跳间隔（秒，0xA6）');
+    await user.clear(idleHbInput);
+    await user.type(idleHbInput, '30');
+
+    const hbHeader = screen.getByText('心跳周期（0xA6 空闲 / 充电双周期）');
+    await user.click(hbHeader);
+    await user.click(screen.getByRole('button', { name: /保存并下发/ }));
+
+    expect(await screen.findByText('充电中心跳间隔不应大于空闲心跳间隔')).toBeInTheDocument();
+    expect(await screen.findByLabelText('充电中心跳间隔（秒，0xA6）')).toBeVisible();
+    unmount();
+
+    // 移动端：同样优先以实机快照预填，跨字段心跳校验失败时从基础 tab 自动切到心跳与控制 tab。
+    render(
+      <ConfigProvider>
+        <AntApp>
+          <MobileDeviceConfig deviceID="DEV-9001" canOperate onBack={() => undefined} />
+        </AntApp>
+      </ConfigProvider>,
+    );
+
+    expect(await screen.findByText(/已按实机快照预填/)).toBeInTheDocument();
+    expect(screen.getByLabelText('分体板密码')).toHaveValue('65432');
+    await user.click(screen.getByRole('tab', { name: '心跳与控制' }));
+    const mobChargeHb = await screen.findByLabelText('充电中心跳间隔（秒，0xA6）');
+    const mobIdleHb = screen.getByLabelText('空闲心跳间隔（秒，0xA6）');
+    await user.clear(mobChargeHb);
+    await user.type(mobChargeHb, '60');
+    await user.clear(mobIdleHb);
+    await user.type(mobIdleHb, '30');
+
+    await user.click(screen.getByRole('tab', { name: '基础安全' }));
+    await user.click(screen.getByRole('button', { name: /保存并下发/ }));
+    expect(await screen.findByText('充电中心跳间隔不应大于空闲心跳间隔')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '心跳与控制' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('DeviceConfigDrawer 与 MobileDeviceConfig：无期望且无实机快照时保存需二次确认', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(clientModule, 'apiGet').mockImplementation(async (url: string) => {
+      if (url.endsWith('/config')) {
+        return makeConfigReply({
+          desired_version: 0,
+          desired: null,
+          reported_local: null,
+          sync_status: 'unconfigured',
+          local_sync_status: 'unconfigured',
+          remove_power_sync_status: 'unconfigured',
+          heartbeat_sync_status: 'unconfigured',
+        });
+      }
+      return { items: [], total: 0, page: 1, page_size: 100 };
+    });
+    const putSpy = vi.spyOn(clientModule, 'apiPut').mockResolvedValue(makeConfigReply());
+
+    const { unmount } = render(
+      <ConfigProvider>
+        <AntApp>
+          <DeviceConfigDrawer deviceID="DEV-9001" canOperate onClose={() => undefined} />
+        </AntApp>
+      </ConfigProvider>,
+    );
+
+    expect(await screen.findByText(/表单为平台默认值，建议先从实机读取参数/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /保存并下发/ }));
+    expect((await screen.findAllByText('确认首次写入整表参数')).length).toBeGreaterThanOrEqual(1);
+    expect(putSpy).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: '确认下发' }));
+    await waitFor(() => expect(putSpy).toHaveBeenCalledTimes(1));
+    unmount();
+
+    putSpy.mockClear();
+    render(
+      <ConfigProvider>
+        <AntApp>
+          <MobileDeviceConfig deviceID="DEV-9001" canOperate onBack={() => undefined} />
+        </AntApp>
+      </ConfigProvider>,
+    );
+
+    expect(await screen.findByText(/表单为平台默认值，建议先读取实机/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /保存并下发/ }));
+    expect((await screen.findAllByText('确认首次写入整表参数')).length).toBeGreaterThanOrEqual(1);
+    expect(putSpy).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: '确认下发' }));
+    await waitFor(() => expect(putSpy).toHaveBeenCalledTimes(1));
+  });
+
+  it('DeviceBatchConfigModal：存在 pending 异常或 failed 项时渲染告警标签', async () => {
+    const user = userEvent.setup();
+    seedSession('customer_ops', ['device.read', 'device.operate', 'station.read']);
+    const defaults = createDefaultDeviceConfigSpec();
+
+    vi.spyOn(clientModule, 'apiGet').mockImplementation(async (url: string) => {
+      if (url === '/api/v1/admin/device-param-templates') {
+        return {
+          items: [
+            {
+              id: 9,
+              name: '异常测试模板',
+              protocol_adapter: 'dc589',
+              description: null,
+              config: defaults,
+              created_by: 1,
+              updated_by: 1,
+              created_at: '2026-12-12T08:00:00Z',
+              updated_at: '2026-12-12T08:00:00Z',
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 100,
+        };
+      }
+      return { items: [], total: 0 };
+    });
+    vi.spyOn(clientModule, 'apiPost').mockResolvedValue({
+      total: 2,
+      synced_count: 1,
+      pending_count: 1,
+      failed_count: 0,
+      items: [
+        { device_id: 'DEV-OK', online: true, sync_status: 'synced' },
+        { device_id: 'DEV-ERR', online: true, sync_status: 'pending', error_msg: '设备网关暂不可达或响应超时，请稍后重试' },
+      ],
+    });
+
+    render(
+      <ConfigProvider>
+        <AntApp>
+          <MemoryRouter>
+            <AdminSessionProvider>
+              <DeviceBatchConfigModal open selectedDeviceIDs={['DEV-OK', 'DEV-ERR']} canReadStations={false} onClose={() => undefined} />
+            </AdminSessionProvider>
+          </MemoryRouter>
+        </AntApp>
+      </ConfigProvider>,
+    );
+
+    const tplSelect = await screen.findByRole('combobox', { name: '选择参数模板' });
+    await user.click(tplSelect);
+    await user.click(await screen.findByText('异常测试模板'));
+    await user.click(screen.getByRole('button', { name: /确认快照下发/ }));
+
+    expect(await screen.findByText('待同步（异常）')).toBeInTheDocument();
+    expect(screen.getByText('设备网关暂不可达或响应超时，请稍后重试')).toBeInTheDocument();
+  });
 });

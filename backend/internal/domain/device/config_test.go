@@ -260,6 +260,25 @@ func TestHasActiveChargingAndSaveConfigOverReportedSnapshot(t *testing.T) {
 	if before.DesiredVersion != 0 || after.DesiredVersion != 1 || after.ReportedRemovePowerDeciwatts == nil || *after.ReportedRemovePowerDeciwatts != 180 {
 		t.Fatalf("保存期望配置应保留原有实机快照并推进版本: before=%+v after=%+v", before, after)
 	}
+
+	// 4. 模板更新：即使预期 updated_at 参数与先查一致，若底层记录已被推进也会被 WHERE updated_at = ? 拦截。
+	specTpl := DefaultDeviceConfigSpec()
+	createdTpl, err := CreateConfigTemplateCtx(ctx, 1, "乐观锁测试模板", nil, specTpl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	specTpl.Local.Volume = 7
+	_, updatedTpl, err := UpdateConfigTemplateCtx(ctx, 1, createdTpl.ID, "乐观锁测试模板", nil, specTpl, createdTpl.UpdatedAt)
+	if err != nil {
+		t.Fatalf("正常乐观锁更新模板失败: %v", err)
+	}
+	specTpl.Local.Volume = 8
+	if _, _, err := UpdateConfigTemplateCtx(ctx, 1, createdTpl.ID, "乐观锁测试模板", nil, specTpl, createdTpl.UpdatedAt); !errors.Is(err, ErrConfigVersionConflict) {
+		t.Fatalf("过期 updated_at 更新模板应返回 ErrConfigVersionConflict，实际 %v", err)
+	}
+	if _, _, err := UpdateConfigTemplateCtx(ctx, 1, createdTpl.ID, "乐观锁测试模板", nil, specTpl, updatedTpl.UpdatedAt); err != nil {
+		t.Fatalf("携带最新 updated_at 更新模板失败: %v", err)
+	}
 }
 
 func ptrUint64(v uint64) *uint64 { return &v }

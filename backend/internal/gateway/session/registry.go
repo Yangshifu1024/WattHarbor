@@ -17,6 +17,7 @@ const (
 	sendDeadline         = 5 * time.Second
 	maxOpEntries         = 8192
 	disconnectedKeepSpan = 24 * time.Hour
+	c7DebounceWindow     = 3 * time.Second
 )
 
 var (
@@ -39,10 +40,11 @@ type waiterKey struct {
 	command uint8
 }
 
-// Transmission 封装一条待发往设备 TCP 连接的协议帧及写入完成回执通道。
+// Transmission 封装一条待发往设备 TCP 连接的协议帧、写前守卫及写入完成回执通道。
 type Transmission struct {
-	Frame dc589.Frame
-	Done  chan error
+	Frame      dc589.Frame
+	Done       chan error
+	BeforeSend func() error
 }
 
 type activeSession struct {
@@ -53,6 +55,9 @@ type activeSession struct {
 	idleHeartbeatSecs     uint16
 	chargingHeartbeatSecs uint16
 	charging              bool
+	configSyncActive      bool
+	c7SyncPending         bool
+	lastC7SyncAt          time.Time
 }
 
 type opEntry struct {
@@ -241,6 +246,11 @@ func (r *Registry) DisconnectedAt(board string) (time.Time, bool) {
 
 // Send 将下行帧投入设备有界写队列并最多等待 5 秒写入结果。
 func (r *Registry) Send(ctx context.Context, board string, frame dc589.Frame) error {
+	return r.SendWithGuard(ctx, board, frame, nil)
+}
+
+// SendWithGuard 在投递下行帧并在写前守卫 beforeSend（在设备会话写路径上执行）通过后完成写入。
+func (r *Registry) SendWithGuard(ctx context.Context, board string, frame dc589.Frame, beforeSend func() error) error {
 	r.sessMu.Lock()
 	sess, ok := r.sessions[board]
 	var sender chan Transmission
@@ -256,7 +266,7 @@ func (r *Registry) Send(ctx context.Context, board string, frame dc589.Frame) er
 	}
 
 	done := make(chan error, 1)
-	tx := Transmission{Frame: frame, Done: done}
+	tx := Transmission{Frame: frame, Done: done, BeforeSend: beforeSend}
 	select {
 	case sender <- tx:
 	default:
@@ -291,6 +301,63 @@ func (r *Registry) Send(ctx context.Context, board string, frame dc589.Frame) er
 	case <-timer.C:
 		return errors.New("等待设备写入超时")
 	}
+}
+
+// BeginConfigSync 标记当前设备会话正在执行配置同步，避免入站心跳并发直发 A6；返回幂等释放函数。
+func (r *Registry) BeginConfigSync(board string) func() {
+	r.sessMu.Lock()
+	sess, ok := r.sessions[board]
+	if ok {
+		sess.configSyncActive = true
+	}
+	r.sessMu.Unlock()
+	if !ok {
+		return func() {}
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.sessMu.Lock()
+			if cur, exists := r.sessions[board]; exists && cur == sess {
+				cur.configSyncActive = false
+			}
+			r.sessMu.Unlock()
+		})
+	}
+}
+
+// IsConfigSyncActive 返回当前在线会话是否正在执行参数配置同步。
+func (r *Registry) IsConfigSyncActive(board string) bool {
+	r.sessMu.Lock()
+	defer r.sessMu.Unlock()
+	sess, ok := r.sessions[board]
+	return ok && sess.configSyncActive
+}
+
+// TryAcquireC7Sync 在防抖与并发合并窗口内尝试获取 0xC7 自动参数同步名额。
+// 当会话正在执行配置同步、已存在待处理 C7 任务或距上次受理不足 c7DebounceWindow 时返回 (nil, false)。
+func (r *Registry) TryAcquireC7Sync(board string) (func(), bool) {
+	now := r.nowUTC()
+	r.sessMu.Lock()
+	sess, ok := r.sessions[board]
+	if !ok || sess.configSyncActive || sess.c7SyncPending || (!sess.lastC7SyncAt.IsZero() && now.Sub(sess.lastC7SyncAt) < c7DebounceWindow) {
+		r.sessMu.Unlock()
+		return nil, false
+	}
+	sess.c7SyncPending = true
+	sess.lastC7SyncAt = now
+	r.sessMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.sessMu.Lock()
+			if cur, exists := r.sessions[board]; exists && cur == sess {
+				cur.c7SyncPending = false
+			}
+			r.sessMu.Unlock()
+		})
+	}, true
 }
 
 // UpdateHeartbeatConfig 更新当前在线会话使用的空闲与充电中心跳周期（安全范围内有效）。
@@ -375,6 +442,18 @@ func (r *Registry) SendAndWait(
 	expectedCmd uint8,
 	timeout time.Duration,
 ) (dc589.Frame, error) {
+	return r.SendAndWaitWithGuard(ctx, board, frame, expectedCmd, timeout, nil)
+}
+
+// SendAndWaitWithGuard 与 SendAndWait 相同，但在会话主循环写出帧前执行 beforeSend 守卫检查。
+func (r *Registry) SendAndWaitWithGuard(
+	ctx context.Context,
+	board string,
+	frame dc589.Frame,
+	expectedCmd uint8,
+	timeout time.Duration,
+	beforeSend func() error,
+) (dc589.Frame, error) {
 	r.sessMu.Lock()
 	sess, ok := r.sessions[board]
 	var sessCtx context.Context
@@ -409,7 +488,7 @@ func (r *Registry) SendAndWait(
 		r.waitMu.Unlock()
 	}()
 
-	if err := r.Send(ctx, board, frame); err != nil {
+	if err := r.SendWithGuard(ctx, board, frame, beforeSend); err != nil {
 		return dc589.Frame{}, err
 	}
 

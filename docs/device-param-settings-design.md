@@ -157,9 +157,10 @@
 
 1. `gateway/store` 新增配置状态读写方法（仅操作 `device_config_state` 与在充状态查询，不引用 Central 包）。
 2. 当设备完成 `A0 → A1` 注册接入会话，或会话循环中收到设备主动发送的 `0xC7`（请求平台参数表）时：
-   - 通过 `Registry.SpawnTask` 在后台任务池触发一次 `SyncPendingConfig(ctx, board)`（与 `Registry.CloseAndWaitTasks` 优雅退出集成）：
-     - 若 `0xC7` 触发且存在期望本地参数（即便是已同步状态），主动补发一次 `0xC3` 满足旧固件「联网以平台为准」要求；
+   - 通过 `Registry.SpawnTask` 在后台任务池触发一次 `SyncDeviceConfig(ctx, board, forceLocal)`（与 `Registry.CloseAndWaitTasks` 优雅退出集成）：
+     - 单次合法 `0xC7` 触发且存在期望本地参数（含已同步状态）时主动补发一次 `0xC3` 满足旧固件「联网以平台为准」要求；同时通过 `Registry.TryAcquireC7Sync` 对在途配置同步及 3 秒短防抖窗口内的重复 `0xC7` 做合并去重，避免连续排队争抢 `Operation` 锁；
      - 登录重连触发时，仅补发处于 `pending` 状态的 `local`、`remove_power`、`heartbeat` 子项；**处于 `failed` 状态的子项不自动重发**，防止协议越界被板子反复拒绝形成死循环。
+     - 配置同步持有 `Operation` 期间标记 `configSyncActive`，入站 `0xA4` 心跳仅更新在充态而不并行直发 `0xA6`，待队列中 `0xA6` 收到设备 `0xA7` 接受回执后再刷新会话运行期心跳周期；中途因上下文超时或取消退出时，若已有子项完成设备交互则使用独立短超时上下文落库中间进度，避免已确认子项丢失。
    - 回写 `device_config_state` 时严格携带条件 `WHERE device_id = ? AND desired_version = ?`：若写回期间管理员再次修改了期望配置（`desired_version` 已推进），当前异步任务结果自动丢弃，避免旧版本结果覆盖新版本状态。
 
 ### 5.4 Gateway 内网 HTTP 接口（`internal/gateway/internalapi`）
@@ -168,12 +169,12 @@
 
 1. `POST /api/v1/internal/devices/{device_id}/config/read`：
    - 检查设备是否在线；依次发送 `0xC5`（等待 `0xC6`）与 `0xE0` 查询（等待 `0xE1`）；
-   - 将解析出的实机值写入 `device_config_state.reported_*` 并返回最新快照（若旧固件未响应或拒绝 `0xE0`，仍保存并返回已读到的 `0xC6` 本地参数快照）；设备离线返回 `409`（业务冲突码明确提示设备离线）。
+   - 将解析出的实机值写入 `device_config_state.reported_*` 并返回最新快照（若 `0xC6` 成功但后续等待取消或旧固件未响应/拒绝 `0xE0`，仍保存 `0xC6` 本地参数快照）；设备离线返回 `409`（业务冲突码明确提示设备离线）。
 2. `POST /api/v1/internal/devices/{device_id}/config/sync`：
    - 读取 `device_config_state` 中 `desired_version` 与 `desired_config_json`；若设备离线返回 `202` 或结构化结果告知已保留为待同步；
    - 若在线，按子项（`C3` / `E0` / `A6`）逐项下发并等待回执，按 `desired_version` 条件更新子项同步状态与总同步状态，返回每项执行结果；若单帧设备超时，对应子项保留为 `pending` 并记录超时信息以便下次重连继续同步。
 3. `POST /api/v1/internal/devices/{device_id}/remote-control`：
-   - 核验设备在线，并向数据库查询 `device_port`（在充或被订单占用）与未结束的在途 `charge_command`（`pending`/`sent`/`stopping`，排除终态 `acked`）确认当前无在充端口；**存在任何在充端口时严格返回 `409` 拒绝执行**；
+   - 入队前与会话写路径上通过 `SendAndWaitWithGuard` 二次核验设备在线，并查询 `device_port`（在充或被订单占用）、`active_port_charge` 与未结束的在途 `charge_command`（`pending`/`sent`/`stopping`，排除终态 `acked`）及会话实时 `IsCharging` 状态；**存在任何在充信号时取消写帧并返回 `409` 拒绝执行**（不关闭设备会话）；
    - 发送 `0xA2`（最多等待 1.5 秒观察是否返回 `0xA3`：按协议复位/升级成功时设备不会回复 `A3` 而是直接断线重连，因此 TCP 写入成功并正常等待窗口结束或断开均视作指令已成功送达）。
 
 ---
@@ -189,9 +190,9 @@
 - **单设备读取/保存/重连重试/远程控制**：
   - 所有操作先在 `READ COMMITTED` 事务内执行 `identity.LockManagementProfileCtx` 核对 `PermDeviceRead` 或 `PermDeviceOperate`，再锁设备与 `scope.LockCtx` 复核站点/厂商数据范围。
   - 保存期望配置：校验 `expected_desired_version`（首次初始化为 `0`），递增 `desired_version`，重置 `sync_status = pending`，事务提交写入审计日志后再调用 Gateway `/config/sync`；若 Gateway 不可用或设备离线，不回滚已提交的期望配置（明确返回「已保存期望配置，设备离线待上线同步 / 同步状态可重试」）。
-  - `0xA2` 远程控制在事务/前置核验阶段同步查询 `device_port`、`active_port_charge` 与在途 `charge_command`（不含历史 `acked`）及在线状态，拦截一切在充或离线请求，并写入高危审计事件 `device.remote_control`。
+  - `0xA2` 远程控制在事务/前置核验阶段同步查询 `device_port`、`active_port_charge` 与在途 `charge_command`（不含历史 `acked`）及在线状态，拦截一切在充或离线请求，并写入高危审计事件 `device.remote_control`（被在充/离线/网关拒绝的高危操作同样写入 `accepted: false` 审计与失败原因）。
 - **模板 CRUD 与快照批量下发**：
-  - 模板列表、详情、新建、编辑（按 `updated_at` 乐观锁）、软删除；模板与全局配置同样校验协议合法性且不限制站点范围（需持有 `device.read` / `device.operate`）。
+  - 模板列表、详情、新建、编辑（`FOR UPDATE` + `AND updated_at = ?` 乐观锁与 `RowsAffected` 核验）、软删除；模板与全局配置同样校验协议合法性且不限制站点范围（需持有 `device.read` / `device.operate`）。
   - 批量下发接口支持两种目标选择器（二选一）：`device_ids`（最多 100 台）或 `station_id`（按该站点当前所有未删除且在管理员 `scope` 内的有效设备展开，超出上限时明确报错提示分批）；参数来源支持直接传完整配置或指定 `template_id`（服务器端按当前模板内容拍下快照，记录 `source_template_id` 与 `source_template_name`）；单个事务批量更新所选设备的 `device_config_state`（含整批审计或逐设备审计摘要）后，对在线设备使用有界并发（例如最大并发 `5`）调用 Gateway `/config/sync`，返回逐台设备执行结果汇总。
 
 ### 6.2 Admin REST API（`internal/central/adminapi`）
@@ -221,13 +222,14 @@
 ### 7.1 共享校验与 API 模块
 
 - 新增 `src/api/deviceConfig.ts`：封装设备参数读取、保存、实机拉取、重试、`0xA2` 远程控制、模板 CRUD 与批量下发接口及 TypeScript 类型。
-- 新增 `src/utils/deviceConfig.ts`：前后端一致的参数校验器（五档功率非零递增与 0.1 W 精度、第 1 档 100% 比例约束、温度关闭/`50..100`、心跳上下限、移除检测功率非 `0xFFF1`、升级 ID ASCII 校验）、默认值常量以及「期望值 vs 实机值」差异对比辅助函数。
+- 新增 `src/utils/deviceConfig.ts`：前后端一致的分 section 参数校验器（五档功率非零递增与 0.1 W 精度、第 1 档 100% 比例约束、温度关闭/`50..100`、心跳上下限、移除检测功率非 `0xFFF1`、升级 ID ASCII 校验）、初始表单预填解析器（无期望配置时优先采用实机快照，无快照才回退平台默认值）、以及「期望值 vs 实机值」差异对比辅助函数。
 
 ### 7.2 桌面端界面
 
 1. **单设备参数设置抽屉（`src/pages/DeviceConfigDrawer.tsx`）**：
    - 在 [Devices.tsx](../frontend/admin-web/src/pages/Devices.tsx) 操作列新增「参数设置」按钮（`device.read` 可查看与实机读取，`device.operate` 可保存、重试与控制）。
    - 顶部状态横幅：显示整体同步状态标签、来源模板名称（若有）、期望版本号与最近错误码/原因，提供「从实机读取」「重新下发」「导入模板」按钮。
+   - 无期望配置时：若已有实机快照则优先以实机快照预填表单；若期望配置与实机快照均为空，显式提示建议先读取实机参数并在点击「保存并下发」时弹出首次整表覆盖二次确认；所有字段级与跨字段校验失败均自动展开对应折叠分组。
    - 分组表单（`Collapse` / 分区卡片）：
      - **基础与安全保护**：运行模式、音量（0–8 滑块/数字输入）、充满自停、浮充功率（W）、浮充时间（秒）、拔除时间（秒）、移除检测功率（W，`0xE0`）、温度保护（关闭开关 + 50–100℃）、分体板密码（密码输入框支持显隐）。
      - **本地消费（投币/刷卡）**：本地投币一次时间/电量、本地刷卡一次时间/电量、刷卡扣费金额（元，0.1 元步进）、刷卡退费开关。
@@ -236,14 +238,14 @@
    - 若实机快照存在且与期望值存在差异，在对应分组或字段下方温和提示「实机当前值：xxx」，方便运营一键采纳或覆盖下发。
    - **远程控制区（`0xA2` 危险区）**：支持「远程复位」「版本更新（模式一）」「版本更新（模式二）」及升级 ID（选填）表单；存在在充端口或设备离线时按钮禁用并给出明确提示；提交时弹出强确认框提示「复位/升级成功时设备将直接断开并重启重连，不会回复应答帧」。
 2. **批量套用能力（`Devices.tsx`）**：
-   - 支持表格多选设备或点击「按站点批量下发」，弹出配置模态框选择已有「参数模板」或临时编辑参数，清晰提示「在线设备将立即下发，离线设备将记为待同步，上线后自动补发；此操作不影响后续修改模板」，提交后展示逐台执行结果清单（成功 / 离线待同步 / 失败原因）。
+   - 支持表格多选设备或点击「按站点批量下发」，弹出配置模态框选择已有「参数模板」或临时编辑参数，清晰提示「在线设备将立即下发，离线设备将记为待同步，上线后自动补发；此操作不影响后续修改模板」，提交后展示逐台执行结果清单（存在失败或带异常说明的待同步设备时使用告警提示并标示「待同步（异常）」）。
 3. **独立菜单「设备参数模板」（`src/pages/DeviceParamTemplates.tsx`）**：
    - 在 [navConfig.ts](../frontend/admin-web/src/routes/navConfig.ts) 与「设备」同级新增 `{ key: '/device-param-templates', label: '参数模板', permission: 'device.read' }`（图标在 [navIcons.tsx](../frontend/admin-web/src/routes/navIcons.tsx) 同步注册），支持模板的新建、编辑、复制、删除与「套用到站点设备」快捷弹窗。
 
 ### 7.3 移动端 H5 界面
 
-1. **`MobileDevices.tsx`**：每张设备卡片操作区补充「参数」入口；顶部工具栏与站点嵌入工作台均提供「批量」入口打开 `BottomSheet`（支持按站点选择或从已加载列表多选设备后套用模板，展示逐台执行结果及失败原因）。
-2. **全屏参数工作流（`src/mobile/pages/MobileDeviceConfig.tsx`）**：使用 `MobileDetailView` 承载，顶部折叠/切换分组胶囊（`基础安全`、`本地消费`、`五档功率`、`心跳与控制`），吸底操作条固定「从实机读取」「保存并下发」，`0xA2` 远程控制统一经 `MobileConfirmSheet` 二次确认且实时显示在线/在充拦截说明。
+1. **`MobileDevices.tsx`**：每张设备卡片操作区补充「参数」入口；顶部工具栏与站点嵌入工作台均提供「批量」入口打开 `BottomSheet`（支持按站点选择或从已加载列表多选设备后套用模板，展示逐台执行结果及异常提示）。
+2. **全屏参数工作流（`src/mobile/pages/MobileDeviceConfig.tsx`）**：使用 `MobileDetailView` 承载，顶部折叠/切换分组胶囊（`基础安全`、`本地消费`、`五档功率`、`心跳与控制`），支持无期望配置优先填充实机快照、首次盲写 `MobileConfirmSheet` 二次确认与校验失败自动切回对应分组 Tab；吸底操作条固定「从实机读取」「保存并下发」，`0xA2` 远程控制统一经 `MobileConfirmSheet` 二次确认且实时显示在线/在充拦截说明。
 3. **移动端模板页（`src/mobile/pages/MobileDeviceParamTemplates.tsx`）**：在 `MobileHub.tsx` 「设备与站点」分组中与「设备管理」同级展示，支持卡片流查看、创建/编辑/复制抽屉及按站点批量应用。
 
 ---

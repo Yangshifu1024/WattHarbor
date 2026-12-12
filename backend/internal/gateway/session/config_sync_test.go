@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,6 +62,11 @@ func openConfigTestDB(t *testing.T) *sql.DB {
 			status TEXT NOT NULL DEFAULT 'idle',
 			current_order_id TEXT NULL,
 			deleted_at DATETIME NULL
+		)`,
+		`CREATE TABLE active_port_charge (
+			port_id INTEGER PRIMARY KEY,
+			device_id TEXT NOT NULL,
+			port_no INTEGER NOT NULL
 		)`,
 		`CREATE TABLE charge_command (
 			command_id TEXT PRIMARY KEY,
@@ -271,6 +279,17 @@ func TestSyncRejectedStaysFailedWithoutAutoRetryAndRemoteControlChargingGuard(t 
 		t.Fatalf("DB current_order_id 占用应返回 ErrDeviceCharging，实际 %v", rcErr)
 	}
 	if _, err := db.Exec(`UPDATE device_port SET status = 'idle', current_order_id = NULL WHERE device_id = ?`, board); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := db.Exec(`INSERT INTO active_port_charge (port_id, device_id, port_no) VALUES (1, ?, 1)`, board); err != nil {
+		t.Fatal(err)
+	}
+	_, rcErr = SendRemoteControl(context.Background(), db, reg, board, dc589.RemoteControlCommand{Action: dc589.RemoteControlReset})
+	if !errors.Is(rcErr, ErrDeviceCharging) {
+		t.Fatalf("DB active_port_charge 占用应返回 ErrDeviceCharging，实际 %v", rcErr)
+	}
+	if _, err := db.Exec(`DELETE FROM active_port_charge WHERE device_id = ?`, board); err != nil {
 		t.Fatal(err)
 	}
 
@@ -614,4 +633,488 @@ func TestExchangeLoopConfigRequest0xC7MySQL(t *testing.T) {
 	if evCount == 0 {
 		t.Fatal("0xC7 上行与 C4 回执应持久化至 device_event")
 	}
+}
+
+func TestSyncDeviceConfigPersistsProgressOnCancelBeforeNextStep(t *testing.T) {
+	t.Run("step1_c3_synced_then_cancelled_before_e0", func(t *testing.T) {
+		db := openConfigTestDB(t)
+		reg := NewRegistry()
+		board := "5348240514082660"
+		sid := [6]byte{7, 1, 1, 1, 1, 1}
+		ctx, writes := reg.Attach(t.Context(), board, sid)
+		defer reg.Detach(board, sid)
+
+		desired := store.DesiredDeviceConfig{
+			Local:                    dc589.DefaultLocalConfigSpec(),
+			RemovePowerDeciWatts:     150,
+			IdleHeartbeatSeconds:     60,
+			ChargingHeartbeatSeconds: 15,
+		}
+		seedDesiredState(t, db, board, 1, desired, store.ConfigSyncPending)
+
+		syncCtx, syncCancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case tx := <-writes:
+					tx.Done <- nil
+					if tx.Frame.Command == dc589.CmdSetConfig {
+						reg.DeliverReply(board, dc589.ConfigAck(tx.Frame.Session, 0))
+						time.AfterFunc(5*time.Millisecond, syncCancel)
+					}
+				}
+			}
+		}()
+
+		out, err := SyncDeviceConfig(syncCtx, db, reg, board, false)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("期望在第二步前因取消返回 context.Canceled，实际 out=%+v err=%v", out, err)
+		}
+		st, found, serr := store.ReadDeviceConfigState(context.Background(), db, board)
+		if serr != nil || !found {
+			t.Fatalf("读取状态失败: found=%v err=%v", found, serr)
+		}
+		if st.LocalSyncStatus != store.ConfigSyncSynced || st.RemovePowerSyncStatus != store.ConfigSyncPending {
+			t.Fatalf("取消前已确认的 C3 synced 状态必须持久化: %+v", st)
+		}
+		reg.Detach(board, sid)
+		<-done
+	})
+
+	t.Run("step1_c3_rejected_then_cancelled_before_e0", func(t *testing.T) {
+		db := openConfigTestDB(t)
+		reg := NewRegistry()
+		board := "5348240514082661"
+		sid := [6]byte{7, 2, 2, 2, 2, 2}
+		ctx, writes := reg.Attach(t.Context(), board, sid)
+		defer reg.Detach(board, sid)
+
+		desired := store.DesiredDeviceConfig{
+			Local:                    dc589.DefaultLocalConfigSpec(),
+			RemovePowerDeciWatts:     150,
+			IdleHeartbeatSeconds:     60,
+			ChargingHeartbeatSeconds: 15,
+		}
+		seedDesiredState(t, db, board, 1, desired, store.ConfigSyncPending)
+
+		syncCtx, syncCancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case tx := <-writes:
+					tx.Done <- nil
+					if tx.Frame.Command == dc589.CmdSetConfig {
+						reg.DeliverReply(board, dc589.ConfigAck(tx.Frame.Session, 7))
+						time.AfterFunc(5*time.Millisecond, syncCancel)
+					}
+				}
+			}
+		}()
+
+		_, err := SyncDeviceConfig(syncCtx, db, reg, board, false)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("期望返回 context.Canceled，实际 err=%v", err)
+		}
+		st, found, serr := store.ReadDeviceConfigState(context.Background(), db, board)
+		if serr != nil || !found {
+			t.Fatalf("读取状态失败: found=%v err=%v", found, serr)
+		}
+		if st.SyncStatus != store.ConfigSyncFailed || st.LocalSyncStatus != store.ConfigSyncFailed || st.LastErrorCode == nil || *st.LastErrorCode != 7 {
+			t.Fatalf("取消前已确认的 C3 拒绝必须落库 failed(code=7)，防止上线死循环重发: %+v", st)
+		}
+		reg.Detach(board, sid)
+		<-done
+	})
+
+	t.Run("read_c6_saved_when_cancelled_before_e0", func(t *testing.T) {
+		db := openConfigTestDB(t)
+		reg := NewRegistry()
+		board := "5348240514082662"
+		sid := [6]byte{7, 3, 3, 3, 3, 3}
+		ctx, writes := reg.Attach(t.Context(), board, sid)
+		defer reg.Detach(board, sid)
+
+		readCtx, readCancel := context.WithCancel(context.Background())
+		localSpec := dc589.DefaultLocalConfigSpec()
+		localSpec.Volume = 7
+		params, perr := dc589.NewParameters(localSpec)
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case tx := <-writes:
+					tx.Done <- nil
+					if tx.Frame.Command == dc589.CmdReadConfig {
+						rep, _ := dc589.ConfigReport(tx.Frame, params)
+						reg.DeliverReply(board, rep)
+						time.AfterFunc(5*time.Millisecond, readCancel)
+					}
+				}
+			}
+		}()
+
+		_, err := ReadDeviceConfig(readCtx, db, reg, board)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("期望 ReadDeviceConfig 返回 context.Canceled，实际 err=%v", err)
+		}
+		st, found, serr := store.ReadDeviceConfigState(context.Background(), db, board)
+		if serr != nil || !found || st.ReportedLocal == nil || st.ReportedLocal.Volume != 7 {
+			t.Fatalf("取消前已收到的 C6 实机快照必须落库: found=%v st=%+v err=%v", found, st, serr)
+		}
+		reg.Detach(board, sid)
+		<-done
+	})
+}
+
+func TestSendRemoteControlBeforeSendGuardBlocksQueuedA2(t *testing.T) {
+	runSub := func(t *testing.T, triggerCharge func(reg *Registry, db *sql.DB, board string)) {
+		db := openConfigTestDB(t)
+		reg := NewRegistry()
+		board := "5348240514082663"
+
+		a6Entered := make(chan struct{}, 1)
+		releaseA6 := make(chan struct{})
+		var a2Emitted atomic.Int32
+		conn := &recordingSessionConn{
+			onFrame: func(f dc589.Frame) {
+				if f.Command == dc589.CmdHeartbeatSetting {
+					select {
+					case a6Entered <- struct{}{}:
+					default:
+					}
+					<-releaseA6
+				} else if f.Command == dc589.CmdRemoteControl {
+					a2Emitted.Add(1)
+				}
+			},
+		}
+
+		parentCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		sessID := [6]byte{8, 1, 1, 1, 1, 1}
+		sessCtx, writes := reg.Attach(parentCtx, board, sessID)
+		audit := store.SessionAudit{ID: sessID, Remote: conn.RemoteAddr(), Started: time.Now().UTC(), LastActive: time.Now().UTC()}
+		incoming := make(chan []byte, 4)
+
+		loopDone := make(chan string, 1)
+		go func() {
+			var buf bytes.Buffer
+			loopDone <- exchangeLoop(parentCtx, sessCtx, conn, &buf, incoming, writes, Runtime{
+				DB:       db,
+				Registry: reg,
+			}, board, &audit, false)
+		}()
+
+		select {
+		case <-a6Entered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("未等待到初始 A6 进入写出阻塞闸门")
+		}
+
+		rcDone := make(chan error, 1)
+		go func() {
+			_, err := SendRemoteControl(context.Background(), db, reg, board, dc589.RemoteControlCommand{Action: dc589.RemoteControlReset})
+			rcDone <- err
+		}()
+
+		deadline := time.Now().Add(2 * time.Second)
+		queued := false
+		for time.Now().Before(deadline) {
+			reg.sessMu.Lock()
+			sess := reg.sessions[board]
+			if sess != nil && len(sess.send) > 0 {
+				queued = true
+			}
+			reg.sessMu.Unlock()
+			if queued {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if !queued {
+			close(releaseA6)
+			t.Fatal("SendRemoteControl 未将 A2 写入待发送队列")
+		}
+
+		// 在帧进入队列后、写路径真正写出之前进入在充状态。
+		triggerCharge(reg, db, board)
+		close(releaseA6)
+
+		select {
+		case err := <-rcDone:
+			if !errors.Is(err, ErrDeviceCharging) {
+				t.Fatalf("写前守卫触发后期望返回 ErrDeviceCharging，实际 %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("SendRemoteControl 未在预期时间返回")
+		}
+		if a2Emitted.Load() != 0 {
+			t.Fatalf("在充拦截后绝不可写出 A2 帧，实际写出 %d 帧", a2Emitted.Load())
+		}
+		if !reg.Connected(board) {
+			t.Fatal("写前守卫拒绝 A2 不应断开设备 TCP 会话")
+		}
+
+		cancel()
+		<-loopDone
+		reg.Detach(board, sessID)
+		reg.CloseAndWaitTasks()
+	}
+
+	t.Run("session_charging_guard", func(t *testing.T) {
+		runSub(t, func(reg *Registry, _ *sql.DB, board string) {
+			reg.SetCharging(board, true)
+		})
+	})
+
+	t.Run("active_port_charge_guard", func(t *testing.T) {
+		runSub(t, func(_ *Registry, db *sql.DB, board string) {
+			if _, err := db.Exec(`INSERT INTO active_port_charge (port_id, device_id, port_no) VALUES (10, ?, 1)`, board); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+}
+
+func TestC7CoalescingAndNoDuplicateA6DuringConfigSync(t *testing.T) {
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	curNow := now
+	reg := NewRegistryWithClock(func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	})
+	board := "5348240514082664"
+	sid := [6]byte{8, 2, 2, 2, 2, 2}
+	_, _ = reg.Attach(t.Context(), board, sid)
+	defer reg.Detach(board, sid)
+
+	// 1. 进行中与 3s 防抖窗口内的 C7 需被合并。
+	rel1, ok := reg.TryAcquireC7Sync(board)
+	if !ok {
+		t.Fatal("首次 0xC7 应受理")
+	}
+	if _, ok := reg.TryAcquireC7Sync(board); ok {
+		t.Fatal("上一轮 C7 尚在 pending 时不应并发受理")
+	}
+	rel1()
+
+	clockMu.Lock()
+	curNow = curNow.Add(1500 * time.Millisecond)
+	clockMu.Unlock()
+	if _, ok := reg.TryAcquireC7Sync(board); ok {
+		t.Fatal("3 秒防抖窗口内的重复 C7 应合并跳过")
+	}
+
+	clockMu.Lock()
+	curNow = curNow.Add(2 * time.Second)
+	clockMu.Unlock()
+	endSync := reg.BeginConfigSync(board)
+	if !reg.IsConfigSyncActive(board) {
+		t.Fatal("BeginConfigSync 后 IsConfigSyncActive 应为 true")
+	}
+	if _, ok := reg.TryAcquireC7Sync(board); ok {
+		t.Fatal("配置同步持有锁期间不应受理新的 C7")
+	}
+	endSync()
+	if reg.IsConfigSyncActive(board) {
+		t.Fatal("结束同步后 IsConfigSyncActive 应复位为 false")
+	}
+
+	rel2, ok := reg.TryAcquireC7Sync(board)
+	if !ok {
+		t.Fatal("超过防抖窗口且同步结束后应允许再次受理 C7")
+	}
+	rel2()
+}
+
+func TestSendRemoteControlBlockedByInboundA4MySQL(t *testing.T) {
+	dsn := os.Getenv("TEST_MYSQL_URL")
+	if dsn == "" {
+		t.Skip("缺少 TEST_MYSQL_URL，跳过入站 A4 与排队 A2 竞态真库测试")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	sqlDB, err := mysql.Connect(ctx, dsn, mysql.DefaultPoolLimits(), mysql.IsolationReadCommitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sqlDB.Close() }()
+
+	// 生成 16 位十进制纯数字 BCD 板号。
+	board := fmt.Sprintf("99%014d", time.Now().UnixNano()%100000000000000)
+	vendorCode := "VC-" + board[2:]
+	var vendorID uint64
+	t.Cleanup(func() {
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cleanCancel()
+		_, _ = sqlDB.ExecContext(cleanCtx, `DELETE FROM gateway_event_outbox WHERE event_id IN (SELECT event_key FROM device_event WHERE device_id = ?)`, board)
+		_, _ = sqlDB.ExecContext(cleanCtx, `DELETE FROM device_event WHERE device_id = ?`, board)
+		_, _ = sqlDB.ExecContext(cleanCtx, `DELETE FROM device WHERE device_id = ?`, board)
+		if vendorID > 0 {
+			_, _ = sqlDB.ExecContext(cleanCtx, `DELETE FROM vendor WHERE id = ?`, vendorID)
+		}
+	})
+
+	vRes, err := sqlDB.ExecContext(ctx, `INSERT INTO vendor (vendor_code, vendor_name, adapter_class, protocol, status) VALUES (?, '测试竞态厂商', 'dc589', 'tcp', 'enabled')`, vendorCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vID, _ := vRes.LastInsertId()
+	vendorID = uint64(vID)
+	if _, err := sqlDB.ExecContext(ctx, `INSERT INTO device (device_id, vendor_id, port_count, status) VALUES (?, ?, 2, 'enabled')`, board, vendorID); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := NewRegistry()
+	incoming := make(chan []byte, 8)
+	initA6Done := make(chan struct{}, 1)
+	a9Blocked := make(chan struct{}, 1)
+	releaseA9 := make(chan struct{})
+	var a2Count atomic.Int32
+
+	conn := &recordingSessionConn{
+		onFrame: func(f dc589.Frame) {
+			switch f.Command {
+			case dc589.CmdHeartbeatSetting:
+				select {
+				case initA6Done <- struct{}{}:
+				default:
+				}
+			case 0xa9: // CmdClockReply
+				select {
+				case a9Blocked <- struct{}{}:
+				default:
+				}
+				<-releaseA9
+			case dc589.CmdRemoteControl:
+				a2Count.Add(1)
+			}
+		},
+	}
+
+	loopCtx, loopCancel := context.WithCancel(ctx)
+	defer loopCancel()
+	sessID := [6]byte{9, 9, 9, 9, 9, 9}
+	sessCtx, writes := reg.Attach(loopCtx, board, sessID)
+	audit := store.SessionAudit{ID: sessID, Remote: conn.RemoteAddr(), Started: time.Now().UTC(), LastActive: time.Now().UTC()}
+
+	loopDone := make(chan string, 1)
+	go func() {
+		var buf bytes.Buffer
+		loopDone <- exchangeLoop(loopCtx, sessCtx, conn, &buf, incoming, writes, Runtime{
+			DB:       sqlDB,
+			Outbox:   eventout.TableGateway,
+			Registry: reg,
+		}, board, &audit, false)
+	}()
+
+	select {
+	case <-initA6Done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("未等到底层初始 A6 下发")
+	}
+
+	// 同包拼接 A8（校时触发 A9 写阻塞）与携带充电端口的 A4 心跳，模拟帧已到缓冲区的真实竞态。
+	a8Raw, err := dc589.Encode(dc589.Frame{
+		Command: dc589.CmdTimeRequest,
+		Session: [6]byte{1, 1, 1, 1, 1, 1},
+		Data:    make([]byte, 6),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hbPayload := make([]byte, 37)
+	for i := 0; i < 8; i++ {
+		hbPayload[i] = ((board[i*2] - '0') << 4) | (board[i*2+1] - '0')
+	}
+	hbPayload[16] = 25
+	binary.LittleEndian.PutUint16(hbPayload[18:20], 500)
+	hbPayload[20] = 75
+	hbPayload[21] = 1
+	hbPayload[22] = 1 // port 1 state = charging
+	hbPayload[23] = 1 // 1 charging meter
+	hbPayload[24] = 1 // port 1
+	binary.LittleEndian.PutUint16(hbPayload[25:27], 10)
+	binary.LittleEndian.PutUint16(hbPayload[28:30], 1)
+	binary.LittleEndian.PutUint16(hbPayload[31:33], 100)
+	binary.LittleEndian.PutUint16(hbPayload[33:35], 10)
+	binary.LittleEndian.PutUint16(hbPayload[35:37], 200)
+
+	a4Raw, err := dc589.Encode(dc589.Frame{
+		Command: dc589.CmdHeartbeat,
+		Session: [6]byte{1, 1, 1, 1, 1, 2},
+		Data:    hbPayload,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	incoming <- append(a8Raw, a4Raw...)
+	select {
+	case <-a9Blocked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("未拦截到 A9 阻塞点")
+	}
+
+	// 此时 HasChargingPort 和 reg.IsCharging 仍均为 false，并发发起 SendRemoteControl 入队 A2。
+	rcDone := make(chan error, 1)
+	go func() {
+		_, rerr := SendRemoteControl(context.Background(), sqlDB, reg, board, dc589.RemoteControlCommand{Action: dc589.RemoteControlReset})
+		rcDone <- rerr
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	queued := false
+	for time.Now().Before(deadline) {
+		reg.sessMu.Lock()
+		sess := reg.sessions[board]
+		if sess != nil && len(sess.send) > 0 {
+			queued = true
+		}
+		reg.sessMu.Unlock()
+		if queued {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !queued {
+		close(releaseA9)
+		t.Fatal("SendRemoteControl 未在预期时间内把 A2 放入发送队列")
+	}
+
+	// 放开 A9 后，exchangeLoop 先消费已缓冲的在充 A4（SetCharging(true)），再检查 writes 队列的 A2 守卫。
+	close(releaseA9)
+	select {
+	case rerr := <-rcDone:
+		if !errors.Is(rerr, ErrDeviceCharging) {
+			t.Fatalf("入站 A4 充电优先于排队 A2，期望 ErrDeviceCharging，实际 %v", rerr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("SendRemoteControl 未返回结果")
+	}
+	if a2Count.Load() != 0 {
+		t.Fatalf("在充 A4 处理后绝不可写出已排队的 A2 帧，实际写出 %d 帧", a2Count.Load())
+	}
+
+	loopCancel()
+	<-loopDone
+	reg.Detach(board, sessID)
+	reg.CloseAndWaitTasks()
 }
