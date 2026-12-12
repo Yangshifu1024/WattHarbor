@@ -17,18 +17,47 @@ const (
 	sendDeadline         = 5 * time.Second
 	maxOpEntries         = 8192
 	disconnectedKeepSpan = 24 * time.Hour
+	c7DebounceWindow     = 3 * time.Second
 )
 
-// Transmission 封装一条待发往设备 TCP 连接的协议帧及写入完成回执通道。
+var (
+	// ErrDeviceOffline 表示目标设备当前未连接或会话已断开。
+	ErrDeviceOffline = errors.New("设备当前不在线")
+	// ErrDisconnectedAfterSend 表示下行帧已写入连接后设备断开，可由 errors.Is(..., ErrDeviceOffline) 匹配。
+	ErrDisconnectedAfterSend = disconnectedAfterSendError{}
+	// ErrWaitReplyTimeout 表示协议帧已发出但在超时窗口内未收到设备匹配的命令回执。
+	ErrWaitReplyTimeout = errors.New("等待设备应答超时")
+)
+
+type disconnectedAfterSendError struct{}
+
+func (disconnectedAfterSendError) Error() string { return ErrDeviceOffline.Error() }
+func (disconnectedAfterSendError) Unwrap() error { return ErrDeviceOffline }
+
+type waiterKey struct {
+	board   string
+	session [6]byte
+	command uint8
+}
+
+// Transmission 封装一条待发往设备 TCP 连接的协议帧、写前守卫及写入完成回执通道。
 type Transmission struct {
-	Frame dc589.Frame
-	Done  chan error
+	Frame      dc589.Frame
+	Done       chan error
+	BeforeSend func() error
 }
 
 type activeSession struct {
-	id     [6]byte
-	cancel context.CancelFunc
-	send   chan Transmission
+	id                    [6]byte
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	send                  chan Transmission
+	idleHeartbeatSecs     uint16
+	chargingHeartbeatSecs uint16
+	charging              bool
+	configSyncActive      bool
+	c7SyncPending         bool
+	lastC7SyncAt          time.Time
 }
 
 type opEntry struct {
@@ -36,13 +65,16 @@ type opEntry struct {
 	refs atomic.Int64
 }
 
-// Registry 管理当前在线设备会话映射、每块设备的串行操作锁以及待收敛的内部命令任务。
+// Registry 管理当前在线设备会话映射、每块设备的串行操作锁、命令应答等待器以及待收敛的内部命令任务。
 type Registry struct {
 	sessMu       sync.Mutex
 	sessions     map[string]*activeSession
 	disconnected map[string]time.Time
 	startedAt    time.Time
 	now          func() time.Time
+
+	waitMu  sync.Mutex
+	waiters map[waiterKey]chan dc589.Frame
 
 	opMu       sync.Mutex
 	operations map[string]*opEntry
@@ -67,6 +99,7 @@ func NewRegistryWithClock(now func() time.Time) *Registry {
 		disconnected: make(map[string]time.Time),
 		startedAt:    now().UTC(),
 		now:          now,
+		waiters:      make(map[waiterKey]chan dc589.Frame),
 		operations:   make(map[string]*opEntry),
 	}
 }
@@ -89,9 +122,12 @@ func (r *Registry) Attach(parent context.Context, board string, id [6]byte) (con
 	}
 	old := r.sessions[board]
 	r.sessions[board] = &activeSession{
-		id:     id,
-		cancel: cancel,
-		send:   ch,
+		id:                    id,
+		ctx:                   ctx,
+		cancel:                cancel,
+		send:                  ch,
+		idleHeartbeatSecs:     idleHeartbeatSecs,
+		chargingHeartbeatSecs: chargingHeartbeatSecs,
 	}
 	delete(r.disconnected, board)
 	r.sessMu.Unlock()
@@ -102,12 +138,13 @@ func (r *Registry) Attach(parent context.Context, board string, id [6]byte) (con
 	return ctx, ch
 }
 
-// Detach 仅当注册表当前仍指向指定会话号 id 时移除连接并记录断连时刻，避免误删或误记已接入的新会话。
+// Detach 仅当注册表当前仍指向指定会话号 id 时移除连接、取消会话上下文并记录断连时刻，避免误删或误记已接入的新会话。
 func (r *Registry) Detach(board string, id [6]byte) {
 	r.sessMu.Lock()
-	defer r.sessMu.Unlock()
 	cur, ok := r.sessions[board]
+	var cancel context.CancelFunc
 	if ok && cur.id == id {
+		cancel = cur.cancel
 		delete(r.sessions, board)
 		if r.disconnected == nil {
 			r.disconnected = make(map[string]time.Time)
@@ -122,6 +159,10 @@ func (r *Registry) Detach(board string, id [6]byte) {
 			}
 		}
 		r.disconnected[board] = now
+	}
+	r.sessMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
@@ -205,26 +246,36 @@ func (r *Registry) DisconnectedAt(board string) (time.Time, bool) {
 
 // Send 将下行帧投入设备有界写队列并最多等待 5 秒写入结果。
 func (r *Registry) Send(ctx context.Context, board string, frame dc589.Frame) error {
+	return r.SendWithGuard(ctx, board, frame, nil)
+}
+
+// SendWithGuard 在投递下行帧并在写前守卫 beforeSend（在设备会话写路径上执行）通过后完成写入。
+func (r *Registry) SendWithGuard(ctx context.Context, board string, frame dc589.Frame, beforeSend func() error) error {
 	r.sessMu.Lock()
 	sess, ok := r.sessions[board]
 	var sender chan Transmission
 	var sessCtx context.Context
 	if ok {
 		sender = sess.send
+		sessCtx = sess.ctx
 	}
 	r.sessMu.Unlock()
-	_ = sessCtx
 
-	if !ok || sender == nil {
-		return errors.New("设备当前不在线")
+	if !ok || sender == nil || (sessCtx != nil && sessCtx.Err() != nil) {
+		return ErrDeviceOffline
 	}
 
 	done := make(chan error, 1)
-	tx := Transmission{Frame: frame, Done: done}
+	tx := Transmission{Frame: frame, Done: done, BeforeSend: beforeSend}
 	select {
 	case sender <- tx:
 	default:
 		return errors.New("设备写队列不可用")
+	}
+
+	var sessDone <-chan struct{}
+	if sessCtx != nil {
+		sessDone = sessCtx.Done()
 	}
 
 	timer := time.NewTimer(sendDeadline)
@@ -232,13 +283,237 @@ func (r *Registry) Send(ctx context.Context, board string, frame dc589.Frame) er
 	select {
 	case err, received := <-done:
 		if !received {
-			return errors.New("设备会话已关闭")
+			return ErrDeviceOffline
 		}
 		return err
+	case <-sessDone:
+		select {
+		case err, received := <-done:
+			if !received {
+				return ErrDeviceOffline
+			}
+			return err
+		default:
+			return ErrDeviceOffline
+		}
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
 		return errors.New("等待设备写入超时")
+	}
+}
+
+// BeginConfigSync 标记当前设备会话正在执行配置同步，避免入站心跳并发直发 A6；返回幂等释放函数。
+func (r *Registry) BeginConfigSync(board string) func() {
+	r.sessMu.Lock()
+	sess, ok := r.sessions[board]
+	if ok {
+		sess.configSyncActive = true
+	}
+	r.sessMu.Unlock()
+	if !ok {
+		return func() {}
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.sessMu.Lock()
+			if cur, exists := r.sessions[board]; exists && cur == sess {
+				cur.configSyncActive = false
+			}
+			r.sessMu.Unlock()
+		})
+	}
+}
+
+// IsConfigSyncActive 返回当前在线会话是否正在执行参数配置同步。
+func (r *Registry) IsConfigSyncActive(board string) bool {
+	r.sessMu.Lock()
+	defer r.sessMu.Unlock()
+	sess, ok := r.sessions[board]
+	return ok && sess.configSyncActive
+}
+
+// TryAcquireC7Sync 在防抖与并发合并窗口内尝试获取 0xC7 自动参数同步名额。
+// 当会话正在执行配置同步、已存在待处理 C7 任务或距上次受理不足 c7DebounceWindow 时返回 (nil, false)。
+func (r *Registry) TryAcquireC7Sync(board string) (func(), bool) {
+	now := r.nowUTC()
+	r.sessMu.Lock()
+	sess, ok := r.sessions[board]
+	if !ok || sess.configSyncActive || sess.c7SyncPending || (!sess.lastC7SyncAt.IsZero() && now.Sub(sess.lastC7SyncAt) < c7DebounceWindow) {
+		r.sessMu.Unlock()
+		return nil, false
+	}
+	sess.c7SyncPending = true
+	sess.lastC7SyncAt = now
+	r.sessMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.sessMu.Lock()
+			if cur, exists := r.sessions[board]; exists && cur == sess {
+				cur.c7SyncPending = false
+			}
+			r.sessMu.Unlock()
+		})
+	}, true
+}
+
+// UpdateHeartbeatConfig 更新当前在线会话使用的空闲与充电中心跳周期（安全范围内有效）。
+func (r *Registry) UpdateHeartbeatConfig(board string, idle, charging uint16) {
+	r.sessMu.Lock()
+	defer r.sessMu.Unlock()
+	sess, ok := r.sessions[board]
+	if !ok {
+		return
+	}
+	if idle > 0 {
+		sess.idleHeartbeatSecs = idle
+	}
+	if charging > 0 {
+		sess.chargingHeartbeatSecs = charging
+	}
+}
+
+// HeartbeatPeriods 返回指定在线设备当前配置的心跳周期（空闲与充电中），离线时回退默认 60s / 15s。
+func (r *Registry) HeartbeatPeriods(board string) (uint16, uint16) {
+	r.sessMu.Lock()
+	defer r.sessMu.Unlock()
+	sess, ok := r.sessions[board]
+	if !ok {
+		return idleHeartbeatSecs, chargingHeartbeatSecs
+	}
+	idle, charging := sess.idleHeartbeatSecs, sess.chargingHeartbeatSecs
+	if idle == 0 {
+		idle = idleHeartbeatSecs
+	}
+	if charging == 0 {
+		charging = chargingHeartbeatSecs
+	}
+	return idle, charging
+}
+
+// SetCharging 更新指定在线会话最新感知到的端口充电占用状态。
+func (r *Registry) SetCharging(board string, charging bool) {
+	r.sessMu.Lock()
+	defer r.sessMu.Unlock()
+	if sess, ok := r.sessions[board]; ok {
+		sess.charging = charging
+	}
+}
+
+// IsCharging 返回设备当前会话最新记录的在充状态；离线返回 false。
+func (r *Registry) IsCharging(board string) bool {
+	r.sessMu.Lock()
+	defer r.sessMu.Unlock()
+	sess, ok := r.sessions[board]
+	return ok && sess.charging
+}
+
+// DeliverReply 检查并唤醒等待匹配 (board, session, command) 应答帧的请求协程。
+func (r *Registry) DeliverReply(board string, frame dc589.Frame) bool {
+	key := waiterKey{
+		board:   board,
+		session: frame.Session,
+		command: frame.Command,
+	}
+	r.waitMu.Lock()
+	ch, ok := r.waiters[key]
+	if ok {
+		delete(r.waiters, key)
+	}
+	r.waitMu.Unlock()
+	if !ok {
+		return false
+	}
+	select {
+	case ch <- frame:
+	default:
+	}
+	return true
+}
+
+// SendAndWait 向在线设备发送帧并等待匹配的回执命令；若设备已发送后在等待期内断线返回 ErrDeviceOffline，超时返回 ErrWaitReplyTimeout。
+func (r *Registry) SendAndWait(
+	ctx context.Context,
+	board string,
+	frame dc589.Frame,
+	expectedCmd uint8,
+	timeout time.Duration,
+) (dc589.Frame, error) {
+	return r.SendAndWaitWithGuard(ctx, board, frame, expectedCmd, timeout, nil)
+}
+
+// SendAndWaitWithGuard 与 SendAndWait 相同，但在会话主循环写出帧前执行 beforeSend 守卫检查。
+func (r *Registry) SendAndWaitWithGuard(
+	ctx context.Context,
+	board string,
+	frame dc589.Frame,
+	expectedCmd uint8,
+	timeout time.Duration,
+	beforeSend func() error,
+) (dc589.Frame, error) {
+	r.sessMu.Lock()
+	sess, ok := r.sessions[board]
+	var sessCtx context.Context
+	if ok {
+		sessCtx = sess.ctx
+	}
+	r.sessMu.Unlock()
+	if !ok {
+		return dc589.Frame{}, ErrDeviceOffline
+	}
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+
+	key := waiterKey{
+		board:   board,
+		session: frame.Session,
+		command: expectedCmd,
+	}
+	ch := make(chan dc589.Frame, 1)
+	r.waitMu.Lock()
+	if r.waiters == nil {
+		r.waiters = make(map[waiterKey]chan dc589.Frame)
+	}
+	r.waiters[key] = ch
+	r.waitMu.Unlock()
+	defer func() {
+		r.waitMu.Lock()
+		if cur, exists := r.waiters[key]; exists && cur == ch {
+			delete(r.waiters, key)
+		}
+		r.waitMu.Unlock()
+	}()
+
+	if err := r.SendWithGuard(ctx, board, frame, beforeSend); err != nil {
+		return dc589.Frame{}, err
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	var sessDone <-chan struct{}
+	if sessCtx != nil {
+		sessDone = sessCtx.Done()
+	}
+
+	select {
+	case reply := <-ch:
+		return reply, nil
+	case <-sessDone:
+		select {
+		case reply := <-ch:
+			return reply, nil
+		default:
+			return dc589.Frame{}, ErrDisconnectedAfterSend
+		}
+	case <-ctx.Done():
+		return dc589.Frame{}, ctx.Err()
+	case <-timer.C:
+		return dc589.Frame{}, ErrWaitReplyTimeout
 	}
 }
 

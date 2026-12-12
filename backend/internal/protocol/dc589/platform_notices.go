@@ -7,9 +7,6 @@ const (
 	CmdRemoteControlResult uint8 = 0xa3
 	// CmdBandReport 为设备上报充电功率分档变化的指令 C2。
 	CmdBandReport uint8 = 0xc2
-	cmdConfigAck  uint8 = 0xc4
-	cmdConfigRpt  uint8 = 0xc6
-	cmdPowerReply uint8 = 0xe1
 )
 
 // ParseRemoteResult 读取 A3 控制回执的结果字节。
@@ -45,17 +42,17 @@ func ConfigResult(f Frame) (uint8, bool) {
 			return 0, true
 		}
 		return 1, true
-	case cmdConfigAck:
+	case CmdConfigAck:
 		if len(f.Data) == 1 {
 			return f.Data[0], true
 		}
 		return 0xff, true
-	case cmdConfigRpt:
+	case CmdConfigReport:
 		if len(f.Data) == 33 || len(f.Data) == 42 {
 			return 0, true
 		}
 		return 0xff, true
-	case cmdPowerReply:
+	case CmdPowerControlReply:
 		if len(f.Data) != 6 {
 			return 0xff, true
 		}

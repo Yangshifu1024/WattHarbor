@@ -49,6 +49,8 @@ func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
 		"0020_admin_data_scope_owner",
 		"0021_wechat_payment_recovery",
 		"0022_checkout_expiry_index",
+		"0023_charge_insurance",
+		"0024_device_config",
 	} {
 		if !seen[name] {
 			t.Fatalf("缺少已登记迁移 %s", name)
@@ -79,7 +81,7 @@ func TestAllSchemaMigrationsRegisteredAndUnique(t *testing.T) {
 	}
 }
 
-func TestSchemaMigrationsCoverAll86Tables(t *testing.T) {
+func TestSchemaMigrationsCoverAll88Tables(t *testing.T) {
 	migDir := filepath.Clean(filepath.Join("..", "..", "..", "migrations"))
 	entries, err := os.ReadDir(migDir)
 	if err != nil {
@@ -99,8 +101,8 @@ func TestSchemaMigrationsCoverAll86Tables(t *testing.T) {
 		tableCount += strings.Count(text, "schema.Create(ctx,")
 		combined.WriteString(text)
 	}
-	if tableCount != 86 {
-		t.Fatalf("期望 schema.Create 定义 86 张表，实际统计 %d 张", tableCount)
+	if tableCount != 88 {
+		t.Fatalf("期望 schema.Create 定义 88 张表，实际统计 %d 张", tableCount)
 	}
 	allText := combined.String()
 	for _, token := range []string{
@@ -110,6 +112,8 @@ func TestSchemaMigrationsCoverAll86Tables(t *testing.T) {
 		`"scheduled_task"`,
 		`"role_assignments"`,
 		`"insurance_setting"`,
+		`"device_config_template"`,
+		`"device_config_state"`,
 		`"uk_invoice_active"`,
 		`uk_payment_active_insurance_refund`,
 		`"uk_coupon_grant_reserved_intent"`,
