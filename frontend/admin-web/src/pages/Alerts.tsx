@@ -128,7 +128,7 @@ export default function AlertsPage() {
           { title: '操作', width: 120,
             render: (_: unknown, r: Alert) => r.status === 'active' ? (
               <Button size="small" onClick={() => onAck(r.id)}>确认</Button>
-            ) : <span style={{ color: '#999' }}>已处理</span> },
+            ) : <span style={{ color: 'var(--admin-text-tertiary)' }}>已处理</span> },
         ]}
       />
     </div>

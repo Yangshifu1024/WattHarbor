@@ -26,7 +26,7 @@ export default function DeviceCapabilities({ station, device }: { station: numbe
         { key: 'duration', label: '单次最长时长', children: `${data.capabilities.max_minutes / 60} 小时` },
       ]} />
       <Space wrap>{Object.entries(labels).map(([key, label]) => <Tag key={key} color={data.capabilities[key as keyof typeof labels] ? 'blue' : 'default'}>{label}：{data.capabilities[key as keyof typeof labels] ? '支持' : '不支持'}</Tag>)}</Space>
-      <span style={{ color: '#8c8c8c' }}>能力由创建设备时选定的通信协议自动确定。满充停止是否启用按充电方案配置；在线卡加时由服务器完成，移开卡后再次刷卡触发新事件。</span>
+      <span style={{ color: 'var(--admin-text-tertiary)' }}>能力由创建设备时选定的通信协议自动确定。满充停止是否启用按充电方案配置；在线卡加时由服务器完成，移开卡后再次刷卡触发新事件。</span>
     </Space>}
   </Card>;
 }

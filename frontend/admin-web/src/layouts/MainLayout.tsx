@@ -15,6 +15,7 @@ import { type SessionProfile } from '../api/session';
 import { useAdminSession } from '../context/AdminSessionContext';
 import { DASHBOARD_NAV, NAV_LINKS, NAV_SECTIONS, resolveDefaultPath } from '../routes/navConfig';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { ThemeToggle } from '../components/ThemeToggle';
 import { holdsPermission } from '../utils/adminPermissions';
 
 const { Header, Sider, Content } = Layout;
@@ -209,7 +210,7 @@ export default function MainLayout() {
           width={220}
           closable={false}
           className="layout-sider-drawer"
-          styles={{ body: { padding: 0, background: '#001529' } }}
+          styles={{ body: { padding: 0, background: 'var(--admin-sider-bg)' } }}
         >
           <div className="layout-drawer-inner">
             {renderSiderContent(false)}
@@ -238,21 +239,24 @@ export default function MainLayout() {
               </div>
             )}
           </div>
-          <Dropdown
-            trigger={['click']}
-            menu={{
-              items: [
-                { key: 'security', icon: <SafetyCertificateOutlined />, label: '账号安全', onClick: () => navigate('/security') },
-                { key: 'logout', icon: <LogoutOutlined />, label: '退出', onClick: onLogout },
-              ],
-            }}
-          >
-            <Button type="text" aria-label="账号菜单" style={{ height: 'auto', display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-              <Avatar icon={<UserOutlined />} />
-              <span>{adminInfo?.display_name?.trim() || adminInfo?.username || 'admin'}</span>
-              <Text type="secondary" style={{ fontSize: 12 }}>{adminInfo?.role_name || adminInfo?.role || ''}</Text>
-            </Button>
-          </Dropdown>
+          <div className="layout-header-actions">
+            <ThemeToggle />
+            <Dropdown
+              trigger={['click']}
+              menu={{
+                items: [
+                  { key: 'security', icon: <SafetyCertificateOutlined />, label: '账号安全', onClick: () => navigate('/security') },
+                  { key: 'logout', icon: <LogoutOutlined />, label: '退出', onClick: onLogout },
+                ],
+              }}
+            >
+              <Button type="text" aria-label="账号菜单" style={{ height: 'auto', display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                <Avatar icon={<UserOutlined />} />
+                <span>{adminInfo?.display_name?.trim() || adminInfo?.username || 'admin'}</span>
+                <Text type="secondary" style={{ fontSize: 12 }}>{adminInfo?.role_name || adminInfo?.role || ''}</Text>
+              </Button>
+            </Dropdown>
+          </div>
         </Header>
         <Content className="layout-content">
           {/* 会话代际变化表示其他标签页已登出或换号，更换 key 卸掉上一账号挂载的页面数据。 */}

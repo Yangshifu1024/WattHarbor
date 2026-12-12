@@ -1,4 +1,4 @@
-import { Descriptions, Empty, Slider, Space, Spin, Tooltip, Typography } from 'antd';
+import { Descriptions, Empty, Slider, Space, Spin, Tooltip, Typography, theme } from 'antd';
 import axios from 'axios';
 import dayjs from 'dayjs';
 import { useEffect, useMemo, useState } from 'react';
@@ -25,6 +25,7 @@ function SampleTooltip({ sample }: { sample: ProcessSample }) {
 export default function OrderPowerCurve({ orderID, active, charging }: {
   orderID: number; active: boolean; charging: boolean;
 }) {
+  const { token } = theme.useToken();
   const [samples, setSamples] = useState<ProcessSample[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -105,28 +106,28 @@ export default function OrderPowerCurve({ orderID, active, charging }: {
             }}>
             <title>订单功率曲线</title>
             <desc>{`共有 ${points.length} 个真实心跳采样，${sampleTime(points[0].sample.ts)} 至 ${sampleTime(points[points.length - 1].sample.ts)}。超过60秒处断开曲线。使用下方采样滑块和方向键逐个查看时间、功率、累计电量与时长。`}</desc>
-            <text x={left - 12} y={16} textAnchor="end" fill="#8c8c8c" fontSize={12}>功率（W）</text>
+            <text x={left - 12} y={16} textAnchor="end" fill={token.colorTextSecondary} fontSize={12}>功率（W）</text>
             {[0, 1, 2, 3, 4].map(tick => {
               const ordinate = y(tick * step);
               return <g key={tick}>
-                <line x1={left} x2={left + width} y1={ordinate} y2={ordinate} stroke="#f0f0f0" />
-                <text x={left - 10} y={ordinate + 4} textAnchor="end" fill="#8c8c8c" fontSize={12}>{Number((tick * step).toPrecision(6))}</text>
+                <line x1={left} x2={left + width} y1={ordinate} y2={ordinate} stroke={token.colorBorderSecondary} />
+                <text x={left - 10} y={ordinate + 4} textAnchor="end" fill={token.colorTextSecondary} fontSize={12}>{Number((tick * step).toPrecision(6))}</text>
               </g>;
             })}
             {segments.map((segment, position) => segment.length === 1
-              ? <circle key={position} cx={x(segment[0].at)} cy={y(segment[0].sample.power_w)} r={3} fill="#1677ff" />
-              : <polyline key={position} fill="none" stroke="#1677ff" strokeWidth={2} strokeLinejoin="round"
+              ? <circle key={position} cx={x(segment[0].at)} cy={y(segment[0].sample.power_w)} r={3} fill={token.colorPrimary} />
+              : <polyline key={position} fill="none" stroke={token.colorPrimary} strokeWidth={2} strokeLinejoin="round"
                 points={segment.map(point => `${x(point.at)},${y(point.sample.power_w)}`).join(' ')} />)}
             {[0, 1, 2, 3, 4].map(tick => {
               const at = start + tick / 4 * (end - start);
-              return <text key={tick} x={x(at)} y={bottom + 22} textAnchor={tick === 0 ? 'start' : tick === 4 ? 'end' : 'middle'} fill="#8c8c8c" fontSize={12}>
+              return <text key={tick} x={x(at)} y={bottom + 22} textAnchor={tick === 0 ? 'start' : tick === 4 ? 'end' : 'middle'} fill={token.colorTextSecondary} fontSize={12}>
                 {dayjs(at).format(end - start > 86_400_000 ? 'MM-DD HH:mm' : 'HH:mm:ss')}
               </text>;
             })}
-            <text x={left + width / 2} y={bottom + 51} textAnchor="middle" fill="#8c8c8c" fontSize={12}>采样时间</text>
+            <text x={left + width / 2} y={bottom + 51} textAnchor="middle" fill={token.colorTextSecondary} fontSize={12}>采样时间</text>
             {selected && <g>
-              <line x1={x(selected.at)} x2={x(selected.at)} y1={top} y2={bottom} stroke="#91caff" strokeDasharray="4 4" />
-              <circle cx={x(selected.at)} cy={y(selected.sample.power_w)} r={4} fill="#fff" stroke="#1677ff" strokeWidth={2}>
+              <line x1={x(selected.at)} x2={x(selected.at)} y1={top} y2={bottom} stroke={token.colorPrimaryBorder} strokeDasharray="4 4" />
+              <circle cx={x(selected.at)} cy={y(selected.sample.power_w)} r={4} fill={token.colorBgContainer} stroke={token.colorPrimary} strokeWidth={2}>
                 <title>{`${sampleTime(selected.sample.ts)}：${selected.sample.power_w} W`}</title>
               </circle>
             </g>}

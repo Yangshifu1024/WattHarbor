@@ -609,6 +609,7 @@ test('无令牌时进入登录页，Outlet 使用会话代际作为 key', async 
       };
       if (name === '../routes/navConfig') return navConfigStub;
       if (name === '../components/ErrorBoundary') return { ErrorBoundary: ({ children }) => children };
+      if (name === '../components/ThemeToggle') return { ThemeToggle: 'ThemeToggle' };
       if (name === '../utils/adminPermissions') return permissionModule;
       throw Error(name);
     },

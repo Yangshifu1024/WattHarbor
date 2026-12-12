@@ -142,10 +142,10 @@ export default function AuditLogsPage() {
             { key: 'rq', label: '请求 ID', span: 2, children: detail.request_id || '—' },
           ]} />
           <Text strong>操作前</Text>
-          <pre style={{ maxHeight: 260, overflow: 'auto', background: '#fafafa', padding: 12, fontSize: 12 }}>
+          <pre style={{ maxHeight: 260, overflow: 'auto', background: 'var(--admin-surface-subtle)', color: 'var(--admin-text-primary)', border: '1px solid var(--admin-border-subtle)', borderRadius: 6, padding: 12, fontSize: 12 }}>
             {renderJSON(detail.before_json)}</pre>
           <Text strong>操作后</Text>
-          <pre style={{ maxHeight: 260, overflow: 'auto', background: '#fafafa', padding: 12, fontSize: 12 }}>
+          <pre style={{ maxHeight: 260, overflow: 'auto', background: 'var(--admin-surface-subtle)', color: 'var(--admin-text-primary)', border: '1px solid var(--admin-border-subtle)', borderRadius: 6, padding: 12, fontSize: 12 }}>
             {renderJSON(detail.after_json)}</pre>
         </Space>}
       </Drawer>
