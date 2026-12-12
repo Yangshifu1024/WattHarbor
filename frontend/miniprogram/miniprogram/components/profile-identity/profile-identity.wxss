@@ -1,11 +1,12 @@
 .identity-copy { flex: 1; min-width: 0; }
 .identity-name, .identity-phone { display: block; width: 100%; margin: 0; padding: 0; text-align: left; border: 0; background: transparent; line-height: 1.3; min-height: 0; border-radius: 0; }
 .identity-name::after, .identity-phone::after { border: none; }
-.identity-name { font-size: 23px; font-weight: 700; overflow-wrap: anywhere; color: #13191c; }
-.identity-phone { font-size: 14px; color: #526068; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.identity-name { font-size: 23px; font-weight: 700; overflow-wrap: anywhere; color: var(--text, #11181c); }
+.identity-phone { font-size: 14px; color: var(--text-secondary, #64737c); margin-top: 4px; font-variant-numeric: tabular-nums; }
 form { display: flex; flex-direction: column; gap: 8px; }
-input { box-sizing: border-box; width: 100%; margin: 0; min-height: 38px; padding: 7px 11px; border: 1px solid #cbd3d6; border-radius: 8px; background: #f7f9fa; font-size: 14px; line-height: 22px; }
+input { box-sizing: border-box; width: 100%; margin: 0; min-height: 38px; padding: 7px 11px; border: 1px solid var(--border-input, #cbd3d6); border-radius: 8px; background: var(--bg, #f4f6f8); color: var(--text, #11181c); font-size: 14px; line-height: 22px; }
 .nickname-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; margin-top: 0; }
-.nickname-actions > button { width: auto; flex: 0 0 auto; margin: 0; min-height: 34px; padding: 0 14px; line-height: 32px; font-size: 13px; font-weight: 550; border-radius: 8px; border: 1px solid #cbd3d6; background: #fff; color: #526068; white-space: nowrap; }
-.nickname-actions > button[type='primary'] { background: #13191c; border-color: #13191c; color: #fff; }
-.error { display: block; margin-top: 0; font-size: 13px; color: #d94747; }
+.nickname-actions > button { width: auto; flex: 0 0 auto; margin: 0; min-height: 34px; padding: 0 14px; line-height: 32px; font-size: 13px; font-weight: 550; border-radius: 8px; border: 1px solid var(--border-input, #cbd3d6); background: var(--card, #ffffff); color: var(--text-secondary, #64737c); white-space: nowrap; }
+.nickname-actions > button::after { border: none; }
+.nickname-actions > button[type='primary'] { background: var(--primary, #11181c); border-color: var(--primary, #11181c); color: var(--primary-fg, #ffffff); }
+.error { display: block; margin-top: 0; font-size: 13px; color: var(--danger, #dc2626); }

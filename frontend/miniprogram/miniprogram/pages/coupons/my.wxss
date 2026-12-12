@@ -1,1 +1,1 @@
-.coupon .discount { font-weight: 700; color: #008761; }
+.coupon .discount { font-weight: 700; color: var(--accent-dark); }

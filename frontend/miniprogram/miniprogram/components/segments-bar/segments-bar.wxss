@@ -1,9 +1,9 @@
-.filter-tabs { display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: #E9EEF2; margin: 6px 0 14px; }
-.filter-tabs .filter-tab { position: relative; flex: 1 1 0; width: 0; min-width: 0; min-height: 36px; margin: 0; padding: 0 4px; line-height: 36px; border: 0; border-radius: 9px; background: transparent; color: #64737C; font-size: 13px; font-weight: 500; text-align: center; white-space: nowrap; }
+.filter-tabs { display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: var(--surface-track, #e9eef2); margin: 6px 0 14px; }
+.filter-tabs .filter-tab { position: relative; flex: 1 1 0; width: 0; min-width: 0; min-height: 36px; margin: 0; padding: 0 4px; line-height: 36px; border: 0; border-radius: 9px; background: transparent; color: var(--text-secondary, #64737c); font-size: 13px; font-weight: 500; text-align: center; white-space: nowrap; }
 .filter-tabs .filter-tab::after { border: none; }
-.filter-tabs .filter-tab.current { background: #fff; color: #11181C; font-weight: 700; box-shadow: 0 1px 3px rgba(17, 24, 28, 0.08); }
+.filter-tabs .filter-tab.current { background: var(--card, #ffffff); color: var(--text, #11181c); font-weight: 700; box-shadow: var(--tab-shadow, 0 1px 3px rgba(17, 24, 28, 0.08)); }
 .filter-caret { margin-left: 3px; font-size: 10px; }
 .filter-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 0 0 14px; }
-.filter-choice { box-sizing: border-box; width: 100%; margin: 0; min-height: 40px; padding: 0 6px; border: 1px solid #E6ECEF; border-radius: 10px; line-height: 38px; background: #fff; font-size: 13px; color: #526068; }
+.filter-choice { box-sizing: border-box; width: 100%; margin: 0; min-height: 40px; padding: 0 6px; border: 1px solid var(--border, #e6ecef); border-radius: 10px; line-height: 38px; background: var(--card, #ffffff); font-size: 13px; color: var(--tag-text, #526068); }
 .filter-choice::after { border: none; }
-.filter-choice.current { background: #E8F8F3; border-color: #00B884; color: #008761; font-weight: 600; }
+.filter-choice.current { background: var(--accent-soft, #e8f8f3); border-color: var(--accent, #00b884); color: var(--accent-dark, #008761); font-weight: 600; }

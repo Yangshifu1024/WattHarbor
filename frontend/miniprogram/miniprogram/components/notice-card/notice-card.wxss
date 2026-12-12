@@ -1,3 +1,4 @@
-.card { box-sizing: border-box; margin: 0 0 12px; padding: 16px; border: 1px solid #dbe1e3; border-radius: 12px; background: #fff; font-size: 14px; overflow-wrap: anywhere; }
-.error { color: #d94747; }
-.retry-btn { margin-top: 10px; border-radius: 9px; border: 1px solid #c7d0d4; background: #fff; color: #13191c; }
+.card { box-sizing: border-box; margin: 0 0 12px; padding: 16px; border: 1px solid var(--border, #e6ecef); border-radius: 12px; background: var(--card, #ffffff); color: var(--text, #11181c); font-size: 14px; overflow-wrap: anywhere; }
+.error { color: var(--danger, #dc2626); }
+.retry-btn { margin-top: 10px; border-radius: 9px; border: 1px solid var(--border-control, #dce4e8); background: var(--card, #ffffff); color: var(--text, #11181c); }
+.retry-btn::after { border: none; }

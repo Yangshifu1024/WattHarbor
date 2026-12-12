@@ -1,1 +1,1 @@
-.text-secondary { color: #526068; font-size: 13px; display: block; }
+.text-secondary { color: var(--text-secondary, #64737c); font-size: 13px; display: block; }

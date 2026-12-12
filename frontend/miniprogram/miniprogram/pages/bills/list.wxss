@@ -1,10 +1,10 @@
 .bill-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.bill-no { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #64737c; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.bill-no { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .bill-unread-tag { flex: none; white-space: nowrap; padding: 2px 8px; border-radius: 999px; font-weight: 700; }
-.bill-read-tag { flex: none; white-space: nowrap; font-size: 12px; color: #8c9aa3; }
+.bill-read-tag { flex: none; white-space: nowrap; font-size: 12px; color: var(--text-muted); }
 .bill-body { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
 .bill-meta { min-width: 0; flex: 1; }
-.bill-order-line { font-size: 13px; color: #37434a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bill-time-line { font-size: 12px; color: #8c9aa3; margin-top: 3px; }
-.bill-amount { flex: none; white-space: nowrap; margin: 0; font-size: 18px; font-weight: 800; color: #11181c; font-variant-numeric: tabular-nums; }
+.bill-order-line { font-size: 13px; color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bill-time-line { font-size: 12px; color: var(--text-muted); margin-top: 3px; }
+.bill-amount { flex: none; white-space: nowrap; margin: 0; font-size: 18px; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
 .bill-more { padding: 8px 0; text-align: center; }
