@@ -175,6 +175,15 @@ describe('充电安心保障全链路工具与页面', () => {
     await waitFor(() => expect(quoteCalls[quoteCalls.length - 1]).toMatchObject({ offer_id: 1, buy_insurance: true }));
     await screen.findByRole('button', { name: '预付 ¥2.10 并充电' });
 
+    await user.click(screen.getByText(/启动后生效/));
+    expect(screen.getByRole('checkbox', { name: '勾选充电安心保障' })).not.toBeChecked();
+    await waitFor(() => expect(quoteCalls[quoteCalls.length - 1]?.buy_insurance).toBe(false));
+
+    // 点击卡片区域即可重新勾选
+    await user.click(screen.getByText(/启动后生效/));
+    expect(screen.getByRole('checkbox', { name: '勾选充电安心保障' })).toBeChecked();
+    await waitFor(() => expect(quoteCalls[quoteCalls.length - 1]?.buy_insurance).toBe(true));
+
     await user.click(screen.getByRole('checkbox', { name: '勾选充电安心保障' }));
     expect(screen.getByRole('checkbox', { name: '勾选充电安心保障' })).not.toBeChecked();
     await waitFor(() => expect(quoteCalls[quoteCalls.length - 1]?.buy_insurance).toBe(false));

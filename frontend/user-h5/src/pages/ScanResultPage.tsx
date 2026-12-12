@@ -4,6 +4,7 @@ import { ApiError, executeH5Payment, session } from '../api/session';
 import { useSession } from '../api/SessionContext';
 import { ChargingBanner } from '../components/ChargingBanner';
 import { MobileHeader, Notice } from '../components/Header';
+import { Icon } from '../components/Icon';
 import { TabBar } from '../components/TabBar';
 import { newRequestId, paymentParams } from '../utils/payment';
 import { deviceView, normalizeCode, portView } from '../utils/scan';
@@ -787,32 +788,51 @@ export function ScanResultPage() {
             {quoteError && <Notice tone="error">{quoteError}</Notice>}
 
             {showInsuranceCard && (
-              <div className="card">
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    marginBottom: 4,
-                  }}
-                >
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, whiteSpace: 'nowrap' }}>
-                    <input
-                      type="checkbox"
-                      aria-label="勾选充电安心保障"
-                      checked={buyInsurance}
-                      disabled={loading || locked}
-                      onChange={(e) => void toggleInsurance(e.target.checked)}
-                    />
-                    <span>充电安心保障</span>
-                  </label>
-                  <span style={{ fontWeight: 600 }}>+{selectedOffer!.insuranceFeeText}</span>
-                </div>
-                <div className="muted" style={{ fontSize: 13 }}>
-                  最高保障 {formatPayoutYuan(insurancePolicy.payout_cents)} · 启动后生效，启动失败自动全额退还；理赔请线下联系客服
-                </div>
-              </div>
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={buyInsurance}
+                aria-label="勾选充电安心保障"
+                className={`insurance-card${buyInsurance ? ' chosen' : ''}`}
+                disabled={loading || locked}
+                onClick={() => void toggleInsurance(!buyInsurance)}
+              >
+                <span className="insurance-card-icon" aria-hidden="true">
+                  <Icon name="shield-check" size={18} />
+                </span>
+                <span className="insurance-card-body">
+                  <span className="insurance-card-head">
+                    <span className="insurance-card-title-group">
+                      <span className="insurance-card-title">充电安心保障</span>
+                      <span className="insurance-card-pill">
+                        最高保障 {formatPayoutYuan(insurancePolicy.payout_cents)}
+                      </span>
+                    </span>
+                    <span className="insurance-card-right">
+                      <span className="insurance-card-price">+{selectedOffer!.insuranceFeeText}</span>
+                      <span className="insurance-card-check" aria-hidden="true">
+                        {buyInsurance && (
+                          <svg
+                            width="12"
+                            height="12"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="3"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <polyline points="20 6 9 17 4 12" />
+                          </svg>
+                        )}
+                      </span>
+                    </span>
+                  </span>
+                  <span className="insurance-card-desc">
+                    启动后生效，启动失败自动全额退还；理赔请线下联系客服
+                  </span>
+                </span>
+              </button>
             )}
 
             {canChoose && selectedOffer && (

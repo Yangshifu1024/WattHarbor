@@ -1724,6 +1724,158 @@ textarea {
   font-weight: 700;
 }
 
+.mobile-page .insurance-card {
+  width: 100%;
+  min-height: 0;
+  margin: 0 0 12px;
+  padding: 14px;
+  border-radius: 16px;
+  border: 1.5px solid #e6ecef;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(17, 24, 28, 0.03);
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 10px;
+  text-align: left;
+  font-weight: 500;
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+
+.mobile-page .insurance-card::after {
+  border: 0;
+}
+
+.mobile-page .insurance-card.chosen {
+  background: #e8f8f3;
+  border-color: #00b884;
+}
+
+.mobile-page .insurance-card[disabled] {
+  background: #ffffff;
+  border-color: #e6ecef;
+  opacity: 0.65;
+}
+
+.mobile-page .insurance-card.chosen[disabled] {
+  background: #e8f8f3;
+  border-color: #00b884;
+}
+
+.insurance-card-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f1f4f7;
+}
+
+.insurance-card.chosen .insurance-card-icon {
+  background: #00b884;
+}
+
+.insurance-card-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.insurance-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.insurance-card-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.insurance-card-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #11181c;
+}
+
+.insurance-card-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  background: #f1f4f7;
+  color: #64737c;
+  border: 1px solid transparent;
+}
+
+.insurance-card.chosen .insurance-card-pill {
+  background: #ffffff;
+  color: #008761;
+  border-color: rgba(0, 184, 132, 0.3);
+}
+
+.insurance-card-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.insurance-card-price {
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #64737c;
+}
+
+.insurance-card.chosen .insurance-card-price {
+  color: #008761;
+}
+
+.insurance-card-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #ffffff;
+  border: 2px solid #cbd5e1;
+}
+
+.insurance-card.chosen .insurance-card-check {
+  background: #00b884;
+  border-color: #00b884;
+}
+
+.insurance-card-check-mark {
+  width: 9px;
+  height: 5px;
+  border-left: 2px solid #ffffff;
+  border-bottom: 2px solid #ffffff;
+  transform: rotate(-45deg) translate(1px, -1px);
+  box-sizing: border-box;
+}
+
+.insurance-card-desc {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: #64737c;
+}
+
 .telemetry-pills {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
