@@ -1,20 +1,104 @@
 /* Urban Volt（城市电能）C 端 H5 全局样式系统 */
 :root {
+  color-scheme: light;
   --primary: #11181c;
+  --primary-fg: #ffffff;
   --accent: #00b884;
   --accent-dark: #008761;
   --accent-soft: #e8f8f3;
+  --accent-border: rgba(0, 184, 132, 0.3);
   --success: #008761;
   --warning: #d97706;
   --warning-soft: #fef3c7;
+  --warning-border: #f59e0b;
+  --warning-text: #b45309;
   --danger: #dc2626;
   --danger-soft: #fee2e2;
+  --danger-fill: #ef4444;
   --text: #11181c;
+  --text-strong: #37434a;
   --text-secondary: #64737c;
   --text-muted: #8c9aa3;
+  --text-disabled: #9ba7af;
+  --tag-bg: #f1f4f7;
+  --tag-text: #526068;
   --bg: #f4f6f8;
   --card: #ffffff;
+  --surface-subtle: #f1f4f7;
+  --surface-muted: #eef2f5;
+  --surface-track: #e9eef2;
+  --surface-disabled: #f8fafb;
+  --surface-translucent: rgba(255, 255, 255, 0.85);
   --border: #e6ecef;
+  --border-subtle: #edf1f4;
+  --border-divider: #f0f4f6;
+  --border-control: #dce4e8;
+  --border-strong: #cbd5e1;
+  --border-input: #cbd3d6;
+  --border-dashed: #d3dde2;
+  --border-metal: #dde5ea;
+  --hero-border: transparent;
+  --hero-accent-text: #34d399;
+  --device-symbol-bg: linear-gradient(135deg, #f8fafb, #d5dfe4);
+  --device-symbol-border: #c6d1d6;
+  --device-symbol-inner: #334155;
+  --badge-offline-bg: #f1f5f9;
+  --badge-offline-text: #64748b;
+  --dot-muted: #94a3b8;
+  --card-shadow: 0 1px 2px rgba(17, 24, 28, 0.03);
+  --tab-shadow: 0 1px 3px rgba(17, 24, 28, 0.08);
+  --hero-shadow: 0 6px 18px rgba(17, 24, 28, 0.14);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --primary: #00b884;
+  --primary-fg: #04130e;
+  --accent: #00b884;
+  --accent-dark: #34d399;
+  --accent-soft: rgba(0, 184, 132, 0.16);
+  --accent-border: rgba(52, 211, 153, 0.35);
+  --success: #34d399;
+  --warning: #fbbf24;
+  --warning-soft: rgba(217, 119, 6, 0.22);
+  --warning-border: #f59e0b;
+  --warning-text: #fbbf24;
+  --danger: #f87171;
+  --danger-soft: rgba(220, 38, 38, 0.22);
+  --danger-fill: #f87171;
+  --text: #eef3f6;
+  --text-strong: #d3dce2;
+  --text-secondary: #94a3b0;
+  --text-muted: #647482;
+  --text-disabled: #556470;
+  --tag-bg: #1c252d;
+  --tag-text: #94a3b0;
+  --bg: #0b1014;
+  --card: #141b21;
+  --surface-subtle: #1c252d;
+  --surface-muted: #1f2a33;
+  --surface-track: #182129;
+  --surface-disabled: #161e25;
+  --surface-translucent: rgba(20, 27, 33, 0.88);
+  --border: #26323d;
+  --border-subtle: #202b35;
+  --border-divider: #1f2933;
+  --border-control: #2f3d4a;
+  --border-strong: #3b4b59;
+  --border-input: #32414e;
+  --border-dashed: #32414e;
+  --border-metal: #2f3d4a;
+  --hero-border: rgba(0, 184, 132, 0.28);
+  --hero-accent-text: #34d399;
+  --device-symbol-bg: linear-gradient(135deg, #1c252d, #26323d);
+  --device-symbol-border: #32414e;
+  --device-symbol-inner: #94a3b0;
+  --badge-offline-bg: #1c252d;
+  --badge-offline-text: #94a3b0;
+  --dot-muted: #647482;
+  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.32);
+  --tab-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --hero-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
 }
 
 html,
@@ -77,7 +161,7 @@ select {
   border-radius: 16px;
   padding: 16px;
   margin-bottom: 12px;
-  box-shadow: 0 1px 2px rgba(17, 24, 28, 0.03);
+  box-shadow: var(--card-shadow);
   overflow-wrap: anywhere;
 }
 
@@ -133,8 +217,8 @@ select {
   white-space: nowrap;
   flex: none;
   margin-right: 6px;
-  background: #f1f4f7;
-  color: #526068;
+  background: var(--surface-subtle);
+  color: var(--tag-text);
 }
 
 .tag-blue,
@@ -154,13 +238,13 @@ select {
 }
 
 .tag-grey {
-  background: #eef2f5;
+  background: var(--surface-muted);
   color: var(--text-secondary);
 }
 
 .field {
   padding: 12px 0;
-  border-bottom: 1px solid #edf1f4;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .error {
@@ -180,13 +264,13 @@ select {
   box-sizing: border-box;
   margin-top: 10px;
   border-radius: 12px;
-  background: #fff;
+  background: var(--card);
   color: var(--text);
   font-size: 15px;
   font-weight: 600;
   min-height: 46px;
   padding: 0 16px;
-  border: 1px solid #dce4e8;
+  border: 1px solid var(--border-control);
   width: 100%;
   display: inline-flex;
   align-items: center;
@@ -200,7 +284,7 @@ select {
 .container button[data-variant='primary'],
 .mobile-page button[data-variant='primary'] {
   background: var(--primary);
-  color: #fff;
+  color: var(--primary-fg);
   border-color: var(--primary);
 }
 
@@ -214,9 +298,9 @@ select {
 
 .container button:disabled,
 .mobile-page button:disabled {
-  background: #eef2f5;
-  color: #9ba7af;
-  border-color: #e6ecef;
+  background: var(--surface-muted);
+  color: var(--text-disabled);
+  border-color: var(--border);
   cursor: not-allowed;
 }
 
@@ -261,7 +345,7 @@ select {
 .mobile-page textarea:focus {
   outline: none;
   border-color: var(--accent);
-  background: #fff;
+  background: var(--card);
 }
 
 .container textarea,
@@ -307,7 +391,7 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid #edf1f4;
+  border-bottom: 1px solid var(--border-subtle);
   font-size: 15px;
 }
 
@@ -347,6 +431,7 @@ select {
 
 /* 实时充电能量舱 */
 .charging-hero {
+  border: 1px solid var(--hero-border);
   text-align: center;
   padding: 22px 16px 20px;
   margin-bottom: 12px;
@@ -387,7 +472,7 @@ select {
 .container button.danger-button {
   border-color: var(--danger);
   color: var(--danger);
-  background: #fff;
+  background: var(--card);
 }
 
 .curve-row {
@@ -396,7 +481,7 @@ select {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 0;
-  border-bottom: 1px solid #f0f4f6;
+  border-bottom: 1px solid var(--border-divider);
   font-size: 12px;
   color: var(--text-secondary);
 }
@@ -421,7 +506,7 @@ select {
   gap: 4px;
   padding: 4px;
   border-radius: 12px;
-  background: #e9eef2;
+  background: var(--surface-track);
   margin: 6px 0 14px;
 }
 
@@ -445,10 +530,10 @@ select {
 }
 
 .container .filter-tabs .filter-tab.current {
-  background: #fff;
+  background: var(--card);
   color: var(--text);
   font-weight: 700;
-  box-shadow: 0 1px 3px rgba(17, 24, 28, 0.08);
+  box-shadow: var(--tab-shadow);
 }
 
 /* 主流程页面与品牌顶栏 */
@@ -456,9 +541,6 @@ select {
   background: var(--bg);
   min-height: 100vh;
   color: var(--text);
-  --primary: #11181c;
-  --text: #11181c;
-  --text-secondary: #64737c;
 }
 
 .mobile-page {
@@ -484,7 +566,7 @@ select {
   height: 52px;
   margin: 0 -14px 14px;
   padding: 0 16px;
-  background: #fff;
+  background: var(--card);
   border-bottom: 1px solid var(--border);
   color: var(--text);
 }
@@ -504,7 +586,7 @@ select {
 .brand-mark > div {
   width: 4px;
   height: 14px;
-  background: var(--primary);
+  background: var(--text);
   border-radius: 1px;
 }
 
@@ -622,10 +704,10 @@ select {
 }
 
 .mobile-page .ongoing-card {
+  border: 1px solid var(--hero-border);
   width: 100%;
   margin: 0 0 12px;
   padding: 16px;
-  border: 0;
   border-radius: 16px;
   background: linear-gradient(135deg, #0d1f1b 0%, #11181c 68%, #0b2d24 100%);
   color: #fff;
@@ -716,7 +798,7 @@ select {
   gap: 6px;
   padding: 12px 8px;
   margin-bottom: 12px;
-  background: #fff;
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: 16px;
 }
@@ -754,7 +836,7 @@ select {
 }
 
 .quick-icon-wrap.tone-slate {
-  background: #f1f4f7;
+  background: var(--surface-subtle);
   color: var(--primary);
 }
 
@@ -784,11 +866,11 @@ select {
   padding: 9px 12px;
   border-radius: 12px;
   border: 1px solid var(--border);
-  background: #fff;
+  background: var(--card);
   justify-content: space-between;
   font-size: 13px;
   font-weight: 500;
-  color: #37434a;
+  color: var(--text-strong);
 }
 
 .notice-left {
@@ -879,16 +961,16 @@ select {
   padding: 14px;
   margin-bottom: 10px;
   gap: 12px;
-  background: #fff;
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: 16px;
   text-align: left;
   justify-content: space-between;
-  box-shadow: 0 1px 2px rgba(17, 24, 28, 0.03);
+  box-shadow: var(--card-shadow);
 }
 
 .mobile-page .list-entry:disabled {
-  background: #f8fafb;
+  background: var(--surface-disabled);
   color: var(--text-secondary);
   opacity: 0.72;
 }
@@ -970,7 +1052,7 @@ select {
 .station-meter {
   margin-top: 10px;
   padding-top: 10px;
-  border-top: 1px solid #f0f4f6;
+  border-top: 1px solid var(--border-divider);
 }
 
 .meter-head {
@@ -1006,7 +1088,7 @@ select {
   height: 6px;
   width: 100%;
   border-radius: 999px;
-  background: #eef2f5;
+  background: var(--surface-muted);
   overflow: hidden;
 }
 
@@ -1020,11 +1102,11 @@ select {
 }
 
 .meter-fill.tone-warn {
-  background: #f59e0b;
+  background: var(--warning-border);
 }
 
 .meter-fill.tone-full {
-  background: #ef4444;
+  background: var(--danger-fill);
 }
 
 /* 单站点安全护航卡 */
@@ -1032,8 +1114,8 @@ select {
   margin-top: 14px;
   padding: 14px;
   border-radius: 16px;
-  border: 1px dashed #d3dde2;
-  background: rgba(255, 255, 255, 0.85);
+  border: 1px dashed var(--border-dashed);
+  background: var(--surface-translucent);
 }
 
 .safety-head {
@@ -1075,7 +1157,7 @@ select {
 .safety-desc {
   display: block;
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   margin-top: 2px;
 }
 
@@ -1098,7 +1180,7 @@ select {
 
 /* 电站详情与设备卡 */
 .station-info-card {
-  background: #fff;
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: 16px;
   padding: 14px 16px;
@@ -1113,15 +1195,15 @@ select {
   height: 50px;
   box-sizing: border-box;
   flex: none;
-  background: linear-gradient(135deg, #f8fafb, #d5dfe4);
-  border: 1px solid #c6d1d6;
+  background: var(--device-symbol-bg);
+  border: 1px solid var(--device-symbol-border);
   border-radius: 10px;
 }
 
 .device-symbol > div {
   width: 18px;
   height: 8px;
-  background: #334155;
+  background: var(--device-symbol-inner);
   border-bottom: 2px solid var(--accent);
 }
 
@@ -1141,8 +1223,8 @@ select {
 }
 
 .device-badge.offline {
-  background: #f1f5f9;
-  color: #64748b;
+  background: var(--badge-offline-bg);
+  color: var(--badge-offline-text);
 }
 
 .serial {
@@ -1182,8 +1264,8 @@ select {
   position: relative;
   margin: 0;
   padding: 8px 6px;
-  background: #fff;
-  border: 1px solid #dde5ea;
+  background: var(--card);
+  border: 1px solid var(--border-metal);
   border-radius: 12px;
   font-size: 14px;
   font-weight: 500;
@@ -1198,8 +1280,8 @@ select {
 }
 
 .mobile-page .metal-option:disabled {
-  background: #eef2f5;
-  color: #8c9aa3;
+  background: var(--surface-muted);
+  color: var(--text-muted);
   border-color: transparent;
 }
 
@@ -1219,7 +1301,7 @@ select {
   height: 16px;
   border-radius: 999px;
   background: var(--accent);
-  color: #fff;
+  color: var(--primary-fg);
   font-size: 10px;
   font-weight: 700;
   display: flex;
@@ -1241,7 +1323,7 @@ select {
   padding: 4px;
   margin: 6px 0 10px;
   border-radius: 12px;
-  background: #e9eef2;
+  background: var(--surface-track);
   border-bottom: 0;
 }
 
@@ -1257,15 +1339,15 @@ select {
 }
 
 .mobile-page .metal-modes .mode-current {
-  background: #fff;
+  background: var(--card);
   color: var(--text);
   font-weight: 700;
-  box-shadow: 0 1px 3px rgba(17, 24, 28, 0.08);
+  box-shadow: var(--tab-shadow);
 }
 
 /* 个人中心卡片化 */
 .account-head-card {
-  background: #fff;
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: 16px;
   padding: 14px;
@@ -1293,6 +1375,7 @@ select {
 }
 
 .mobile-page .wallet-panel {
+  border: 1px solid var(--hero-border);
   display: block;
   width: 100%;
   margin: 0 0 16px;
@@ -1329,7 +1412,7 @@ select {
 }
 
 .service-group-card {
-  background: #fff;
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: 16px;
   overflow: hidden;
@@ -1340,7 +1423,7 @@ select {
   margin: 0;
   border: 0;
   border-radius: 0;
-  border-bottom: 1px solid #f0f4f6;
+  border-bottom: 1px solid var(--border-divider);
   min-height: 52px;
   font-size: 15px;
   font-weight: 500;
@@ -1367,7 +1450,7 @@ select {
 }
 
 .chevron {
-  color: #8c9aa3;
+  color: var(--text-muted);
   font-size: 18px;
 }
 
@@ -1501,7 +1584,7 @@ select {
   margin: 0;
   min-height: 38px;
   padding: 7px 11px;
-  border: 1px solid #cbd3d6;
+  border: 1px solid var(--border-input);
   border-radius: 10px;
   background: var(--bg);
   font-size: 14px;
@@ -1511,7 +1594,7 @@ select {
 
 .mobile-page .nickname-form input:focus {
   border-color: var(--accent);
-  background: #fff;
+  background: var(--card);
 }
 
 .mobile-page .nickname-actions {
@@ -1536,7 +1619,7 @@ select {
 }
 
 .mobile-page .nickname-actions > button[type='button'] {
-  background: #fff;
+  background: var(--card);
   color: var(--text-secondary);
   border-color: var(--border);
 }
@@ -1565,7 +1648,7 @@ select {
 .mobile-page .account-logout {
   margin-top: 14px;
   border: 1px solid var(--border);
-  background: #fff;
+  background: var(--card);
   color: var(--text-secondary);
   font-size: 14px;
 }
@@ -1591,7 +1674,7 @@ select {
   box-sizing: border-box;
   margin: 0 -14px 14px;
   padding: 6px 14px;
-  background: #fff;
+  background: var(--card);
   border-bottom: 1px solid var(--border);
 }
 
@@ -1618,7 +1701,7 @@ select {
   padding: 16px;
   border: 1px solid var(--border);
   border-radius: 16px;
-  background: #fff;
+  background: var(--card);
 }
 
 .account-page .heading,
@@ -1652,9 +1735,9 @@ select {
   min-height: 46px;
   margin: 10px 0 0;
   padding: 10px 14px;
-  border: 1px solid #dce4e8;
+  border: 1px solid var(--border-control);
   border-radius: 12px;
-  background: #fff;
+  background: var(--card);
   color: var(--text);
   font-size: 15px;
   line-height: 22px;
@@ -1663,15 +1746,15 @@ select {
 }
 
 .account-page .account-action[data-variant='primary'] {
-  color: #fff;
+  color: var(--primary-fg);
   background: var(--primary);
   border-color: var(--primary);
 }
 
 .account-page .account-action:disabled {
-  background: #eef2f5;
+  background: var(--surface-muted);
   border-color: var(--border);
-  color: #9ba7af;
+  color: var(--text-disabled);
 }
 
 .account-page .account-action[data-size='mini'] {
@@ -1830,8 +1913,8 @@ select {
 }
 
 .account-page .tag {
-  background: #f1f4f7;
-  color: #526068;
+  background: var(--surface-subtle);
+  color: var(--tag-text);
   font-size: 12px;
 }
 
@@ -1854,7 +1937,7 @@ select {
 }
 
 .account-page .tag-grey {
-  background: #eef2f5;
+  background: var(--surface-muted);
   color: var(--text-secondary);
 }
 
@@ -1879,11 +1962,11 @@ select {
 }
 
 .account-page .balance-summary {
+  border: 1px solid var(--hero-border);
   padding: 20px;
   background: linear-gradient(135deg, #11181c 0%, #1e2a31 100%);
-  border: 0;
   color: #fff;
-  box-shadow: 0 8px 20px rgba(17, 24, 28, 0.14);
+  box-shadow: var(--hero-shadow);
 }
 
 .account-page .balance-summary .text-secondary {
@@ -1958,7 +2041,7 @@ select {
   border: 1px solid var(--border);
   border-radius: 10px;
   line-height: 38px;
-  background: #fff;
+  background: var(--card);
   font-size: 13px;
 }
 
@@ -1986,6 +2069,7 @@ select {
 
 /* 扫码取景框卡 & 拟物电卡 */
 .scan-hero-card {
+  border: 1px solid var(--hero-border);
   background: linear-gradient(145deg, #11181c 0%, #1d2930 100%);
   color: #fff;
   border-radius: 18px;
@@ -2013,9 +2097,9 @@ select {
 }
 
 .account-page .ecard-item {
+  border: 1px solid var(--hero-border);
   background: linear-gradient(135deg, #11181c 0%, #223038 100%);
   color: #fff;
-  border: 0;
 }
 
 .account-page .ecard-item.inactive {
@@ -2114,7 +2198,7 @@ select {
 
 .bill-order-line {
   font-size: 13px;
-  color: #37434a;
+  color: var(--text-strong);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2235,7 +2319,7 @@ select {
   padding-bottom: env(safe-area-inset-bottom);
   box-sizing: content-box;
   border-top: 1px solid var(--border);
-  background: #fff;
+  background: var(--card);
 }
 
 .tab-bar .tab-item {
@@ -2270,7 +2354,7 @@ select {
 }
 
 .tab-item-active .tab-icon-wrap {
-  background: #eef2f5;
+  background: var(--surface-muted);
   color: var(--primary);
 }
 
@@ -2316,7 +2400,7 @@ select {
   max-width: 390px;
   box-sizing: border-box;
   padding: 20px;
-  background: #fff;
+  background: var(--card);
   border-radius: 20px;
   border: 1px solid var(--border);
   box-shadow: 0 20px 40px rgba(17, 24, 28, 0.22);
@@ -2344,8 +2428,8 @@ select {
   min-height: 46px;
   margin-top: 10px;
   border-radius: 12px;
-  border: 1px solid #dce4e8;
-  background: #fff;
+  border: 1px solid var(--border-control);
+  background: var(--card);
   color: var(--text);
   font-size: 15px;
   font-weight: 600;
@@ -2353,7 +2437,7 @@ select {
 
 .scan-dialog button[data-variant='primary'] {
   background: var(--primary);
-  color: #fff;
+  color: var(--primary-fg);
   border-color: var(--primary);
 }
 
@@ -2460,7 +2544,7 @@ select {
 }
 
 .loc-dot.muted-dot {
-  background: #94a3b8;
+  background: var(--dot-muted);
 }
 
 .nearby-radius-label {
@@ -2492,9 +2576,9 @@ select {
   padding: 14px;
   border: 1px solid var(--border);
   border-radius: 16px;
-  background: #fff;
+  background: var(--card);
   text-align: left;
-  box-shadow: 0 1px 2px rgba(17, 24, 28, 0.03);
+  box-shadow: var(--card-shadow);
 }
 
 .station-notice-card {
@@ -2518,7 +2602,7 @@ select {
   margin-top: 12px;
   padding: 14px 16px;
   border-radius: 16px;
-  background: #fff;
+  background: var(--card);
   border: 1px solid var(--border);
 }
 
@@ -2610,8 +2694,8 @@ select {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  border: 2px solid #cbd5e1;
-  background: #fff;
+  border: 2px solid var(--border-strong);
+  background: var(--card);
   box-sizing: border-box;
   position: relative;
 }
@@ -2619,7 +2703,7 @@ select {
 .pay-method-option.chosen .pay-method-radio {
   border-color: var(--accent);
   background: var(--accent);
-  box-shadow: inset 0 0 0 3px #fff;
+  box-shadow: inset 0 0 0 3px var(--card);
 }
 
 .mobile-page .pay-method-recharge {
@@ -2631,7 +2715,7 @@ select {
   padding: 0 10px;
   border-radius: 999px;
   border: 0;
-  background: #fff;
+  background: var(--card);
   color: var(--accent-dark);
   font-size: 12px;
   font-weight: 700;
@@ -2645,7 +2729,7 @@ select {
   border-radius: 16px;
   border: 1.5px solid var(--border);
   background: var(--card);
-  box-shadow: 0 1px 2px rgba(17, 24, 28, 0.03);
+  box-shadow: var(--card-shadow);
   display: flex;
   align-items: flex-start;
   justify-content: flex-start;
@@ -2690,7 +2774,7 @@ select {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: #f1f4f7;
+  background: var(--surface-subtle);
   color: var(--text-secondary);
   transition: background-color 0.15s ease, color 0.15s ease;
 }
@@ -2735,15 +2819,15 @@ select {
   font-weight: 600;
   line-height: 1.3;
   white-space: nowrap;
-  background: #f1f4f7;
+  background: var(--surface-subtle);
   color: var(--text-secondary);
   border: 1px solid transparent;
 }
 
 .insurance-card.chosen .insurance-card-pill {
-  background: #fff;
+  background: var(--card);
   color: var(--accent-dark);
-  border-color: rgba(0, 184, 132, 0.3);
+  border-color: var(--accent-border);
 }
 
 .insurance-card-right {
@@ -2772,8 +2856,8 @@ select {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: #fff;
-  border: 2px solid #cbd5e1;
+  background: var(--card);
+  border: 2px solid var(--border-strong);
   color: #fff;
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
@@ -2893,7 +2977,7 @@ select {
   gap: 8px;
   margin-top: 10px;
   padding-top: 10px;
-  border-top: 1px solid #f0f4f6;
+  border-top: 1px solid var(--border-divider);
   font-size: 12px;
   color: var(--text-secondary);
 }
@@ -3086,11 +3170,11 @@ select {
 .coupon-ticket {
   display: flex;
   overflow: hidden;
-  background: #fff;
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: 16px;
   margin-bottom: 12px;
-  box-shadow: 0 1px 2px rgba(17, 24, 28, 0.03);
+  box-shadow: var(--card-shadow);
 }
 
 .coupon-ticket.coupon-ticket-muted {
@@ -3101,7 +3185,8 @@ select {
   width: 102px;
   flex: none;
   padding: 14px 8px;
-  background: var(--primary);
+  background: #11181c;
+  border-right: 1px solid var(--border);
   color: #fff;
   display: flex;
   flex-direction: column;
@@ -3111,7 +3196,7 @@ select {
 }
 
 .coupon-ticket-muted .coupon-ticket-left {
-  background: #94a3b8;
+  background: var(--dot-muted);
 }
 
 .coupon-ticket-value {
@@ -3159,7 +3244,7 @@ select {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #cbd5e1;
+  background: var(--border-strong);
   margin-top: 5px;
   flex: none;
 }
@@ -3311,7 +3396,7 @@ select {
 .detail-divider {
   margin-top: 10px;
   padding-top: 8px;
-  border-top: 1px solid #f0f4f6;
+  border-top: 1px solid var(--border-divider);
 }
 
 .detail-alert-error {
@@ -3397,7 +3482,7 @@ select {
   max-height: 240px;
   overflow-y: auto;
   margin-top: 8px;
-  border-top: 1px solid #f0f4f6;
+  border-top: 1px solid var(--border-divider);
 }
 
 .curve-row-time {
@@ -3434,9 +3519,9 @@ select {
 }
 
 .account-page .star-pill.active {
-  background: #fef3c7;
-  border-color: #f59e0b;
-  color: #b45309;
+  background: var(--warning-soft);
+  border-color: var(--warning-border);
+  color: var(--warning-text);
 }
 
 .invoice-step-title {
@@ -3506,3 +3591,58 @@ select {
   color: var(--accent-dark);
   font-variant-numeric: tabular-nums;
 }
+
+/* 外观设置分段控件 */
+.theme-setting-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  box-shadow: var(--card-shadow);
+}
+
+.theme-setting-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.theme-setting-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.theme-segment {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--surface-track);
+}
+
+.mobile-page .theme-segment-btn {
+  width: 100%;
+  min-height: 34px;
+  margin: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.mobile-page .theme-segment-btn.active {
+  background: var(--card);
+  color: var(--text);
+  font-weight: 700;
+  box-shadow: var(--tab-shadow);
+}
+
