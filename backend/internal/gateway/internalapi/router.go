@@ -82,6 +82,9 @@ func RegisterRoutes(internal *routing.Router, deps Deps) {
 	internal.Post("/device-faults/mark-processed", h.faultsMark)
 	internal.Get("/devices/{device_id}/latest-heartbeat", h.faultsLatest)
 	internal.Post("/device-sessions/cleanup-idle", h.sessionsCleanup)
+	internal.Post("/devices/{device_id}/config/read", h.deviceConfigRead)
+	internal.Post("/devices/{device_id}/config/sync", h.deviceConfigSync)
+	internal.Post("/devices/{device_id}/remote-control", h.deviceRemoteControl)
 }
 
 type handler struct {

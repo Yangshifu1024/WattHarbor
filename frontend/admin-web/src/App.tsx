@@ -14,6 +14,7 @@ const PaymentOrdersPage = lazy(() => import('./pages/PaymentOrders'));
 const SecurityPage = lazy(() => import('./pages/Security'));
 const ChargeUsersPage = lazy(() => import('./pages/ChargeUsers'));
 const DevicesPage = lazy(() => import('./pages/Devices'));
+const DeviceParamTemplatesPage = lazy(() => import('./pages/DeviceParamTemplates'));
 const VendorsPage = lazy(() => import('./pages/Vendors'));
 const StationsPage = lazy(() => import('./pages/Stations'));
 const UsersPage = lazy(() => import('./pages/Users'));
@@ -35,6 +36,7 @@ const MobileSecurityPage = lazy(() => import('./mobile/pages/MobileSecurity'));
 const MobileDashboardPage = lazy(() => import('./mobile/pages/MobileDashboard'));
 const MobileAlertsPage = lazy(() => import('./mobile/pages/MobileAlerts'));
 const MobileDevicesPage = lazy(() => import('./mobile/pages/MobileDevices'));
+const MobileDeviceParamTemplatesPage = lazy(() => import('./mobile/pages/MobileDeviceParamTemplates'));
 const MobileStationsPage = lazy(() => import('./mobile/pages/MobileStations'));
 const MobileOrdersPage = lazy(() => import('./mobile/pages/MobileOrders'));
 const MobilePaymentOrdersPage = lazy(() => import('./mobile/pages/MobilePaymentOrders'));
@@ -152,6 +154,7 @@ export default function App() {
           <Route path="users" element={withPermission('/users', <DualPage desktop={<ChargeUsersPage />} mobile={<MobileChargeUsersPage />} />)} />
           <Route path="online-cards" element={withPermission('/online-cards', <DualPage desktop={<OnlineCards />} mobile={<MobileOnlineCardsPage />} />)} />
           <Route path="devices" element={withPermission('/devices', <DualPage desktop={<DevicesPage />} mobile={<MobileDevicesPage />} />)} />
+          <Route path="device-param-templates" element={withPermission('/device-param-templates', <DualPage desktop={<DeviceParamTemplatesPage />} mobile={<MobileDeviceParamTemplatesPage />} />)} />
           <Route path="vendors" element={withPermission('/vendors', <DualPage desktop={<VendorsPage />} mobile={<MobileVendorsPage />} />)} />
           <Route path="stations" element={withPermission('/stations', <DualPage desktop={<StationsPage />} mobile={<MobileStationsPage />} />)} />
           <Route path="templates" element={withPermission('/templates', <DualPage desktop={<TemplatesPage />} mobile={<MobileTemplatesPage />} />)} />

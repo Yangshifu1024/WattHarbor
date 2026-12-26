@@ -27,4 +27,5 @@ var All = []db.Migration{
 	{Name: "0021_wechat_payment_recovery", Run: scheduleWechatPaymentRecovery},
 	{Name: "0022_checkout_expiry_index", Run: indexCheckoutExpiry},
 	{Name: "0023_charge_insurance", Run: addChargeInsuranceSchema},
+	{Name: "0024_device_config", Run: addDeviceConfigSchema},
 }

@@ -14,8 +14,15 @@ import (
 )
 
 func TestInsuranceSchemaAndConstraintsMySQL(t *testing.T) {
-	if len(All) == 0 || All[len(All)-1].Name != "0023_charge_insurance" {
-		t.Fatalf("migrations.All 末尾应为 0023_charge_insurance，实际 %v", All[len(All)-1].Name)
+	hasInsuranceMigration := false
+	for _, m := range All {
+		if m.Name == "0023_charge_insurance" {
+			hasInsuranceMigration = true
+			break
+		}
+	}
+	if !hasInsuranceMigration {
+		t.Fatal("migrations.All 中缺少 0023_charge_insurance")
 	}
 
 	dsn := os.Getenv("TEST_MYSQL_URL")

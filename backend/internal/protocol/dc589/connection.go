@@ -19,7 +19,21 @@ const (
 	CmdRemoteControl uint8 = 0xa2
 	// CmdAllPortsQuery 为平台查询整机各端口状态的指令 B0。
 	CmdAllPortsQuery uint8 = 0xb0
+
+	// RemoteControlReset 表示 A2 远程复位指令。
+	RemoteControlReset uint8 = 0x01
+	// RemoteControlUpgradeMode1 表示 A2 版本更新模式一（TCP/IP 直连升级）。
+	RemoteControlUpgradeMode1 uint8 = 0x02
+	// RemoteControlUpgradeMode2 表示 A2 版本更新模式二（4G 模块串口透传升级）。
+	RemoteControlUpgradeMode2 uint8 = 0x03
 )
+
+// RemoteControlCommand 表示平台下发给设备的 A2 远程控制指令参数。
+type RemoteControlCommand struct {
+	Action          uint8
+	UseNewUpgradeID bool
+	UpgradeID       string
+}
 
 // DeviceIdentity 描述模拟板在 A0 注册与 A4 心跳中上报的设备身份字段。
 type DeviceIdentity struct {
@@ -86,6 +100,84 @@ func DefaultDeviceTelemetry() DeviceTelemetry {
 // RebootRequested 判断 A2 帧是否为 Go 模拟板受理的设备复位请求。
 func RebootRequested(f Frame) bool {
 	return f.Command == CmdRemoteControl && len(f.Data) == 10 && f.Data[0] == 1 && f.Data[1] == 0
+}
+
+// RemoteControlFrame 校验并构造 10 字节 A2 远程控制帧（复位或升级模式一/二）。
+func RemoteControlFrame(session [6]byte, cmd RemoteControlCommand) (Frame, error) {
+	switch cmd.Action {
+	case RemoteControlReset, RemoteControlUpgradeMode1, RemoteControlUpgradeMode2:
+	default:
+		return Frame{}, payloadErr("A2 控制类型")
+	}
+	if cmd.Action == RemoteControlReset {
+		if cmd.UseNewUpgradeID || cmd.UpgradeID != "" {
+			return Frame{}, payloadErr("A2 复位不支持携带升级 ID")
+		}
+		data := make([]byte, 10)
+		data[0] = RemoteControlReset
+		return Frame{Command: CmdRemoteControl, Session: session, Data: data}, nil
+	}
+	data := make([]byte, 10)
+	data[0] = cmd.Action
+	if !cmd.UseNewUpgradeID {
+		if cmd.UpgradeID != "" {
+			return Frame{}, payloadErr("A2 未启用新升级 ID 时升级标识必须为空")
+		}
+		return Frame{Command: CmdRemoteControl, Session: session, Data: data}, nil
+	}
+	if len(cmd.UpgradeID) == 0 || len(cmd.UpgradeID) > 8 {
+		return Frame{}, payloadErr("A2 升级 ID 必须为 1–8 位可见 ASCII")
+	}
+	for i := 0; i < len(cmd.UpgradeID); i++ {
+		c := cmd.UpgradeID[i]
+		if c < 0x21 || c > 0x7e {
+			return Frame{}, payloadErr("A2 升级 ID 必须为可见 ASCII")
+		}
+	}
+	data[1] = 1
+	copy(data[2:10], cmd.UpgradeID)
+	return Frame{Command: CmdRemoteControl, Session: session, Data: data}, nil
+}
+
+// ParseRemoteControl 解码 10 字节 A2 远程控制帧。
+func ParseRemoteControl(f Frame) (RemoteControlCommand, error) {
+	if f.Command != CmdRemoteControl || len(f.Data) != 10 {
+		return RemoteControlCommand{}, payloadErr("A2 远程控制")
+	}
+	action := f.Data[0]
+	useFlag := f.Data[1]
+	switch action {
+	case RemoteControlReset, RemoteControlUpgradeMode1, RemoteControlUpgradeMode2:
+	default:
+		return RemoteControlCommand{}, payloadErr("A2 控制类型")
+	}
+	if useFlag > 1 {
+		return RemoteControlCommand{}, payloadErr("A2 升级 ID 选择标志")
+	}
+	if action == RemoteControlReset && useFlag != 0 {
+		return RemoteControlCommand{}, payloadErr("A2 复位升级 ID 选择标志")
+	}
+	if useFlag == 0 {
+		return RemoteControlCommand{Action: action}, nil
+	}
+	rawID := f.Data[2:10]
+	end := len(rawID)
+	for end > 0 && rawID[end-1] == 0 {
+		end--
+	}
+	if end == 0 {
+		return RemoteControlCommand{}, payloadErr("A2 升级 ID 不能为空")
+	}
+	for _, b := range rawID[:end] {
+		if b < 0x21 || b > 0x7e {
+			return RemoteControlCommand{}, payloadErr("A2 升级 ID 包含非法字符")
+		}
+	}
+	return RemoteControlCommand{
+		Action:          action,
+		UseNewUpgradeID: true,
+		UpgradeID:       string(rawID[:end]),
+	}, nil
 }
 
 // Register 编码 45 字节 A0 注册帧。

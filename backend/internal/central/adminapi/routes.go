@@ -74,11 +74,23 @@ func RegisterRoutes(route *routing.Router, svcs ...*Service) {
 	authed.Get("/stations/{id}", svc.handleStationDetail).Middleware(perm(rbac.PermStationRead))
 	authed.Put("/stations/{id}", svc.handleStationUpdate).Middleware(perm(rbac.PermStationUpdate))
 
-	// 设备运营与批量导入。
+	// 设备运营、参数设置与批量导入（/devices/batch-config 静态段须先于参数段注册）。
 	authed.Get("/devices", svc.handleDevicesList).Middleware(perm(rbac.PermDeviceRead))
+	authed.Post("/devices/batch-config", svc.handleDeviceBatchConfig).Middleware(perm(rbac.PermDeviceOperate))
 	authed.Get("/devices/{id}", svc.handleDeviceDetail).Middleware(perm(rbac.PermDeviceRead))
 	authed.Put("/devices/{id}", svc.handleDeviceUpdate).Middleware(perm(rbac.PermDeviceOperate))
 	authed.Put("/devices/{id}/status", svc.handleDeviceStatus).Middleware(perm(rbac.PermDeviceOperate))
+	authed.Get("/devices/{id}/config", svc.handleDeviceConfigGet).Middleware(perm(rbac.PermDeviceRead))
+	authed.Put("/devices/{id}/config", svc.handleDeviceConfigSave).Middleware(perm(rbac.PermDeviceOperate))
+	authed.Post("/devices/{id}/config/read", svc.handleDeviceConfigReadLive).Middleware(perm(rbac.PermDeviceRead))
+	authed.Post("/devices/{id}/config/retry", svc.handleDeviceConfigRetry).Middleware(perm(rbac.PermDeviceOperate))
+	authed.Post("/devices/{id}/remote-control", svc.handleDeviceRemoteControl).Middleware(perm(rbac.PermDeviceOperate))
+
+	authed.Get("/device-param-templates", svc.handleDeviceParamTemplatesList).Middleware(perm(rbac.PermDeviceRead))
+	authed.Post("/device-param-templates", svc.handleDeviceParamTemplateCreate).Middleware(perm(rbac.PermDeviceOperate))
+	authed.Get("/device-param-templates/{id}", svc.handleDeviceParamTemplateDetail).Middleware(perm(rbac.PermDeviceRead))
+	authed.Put("/device-param-templates/{id}", svc.handleDeviceParamTemplateUpdate).Middleware(perm(rbac.PermDeviceOperate))
+	authed.Delete("/device-param-templates/{id}", svc.handleDeviceParamTemplateDelete).Middleware(perm(rbac.PermDeviceOperate))
 
 	authed.Middleware(perm(rbac.PermDeviceImport)).Group(func(r *routing.Router) {
 		r.Get("/device-imports", svc.handleDeviceImportsList)

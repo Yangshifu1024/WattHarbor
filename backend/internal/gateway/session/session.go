@@ -112,7 +112,27 @@ func exchangeLoop(
 	audit *store.SessionAudit,
 	charging bool,
 ) string {
-	heartbeat := heartbeatSettings{readPeriod: idleHeartbeatSecs}
+	var (
+		needAutoSync   bool
+		deferInitialA6 bool
+	)
+	if rt.DB != nil {
+		cfgState, cfgFound, err := store.ReadDeviceConfigState(sessCtx, rt.DB, board)
+		if err != nil {
+			slog.Warn("读取设备期望参数配置失败，沿用默认心跳周期", "device", board, "error", err)
+		} else if cfgFound && cfgState.Desired != nil {
+			idle, chg := clampHeartbeatPeriods(cfgState.Desired.IdleHeartbeatSeconds, cfgState.Desired.ChargingHeartbeatSeconds)
+			rt.Registry.UpdateHeartbeatConfig(board, idle, chg)
+			needAutoSync = cfgState.LocalSyncStatus == store.ConfigSyncPending ||
+				cfgState.RemovePowerSyncStatus == store.ConfigSyncPending ||
+				cfgState.HeartbeatSyncStatus == store.ConfigSyncPending
+			// 心跳配置处于待同步时由随后的 SyncDeviceConfig 统一下发 A6，避免紧邻重复发送两条 A6。
+			deferInitialA6 = cfgState.HeartbeatSyncStatus == store.ConfigSyncPending
+		}
+	}
+	rt.Registry.SetCharging(board, charging)
+	idlePeriod, chargingPeriod := rt.Registry.HeartbeatPeriods(board)
+	heartbeat := heartbeatSettings{readPeriod: idlePeriod}
 	regReply, err := dc589.RegistrationReply(audit.ID, time.Now().UTC())
 	if err != nil {
 		slog.Debug("编码 A1 失败", "error", err)
@@ -121,16 +141,38 @@ func exchangeLoop(
 	if err := sendSessionFrame(sessCtx, conn, audit, regReply); err != nil {
 		return closeReasonFromCtx(parentCtx, sessCtx, "protocol_error")
 	}
-	if err := heartbeat.request(sessCtx, conn, audit, heartbeatPeriodSecs(charging), time.Now()); err != nil {
-		slog.Debug("下发 A6 失败", "error", err)
-		return closeReasonFromCtx(parentCtx, sessCtx, "protocol_error")
+	if !deferInitialA6 {
+		if err := waitFrameGap(sessCtx); err != nil {
+			return closeReasonFromCtx(parentCtx, sessCtx, "context_ended")
+		}
+		initPeriod := idlePeriod
+		if charging {
+			initPeriod = chargingPeriod
+		}
+		if err := heartbeat.request(sessCtx, conn, audit, initPeriod, time.Now()); err != nil {
+			slog.Debug("下发 A6 失败", "error", err)
+			return closeReasonFromCtx(parentCtx, sessCtx, "protocol_error")
+		}
+	}
+	if rt.DB != nil && needAutoSync {
+		if _, spawned := rt.Registry.SpawnTask(func() any {
+			taskCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			if err := waitFrameGap(taskCtx); err != nil {
+				return nil
+			}
+			_, _ = SyncDeviceConfig(taskCtx, rt.DB, rt.Registry, board, false)
+			return nil
+		}); !spawned {
+			slog.Debug("网关正在停机，跳过上线参数自动补发", "device", board)
+		}
 	}
 
 	readTimer := time.NewTimer(sessionReadTimeout(heartbeat.readPeriod))
 	defer readTimer.Stop()
 
 	for {
-		frame, closedReason, ok := nextInboundOrDispatchWrite(parentCtx, sessCtx, readTimer.C, conn, buf, incoming, writes, audit)
+		frame, closedReason, ok := nextInboundOrDispatchWrite(parentCtx, sessCtx, readTimer, conn, buf, incoming, writes, audit, &heartbeat)
 		if !ok {
 			return closedReason
 		}
@@ -174,13 +216,15 @@ func readNextFrameWithDeadline(ctx context.Context, deadline <-chan time.Time, b
 func nextInboundOrDispatchWrite(
 	parentCtx context.Context,
 	sessCtx context.Context,
-	deadline <-chan time.Time,
+	readTimer *time.Timer,
 	conn tcp.SessionConn,
 	buf *bytes.Buffer,
 	incoming <-chan []byte,
 	writes <-chan Transmission,
 	audit *store.SessionAudit,
+	heartbeat *heartbeatSettings,
 ) (dc589.Frame, string, bool) {
+	deadline := readTimer.C
 	for {
 		if f, ok, err := dc589.DecodeNextFrame(buf); err != nil {
 			return dc589.Frame{}, "protocol_error", false
@@ -205,7 +249,26 @@ func nextInboundOrDispatchWrite(
 		case <-deadline:
 			return dc589.Frame{}, "read_timeout", false
 		case out := <-writes:
+			if out.BeforeSend != nil {
+				if preErr := out.BeforeSend(); preErr != nil {
+					select {
+					case out.Done <- preErr:
+					default:
+					}
+					continue
+				}
+			}
 			err := sendSessionFrame(sessCtx, conn, audit, out.Frame)
+			if err == nil && out.Frame.Command == dc589.CmdHeartbeatSetting && heartbeat != nil {
+				if hbSetting, herr := dc589.ParseHeartbeatSetting(out.Frame); herr == nil && hbSetting.Seconds > 0 {
+					heartbeat.requestSession = out.Frame.Session
+					heartbeat.requestedPeriod = hbSetting.Seconds
+					heartbeat.awaitingReply = true
+					heartbeat.retryAt = time.Time{}
+					heartbeat.readPeriod = max(heartbeat.readPeriod, hbSetting.Seconds)
+					readTimer.Reset(sessionReadTimeout(heartbeat.readPeriod))
+				}
+			}
 			select {
 			case out.Done <- err:
 			default:
@@ -256,8 +319,16 @@ func handleInboundFrame(
 		}
 		if hb.Telemetry != nil {
 			isCh := len(hb.Telemetry.Meters) > 0 || slices.Contains(hb.Telemetry.PortStates, 1)
-			if err := heartbeat.request(ctx, conn, audit, heartbeatPeriodSecs(isCh), now); err != nil {
-				return err
+			rt.Registry.SetCharging(board, isCh)
+			if !rt.Registry.IsConfigSyncActive(board) {
+				idlePeriod, chargingPeriod := rt.Registry.HeartbeatPeriods(board)
+				target := idlePeriod
+				if isCh {
+					target = chargingPeriod
+				}
+				if err := heartbeat.request(ctx, conn, audit, target, now); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -353,6 +424,7 @@ func handleInboundFrame(
 		}
 
 	case dc589.CmdRemoteControlResult:
+		rt.Registry.DeliverReply(board, frame)
 		code, err := dc589.ParseRemoteResult(frame)
 		if err != nil {
 			return err
@@ -378,7 +450,32 @@ func handleInboundFrame(
 		}
 
 	default:
-		if code, ok := dc589.ConfigResult(frame); ok {
+		if dc589.IsConfigRequest(frame) {
+			if _, err := store.RecordEvent(ctx, rt.DB, rt.Outbox, board, frame, store.Event{
+				Kind: store.EventConfiguration,
+				Code: 0,
+			}, now); err != nil {
+				return err
+			}
+			if rt.DB != nil {
+				if releaseC7, acquired := rt.Registry.TryAcquireC7Sync(board); !acquired {
+					slog.Debug("设备已有进行中或防抖期内的配置同步，合并 0xC7 请求", "device", board)
+				} else if _, spawned := rt.Registry.SpawnTask(func() any {
+					defer releaseC7()
+					taskCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					defer cancel()
+					if err := waitFrameGap(taskCtx); err != nil {
+						return nil
+					}
+					_, _ = SyncDeviceConfig(taskCtx, rt.DB, rt.Registry, board, true)
+					return nil
+				}); !spawned {
+					releaseC7()
+					slog.Debug("网关正在停机，忽略 0xC7 参数请求", "device", board)
+				}
+			}
+		} else if code, ok := dc589.ConfigResult(frame); ok {
+			rt.Registry.DeliverReply(board, frame)
 			if _, err := store.RecordEvent(ctx, rt.DB, rt.Outbox, board, frame, store.Event{
 				Kind: store.EventConfiguration,
 				Code: code,
@@ -405,13 +502,6 @@ func sendSessionFrame(ctx context.Context, conn tcp.SessionConn, audit *store.Se
 	audit.BytesOut += uint64(len(frame.Data))
 	audit.LastActive = time.Now().UTC()
 	return nil
-}
-
-func heartbeatPeriodSecs(charging bool) uint16 {
-	if charging {
-		return chargingHeartbeatSecs
-	}
-	return idleHeartbeatSecs
 }
 
 // sessionReadTimeout 计算设备会话的读超时：容忍连续丢失 heartbeatMissLimit 个心跳周期，外加 heartbeatGrace 缓冲。
