@@ -7,7 +7,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/panjf2000/gnet/v2 v2.10.0
 	github.com/prometheus/client_golang v1.25.0
-	github.com/prometheus/common v0.74.0
+	github.com/prometheus/common v0.75.0
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/shipfastlabs/grant v0.1.0
 	github.com/xuri/excelize/v2 v2.11.1
